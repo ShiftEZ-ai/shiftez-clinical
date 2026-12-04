@@ -160,6 +160,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'request.decide', 'request.decide_many',
     ), ('approver', 'coordinator', 'programme_lead')),
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
+    'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
     ), ROLE_NAMES),
@@ -406,8 +407,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):
@@ -2194,8 +2198,11 @@ class GenerationOptions(Schema):
         return value
 
 
+BULK_MAX_ITEMS = 5000
+
+
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=5000, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
     bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
@@ -4354,6 +4361,11 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+
+
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
 
 
 class AvailabilityUpdate(Schema):
@@ -10976,17 +10988,19 @@ class BulkItem(Schema):
 class BulkApply(SeriesOverlapAcknowledgement):
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
-    items: list[BulkItem] = Field(default_factory=list, max_length=5000)
+    items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
     changes: list[BulkChange] = Field(default_factory=list, max_length=100)
     selection: BulkSelection | None = None
     source_selection: BulkSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Original unresolved selection retained when staging exact revision-bound items.')
-    resolutions: dict[str, str] = Field(default_factory=dict, max_length=5000)
+    resolutions: dict[str, str] = Field(default_factory=dict, max_length=BULK_MAX_ITEMS)
     reason: Reason
-    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=5000)
+    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
+        description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 
     @model_validator(mode='after')
     def selected_items(self):
