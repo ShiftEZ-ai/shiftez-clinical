@@ -3,6 +3,7 @@ import copy
 import json
 from collections import defaultdict
 from datetime import timedelta
+from itertools import chain
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -90,6 +91,34 @@ def owns_publication_changes(db, workspace, publication):
         and getattr(workspace, 'status', None) in schedule.LIVE)
 
 
+def _protected_time_policy_ids(data):
+    ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
+    for row in data.get('source_bindings', ()):
+        binding = row.get('data', row)
+        if binding.get('source_catalogue_id') == 'protected_time':
+            ids.add(binding['source_policy_id'])
+            ids.update(destination['id'] for destination in binding['destinations']
+                       if destination['kind'] == 'policy')
+    if not ids:
+        return ids
+
+    # The live snapshot retains lineage rows that the captured projection can omit.
+    live = (data.get('_live_safety_staleness') or {}).get('policies', ())
+    successors = defaultdict(set)
+    for policy in chain(data.get('policies', ()), live):
+        definition = policy['definition']
+        for previous in (policy.get('_source_policy_id'), policy.get('replaces_id'),
+                         definition.get('replaces_id'), *(definition.get('merged_ids') or ())):
+            if previous:
+                successors[previous].add(policy['id'])
+    pending = list(ids)
+    while pending:
+        unseen = successors.get(pending.pop(), set()) - ids
+        ids.update(unseen)
+        pending.extend(unseen)
+    return ids
+
+
 def validation_scope(db, workspace, data, *, own=None):
     if not getattr(workspace, 'base_publication_id', None):
         return False
@@ -115,20 +144,12 @@ def validation_scope(db, workspace, data, *, own=None):
     inputs = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data),
               '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
     # Approved calendar protection is compiled as a restriction by the coverage evaluator.
-    protection_ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
-    for row in data.get('source_bindings', ()):
-        binding = row.get('data', row)
-        if binding.get('source_catalogue_id') == 'protected_time':
-            protection_ids.add(binding['source_policy_id'])
-            protection_ids.update(destination['id'] for destination in binding['destinations']
-                                  if destination['kind'] == 'policy')
+    protection_ids = _protected_time_policy_ids(data)
     protected = []
     if protection_ids:
         inputs['policies'] = active_rules(inputs)
-        # Current-scope copies can have a new id while retaining their approved source.
         protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids
-                     or policy.get('_source_policy_id') in protection_ids
-                     or protection_ids.intersection(policy['definition'].get('merged_ids') or ())]
+                     or policy.get('_source_policy_id') in protection_ids]
     for sh in own:
         if inactive(sh):
             continue

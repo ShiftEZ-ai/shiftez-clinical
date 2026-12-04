@@ -76,7 +76,8 @@ def test_availability_only_scope_keeps_unavailable_people_peers_and_quota_days(m
     _check_unavailable_scope(monkeypatch, 'leave')
 
 
-@pytest.mark.parametrize('cause', ['source_copy', 'destination', 'destination_copy', 'successor'])
+@pytest.mark.parametrize('cause', ['source_copy', 'destination', 'destination_copy', 'successor',
+                                  'successor_chain', 'live_successor_chain'])
 def test_current_protection_rechecks_the_published_duty_and_its_peers(monkeypatch, cause):
     _check_unavailable_scope(monkeypatch, cause)
 
@@ -127,6 +128,15 @@ def _check_unavailable_scope(monkeypatch, cause):
                               'source_order': 0, 'source_catalogue_id': 'protected_time',
                               'destinations': [{'kind': 'policy', 'id': 'destination', 'line_id': 'line'}]}],
         )
+        if cause in ('successor_chain', 'live_successor_chain'):
+            first_revision = {**protection, 'id': 'first-revision', 'status': 'retired',
+                              '_current_safety_scope': False,
+                              'definition': {**protection['definition'], 'replaces_id': 'destination'}}
+            protection['definition']['merged_ids'] = ['first-revision']
+            if cause == 'successor_chain':
+                data['policies'].append(first_revision)
+            else:
+                data['_live_safety_staleness'] = {'policies': [first_revision]}
         captured = deepcopy(data)
         captured.pop('_current_safety_scope_inputs')
         assert changes.validation_scope(db, workspace, captured)
