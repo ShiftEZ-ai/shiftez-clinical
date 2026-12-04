@@ -219,13 +219,31 @@ def test_publication_preserves_creation_undo_guard_for_issued_definition(h):
     assert result["error"]["code"] == "INTEGRITY_CONFLICT"
 
 
-def test_real_publication_retains_definition_referenced_only_by_cover_rule_scope(h):
-    from apps.api.serialization import json_strings
-
+@pytest.fixture
+def approved_skill_scoped_rota(h):
     skill = h.configure("capabilities", {"name": "Synthetic rule skill", "starts_on": "2026-01-01"})["record"]
     scope = {"conditions": {"conditions": [{"field": "capability_ids", "values": [skill["id"]]}]}}
     rule = h.policy({"kind": "restriction"}, scope)
-    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
+    workspace = h.shift(h.workspace())["workspace"]
+    workspace = h.lifecycle(workspace, "submit")["workspace"]
+    workspace = h.lifecycle(workspace, "approve", "approver")["workspace"]
+    return skill, rule, workspace
+
+
+def _clear_live_skill_references(h, rule, workspace):
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, rule["id"])
+        policy.definition = {**policy.definition, "scope": {"person_ids": [h.seed["people"][1]]}}
+        # The workspace's saved validation also records the original rule scope.
+        db.get(m.Workspace, workspace["id"]).validation = None
+
+
+def test_real_publication_retains_definition_referenced_only_by_cover_rule_scope(h, approved_skill_scoped_rota):
+    from apps.api.serialization import json_strings
+
+    skill, rule, workspace = approved_skill_scoped_rota
+    publication = h.lifecycle(workspace, "publish")["publication_id"]
+    _clear_live_skill_references(h, rule, workspace)
 
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Publication, publication).snapshot
@@ -234,7 +252,20 @@ def test_real_publication_retains_definition_referenced_only_by_cover_rule_scope
         assert any(policy["id"] == rule["id"] and skill["id"] in json_strings(policy["definition"]["scope"])
                    for policy in cover["policies"])
         assert skill["id"] not in json_strings(snapshot["shifts"])
+        references = {(cls, ident) for cls, columns in _json_reference_columns().items()
+                      for ident, *values in db.execute(select(cls.id, *columns).execution_options(include_withdrawn=True))
+                      if skill["id"] in json_strings(values)}
+        assert references == {(m.Publication, publication)}
 
     result = h.command("admin", "catalogue.undo_create", {"catalogue": "capabilities", "reason": REASON},
                        skill["id"], skill["revision"], status=409)
     assert result["error"]["code"] == "INTEGRITY_CONFLICT"
+
+
+def test_creation_undo_after_clearing_cover_rule_skill_reference_without_publication(h, approved_skill_scoped_rota):
+    skill, rule, workspace = approved_skill_scoped_rota
+    _clear_live_skill_references(h, rule, workspace)
+
+    result = h.command("admin", "catalogue.undo_create", {"catalogue": "capabilities", "reason": REASON},
+                       skill["id"], skill["revision"])
+    assert result["removed_ids"] == [skill["id"]]
