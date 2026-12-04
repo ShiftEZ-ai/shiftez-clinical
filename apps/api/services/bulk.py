@@ -469,37 +469,58 @@ def _tag_change(change, payload):
         not ({"add", "remove"} & change.get("payload", {}).keys()))
 
 
-def _intended_commands(item, value):
+def _intended_commands(item, value, *, classify_invalid=False):
     kind, payload, changes = _commands(item, value)
     changes = [c for c in changes if c.get("field") not in item.get("resolved_fields", [])]
     fields = [c for c in changes if c.get("field") and not c.get("item_kind")]
     actions = [c for c in changes if c not in fields]
     intended = [(kind, payload)] if kind and (fields or not actions or set(payload) - BULK_CONTEXT_FIELDS) else []
-    intended.extend(_action(change, payload) for change in actions)
+    for change in actions:
+        try:
+            intended.append(_action(change, payload))
+        except Problem:
+            if not classify_invalid:
+                raise
+            intended.append((None, {}))
     return intended
 
 
 def withdrawal_batch_reason(value, items):
-    """Decide whether the shared reason belongs exclusively to withdrawals."""
+    """Replace free text when withdrawals share a reason with other operations."""
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON, BULK_WITHDRAWAL_REASON
+
     kinds = set()
     for item in items:
         try:
-            commands = _intended_commands(item, value)
+            commands = _intended_commands(item, value, classify_invalid=True)
         except Problem:
             continue  # Invalid actions are reported at the usual row boundary.
         kind, _, changes = _commands(item, value)
-        edited = next((change["value"] for change in reversed(changes)
-            if change.get("field") == "decision" and "value" in change
-            and not change.get("item_kind") and change["field"] not in item.get("resolved_fields", [])), None)
+        edited = next((change for change in reversed(changes) if change.get("field") == "decision"
+                       and "decision" not in item.get("resolved_fields", [])), None)
         for index, (action, part) in enumerate(commands):
-            decision = edited if index == 0 and action == kind and edited is not None else part.get("decision")
+            decision = part.get("decision")
+            if index == 0 and action == kind and edited is not None:
+                decision = edited.get("value") if edited.get("how", "set") in {"set", "give"} else None
             kinds.add(action == "request.decide" and decision == "withdraw")
+        if len(kinds) == 2:
+            return BULK_MIXED_WITHDRAWAL_REASON
     if True in kinds:
-        from .audit_log import BULK_WITHDRAWAL_REASON
-        require(False not in kinds, "BULK_WITHDRAWAL_MIXED",
-                "Apply withdrawals separately from other changes", 409)
         return BULK_WITHDRAWAL_REASON
-    return None
+
+
+def replace_withdrawal_reasons(value, reason, shared=None):
+    """Replace reason fields copied from the shared input, or all with no shared input."""
+    if isinstance(value, dict):
+        for key, part in value.items():
+            reason_field = key in {"reason", "override_reason"} or key == "value" and value.get("field") == "reason"
+            if reason_field and (shared is None or isinstance(part, str) and part.strip() == shared):
+                value[key] = reason
+            elif not reason_field:
+                replace_withdrawal_reasons(part, reason, shared)
+    elif isinstance(value, list):
+        for part in value:
+            replace_withdrawal_reasons(part, reason, shared)
 
 
 def _withdrawal_plan_reason(value, plan):
@@ -1998,6 +2019,11 @@ def _metadata_only(row, kind, payload):
 def _check_rows(db, actor, value, items, settings, only=None, undo_source=None):
     previous, state = _copy_preview_metadata(db.info), db.info.get("bulk")
     try:
+        if reason := _withdrawal_plan_reason(value, _planned_items(value, items, only=only)):
+            shared = value["reason"]
+            value = deepcopy(value)
+            replace_withdrawal_reasons(value, reason, shared)
+            items = value["items"]
         result = _simulate_rows(db, actor, value, items, settings, only, undo_source)
         _redact_anonymised_rows(db, result[0])
         return result
@@ -2378,7 +2404,6 @@ def preview(db, actor, command, settings):
     savepoint = db.begin_nested()
     try:
         rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source)
-        _withdrawal_plan_reason(value, _planned_items(value, items, {row["index"]: row for row in rows}, only))
         for row in rows:
             row.pop("_refusal_details", None)
             if row["result"] == "skipped":
@@ -2428,8 +2453,24 @@ def apply(db, actor, command, settings):
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
     deferred = value
-    if reason := _withdrawal_plan_reason(value, plan):
-        value = {**value, "reason": reason}
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
+
+    reason = _withdrawal_plan_reason(value, plan)
+    if reason is None and suggestions:
+        # A trial may have excluded a withdrawal that made the incoming reason ambiguous.
+        if _withdrawal_plan_reason(value, _planned_items(value, items, only=only)) == BULK_MIXED_WITHDRAWAL_REASON:
+            reason = BULK_MIXED_WITHDRAWAL_REASON
+    if reason:
+        shared = value["reason"]
+        value = deepcopy(value)
+        replace_withdrawal_reasons(value, reason, shared)
+        for entry in plan.values():
+            if entry["status"] == "execute":
+                entry["item"], entry["extra"] = deepcopy((entry["item"], entry["extra"]))
+                replace_withdrawal_reasons(entry["item"], reason, shared)
+                replace_withdrawal_reasons(entry["extra"], reason, shared)
+        if reason == BULK_MIXED_WITHDRAWAL_REASON:
+            deferred = value
     if impactful and not check_after_write:
         ready = {index for index, entry in plan.items() if entry["status"] == "execute"}
         if ready != (only if only is not None else set(range(len(items)))) and ready:

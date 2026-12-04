@@ -267,22 +267,9 @@ def _owned(db, actor, staged_id, owner_only=False):
     return row
 
 
-def _replace_staged_reasons(value, reason):
-    if isinstance(value, dict):
-        if value.get("field") == "reason":
-            value["value"] = reason
-        for key, part in value.items():
-            if key in {"reason", "override_reason"}:
-                value[key] = reason
-            else:
-                _replace_staged_reasons(part, reason)
-    elif isinstance(value, list):
-        for part in value:
-            _replace_staged_reasons(part, reason)
-
-
 def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
-    from .bulk import withdrawal_batch_reason
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
+    from .bulk import replace_withdrawal_reasons, withdrawal_batch_reason
 
     value = s.BulkApply.model_validate(payload)
     options = limits(db, actor, settings)
@@ -292,7 +279,8 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
     saved = value.model_dump(mode="json")
     saved.update(only=None, apply_ready_only=False, staged_id=None)
     if reason := withdrawal_batch_reason(saved, saved["items"]):
-        _replace_staged_reasons(saved, reason)
+        shared = saved["reason"] if reason == BULK_MIXED_WITHDRAWAL_REASON else None
+        replace_withdrawal_reasons(saved, reason, shared)
     moment = m.now()
     row = m.BulkStaged(department_id=actor.department_id, owner_id=owner_id or actor.identity_id, payload=saved,
         created_at=moment, expires_at=moment + timedelta(days=options["bulk_staged_days"]),

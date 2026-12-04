@@ -8,10 +8,14 @@ from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import select, true
 from apps.api import main
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import home
+from .clock_support import freeze_clock
+from .governance_support import identity
+from .test_bulk_collection_permissions import bulk_ids
 
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -30,7 +34,6 @@ def export(h, query='', role='auditor', status=200):
 @pytest.mark.parametrize('category', ['sick', None])
 def test_absence_report_audit_uses_fixed_reason_and_optional_category(h, category):
     from .test_published_changes import issued
-    from .governance_support import identity
     identity(h, 'audit_admin', ['admin', 'auditor'])
     pub, shifts = issued(h)
     payload = {'kind': 'absence_report', 'publication_id': pub,
@@ -343,6 +346,72 @@ def test_only_auditors_and_developers_read_or_export(h):
     export(h, role='operator')
 
 
+@pytest.mark.parametrize('role,auth_visible', [
+    ('operator', False), ('auditor', True), ('admin_operator', True), ('operator_auditor', True),
+])
+def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monkeypatch, role, auth_visible):
+    if role in ('admin_operator', 'operator_auditor'):
+        identity(h, role, role.split('_'))
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    actions = ('auth.config.update', 'account.first_sign_in', 'auth.sign_in', 'auth.sign_in',
+               'auth.sign_out', 'auth.session_revoke', 'account.invite')
+    other_actions = {'auth.config.update', 'account.invite'}
+    rows = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for action in actions:
+            authentication = action not in other_actions
+            ident = str(uuid4())
+            rows.append((ident, action))
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=stamp,
+                actor_id=ids['staff' if authentication else 'coordinator'], action=action, target_id=target,
+                reason='Synthetic session activity' if authentication else 'Synthetic access change',
+                detail={'device_label': 'Synthetic device', 'network_label': 'Synthetic network'} if authentication else {},
+                correlation_id=ident))
+            db.flush()
+
+    visible = [(ident, action) for ident, action in reversed(rows) if auth_visible or action in other_actions]
+    query = f'target_id={target}'
+    page = h.get(role, '/api/audit?' + query)
+    assert [(row['id'], row['action']) for row in page['events']] == visible
+    people = {actor['id'] for actor in page['people']}
+    assert ids['coordinator'] in people
+    assert (ids['staff'] in people) == auth_visible
+    assert any(row['detail'].get('device_label') == 'Synthetic device' for row in page['events']) == auth_visible
+
+    auth_ids = [ident for ident, action in rows if action not in other_actions]
+    expected_auth_ids = set(auth_ids) if auth_visible else set()
+    conditions = quote_plus(json.dumps({'conditions': {'conditions': [{'field': 'id', 'values': auth_ids}]}}))
+    for matching_auth in (query + f"&actor_id={ids['staff']}", query + '&q=Synthetic+session+activity',
+                          query + '&filter=' + conditions):
+        assert {row['id'] for row in events(h, matching_auth, role)} == expected_auth_ids
+        matching_csv = list(csv.reader(io.StringIO(export(h, matching_auth, role).text)))
+        assert {row[6] for row in matching_csv[1:]} == expected_auth_ids
+    assert bulk_ids(h, role, 'history', include=[ident for ident, _ in rows]) == {ident for ident, _ in visible}
+
+    first = h.get(role, '/api/audit?limit=1&' + query)
+    assert first['next_cursor']['before_id'] == visible[0][0]
+    cursor = first['next_cursor']
+    after = query + f"&before_at={quote_plus(cursor['before_at'])}&before_id={cursor['before_id']}"
+    assert [row['id'] for row in events(h, after, role)] == [ident for ident, _ in visible[1:]]
+    assert [row['id'] for row in events(h, query + '&offset=1', role)] == [ident for ident, _ in visible[1:]]
+    if not auth_visible:
+        before = query + '&before_at=' + quote_plus(stamp.isoformat()) + '&before_id='
+        assert events(h, before + auth_ids[0], role) == events(h, before + str(uuid4()), role) == []
+
+    folded = h.get(role, '/api/audit?fold=true&' + query)
+    assert folded['changes'] == len(visible) and not folded['has_more']
+    assert [row['action'] for row in folded['events']] == list(dict.fromkeys(action for _, action in visible))
+    for run in folded['events']:
+        expanded = events(h, query + '&run_id=' + run['run_id'], role)
+        assert [row['id'] for row in expanded] == [ident for ident, action in visible if action == run['action']]
+    exported = list(csv.reader(io.StringIO(export(h, query, role).text)))
+    assert [(row[6], row[2]) for row in exported[1:]] == visible
+    monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', len(other_actions))
+    assert ('x-export-truncated' in export(h, query, role).headers) == auth_visible
+
+
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     w = h.shift(h.workspace('CSV check'))['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'])
@@ -413,7 +482,7 @@ def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
         assert response.json()['rows'][0]['decision_reason'] == expected
 
 
-@pytest.mark.parametrize('pick', [0, 1])
+@pytest.mark.parametrize('pick', [0, 1, 'together', 'together-staged'])
 def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick):
     from .governance_support import identity
     from .test_bulk import preview
@@ -432,9 +501,35 @@ def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick
     change = {'item_kind': 'request.decide', 'reason': reason, 'items': [
         {'target_id': row['id'], 'expected_revision': row['revision'], 'payload': {'decision': decision}}
         for row, decision, *_ in outcomes]}
-    for ambiguous in (change, {**change, 'only': []}):
-        refused = h.command(role, 'bulk.apply', ambiguous, status=409)
-        assert refused['error']['code'] == 'BULK_WITHDRAWAL_MIXED'
+    if pick in {'together', 'together-staged'}:
+        fixed = 'Bulk changes including withdrawals'
+        assert preview(h, role, change)['items'][1]['after']['decision_reason'] == fixed
+        if pick == 'together-staged':
+            staged = h.command(role, 'bulk.apply', {**change, 'only': []})['staged']
+            with transaction(h.app.state.engine) as db:
+                saved = db.get(m.BulkStaged, staged['id']).payload
+                assert saved['reason'] == fixed and reason not in json.dumps(saved)
+            assert staged['payload']['reason'] == fixed and reason not in json.dumps(staged)
+            change = {**staged['payload'], 'staged_id': staged['id']}
+        key = m.uid()
+        applied = h.command(role, 'bulk.apply', change, key=key)
+        assert reason not in json.dumps(applied)
+        assert reason not in json.dumps(h.committed(role, key))
+        with transaction(h.app.state.engine) as db:
+            for request, _, status, record_reason, _ in outcomes:
+                stored = db.get(m.RequestRecord, request['id'])
+                assert (stored.status, stored.decision_reason) == (
+                    status, record_reason if status == 'withdrawn' else fixed)
+            audit_reasons = {event.target_id: event.reason for event in db.scalars(select(m.AuditEvent).where(
+                m.AuditEvent.detail['receipt_id'].as_string() == applied['receipt_id']))}
+            assert audit_reasons == {None: fixed, own['id']: 'Request withdrawn', other['id']: fixed}
+            assert reason not in json.dumps(db.get(m.CommandReceipt, applied['receipt_id']).result)
+        restored = h.command(role, 'bulk.apply', applied['undo']['payload'])
+        assert [item['record']['status'] for item in restored['items']] == ['submitted', 'submitted']
+        assert reason not in json.dumps(restored)
+        assert events(h, 'people=false&q=' + quote_plus(reason)) == []
+        assert fixed in export(h).text and reason not in export(h).text
+        return
     current, deferred = outcomes[pick], outcomes[1 - pick]
     selected = {**change, 'only': [pick]}
     assert preview(h, role, selected)['items'][0]['after']['decision_reason'] == current[3]
@@ -481,3 +576,65 @@ def test_bulk_withdrawal_only_staging_hides_its_shared_reason(h, partition):
     assert events(h, 'people=false&q=' + quote_plus(private)) == []
     assert events(h, 'people=false&q=No+bulk+changes+applied')
     assert private not in export(h).text
+
+
+@pytest.mark.parametrize('role,visible', [('operator', False), ('auditor', True)])
+def test_home_recent_changes_follow_the_audit_sign_in_scope(h, role, visible):
+    ident = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=clock_now(),
+            actor_id=h.seed['identities']['staff'], action='account.first_sign_in', target_id=str(uuid4()),
+            reason='Synthetic first sign-in', detail={}, correlation_id=ident))
+    recent = h.get(role, '/api/home')['recent_changes']
+    assert any(row['id'] == ident for row in recent) is visible
+
+
+def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h, monkeypatch):
+    now = freeze_clock(monkeypatch)
+    h.workspace()  # Department projections need a workspace for storage.
+    h.client('operator')
+    own, other = str(uuid4()), str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        for ident, role in ((own, 'operator'), (other, 'staff')):
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=now,
+                actor_id=h.seed['identities'][role], action='account.first_sign_in', target_id=str(uuid4()),
+                reason='Synthetic first sign-in', detail={}, correlation_id=ident))
+
+    with monkeypatch.context() as before_upgrade:
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 5)
+        before_upgrade.setattr(home.audit_log, 'authentication_read_scope', lambda actor: true())
+        h.get('operator', '/api/home')
+    with transaction(h.app.state.engine) as db:
+        stored = db.scalars(select(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home')).one()
+        assert {own, other} <= {row['id'] for row in stored.value['recent_changes']}
+
+    recent = {row['id'] for row in h.get('operator', '/api/home')['recent_changes']}
+    assert own in recent
+    assert other not in recent
+
+
+@pytest.mark.parametrize('role', ['operator', 'auditor'])
+def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 4, 7, tzinfo=timezone.utc)
+    # (actor, session owner or None, action, owned by the operator)
+    rows = [(ids['operator'], ids['operator'], 'auth.sign_in', True),
+            (ids['operator'], None, 'account.first_sign_in', True),
+            (ids['admin'], ids['operator'], 'auth.session_revoke', True),
+            (ids['staff'], ids['staff'], 'auth.sign_in', False),
+            (ids['staff'], None, 'account.first_sign_in', False),
+            (ids['operator'], ids['staff'], 'auth.session_revoke', False)]
+    made = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for actor, owner, action, own in rows:
+            ident = str(uuid4())
+            made.append((ident, own))
+            db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=stamp, actor_id=actor,
+                action=action, target_id=target, reason='Synthetic sign-in activity',
+                detail={'identity_id': owner} if owner else {}, correlation_id=ident))
+            db.flush()
+    expected = {ident for ident, own in made if own or role == 'auditor'}
+    assert {row['id'] for row in events(h, f'target_id={target}', role)} == expected
+    exported = list(csv.reader(io.StringIO(export(h, f'target_id={target}', role).text)))
+    assert {row[6] for row in exported[1:]} == expected
