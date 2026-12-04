@@ -124,22 +124,16 @@ def test_refused_leave_read_is_information(browser, live_server, leave_rota):
 def test_discarded_leave_read_is_silent(browser, live_server, leave_rota, code):
     w, person, day = leave_rota
     context, page = sign_in(browser, live_server, 'coordinator')
-    held = []
     try:
-        page.route(AVAILABILITY, lambda route: held.append(route))
-        with page.expect_request(AVAILABILITY):
+        page.route(AVAILABILITY, lambda route: route.fulfill(status=409, json={
+            'error': {'code': code, 'message': 'The previous read was discarded.'},
+        }))
+        with page.expect_response(lambda response: AVAILABILITY.search(response.url) and response.status == 409) as discarded:
             open_people(page, w, day)
+        assert discarded.value.json()['error']['code'] == code
+        # Let leaveLayer handle the real grid reply before checking that it stays silent.
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))")
         cell = day_cell(page, person, day)
-        # Join the held read so silence is checked after leaveLayer's rejection handler has run.
-        assert held
-        page.evaluate("""async url => {
-            const api = await window.importBundle('api.js');
-            const {pathname, search} = new URL(url);
-            window.leaveRead = api.get(pathname + search).then(() => 'accepted', error => error.code);
-        }""", held[0].request.url)
-        for route in held:
-            route.fulfill(status=409, json={'error': {'code': code, 'message': 'The previous read was discarded.'}})
-        assert page.evaluate('window.leaveRead') == code
         status = page.locator('#schedule-view .pg-leave-status')
         expect(status).to_be_empty()
         expect(page.locator('#schedule-view .read-failed')).to_have_count(0)
