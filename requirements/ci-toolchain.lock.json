@@ -1,9 +1,86 @@
 {
   "schema": 1,
   "base": "python:3.13.18-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f",
-  "recipe_sha256": "42859f33e6ed5f131eaee7b714380ceb5892776e26bf091011f16a880afe13ac",
+  "recipe_sha256": "0f12093d815624113b3087e8bd48277f12287829da423afbaf008c1dbf72305a",
   "scanner": {
     "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
     "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+  },
+  "apt": {
+    "sources": [
+      {
+        "snapshot": "https://snapshot.debian.org/archive/debian/20261203T000000Z/",
+        "suite": "bookworm",
+        "inrelease_sha256": "77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa"
+      },
+      {
+        "snapshot": "https://snapshot.debian.org/archive/debian/20261203T000000Z/",
+        "suite": "bookworm-updates",
+        "inrelease_sha256": "7c3bb29658c93ee4c251dcbbcbe416bdc944502763161c80cd1db423a75640fc"
+      },
+      {
+        "snapshot": "https://snapshot.debian.org/archive/debian-security/20261203T000000Z/",
+        "suite": "bookworm-security",
+        "inrelease_sha256": "024f023cb2aafd6ed4dd2d93b1db40e527112f4f2ff6bb01ab6b0922329e53"
+      }
+    ],
+    "packages": [
+      "ca-certificates",
+      "fonts-freefont-ttf",
+      "fonts-ipafont-gothic",
+      "fonts-liberation",
+      "fonts-noto-color-emoji",
+      "fonts-tlwg-loma-otf",
+      "fonts-unifont",
+      "fonts-wqy-zenhei",
+      "git",
+      "libasound2",
+      "libatk-bridge2.0-0",
+      "libatk1.0-0",
+      "libatspi2.0-0",
+      "libcairo2",
+      "libcups2",
+      "libdbus-1-3",
+      "libdrm2",
+      "libfontconfig1",
+      "libfreetype6",
+      "libgbm1",
+      "libglib2.0-0",
+      "libnspr4",
+      "libnss3",
+      "libpango-1.0-0",
+      "libx11-6",
+      "libxcb1",
+      "libxcomposite1",
+      "libxdamage1",
+      "libxext6",
+      "libxfixes3",
+      "libxkbcommon0",
+      "libxrandr2",
+      "procps",
+      "sudo",
+      "unzip",
+      "xfonts-scalable",
+      "xvfb"
+    ]
+  },
+  "browser": {
+    "playwright_version": "1.64.1",
+    "archives": [
+      {
+        "name": "chromium",
+        "revision": "1248",
+        "executable": "chrome-linux64/chrome",
+        "url": "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-linux64.zip",
+        "sha256": "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79"
+      },
+      {
+        "name": "ffmpeg",
+        "revision": "1013",
+        "executable": "ffmpeg-linux",
+        "url": "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+        "sha256": "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679"
+      }
+    ]
   }
 }

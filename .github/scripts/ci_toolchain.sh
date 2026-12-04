@@ -9,7 +9,7 @@ base=$(jq -er '.base' "$manifest")
 [[ "$(sha256sum "$recipe" | cut -d' ' -f1)" == "$(jq -er '.recipe_sha256' "$manifest")" ]]
 
 locks=(ci-runtimes.json build.lock test.lock postgres.lock runtime.lock policy.lock hosted-lint.lock ci-toolchain.lock.json)
-context_files=(package.json package-lock.json .github/scripts/hosted_ci.py)
+context_files=(package.json package-lock.json .github/scripts/hosted_ci.py .github/scripts/ci_toolchain_inputs.py)
 build_files=(.github/scripts/ci_toolchain.sh .github/workflows/ci-toolchain.yml)
 context=$(mktemp -d "$RUNNER_TEMP/ci-toolchain.XXXXXX")
 trap 'rm -rf -- "$context"' EXIT

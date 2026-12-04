@@ -2,12 +2,9 @@ ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 WORKDIR /opt/ci
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git procps sudo unzip \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements/ ./requirements/
-COPY package.json package-lock.json hosted_ci.py ./
+COPY package.json package-lock.json hosted_ci.py ci_toolchain_inputs.py ./
+RUN python3 -I ci_toolchain_inputs.py apt
 RUN set -eu; \
     export RUNNER_TEMP=/opt/ci/runtime GITHUB_PATH=/tmp/ci-runtime-path; \
     python3 -I hosted_ci.py runtime --tool python; \
@@ -25,5 +22,5 @@ RUN /opt/ci/python/bin/python3 -m venv /opt/ci/venv \
        -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock \
        -r requirements/policy.lock -r requirements/hosted-lint.lock \
     && npm ci --ignore-scripts \
-    && python -m playwright install --with-deps --no-shell chromium \
-    && rm -rf /root/.npm /var/lib/apt/lists/*
+    && python -I ci_toolchain_inputs.py browser \
+    && rm -rf /root/.npm

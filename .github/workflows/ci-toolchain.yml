@@ -80,6 +80,7 @@ jobs:
   pull_request:
     paths: &toolchain-inputs
     - .github/scripts/ci_toolchain.sh
+    - .github/scripts/ci_toolchain_inputs.py
     - .github/scripts/hosted_ci.py
     - .github/workflows/ci-toolchain.yml
     - infra/ci-toolchain.Dockerfile

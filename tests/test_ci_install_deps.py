@@ -1,4 +1,6 @@
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -22,7 +24,9 @@ def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
     arrays = {name: next(line.removeprefix(f"{name}=(").removesuffix(")").split()
                          for line in script.splitlines() if line.startswith(f"{name}=("))
               for name in ("locks", "context_files", "build_files")}
-    assert set(arrays["context_files"]) == {"package.json", "package-lock.json", ".github/scripts/hosted_ci.py"}
+    assert set(arrays["context_files"]) == {
+        "package.json", "package-lock.json", ".github/scripts/hosted_ci.py", ".github/scripts/ci_toolchain_inputs.py",
+    }
     assert set(arrays["build_files"]) == {".github/scripts/ci_toolchain.sh", ".github/workflows/ci-toolchain.yml"}
     assert "ci-toolchain.lock.json" in arrays["locks"]
     assert set(inputs) == {"infra/ci-toolchain.Dockerfile", *arrays["context_files"], *arrays["build_files"],
@@ -43,6 +47,40 @@ def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
     manifest = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
     recipe = (ROOT / "infra/ci-toolchain.Dockerfile").read_bytes().replace(b"\r\n", b"\n")
     assert manifest["recipe_sha256"] == sha256(recipe).hexdigest()
+
+
+@pytest.fixture
+def toolchain_installer():
+    spec = spec_from_file_location("ci_toolchain_inputs", ROOT / ".github/scripts/ci_toolchain_inputs.py")
+    installer = module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    return installer
+
+
+def test_toolchain_refuses_apt_install_after_a_snapshot_mismatch(toolchain_installer, monkeypatch):
+    commands = []
+
+    def run(args, **kwargs):
+        commands.append(args[-1])
+        lists = next(arg.removeprefix("Dir::State::lists=") for arg in args if arg.startswith("Dir::State::lists="))
+        (Path(lists) / "debian_InRelease").write_bytes(b"different signed index")
+
+    monkeypatch.setattr(toolchain_installer.subprocess, "run", run)
+    apt = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["apt"]
+    with pytest.raises(ValueError, match="signed snapshot lock"):
+        toolchain_installer.install_system(apt)
+    assert commands == ["update"]
+
+
+def test_toolchain_refuses_to_extract_a_browser_with_a_bad_digest(toolchain_installer, monkeypatch, tmp_path):
+    browser = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["browser"]
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(toolchain_installer, "version", lambda name: browser["playwright_version"])
+    monkeypatch.setattr(toolchain_installer, "urlopen", lambda url, timeout: BytesIO(b"unexpected archive"))
+
+    with pytest.raises(ValueError, match="archive does not match its lock"):
+        toolchain_installer.install_browsers(browser)
+    assert not list(tmp_path.iterdir())
 
 
 def test_toolchain_digest_changes_with_each_build_input(tmp_path):
