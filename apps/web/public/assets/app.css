@@ -4363,16 +4363,20 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .side-head-actions{display:flex;gap:2px;flex:none}
 @media(max-width:1180px){.side-panel{width:auto}.panel-grip{display:none}}
 /* Phones reviewed: a side panel is a full-width sheet with no grip, for one hand. The Schedule's
-   own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up to the top
-   bar, never under it; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
+   own panels (Auto-schedule, Rules in context, a session, help) rise above the footer and Schedule key and may grow up
+   to the top bar; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
    the screen (below). Panel controls and the wish calendar are 44px tall; steps share one row. */
 @media(max-width:720px){
   .page-planner .side-panel{position:fixed;top:auto;left:0;right:0;bottom:calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px));z-index:40;width:auto;margin:0;
     max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--status-footer-height,0px) - var(--sticky-key-height,0px));border-width:1px 0 0;border-radius:16px 16px 0 0;box-shadow:var(--sh-lg);overscroll-behavior:contain}
   .page-planner .wk-panel{max-height:calc(60dvh - var(--sticky-key-height,0px))}  /* its top stays where it was: resting on the key costs the sheet, not the page */
   .rk-spot{bottom:calc(var(--status-footer-height,0px) + 8px)}
-  /* The sheet rests on the Schedule's pinned key (bottom = footer + key, both measured in dom.ts trackStatusFooter), so the
-     key stays in sight and its control is never under the sheet (legend always visible; WCAG 2.4.11). */
+  /* A short view's sticky key can sit higher than the footer, behind the sheet. Dock it below the sheet and
+     keep its space in the view so opening or closing the sheet does not shorten the page. */
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view{padding-bottom:var(--sticky-key-height,0px)}
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view .view-legend:not(.side-panel *){
+    position:fixed;inset-inline:var(--px);bottom:var(--status-footer-height,0px)
+  }
   .planner-body:has(.side-panel:not([hidden],.slot-covered)) .rk-spot{display:none}
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
