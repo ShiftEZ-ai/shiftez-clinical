@@ -106,19 +106,21 @@ def test_a_decider_lands_on_waiting_for_you_read_by_the_server(browser, live_ser
 @pytest.mark.parametrize('viewport,theme', [(None, 'light'), (PHONE, 'dark')], ids=['desktop-light', 'phone-dark'])
 def test_staff_week_without_their_duties_says_so_not_nothing_published(browser, live_server, h, viewport, theme):
     """maintenance: the rota is published but the staff member is not on it this week (a colleague is)."""
-    w = h.shift(h.workspace('Published without you', day(), day(7)), *week(0), people=[h.seed['people'][1]])['workspace']
-    h.publish(w)
+    colleague_duty = h.shift(h.workspace('Published without you', day(), day(7)), *week(0), people=[h.seed['people'][1]])
+    h.publish(colleague_duty['workspace'])
     context, page = sign_in(browser, live_server, 'staff', viewport)
     try:
         page.emulate_media(color_scheme=theme)
         navigate(page, f'schedule/week/{day()}')
         view = page.locator('#schedule-view')
+        shift_id = colleague_duty['shift_id']
+        duty = view.locator(f'[data-shift="{shift_id}"], .ag-item[data-session="{shift_id}"]').first
         expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_be_visible()
         expect(view).not_to_contain_text('Nothing published')
-        expect(view.locator('[data-shift]')).to_have_count(0)
+        expect(view.locator('[data-shift], .ag-item[data-session]')).to_have_count(0)
         expect(view.get_by_role('button', name=re.compile('^Next duty'))).to_have_count(0)  # none ahead
         view.get_by_role('button', name='Show everyone', exact=True).click()
-        expect(view.locator('[data-shift]').first).to_be_visible()
+        expect(duty).to_be_visible()
         expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_have_count(0)
         navigate(page, 'home')
         expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
