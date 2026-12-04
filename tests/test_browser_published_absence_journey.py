@@ -10,9 +10,9 @@ from playwright.sync_api import expect
 
 from .browser_acceptance_support import shot
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded  # noqa: F401
-from .test_browser import fix_pill
+from .test_browser import draft_chip, fix_pill
 from .test_browser_fairness_dashboard import october, section
-from .test_published_operational import absence, attention, frozen
+from .test_published_operational import absence, attention, frozen, two_person_duty_amendment
 
 pytestmark = pytest.mark.browser
 
@@ -220,5 +220,42 @@ def test_staff_own_published_warning_is_private_readonly_on_phone(
             assert case['other_person_id'] not in body
         shot(page, f'published-own-schedule-warning-390-{scheme}', full_page=False)
         assert frozen(h, case['publication_id']) == case['issued']
+    finally:
+        context.close()
+
+
+def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(browser, live_server, h):
+    _, amendment = two_person_duty_amendment(h)
+    [duty] = h.detail(amendment)['shifts']
+    person = h.seed['people'][0]
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
+        expect_loaded(page, 'schedule')
+        expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_visible()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
+        card = page.get_by_role('tooltip')
+        expect(card).to_contain_text('1 broken rule')
+        expect(card).not_to_contain_text('Rules: all pass')
+    finally:
+        context.close()
+
+
+def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, live_server, h):
+    _, amendment = two_person_duty_amendment(h)
+    [duty] = h.detail(amendment)['shifts']
+    person = h.seed['people'][0]
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
+        expect_loaded(page, 'schedule')
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid').click()
+        expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_in_viewport()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
+        card = page.get_by_role('tooltip').filter(has_text='1 broken rule')
+        expect(card).to_be_in_viewport()
+        expect(card).not_to_contain_text('Rules: all pass')
     finally:
         context.close()

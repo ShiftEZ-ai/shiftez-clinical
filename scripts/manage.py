@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
                                refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
+from apps.api.errors import Problem
 from apps.api.auth import PASSWORDS
 from apps.api import models as m
 from apps.api.serialization import record
@@ -288,35 +289,35 @@ def first_admin_invitation(db):
 
 
 @contextmanager
-def private_setup_link(output, operation):
+def private_output(output, operation, recovery_hint, *, staging_prefix):
     """Keep the published file only after it is durable and commit can have started."""
     if os.name != "posix":
-        raise RuntimeError(f"First administrator {operation} needs a POSIX host and a private output directory")
+        raise RuntimeError(f"The {operation} operation needs a POSIX host and a private output directory")
     directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     created = None
     prepared = False
 
-    def write_link(make_link):
+    def write_output(make_text):
         nonlocal created, prepared
         # Keep the requested name free until the private inode is known and its contents are durable.
-        staging = f".first-admin-{m.uid()}"
-        staged_link = f"{staging}/link"
+        staging = f".{staging_prefix}-{m.uid()}"
+        staged = f"{staging}/link"
         os.mkdir(staging, mode=0o700, dir_fd=directory)
         try:
-            with open(staged_link, "x", encoding="utf-8",
+            with open(staged, "x", encoding="utf-8",
                       opener=lambda name, flags: os.open(name, flags, 0o600, dir_fd=directory)) as private:
                 created = os.fstat(private.fileno())
                 if created.st_uid != os.geteuid() or created.st_mode & 0o077:
                     raise RuntimeError("The output filesystem did not create a private file")
-                private.write(make_link() + "\n")
+                private.write(make_text() + "\n")
                 private.flush()
                 os.fsync(private.fileno())
-            os.link(staged_link, output.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            os.link(staged, output.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
             if not os.path.samestat(os.stat(output.name, dir_fd=directory, follow_symlinks=False), created):
                 raise RuntimeError(f"The private output file changed during {operation}")
         finally:
             with suppress(FileNotFoundError):
-                os.unlink(staged_link, dir_fd=directory)
+                os.unlink(staged, dir_fd=directory)
             os.rmdir(staging, dir_fd=directory)
         os.fsync(directory)
         prepared = True
@@ -325,13 +326,11 @@ def private_setup_link(output, operation):
         parent = os.fstat(directory)
         if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
             raise RuntimeError("Use an existing output directory accessible only to its owner")
-        yield write_link
+        yield write_output
     except BaseException as exc:
         if prepared:
-            next_step = ("retry recovery to a new file" if operation == "recovery" else
-                         "check whether the installation was initialized before retrying with a new file")
             raise RuntimeError(f"Could not confirm the {operation} transaction. Keep the output private. "
-                               f"If the link does not work, {next_step}.") from exc
+                               f"{recovery_hint}") from exc
         if created is not None:
             try:
                 current = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
@@ -342,6 +341,58 @@ def private_setup_link(output, operation):
         raise
     finally:
         os.close(directory)
+
+
+def private_setup_link(output, operation):
+    next_step = ("retry recovery to a new file" if operation == "recovery" else
+                 "check whether the installation was initialized before retrying with a new file")
+    return private_output(output, operation, f"If the link does not work, {next_step}.", staging_prefix="first-admin")
+
+
+def grant_operator(database_url, username, reason, output):
+    from apps.api.auth import allowed_departments, held_roles
+    from apps.api.schema import require_current_schema
+    from apps.api.services.access import require_sign_in
+    from apps.api.services.independence import today
+    from scripts.system_command import apply, maintenance_identity
+
+    with private_output(output, "operator grant", "Check the account's roles before retrying with a new file.",
+                        staging_prefix="operator-grant") as write_receipt:
+        engine = make_engine(database_url)
+        try:
+            with transaction(engine, write=True) as db:
+                require_current_schema(db)
+                accounts = list(db.scalars(select(m.Account).where(
+                    m.Account.username_normalized == username.casefold()).limit(2).with_for_update()))
+                if len(accounts) != 1:
+                    raise RuntimeError("No unique account matches that sign-in name")
+                account, = accounts
+                identity = db.get(m.Identity, account.identity_id)
+                require_sign_in(identity)
+                if identity.disabled or account.accepted_at is None:
+                    raise RuntimeError("Use an enabled account that has accepted its invitation")
+                try:
+                    departments = allowed_departments(db, identity)
+                except Problem as exc:
+                    if exc.code != "UNPROVISIONED_IDENTITY":
+                        raise
+                    departments = list(db.scalars(select(m.Department.id).limit(2)))
+                if len(departments) != 1:
+                    raise RuntimeError("Could not determine a single department for the account")
+                department = db.get(m.Department, departments[0])
+                day = today(db, department.id)
+                if "operator" in held_roles(db, identity.id, department.id, day=day):
+                    return False
+                actor = maintenance_identity(db, m, select)
+                apply(db, actor, department, [{"kind": "role.grant", "target_id": identity.id, "payload": {
+                    "identity_id": identity.id, "role": "operator", "starts_on": day.isoformat(), "reason": reason,
+                }}], m.uid(), Settings(database_url=database_url))
+                write_receipt(lambda: json.dumps({
+                    "account_id": identity.id, "role": "operator", "utc": m.now().isoformat(),
+                }))
+        finally:
+            engine.dispose()
+    return True
 
 
 def reissue_first_admin(settings, reason, output):
@@ -421,19 +472,19 @@ def init_institution(settings, args, invite, confirmed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
-                        "reissue-first-admin", "init-production-seed", "rebuild-fairness"])
+                        "reissue-first-admin", "grant-operator", "init-production-seed", "rebuild-fairness"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
     parser.add_argument("--empty", action="store_true", help="Demo identities/people only, no operational catalogues")
     parser.add_argument("--organisation")
     parser.add_argument("--department")
-    parser.add_argument("--username", help="First administrator's sign-in name")
+    parser.add_argument("--username", help="Sign-in name for bootstrap or operator grant")
     parser.add_argument("--email", help="First administrator's email")
     parser.add_argument("--display-name", help="First administrator's display name")
     parser.add_argument("--seed-version", type=int, choices=[1])
-    parser.add_argument("--reason", help="Recorded owner reason for the initial seed or administrator invitation")
-    parser.add_argument("--output", type=Path, help="New file in a private directory for the first administrator setup link")
+    parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery or operator grant")
+    parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", default="Asia/Riyadh")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
     args = parser.parse_args()
@@ -462,6 +513,27 @@ def main():
             parser.error("Enter a valid sign-in name, email, display name and reason for the first administrator")
         except RuntimeError as exc:
             parser.error(str(exc))
+    if args.action == "grant-operator":
+        if not args.username or not args.username.strip() or args.output is None:
+            parser.error("Operator grant requires --username, --reason and --output")
+        try:
+            reason = Decision(reason=args.reason).reason
+        except ValidationError:
+            parser.error("Enter a valid reason for granting operator access")
+        if not args.database_url.startswith("postgresql+psycopg://"):
+            parser.error("Operator grant requires direct PostgreSQL database access on the host")
+        try:
+            granted = grant_operator(args.database_url, args.username.strip(), reason, args.output)
+        except (Problem, RuntimeError) as exc:
+            parser.error(str(exc))
+        except FileExistsError:
+            parser.error("Operator grant needs a new receipt file")
+        except OSError:
+            parser.error("Could not write the private operator receipt. Check the output directory and try again")
+        except (SQLAlchemyError, ValueError):
+            parser.error("Operator grant could not use the installation database. Check its configuration and availability")
+        print("Operator access granted. Private receipt written." if granted else "Account already holds the operator role.")
+        return
     if os.getenv("ROTA_ENV") == "production" and not args.database_url.startswith("postgresql+psycopg://"):
         parser.error("Production migration/bootstrap requires an explicit PostgreSQL psycopg URL")
     if args.action == "reissue-first-admin":
