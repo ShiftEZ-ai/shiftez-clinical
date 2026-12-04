@@ -10,6 +10,7 @@ from packages.domain.finding_identity import citation, finding_index, finding_ke
 from packages.domain.rule_effects import observed_effect
 from packages.domain.validation import evaluate
 from .test_finding_causes import quota
+from .test_rule_check_comparison import supervision_caps
 
 
 def finding(**changes):
@@ -27,6 +28,28 @@ def preview(monkeypatch, before, after):
     return catalogue_preview.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': 'draft', 'name': 'Synthetic weekly quota', 'status': 'draft',
         'before': before, 'after': after, 'saved': None}]})['impacts'][0]
+
+
+@pytest.mark.parametrize('maximum', [2, 1], ids=['equivalent', 'stricter'])
+def test_supervision_caps_in_catalogue_impact_and_observed_effect(monkeypatch, maximum):
+    duty, scoped = supervision_caps()
+    scoped['detail']['maximum'] = maximum
+    before, after = [duty], [duty, scoped]
+    impact = preview(monkeypatch, before, after)
+    effect = observed_effect({'findings': before}, {'findings': after})
+
+    assert impact['resolved'] == []
+    assert impact['before_error_count'] == 1 and impact['after_error_count'] == 2
+    assert effect['mandatory'] == {'adds': int(maximum == 1), 'clears': 0}
+    if maximum == 2:
+        assert impact['introduced'] == []
+        [citation] = impact['recited']
+        assert citation['rule_id_before'] is None and citation['rule_id_after'] == 'scope'
+        assert citation['code'] == 'SUPERVISOR_CAPACITY'
+        assert effect['recited'] == impact['recited']
+    else:
+        assert impact['introduced'] == [scoped]
+        assert impact['recited'] == effect['recited'] == []
 
 
 def test_pure_recitation_has_no_added_or_cleared_checks(monkeypatch):

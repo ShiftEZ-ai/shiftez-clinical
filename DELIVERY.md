@@ -9,10 +9,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   the release branches. Changes to either land through pull requests.
 - A change lands only as a pull request through the merge queue with auto-merge, once its required check is green on
   the exact head; the queue's run on the combined tree squash-merges it. No human approval click, no merge train or
-  batch gate. There are no admission caps, drain flags or per-PR holds, except the one fair-share admission rule and
-  release holds, and no bypasses.
-- Fetch the target branch before cutting a change. Follow-up commits on an open pull request end with a merge
-  of the current target tip.
+  batch gate. Workflow job limits and the merge queue control concurrency.
+- Use the lane publisher for App pushes and pull requests. It runs the protected copy of the hook on every
+  App push through that path and returns refusals directly to the caller. Owner-login pushes follow the
+  protected release procedure. API commands use an environment with the GitHub credential helper disabled.
+- For an early local warning, set `git config --local core.hooksPath .githooks` once per clone and set
+  `shiftez.privateChecker` to the configured absolute path. This setting runs the current worktree's hook
+  wherever that checkout includes it.
+- The publisher ends a successful push with `WATCH <url> head=<sha>`. The pushing thread starts its PR watch
+  from that line so check results and merges wake it.
+- Fetch the target before cutting or updating a change. The pushed head must contain the current target tip.
+  For a critical change, pass the independent GO file for the exact pushed head to the App publisher.
 - One pull request per piece of work: its fixes, tests and docs stay on the same branch. Draft until the piece is
   done, then ready once. Batch findings that share a root cause; do not hold an independent fix for a whole audit.
   Every revision keeps working. About 500 changed lines is a review heuristic, not a limit. An unfinished feature
@@ -34,6 +41,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Every pull request has one owner until it is merged or closed. The owner watches its run and fixes any failure or
   conflict. A pull request dropped from the queue is fixed at its root cause and queued again; never retry an
   unchanged deterministic failure. A cancelled or skipped check is not a pass.
+- Every open PR is watched by its lane; a red PR gets action within 1 h; a lane finishes or closes its open PRs before opening new ones; a PR whose issue is Done is closed.
+- For the board check, run `python scripts/pr_hygiene.py <owner/repo>` under the repository App helper locally or with
+  `GITHUB_TOKEN` in CI. It lists open PRs with a red result on the current head for over 1 h and no later push.
 - Issues and pull requests are used normally and are public. Outside issues are answered by role, never with private
   facts. Outside pull requests are closed with: "Thank you. We close outside pull requests: the licence is
   proprietary and there is no contributor agreement."
@@ -42,28 +52,37 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Review
 - [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent review of
   the full diff, merge base to exact head. Record the verdict on the pull request against its exact head before
-  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict. For
-  other pushes, record the new head and the diff covered by the existing verdict before arming again.
+  arming auto-merge. Tests verify fixes for review findings. A later critical change requires a new verdict; a later
+  push that leaves every critical file as reviewed keeps it.
+- Post every independent review result on its PR as one comment line, `VERDICT: GO <40-char head sha>` or
+  `VERDICT: NO_GO <40-char head sha>`, alongside the public verdict text so review time can be counted.
 - A re-cut that only merges `main` keeps the earlier verdict when the publisher confirms a clean merge (same tree
   replay, same patch). No review for a same-tree re-cut, a rebase, or a test-only change that keeps every assertion.
 - The clinical safety paths leave the critical list, CI-only, once the golden scenarios cover every safety rule kind
   and option (#743).
 - All other changes use auto-merge on green required CI, with no independent review or lead sign-off. Required CI and
   branch protection apply to every change.
+- Review evidence is the verdict line on the pull request at the head it reviewed. A later head it still covers (a
+  re-cut that only merges `main`, or a push that leaves every critical file as reviewed) gets a carried verdict line
+  naming that head before arming. No receipts, ledgers or digests are kept beyond the deploy-gate audit and build
+  provenance.
 
 ## Release branches
-- Cut `release/vX.Y.Z` from a release-candidate tag whose commit includes the release-branch workflow. First land
-  each fix on `main`, then cherry-pick it through a pull request targeting the release branch. Write a fix directly
-  against the release branch only when `main` has moved too far for a cherry-pick. Cut later candidate and final
-  tags from the release branch.
+- Releases, release branches and the scope freeze after a cut follow the engineering standard's release rules.
+- v0.1.1 is finished on its existing release branch: see the Releases cut from `main` row in § Deviations.
 
 ## Checks
-- A pull request runs static checks plus the tests its diff against the target base can reach, proven by hiding a
-  change on purpose. An unresolved diff or test owner runs both full suites. When the protected planner matches
-  the PR base, a change confined to ordinary test modules or Markdown may yield no browser tests. In that case
-  Checks skips browser setup and the gate independently verifies the empty browser selection against the diff and
-  the committed test inventory. The protected affected-unit pilot verifies a qualifying unit fixture change and its node coverage
-  without the static or browser jobs. Merge groups and release-branch pushes run the full unit and browser suites.
+- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
+  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
+  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
+  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
+  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
+  skips browser setup for an empty browser suite.
+- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
+  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
+  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
+  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
+  selection. Merge groups and release-branch pushes run the full unit and browser suites.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
   full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
   requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
@@ -86,9 +105,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
-- One fast privacy check of secrets, names and hosts runs as a pre-push hook and as a required check. Issue and
-  pull-request text gets the same screen before posting. A failed check means nothing is sent; never work around it.
-  On pull requests, the trusted checker also requires a bot opener listed in `.github/privacy-pr-openers.json`.
+- The pre-push hook runs the public commit scan, the configured private text and privacy check, critical review
+  verification and target freshness. Tests run in CI. The public privacy check also scans branch and tag
+  pushes and merge-group commits. Required CI checks the pull request opener against `.github/privacy-pr-openers.json`.
 - The policy guard and trusted verdict run from `main`'s copy. They read policy data from the event's target base
   for pull requests and merge groups, and from the previous commit on a branch push. A newly created release
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
@@ -100,6 +119,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
+- Full first-attempt default-branch push and nightly shards can record per-test-file Python and browser coverage in their
+  receipts. After the normal verdict, the gate retains a combined test-impact artifact when the entire shard
+  inventory has verified coverage receipts. Browser coverage follows assets requested by the test and their TypeScript
+  dependencies. The artifact records unattributed source and incomplete test observations.
+  Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
 - `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
@@ -249,8 +273,8 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
 - Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
-- Release evidence is cited by sha256 and is append-only. Add a dated correction and disclose any change after
-  approval the same day.
+- Release evidence is the tag, its build provenance and the verdict lines of its pull requests at their exact heads.
+  Add a dated correction and disclose any change after approval the same day.
 
 ## Deploys
 
@@ -342,11 +366,12 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
 | Non-production data | The two dedicated installs may each hold a pseudonymised department copy (owner decision, 30 Nov 2026; § Environments). It is personal data: before a destructive migration on an install holding it, take a verified backup (§ Deploys) or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | Backup and drill tools exist. Production scheduling and a completed quarterly production drill await evidence. | 2026-12-01 |
 | Nightly full suite | The hosted schedule starts suites only when capacity allows. Separate nightly quarantine reporting is tracked in issue 1003. | 2026-12-01 |
+| Releases cut from `main` | v0.1.1 is close to finished and its fixes are already on `release/v0.1.1`, so it is finished there and its candidate and final tags are cut from that branch. Each fix lands on `main` first and is cherry-picked through a pull request targeting the branch; a fix is written against the branch directly only when `main` has moved too far for a cherry-pick. Its scope is frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships |
 | Review verdict after the required checks | Independent reviews read the change before it is pushed, and the publisher arms auto-merge with that verdict, while GitHub still blocks the merge until every required check passes. The review does not yet confirm the check and code-scanning results at the reviewed head; issue 2354 moves it after them once v0.1.1 ships. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | v0.1.1 candidate and final tags may be cut while the release tree passes its checks only with the visible quarantine, on three conditions. No test of a hard limit (mandatory safety rules, CP-SAT generation, golden scenarios, organisation isolation, data safety) is quarantined, skipped or a known failure on the release tree. The count of quarantined tests failing now stays at or below 258, the v0.1.1-rc.12 gate count. Every quarantined test has an open issue with an owner and a due date. Before the first production deploy, no test in the safety, tenancy, privacy and data-safety areas stays quarantined and the rest are halved; the QA Lead owns the burn-down to at most 129 by v0.1.2. | Ends at the first production deploy; review 2026-12-09 |
 | First-attempt CI | The exception in Test policy remains until issue 1473 removes it. | 2026-12-01 |
 | CI job limits | Browser and ci-gate keep their limits while artifact download stalls in issue 856 and the install budget in issue 1458 remain open. The image job keeps its limit pending more runs of the new scanner, including a tag push. Include release-branch pushes once they run. | 2026-12-01 |
-| PR feedback and merge-queue duration | The hosted timing sample exceeds the feedback and full-suite targets. | 2026-12-01 |
+| PR feedback and merge-queue duration | Pull requests run only their affected tests and the merge group runs the full suite. The hosted sample on 3 Dec 2026 measured PR feedback p50 19.6 min and merge groups p50 19.1 min, against under 1 min and under 10 min; the selection and suite-split changes are landing. | 2026-12-10 |
 | Formatter coverage | Hosted checks enforce whitespace, generated contracts, Python lint and TypeScript types. Language formatter checks are pending. | 2026-12-23 |
 | Required checks and independent verdict | The ruleset also requires the working-policy workflow. The publisher enforces the critical review before auto-merge. | 2026-12-23 |
 
@@ -359,12 +384,12 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
   is that pull request owner's to resolve before merge.
 - Code-scanning dismissals: record one independent review verdict on the reason, then dismiss with the reason
   recorded on the alert. The project's GitHub App performs the dismissal once it holds security-events write; until
-  then it is done under the owner's login on the Portfolio Lead's recorded line.
+  then the Delivery Lead runs it under the owner's existing login, within the Master Lead's standing approval, and
+  reads the alert back.
 - The privacy check's inputs are pinned by digest: one changes only through a coordinated pin move by the Delivery
   Lead, never in place, because any change stops all publishing.
 - A ruleset change is an approved packet: the change, the body saved before and the readback after, applied only on
-  the Portfolio Lead's recorded approve-settings line; a change that grants admin or bypass access needs the owner's
-  yes.
+  the Master Lead's recorded approval; a change that grants admin or bypass access needs the owner's yes.
 - Every free GitHub security feature is on and stays on; nothing paid is enabled without the owner's yes.
 - Secrets never enter the repository, its variables or its environments.
 - Every main and version-tag build scans one image archive before loading, tagging or pushing it. The scan uses
@@ -420,10 +445,7 @@ For a bug fix, show the same reproduction failing before the fix and passing aft
   resources.
 - Compare PR feedback and merge-queue wall time with the engineering standard's targets using the timing
   sample linked under Checks.
-- **The one admission rule (fair share):** hosted runners have a shared concurrency ceiling (its measured number is
-  in the private project brief). Every launch path (pull-request runs and merge-queue enqueues, which start merge groups) goes
-  through one serialised admission decision that counts this repository's in-flight test jobs of all events and
-  keeps room for the next merge group. The cap is set from measured numbers plus a margin, after duplicate runs and
-  missing cancel-in-progress are fixed, so that this repository's job pickup p95 stays within 30 s and the other users
-  of the shared ceiling keep their agreed share. Re-measure and reset it when the shared ceiling, the jobs per run or the pickup p95
-  changes, and at least once per release.
+- **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
+  runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
+  queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
+  per release. Track the job-pickup p95 against 30 s.

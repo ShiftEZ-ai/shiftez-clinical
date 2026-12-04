@@ -1,14 +1,13 @@
 import {get} from './api.js';
 import {button,el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,PAGE_WHY} from './dom.js';
 import type {Row} from './types.js';
+import {lastIncludedDate} from './date_picker.js';
 import {EXCLUSION_WORDS} from './planning_context.js';
 
-// shortcut: same one-liner as app.ts lastIncludedDate; move both to dom.ts once maintenance/maintenance (which edit dom.ts/app.ts) land.
-const lastDay=(exclusive:string)=>new Date(Date.parse(exclusive.slice(0,10)+'T12:00:00Z')-86400000).toISOString().slice(0,10);
 /** When a reason applies, as people read it: leave as day and time, a rotation as its days (its end date is exclusive). */
 function reasonWhen(reason:Row,zone:string):string{
   if(reason.start&&reason.end)return `${formatDate(reason.start,zone)} ${formatTime(reason.start,zone)} – ${formatDate(reason.end,zone)} ${formatTime(reason.end,zone)}`;
-  if(reason.starts_on)return `${formatDate(reason.starts_on)} – ${reason.ends_on?formatDate(lastDay(reason.ends_on)):'no end'}`;
+  if(reason.starts_on)return `${formatDate(reason.starts_on)} – ${reason.ends_on?formatDate(lastIncludedDate(reason.ends_on)):'no end'}`;
   return '';
 }
 

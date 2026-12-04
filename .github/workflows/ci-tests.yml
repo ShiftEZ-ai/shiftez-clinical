@@ -92,6 +92,7 @@ jobs:
         submodules: false
         lfs: false
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      if: github.event_name != 'pull_request' || inputs.bootstrap == 'true' || inputs.census_base_sha != inputs.trusted_sha
       with:
         ref: ${{ inputs.census_base_sha }}
         path: .base-census
@@ -99,6 +100,12 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Reuse the verified commit for the PR base census
+      if: github.event_name == 'pull_request' && inputs.bootstrap != 'true' && inputs.census_base_sha == inputs.trusted_sha
+      working-directory: .trusted-controls
+      run: |
+        test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
+        git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: ci-dependencies-${{ inputs.artifact_attempt }}
@@ -226,6 +233,10 @@ jobs:
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-plan.outcome == 'success' && format('{0}/checks-plan/shard-plan.json', runner.temp) || '' }}
+        CI_RECORD_TEST_IMPACT: >-
+          ${{ github.run_attempt == 1 && inputs.measurement == 'false'
+          && (github.event_name == 'push' || github.event_name == 'schedule')
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
     - name: Retain first-attempt reports and failure evidence
       id: evidence
