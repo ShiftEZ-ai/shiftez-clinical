@@ -195,7 +195,7 @@ def main():
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base)
+                                      exact_base=scope is not None and branch == default)
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")

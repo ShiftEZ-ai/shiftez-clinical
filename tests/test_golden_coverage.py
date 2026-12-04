@@ -108,9 +108,12 @@ def test_golden_coverage(golden_receipts, record_property):
     from scripts.golden_scenarios import load_pack
 
     report = coverage_report(load_pack(), golden_receipts)
-    known = json.loads((ROOT / GAPS_PATH).read_text(encoding='utf-8'))['gaps']
+    gap_file = json.loads((ROOT / GAPS_PATH).read_text(encoding='utf-8'))
+    known = gap_file['gaps']
     baseline = baseline_known_gaps()
     enforce_gap_ratchet(report, known, baseline)
+    for scenario, outcomes in gap_file.get('product_gaps', {}).items():
+        assert outcomes.keys() <= golden_receipts[scenario]['assertions'], (scenario, outcomes)
     record_property('golden_coverage', json.dumps(report, sort_keys=True))
     print('\nGolden coverage: kind/field/dimension -> scenario -> executed assertion')
     for row in report['coverage']:

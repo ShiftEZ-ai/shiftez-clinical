@@ -603,7 +603,8 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
-    link('All',()=>ctx.navigate('schedule'),{'aria-label':'All my duties'})));
+    link('All',()=>ctx.navigate(ctx.me.person_id&&grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team')?
+      'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
   return {hero,list};
 }
 
