@@ -395,9 +395,22 @@ def staff_department_shifts(db, actor, shifts, participants):
     person_ids = {p['person_id'] for shift in shifts for p in participants[shift['id']]}
     permitted = set(db.scalars(select(m.Person.id).where(m.Person.id.in_(person_ids),
         department_person(actor.organisation_id, actor.department_id)))) if person_ids else set()
-    return [{**shift, 'participants': [staff_colleague(p) for p in participants[shift['id']] if p['person_id'] in permitted],
-             'usual_assignee_unavailability': [row for row in shift.get('usual_assignee_unavailability', [])
-                                               if row['person_id'] == actor.person_id]} for shift in shifts]
+    result = []
+    for shift in shifts:
+        assigned = [p for p in participants[shift['id']] if p['person_id'] in permitted]
+        assigned_ids = {p['person_id'] for p in assigned}
+        roster = []
+        for participant in assigned:
+            row = staff_colleague(participant)
+            # Preserve the viewer's existing pair only when both names are visible on this duty.
+            supervisor = participant.get('supervisor_person_id')
+            if supervisor in assigned_ids and actor.person_id in (participant['person_id'], supervisor):
+                row['supervisor_person_id'] = supervisor
+            roster.append(row)
+        result.append({**shift, 'participants': roster,
+                       'usual_assignee_unavailability': [row for row in shift.get('usual_assignee_unavailability', [])
+                                                         if row['person_id'] == actor.person_id]})
+    return result
 
 
 def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, services=None):
