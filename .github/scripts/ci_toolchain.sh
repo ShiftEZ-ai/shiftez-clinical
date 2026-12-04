@@ -31,4 +31,18 @@ with sync_playwright() as driver:
     assert browser.new_page().evaluate("1 + 1") == 2
     browser.close()
 '
-printf 'lock_digest=%s\n' "$lock_digest" >> "$GITHUB_OUTPUT"
+
+scanner_url=$(jq -er '.scanner.url | strings' "$manifest")
+scanner_sha=$(jq -er '.scanner.sha256 | strings' "$manifest")
+[[ "$scanner_sha" =~ ^[a-f0-9]{64}$ ]]
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 10 --max-time 90 --output "$context/scanner.tar.gz" "$scanner_url"
+printf '%s  %s\n' "$scanner_sha" "$context/scanner.tar.gz" | sha256sum --check --strict
+tar -xzf "$context/scanner.tar.gz" -C "$context" trivy
+
+image_id=$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)
+[[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+"$context/trivy" image --image-src docker --scanners vuln --severity HIGH,CRITICAL \
+    --exit-code 1 --timeout 3m ci-toolchain:verified
+test "$image_id" = "$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)"
+printf 'lock_digest=%s\nimage_id=%s\n' "$lock_digest" "$image_id" >> "$GITHUB_OUTPUT"

@@ -1,5 +1,9 @@
 {
   "schema": 1,
   "base": "python:3.13.18-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f",
-  "recipe_sha256": "42859f33e6ed5f131eaee7b714380ceb5892776e26bf091011f16a880afe13ac"
+  "recipe_sha256": "42859f33e6ed5f131eaee7b714380ceb5892776e26bf091011f16a880afe13ac",
+  "scanner": {
+    "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+    "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+  }
 }

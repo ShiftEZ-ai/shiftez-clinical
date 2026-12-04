@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 
 import pytest
 import yaml
@@ -60,6 +61,37 @@ def test_toolchain_digest_changes_with_each_build_input(tmp_path):
         path.write_bytes(b"changed\n")
         assert subprocess.check_output(shell, cwd=tmp_path, text=True, timeout=5) != baseline, path.name
         path.write_bytes(b"original\n")
+
+
+@pytest.mark.parametrize("scan_status", [0, 1])
+def test_toolchain_records_the_image_only_after_its_scan(tmp_path, scan_status):
+    scanner = tmp_path / "trivy"
+    scanner.write_text(f"#!/bin/sh\nexit {scan_status}\n", encoding="utf-8")
+    scanner.chmod(0o755)
+    fixture = tmp_path / "fixture.tar.gz"
+    with tarfile.open(fixture, "w:gz") as archive:
+        archive.add(scanner, arcname="trivy")
+    manifest = tmp_path / "lock.json"
+    manifest.write_text(json.dumps({"scanner": {"url": "https://example.test/scanner.tar.gz",
+                                                "sha256": sha256(fixture.read_bytes()).hexdigest()}}),
+                        encoding="utf-8")
+    context = tmp_path / "build"
+    context.mkdir()
+    output = tmp_path / "output"
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    stubs = '''
+manifest=$1 context=$2 fixture=$3 GITHUB_OUTPUT=$4 lock_digest=test-lock
+curl() { cp "$fixture" "$context/scanner.tar.gz"; }
+docker() { printf 'sha256:%064d\\n' 0; }
+'''
+    command = stubs + script[script.index("scanner_url="):]
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", command, "scan", manifest, context, fixture, output],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == scan_status, result.stdout + result.stderr
+    if scan_status == 0:
+        assert output.read_text(encoding="utf-8").splitlines() == ["lock_digest=test-lock", "image_id=sha256:" + "0" * 64]
+    else:
+        assert not output.exists()
 
 
 def install_script():
