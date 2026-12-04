@@ -26,7 +26,7 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 2
+PUBLISHED_CHECK_VERSION = 3
 
 
 def slot(row):
@@ -90,13 +90,66 @@ def owns_publication_changes(db, workspace, publication):
         and getattr(workspace, 'status', None) in schedule.LIVE)
 
 
+def _person_cover_lines(data, department_id):
+    """Index the effective cover lines by the people named in Who."""
+    from packages.domain.validation import named_people
+
+    lines = defaultdict(dict)
+    for policy in data['policies']:
+        definition = policy['definition']
+        rule, scope = definition['rule'], definition.get('scope') or {}
+        if rule['kind'] not in {'minimum_cover', 'maximum_participants'} or policy['department_id'] != department_id:
+            continue
+        people = named_people(scope)
+        if people:
+            key = json.dumps((policy.get('starts_on'), policy.get('ends_on'), scope, rule,
+                              definition.get('severity')), sort_keys=True)
+            for pid in people:
+                lines[pid][key] = policy
+    return lines
+
+
+def _changed_cover_lines(data, previous, department_id):
+    current = _person_cover_lines(data, department_id)
+    issued = _person_cover_lines(previous, department_id)
+    for pid in current.keys() | issued.keys():
+        old, new = issued[pid], current[pid]
+        yield pid, [(context, lines[key]) for context, lines, other in ((previous, old, new), (data, new, old))
+                    for key in lines.keys() - other.keys()]
+
+
+def _issued_cover_context(db, workspace, publication, issued, data):
+    from apps.api.snapshots import policies_as_of, scheduling_inputs
+    from packages.domain.conditions import active_rules
+    from packages.domain.validation import cover_role_context, index_person_rows
+
+    qualifications = issued.get('fairness_qualification')
+    if getattr(publication, 'created_at', None) is None:
+        return None
+    previous = {**data, **(qualifications or {})}
+    if qualifications is not None:
+        previous['_person_rows'] = index_person_rows(previous)
+    department_ids = [workspace.department_id]
+    previous.update(scheduling_inputs(db, department_ids, publication.created_at))
+    previous['policies'] = policies_as_of(db, None, publication.created_at, department_ids=department_ids,
+                                         bindings=previous['source_bindings'])
+    previous.pop('_active_policies', None)
+    if leadership := issued.get('leadership'):
+        previous['type_lead_ownership'] = leadership['type_lead_ownership']
+        previous['policies'] = [policy for policy in previous['policies']
+                                if policy['definition']['rule']['kind'] != 'team_lead_requirement'
+                                and policy['definition']['rule'].get('id') != 'team_leads'] + leadership['policies']
+    return cover_role_context(previous, active_rules(previous))
+
+
 def validation_scope(db, workspace, data, *, own=None):
     if not getattr(workspace, 'base_publication_id', None):
         return False
     publication = db.get(m.Publication, workspace.base_publication_id)
     if publication is None or publication.department_id != workspace.department_id:
         return False
-    before = schedule.in_force_snapshot(db, publication)['shifts']
+    issued_snapshot = schedule.in_force_snapshot(db, publication)
+    before = issued_snapshot['shifts']
     preview = own is not None
     own = own if own is not None else [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
     matched = list(pairs(before, own))
@@ -111,22 +164,30 @@ def validation_scope(db, workspace, data, *, own=None):
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
     from packages.domain.recurrence import inactive
-    from packages.domain.validation import coverage_eligible, index_person_rows
+    from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
+                                            effective_type_definition, index_person_rows, policy_applies)
     inputs = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data),
-              '_coverage_availability_cache': {}, '_qualification_cache': {}, '_restriction_index_cache': {}}
+              '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
     policies = inputs.get('_active_policies')
-    inputs['policies'] = active_rules(inputs) if policies is None else policies
-    for sh in own:
-        if sh['id'] in changed or inactive(sh):
-            continue
-        ineligible = set()
+    inputs = cover_role_context(inputs, active_rules(inputs) if policies is None else policies)
+    unchanged = [sh for sh in own if sh['id'] not in changed and not inactive(sh) and sh['participants']]
+    previous = (_issued_cover_context(db, workspace, publication, issued_snapshot, inputs)
+                if unchanged and issued_snapshot.get('input_revision') != data['organisation'].get('input_revision') else None)
+    changed_lines = dict(_changed_cover_lines(inputs, previous, workspace.department_id)) if previous is not None else {}
+    issued_roles = previous if 'fairness_qualification' in issued_snapshot else None
+    for sh in unchanged:
+        affected_people = set()
+        definition = effective_type_definition(inputs, sh)
         for p in sh['participants']:
             pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
-            if not coverage_eligible(inputs, sh, None, pid, start, end):
-                ineligible.add(pid)
-        if ineligible:
+            if (not coverage_eligible(inputs, sh, definition, pid, start, end)
+                    or previous is not None and cover_role_changed(inputs, issued_roles, sh, p, definition)
+                    or any(policy_applies(context, policy, pid, sh, start, end)
+                           for context, policy in changed_lines.get(pid, ()))):
+                affected_people.add(pid)
+        if affected_people:
             affected.append(sh)
-            people.update(ineligible)
+            people.update(affected_people)
     # The person-rule pass does not replace per-participant session checks on other duties.
     affected_ids = {sh['id'] for sh in affected}
     other_duties = {a['id']: b for a, b in matched

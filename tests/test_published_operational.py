@@ -282,6 +282,170 @@ def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
     assert_qualification_loss_and_replacement(h, pub, amendment, 'RESTRICTION')
 
 
+def _role_amendment(h, role):
+    person, colleague = h.seed['people'][:2]
+    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    skill = h.seed['capability' if role == 'seat' else 'supervisor_capability']
+    people = [person]
+    if role == 'lead':
+        from .test_team_lead import lead_type
+
+        typ = lead_type(h)
+        people = [{'person_id': person, 'start': start, 'end': end, 'team_lead': True}, colleague]
+    else:
+        definition = {'requirements': [{'minimum': 1}]}
+        if role == 'seat':
+            definition['requirements'][0]['capabilities'] = [{'capability_id': skill, 'minimum': 1}]
+        else:
+            rank = h.seed['trainee_category']
+            h.command('coordinator', 'membership.create', {'person_id': colleague, 'category_id': rank,
+                'starts_on': '2020-01-01'})
+            definition['requirements'][0]['minimum'] = 2
+            definition['supervision'] = {'trainee_category_ids': [rank], 'capability_id': skill,
+                                         'trainees_per_supervisor': 1, 'require_pairing': True}
+            people = [{'person_id': person, 'start': start, 'end': end, 'participation': 'supervisor'},
+                      {'person_id': colleague, 'start': start, 'end': end, 'participation': 'trainee',
+                       'supervisor_person_id': person}]
+        typ = h.configure('assignment_types', {'name': 'Dated cover qualification', 'starts_on': '2026-10-01',
+                                               'definition': definition})['record']['id']
+    draft = h.shift(h.workspace(), typ=typ if role == 'seat' else None)['workspace']
+    draft = h.shift(draft, start, end, typ=typ, people=people)['workspace']
+    pub = h.publish(draft)['publication_id']
+    return pub, h.workspace(base=pub), _capability_grant(h, person, skill)
+
+
+def _capability_grant(h, person, capability):
+    with transaction(h.app.state.engine) as db:
+        grant = db.scalar(select(m.CapabilityGrant).where(m.CapabilityGrant.department_id == h.seed['department_id'],
+            m.CapabilityGrant.person_id == person, m.CapabilityGrant.capability_id == capability))
+        return grant.id, grant.revision
+
+
+def _remove_cover_grant(h, grant, *, revoke=False):
+    return h.command('credentialer', 'grant.revoke' if revoke else 'grant.update_dates',
+                     {'ends_on': '2026-10-06', 'reason': 'Retire synthetic cover qualification'}, *grant)
+
+
+def _person_cover_amendment(h):
+    from .test_rule_catalogue_api import approve, line, propose
+
+    rule = 'people_per_session'
+    who = {'conditions': [{'field': 'person_ids', 'values': h.seed['people'][:2]}]}
+    scoped = line(who=who, starts_on='2026-10-06',
+                  numbers={'min': {'value': 1, 'level': 'mandatory'}})
+    live = approve(h, propose(h, rule, [scoped]))
+    draft = h.shift(h.workspace())['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    pub = h.publish(draft)['publication_id']
+    stronger = {**scoped, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
+    return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [stronger],
+        policy_id=live['id'], revision=live['revision']))
+
+
+def _assert_role_service_scope(h, amendment, code):
+    from apps.api.services import planning, published_changes
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain.validation import finding_observations
+
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, amendment['id'])
+        data = domain_snapshot(db, workspace)
+        earlier, affected = sorted((d for d in data['shifts'] if d.get('workspace_id') == workspace.id),
+                                   key=lambda d: d['start'])
+        assert published_changes.validation_scope(db, workspace, data)
+        assert data['_published_session_checks'] == {affected['id']}
+        assert earlier['id'] not in data['_published_session_checks']
+        result = planning.revalidate(db, workspace, store=False)
+        assert result['retained_checks']['session_count'] == 1
+        assert not result['valid']
+        assert any(f['shift_id'] == affected['id'] and f['code'] == code and f['severity'] == 'error'
+                   for f in finding_observations(result))
+
+
+def _assert_role_on_amendment_and_review(h, amendment, change, code):
+    from packages.domain.validation import finding_observations
+
+    submitted = h.lifecycle(amendment, 'submit')['workspace']
+    change()
+    url = f"/api/workspaces/{submitted['id']}"
+    review = h.get('approver', url + '/review')
+    assert h.lifecycle(submitted, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+    draft = h.lifecycle(submitted, 'reopen')['workspace']
+    detail = h.detail(draft)
+    _, affected = sorted(detail['shifts'], key=lambda sh: sh['start'])
+    for view in (review, detail):
+        assert view['change_diff']['sessions'] == []
+        validation = view['workspace']['validation']
+        assert validation['scope'] == 'published_changes' and not validation['valid']
+        errors = [f for f in finding_observations(validation) if f['code'] == code and f['severity'] == 'error']
+        assert {f['shift_id'] for f in errors} == {affected['id']}
+    fix = h.get('coordinator', url + '/fix-list')
+    assert any(f['code'] == code for cause in fix['causes'] if cause['level'] == 'must' for f in cause['evidence'])
+    assert h.lifecycle(draft, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_amendment_scope_rechecks_dated_skill_seat_loss(h):
+    _, amendment, grant = _role_amendment(h, 'seat')
+    _remove_cover_grant(h, grant)
+    _assert_role_service_scope(h, amendment, 'CAPABILITY_GAP')
+
+
+def test_amendment_scope_rechecks_supervision_loss(h):
+    _, amendment, grant = _role_amendment(h, 'supervisor')
+    _remove_cover_grant(h, grant, revoke=True)
+    _assert_role_service_scope(h, amendment, 'SUPERVISION_GAP')
+
+
+def test_amendment_scope_rechecks_named_lead_loss(h):
+    _, amendment, grant = _role_amendment(h, 'lead')
+    _remove_cover_grant(h, grant, revoke=True)
+    _assert_role_service_scope(h, amendment, 'LEAD_GAP')
+
+
+def test_amendment_scope_rechecks_changed_person_cover_line(h):
+    amendment, change = _person_cover_amendment(h)
+    change()
+    _assert_role_service_scope(h, amendment, 'SCOPED_COVERAGE_GAP')
+
+
+def test_amendment_and_review_show_a_lost_skill_seat(h):
+    _, amendment, grant = _role_amendment(h, 'seat')
+    _assert_role_on_amendment_and_review(h, amendment, lambda: _remove_cover_grant(h, grant), 'CAPABILITY_GAP')
+
+
+def test_amendment_and_review_show_lost_supervision(h):
+    _, amendment, grant = _role_amendment(h, 'supervisor')
+    _assert_role_on_amendment_and_review(h, amendment, lambda: _remove_cover_grant(h, grant, revoke=True),
+                                        'SUPERVISION_GAP')
+
+
+def test_amendment_and_review_show_a_lost_named_lead(h):
+    _, amendment, grant = _role_amendment(h, 'lead')
+    _assert_role_on_amendment_and_review(h, amendment, lambda: _remove_cover_grant(h, grant, revoke=True), 'LEAD_GAP')
+
+
+def test_amendment_and_review_show_a_changed_person_cover_line(h):
+    amendment, change = _person_cover_amendment(h)
+    _assert_role_on_amendment_and_review(h, amendment, change, 'SCOPED_COVERAGE_GAP')
+
+
+def test_grant_revoke_returns_published_impact_for_duties_that_used_it(h):
+    from .test_be16_published import notify
+
+    pub, _, grant = _role_amendment(h, 'supervisor')
+    issued = h.get('coordinator', f'/api/publications/{pub}')
+    affected = max(issued['snapshot']['shifts'], key=lambda sh: sh['start'])
+    result = _remove_cover_grant(h, grant, revoke=True)
+    impact = result['published_impact']
+    assert impact['count'] == 1
+    [duty] = impact['sessions']
+    assert duty['publication_id'] == pub and duty['shift_id'] == affected['id']
+    assert duty['person_id'] == h.seed['people'][0]
+    assert duty['type'] == affected['type_snapshot']['name']
+    notice = notify(h, f'credential-impact:{grant[0]}:{result["record"]["revision"]}', 'coordinator')
+    assert notice['published_impact'] == impact
+
+
 def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch):
     from apps.api.services import published_changes
     from apps.api.services.rota_summary import current_check

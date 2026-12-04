@@ -1105,8 +1105,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
   assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers changed sessions, sessions with
-  someone unavailable or ineligible to provide cover, other duties with published findings for affected people, and
-  rules that span their duties. All other sessions keep their published checks. Then Approval (Urgent
+  changes to availability, cover qualifications or person-specific cover rules, other duties with published findings
+  for affected people, and rules that span their duties. All other sessions keep their published checks. Then Approval (Urgent
   "N approvers notified now" only when an urgent route is configured, else Routine), and one primary named after the
   step ("Send for urgent approval").
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber
