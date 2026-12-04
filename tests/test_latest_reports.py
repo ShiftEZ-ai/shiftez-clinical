@@ -396,6 +396,8 @@ def download_steps(tmp_path, monkeypatch):
             assert command[-1].startswith("repos/example/project/actions/artifacts/")
             artifact_id = int(command[-1].split("/")[-2])
             assert artifacts[artifact_id - 1]["name"] in names
+            if fault == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout)
             if api_error and api_error[0] == "archive":
                 raise api_error[1]
             stdout.write(payloads[artifact_id])
@@ -458,6 +460,8 @@ def test_download_inventory_refuses_invalid_provider_metadata(download_steps, na
 
 
 @pytest.mark.parametrize("fault, error, match", [
+    # Keep the existing census identity as the timeout message changes.
+    pytest.param("timeout", SystemExit, "timed out after 60s", id="timeout-SystemExit-limit 60s"),
     ("missing_digest", SystemExit, "Invalid run artifact metadata"),
     ("digest", ValueError, "digest differs"),
     ("empty", SystemExit, "Empty run artifact"),
