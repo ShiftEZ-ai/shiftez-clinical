@@ -355,6 +355,7 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
 
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
     h = scale_harness(backend)
+    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
     first = spread_department(h)
     engine = h.app.state.engine
     identity = h.seed['identities']['admin']
@@ -362,7 +363,6 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
                   frozenset({'admin', 'coordinator'}), None, 'synthetic')
     programme = h.configure('programmes', {'name': 'Scale programme', 'starts_on': '2020-01-01'})['record']
     other = h.configure('programmes', {'name': 'Other programme', 'starts_on': '2020-01-01'})['record']
-    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
     old_person, new_person = h.seed['people'][:2]
     membership = h.configure('programme_memberships', {'programme_id': other['id'], 'person_id': old_person,
         'starts_on': '2027-01-01', 'ends_on': '2027-03-01'})['record']

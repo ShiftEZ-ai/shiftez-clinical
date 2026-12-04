@@ -59,7 +59,7 @@ def decompress_state(state, *, check=None):
     return {**restored, **state['checkpoint']} if state.get('checkpoint') else restored
 
 
-def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
+def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
     from packages.contracts.schemas import GENERATION_RUNTIME_ALIASES, GENERATION_RUNTIME_OPTIONS
     semantic = options.model_dump(mode='json')
     runtime = GENERATION_RUNTIME_OPTIONS | GENERATION_RUNTIME_ALIASES.keys() | {'search_seconds'}
@@ -69,6 +69,20 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    if not legacy:
+        # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
+        for field, hints in (
+            ('organisation', {'input_revision', 'availability_revision'}),
+            ('department', {'catalogue_revision'}),
+            ('input_manifest', {'dirty_hint'}),
+        ):
+            if field in inputs:
+                inputs[field] = {name: value for name, value in inputs[field].items() if name not in hints}
+        if 'departments' in inputs:
+            inputs['departments'] = {
+                ident: {name: value for name, value in row.items() if name != 'catalogue_revision'}
+                for ident, row in inputs['departments'].items()
+            }
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
         'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,

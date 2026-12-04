@@ -4,7 +4,7 @@ from .recurrence import inactive, series_definition
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
-                          capabilities_for, categories_for, person_rows, is_open_extra_cover,
+                          capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           effective_type_definition)
 from datetime import date, timedelta
 from collections import Counter
@@ -53,7 +53,7 @@ def direct_coverage_shortages(data, evidence, editable):
         # A pool containing only whole-duty trainees cannot supervise itself.
         # Keep this necessary condition conservative when ranks change mid-duty.
         if supervision and available and all(
-                set(supervision['trainee_category_ids']) & categories_for(data, c['person_id'], start, end)
+                is_trainee(data, supervision, {'person_id': c['person_id'], 'participation': 'staff'}, start, end)
                 for c in available):
             for candidate in available:
                 candidate['exclusions'].append({'code': 'SUPERVISION_UNAVAILABLE',

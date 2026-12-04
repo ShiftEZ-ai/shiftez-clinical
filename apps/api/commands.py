@@ -431,7 +431,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.create_workspace(db, actor, command, settings)
     if kind == "workspace.context":
         return planning.set_context_draft(db, actor, command)
-    if kind in {"workspace.baseline.refresh.preview", "workspace.baseline.refresh.apply"}:
+    if kind == "workspace.baseline.refresh.apply":
         from . import workspace_baselines
         return workspace_baselines.refresh(db, actor, command)
     if kind == "workspace.baseline.capture":
@@ -1191,6 +1191,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         reason = (swaps.optional_swap_note(command.kind, command.payload.get("reason", ""))
                   if command.kind in swaps.OPTIONAL_NOTE_COMMANDS
                   else str(command.payload.get("reason", command.kind))[:500])
+        if command.kind == 'workspace.baseline.refresh.apply':
+            reason = result['reason']
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
         if command.kind == 'workspace.approve':
@@ -1263,10 +1265,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            'contact_id': result['record']['id']}
                                                           if command.kind == 'person.contact.set' else {}),
                                                        **({'baseline_refresh': {
+                                                           'comparison_hash': result['comparison_hash'],
                                                            'decisions': result.get('decisions', {}),
-                                                           'conflicts': result.get('conflicts', []),
+                                                           'conflicts': result['reviewed_conflicts'],
                                                            'snapshot_hash': result.get('snapshot_hash') or (result.get('baseline') or {}).get('snapshot_hash')
-                                                       }} if command.kind.startswith('workspace.baseline.refresh.') else {}),
+                                                       }} if command.kind == 'workspace.baseline.refresh.apply' else {}),
                                                        **({'context_check_evidence': result['context_check_evidence']}
                                                           if result.get('context_check_evidence') else {}),
                                                        **({"batch_id": result["batch_id"], "count": result["count"]}
@@ -1378,6 +1381,9 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
+            if command.kind == 'workspace.baseline.refresh.preview':
+                from .workspace_baselines import refresh_preview
+                return refresh_preview(db, actor, command)
             if command.kind == 'department.create':
                 from .services.departments import require_test_deployment
                 require_test_deployment(settings)

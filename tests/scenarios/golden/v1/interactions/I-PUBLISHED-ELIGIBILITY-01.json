@@ -1,7 +1,7 @@
 {
   "id": "I-PUBLISHED-ELIGIBILITY-01",
   "check": "check_published_eligibility",
-  "revision": 1,
+  "revision": 2,
   "title": "Dated qualifications corrected before approval and publication",
   "intent": "The issued rota and its live check agree with the approved check after a clinician gains the required rank and clinic authorisation.",
   "pressure": "Minimum cover needs one qualified person. The draft captures its baseline before the assigned clinician gains either qualification.",
@@ -39,6 +39,8 @@
     "binding_rules": ["cover"],
     "publication": {"filled_places": 1, "starts_at": "2027-03-02T08:00:00+03:00", "ends_at": "2027-03-02T12:00:00+03:00",
       "qualification_starts_on": "2027-03-02"},
+    "ancestor_closure": {"start": "2027-03-02T09:00:00+03:00", "end": "2027-03-02T10:00:00+03:00",
+      "code": "LOCATION_CLOSED"},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   },
   "inputs": {"generation_options": {"mode": "rebalance"}}

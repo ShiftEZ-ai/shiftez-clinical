@@ -229,9 +229,10 @@ class Harness:
         preview = self.command(role, "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
         applied = self.command(role, "workspace.baseline.refresh.apply", {
             "expected_baseline_hash": preview["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": preview["comparison_hash"],
             "decisions": {source: "use_department" for source in preview["conflicts"]},
             "reason": "Refresh the draft baseline for reviewed fixture inputs",
-        }, draft["id"], draft["revision"])
+        }, draft["id"], preview["revision"])
         return applied["workspace"]
 
     def publish(self, w):
@@ -404,10 +405,12 @@ def golden_case(tmp_path_factory, database_template):
                 **department_settings(harness), 'generation_defaults': compiled['generation_options']},
                 me['department']['id'], me['organisation']['revision'])
             draft = harness.detail(compiled['workspace'])['workspace']
+            if 'captured_opening' in spec['expect']:
+                spec = {**spec, '_before_refresh': harness.snapshot(draft)}
             if spec['inputs'].get('refresh_baseline', True):
                 draft = harness.refresh_draft_baseline(draft)
             data = harness.snapshot(draft)
-            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
+            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication', 'proposal_review'}:
                 # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
             return check_scenario(data, compiled['ids'], spec)

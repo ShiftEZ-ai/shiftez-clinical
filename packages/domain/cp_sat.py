@@ -26,7 +26,7 @@ from .generation import (allocation_overtime_allowed, duty_labels, assignment_fi
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, local_midnight, overlaps
-from .conditions import active_rules, counting_key, counting_views, cover_trigger_ids, scope_matches_throughout
+from .conditions import active_rules, counting_key, counting_views, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs
@@ -948,7 +948,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         for rows in (data['memberships'], data['grants'], data['policies'], data['eligibilities'],
                      data.get('programme_memberships', []), data.get('rotations', []),
                      list(data.get('programmes', {}).values()), list(data.get('cohorts', {}).values()),
-                     list(data.get('rotation_types', {}).values()), list(data['categories'].values()), list(data['capabilities'].values()))
+                     data.get('rotation_types', {}).values(), data['categories'].values(), data['capabilities'].values(),
+                     data.get('_duty_capabilities', {}).values(), data.get('_duty_categories', {}).values())
         for r in rows for field in ('starts_on', 'ends_on') if r.get(field)}
     peer_bounds = {aware(s[k]) for s in shifts for k in ('start', 'end')}
     peer_bounds.update(aware(p[k]) for p in participants.values() for k in ('start', 'end'))
@@ -1281,8 +1282,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if 'count_bucket' in policy:
                         return None  # Keep an independently attributed constraint for each matching bucket.
                     ranks = set(rule['trainee_category_ids'])
+                    scope_data = safety_scope_inputs(data, rule)
                     if rule['mode'] != 'capacity' or rule.get('overflow_maximum', 0) or ranks and any(
-                            not ranks & categories_for(data, pid, a, b) for pid in here):
+                            not ranks & categories_for(scope_data, pid, a, b) for pid in here):
                         return None
                     if rule['maximum'] < cap:
                         cap, interval_named = rule['maximum'], policy
@@ -1521,9 +1523,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             if scope_matches_throughout(data, scope, pid, s, a, b))
                         extra = 0  # no overflow configured: no variable (most rules)
                         if rule.get('overflow_maximum', 0):
+                            scope_data = safety_scope_inputs(data, rule)
                             extra = model.new_int_var(0, rule['overflow_maximum'], 'permitted_overflow')
                             model.add(extra <= sum(x for pid, x in counted.items()
-                                if set(rule.get('overflow_category_ids', [])) & categories_for(data, pid, a, b)))
+                                if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
                         limit(sum(counted.values()), rule['maximum'] + extra, policy, len(counted), minutes, subject=sid,
                               people=counted, sessions=[s['id'] for s in group], start=a, end=b)
             interval_requirements = []
@@ -1613,19 +1616,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             continue
                         limited.append(choices[sid, supervisor])
                         ranks = set(rule['trainee_category_ids'])
+                        scope_data = safety_scope_inputs(data, rule)
                         if rule['mode'] == 'allowed_ranks':
                             for pid, pair in sorted(paired.items()):
-                                if not ranks & categories_for(data, pid, a, b) and (
+                                if not ranks & categories_for(scope_data, pid, a, b) and (
                                         not isinstance(pair, int) or pair):  # a kept pairing of 0 forbids nothing
                                     model.add(pair == 0).with_name(policy_name(policy, data=data, person_ids=[supervisor, pid], session_ids=[sid], start=a, end=b))
                         else:
                             counted = {pid: pair for pid, pair in sorted(paired.items())
-                                if not ranks or ranks & categories_for(data, pid, a, b)}
+                                if not ranks or ranks & categories_for(scope_data, pid, a, b)}
                             extra = 0
                             if rule.get('overflow_maximum', 0):
                                 extra = model.new_int_var(0, rule['overflow_maximum'], 'supervision_overflow')
                                 model.add(extra <= sum(pair for pid, pair in sorted(counted.items())
-                                    if set(rule.get('overflow_category_ids', [])) & categories_for(data, pid, a, b)))
+                                    if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
                             used = sum(counted.values())
                             if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
                                 model.add(used <= rule['maximum'] + extra).with_name(policy_name(
@@ -1670,7 +1674,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 if rule.get('overflow_maximum', 0):
                                     variable_capacity = True
                                 limit_ranks = set(rule.get('trainee_category_ids') or ())
-                                if not limit_ranks or all(limit_ranks.intersection(categories_for(data, trainee, a, b))
+                                scope_data = safety_scope_inputs(data, rule)
+                                if not limit_ranks or all(limit_ranks.intersection(categories_for(scope_data, trainee, a, b))
                                                           for trainee in members):
                                     values.append(rule['maximum'])
                         effective_caps[candidate] = min(values)
@@ -2052,7 +2057,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     check_resume()
     key = resume_key(snapshot, options, feasibility_only, diagnostic_proposal)
     check_resume()
-    prepared = restore(resume_state, key, check=check_resume) if _on_model is None and _on_objectives is None else None
+    prepared = None
+    if _on_model is None and _on_objectives is None:
+        restore_key = key
+        if resume_state and resume_state.get('model') and resume_state.get('key') != key:
+            restore_key = resume_key(snapshot, options, feasibility_only, diagnostic_proposal, legacy=True)
+        prepared = restore(resume_state, restore_key, check=check_resume)
     saved_checkpoint.pop('model', None)
     saved_checkpoint.pop('prepared', None)
     check_resume()

@@ -131,6 +131,17 @@ def resource_timeline(entries):
 
 
 def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates):
+    preview = data.get("_preview_openings")
+    current = preview if preview is not None else data.get("_current_openings")
+    opening_sources = (data,)
+    if current is not None:
+        live = {**current, "organisation": data["organisation"], "workspace": data.get("workspace"), "shifts": shifts}
+        opening_sources = (live,) if preview is not None else (data, live)
+
+    def opening(source, kind, ident, start, end, sid, owner):
+        if calendar_id := source[kind].get(ident, {}).get("calendar_id"):
+            check_calendar(source, calendar_id, start, end, sid, add, owner)
+
     pools = data.get("resource_pools", {})
     reservations = defaultdict(list)
     for shift in shifts:
@@ -140,14 +151,12 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
         start, end = aware(shift["start"]), aware(shift["end"])
         if sid in focus:
             for service_id in shift["service_ids"]:
-                service = data["services"].get(service_id, {})
-                if service.get("calendar_id"):
-                    check_calendar(data, service["calendar_id"], start, end, sid, add, {"service_id": service_id})
-            for location_id in ancestor_ids(data, shift["location_id"]):
-                # A scoped issued duty can retain capacity evidence without an ordinary place row.
-                location = data["locations"].get(location_id, {})
-                if location.get("calendar_id"):
-                    check_calendar(data, location["calendar_id"], start, end, sid, add, {"location_id": location_id})
+                owner = {"service_id": service_id}
+                for source in opening_sources:
+                    opening(source, "services", service_id, start, end, sid, owner)
+            for source in opening_sources:
+                for location_id in ancestor_ids(source, shift["location_id"]):
+                    opening(source, "locations", location_id, start, end, sid, {"location_id": location_id})
         for demand, a, requested_end, b in resource_intervals(shift, definitions[sid]):
             pool_id = demand["resource_pool_id"]
             pool = pools.get(pool_id)
@@ -169,8 +178,8 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             if pool.get("location_id") and pool["location_id"] not in ancestor_ids(data, shift["location_id"]):
                 add("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
-            if pool.get("calendar_id"):
-                check_calendar(data, pool["calendar_id"], a, b, sid, add, {"resource_pool_id": pool_id})
+            for source in opening_sources:
+                opening(source, "resource_pools", pool_id, a, b, sid, {"resource_pool_id": pool_id})
     for pool_id, entries in reservations.items():
         pool = pools.get(pool_id)
         if not pool or not any(sid in focus for sid, *_ in entries):

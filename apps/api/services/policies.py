@@ -557,6 +557,8 @@ def check_policy(db, actor, definition, *, preview=True):
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
             check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
+            # This preview contains only the proposed rule, without other rules' source bindings.
+            data['_catalogue_v2_materialized'] = True
             result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
@@ -731,6 +733,13 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
+    safety_ids = {p.id for p in policies if s.safety_rule(
+        (checked_records[p.id].get('definition') if checked_records is not None else p.definition) or {})}
+    safety_selectors = {}
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     positions = dict(db.execute(select(m.Job.id, m.Job.seq).where(m.Job.id.in_([job.id for job in jobs]))).all()) if jobs else {}
     workspaces = affected_workspaces(db, actor, policies)
@@ -763,7 +772,8 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         valid = []
         for job in candidates:
             result = check_result(job)
-            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes):
+            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes,
+                               safety_selectors=safety_selectors):
                 valid.append(job)
         # Missing receipts are explicit unresolved evidence, never a successful or feasible check.
         if not valid and acknowledged and len(policies) == 1:

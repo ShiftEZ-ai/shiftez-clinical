@@ -3,6 +3,8 @@ from fractions import Fraction
 import pytest
 from ortools.sat.python import cp_model
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.cp_sat import canonical_order, generate, objective_bound
 from packages.domain.cp_sat_score import ScoreModel, ScorePrecisionError, fractional_scale
 from packages.domain.score import schedule_score
@@ -392,6 +394,36 @@ def test_unsupported_rule_is_rejected_before_search(h):
     assert result['additions'] == result['removals'] == []
 
 
+@pytest.mark.parametrize('stored_rule', [None, []], ids=['null', 'list'])
+def test_historical_non_mapping_rule_returns_structured_solver_incompatibility(h, stored_rule):
+    rule = h.policy({'kind': 'max_hours', 'hours': 60, 'window': 'week'}, severity='advisory')
+    draft = h.shift(h.workspace(), people=[])['workspace']
+    data = h.snapshot(draft)
+    row = next(policy for policy in data['policies'] if policy['id'] == rule['id'])
+    row['definition']['rule'] = stored_rule
+    original = copy.deepcopy(row['definition'])
+
+    result = generate(data, 5)
+    assert result['status'] == 'unsupported_rules'
+    assert result['additions'] == result['removals'] == []
+    assert row['definition'] == original
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == rule['revision']
+               for issue in result['issues'])
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, rule['id'])
+        policy.definition = {**policy.definition, 'rule': stored_rule}
+        policy.revision += 1
+        revision = policy.revision
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    error = h.lifecycle(draft, 'validate', status=422)['error']
+    assert error['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == revision for issue in error['details'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, rule['id']).definition['rule'] == stored_rule
+
+
 @pytest.mark.parametrize('setting', [
     {'share_adjustment': {'mode': 'percent', 'value': 1e-20}},
     {'share_adjustment': {'mode': 'amount', 'value': 1e-20}},
@@ -501,6 +533,7 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
     preview = h.command('coordinator', 'workspace.baseline.refresh.preview', {}, w['id'], w['revision'])
     refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
         'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
         'decisions': {source: 'use_department' for source in preview['conflicts']},
         'reason': 'Refresh the draft baseline after the reviewed supervision limit change',
     }, w['id'], w['revision'])

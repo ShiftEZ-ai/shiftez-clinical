@@ -14,6 +14,7 @@ from packages.domain.validation import evaluate
 from packages.domain.validation_scope import assignment_scope, evaluate_assignments
 from packages.contracts.schemas import ParticipantInput
 from .clock_support import freeze_clock
+from .test_resources_calendars import pool, typ
 from .test_scoped_job_inputs import proposal, apply, h_assignments
 from .test_writer_preparation import writer_evaluations  # noqa: F401
 
@@ -237,7 +238,9 @@ def test_publish_rechecks_when_approved_evidence_is_incomplete(h, monkeypatch):
 @pytest.mark.parametrize('stage', ['submit', 'approve'])
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_invalid_stored_evidence_forces_complete_review_check(h, monkeypatch, invalid, stage):
-    w = h.shift(h.workspace())['workspace']
+    resource = pool(h, capacity=2) if invalid == 'input' else None
+    duty = typ(h, resource)['id'] if resource else None
+    w = h.shift(h.workspace(), typ=duty)['workspace']
     if stage == 'approve':
         w = h.lifecycle(w, 'submit')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
@@ -254,8 +257,8 @@ def test_invalid_stored_evidence_forces_complete_review_check(h, monkeypatch, in
         elif invalid == 'score':
             check.pop('score')
         else:
-            # The captured ceiling still binds when capacity rises. Lower it to change the checked inputs.
-            db.get(m.Location, h.seed['locations'][0]).capacity -= 1
+            # Lower the live ceiling while leaving enough capacity for the booked duty.
+            db.get(m.ResourcePool, resource['id']).capacity = 1
         row.validation = check
     calls, original = [], planning.evaluate
     def counted(*args, **kwargs):

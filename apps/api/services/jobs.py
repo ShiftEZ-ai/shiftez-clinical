@@ -317,6 +317,13 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
+    safety_ids = {row['id'] for row in overrides if s.safety_rule(row['definition'])}
+    if safety_ids.intersection(binding['policy_id'] for binding in bindings):
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        for binding in bindings:
+            if binding['policy_id'] in safety_ids:
+                binding['safety_selector_currency'] = selector_currency
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
