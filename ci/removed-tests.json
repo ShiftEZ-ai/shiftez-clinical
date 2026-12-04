@@ -73,6 +73,11 @@
       "reason": "Rewritten for reading long sets in pieces: the set is no longer refused. Its save now passes as test_a_set_longer_than_one_read_is_read_in_pieces_and_saved, and its fail-closed assertions (Nothing saved, Not drawn with the reason, the preview reason, Save off, no download) moved to test_a_set_whose_read_fails_is_not_drawn_and_nothing_is_saved."
     },
     {
+      "node": "tests/test_bulk_contracts.py::test_generated_recursive_contracts_typecheck_with_the_pinned_compiler",
+      "owner": "maintainer",
+      "reason": "The recursive interface assertions remain in test_generated_recursive_contracts_export_interfaces. The Static checks job compiles generated.ts through the web TypeScript project with the locked compiler."
+    },
+    {
       "node": "tests/test_bulk_rule_lines.py::test_overlapping_personal_lines_have_explicit_end_or_keep_resolutions[case-dlpmiejdobjndppjnhjgoiickgagokiogifbdpbklikebnpplfemclhphgkapnim]",
       "owner": "maintainer",
       "reason": "A group line that outranks a personal line is not a conflict, so bulk add offers no end-or-keep resolution for it; the case remains as the group-None parameter and the keep label is still asserted."
@@ -81,6 +86,11 @@
       "node": "tests/test_ci_install_deps.py::test_browser_falls_back_when_dpkg_fails",
       "owner": "maintainer",
       "reason": "Issue 1842: the offline browser packages install through APT, not raw dpkg. Renamed to test_browser_falls_back_when_the_offline_install_fails; it still asserts that a failed offline install warns and falls back to the online install, now naming the APT step and the offline-install warning."
+    },
+    {
+      "node": "tests/test_client_live_pulse.py::test_the_minute_poll_does_not_spend_the_saves_own_pulse",
+      "owner": "maintainer",
+      "reason": "The value-matched own-save check it tested is replaced by matching each live change to the command that made it; test_client_app_fragments covers own changes in any order or merge."
     },
     {
       "node": "tests/test_codeowners.py::test_an_ownerless_rule_unowns_its_paths",

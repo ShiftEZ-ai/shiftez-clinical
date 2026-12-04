@@ -12,13 +12,19 @@ from . import reviews
 from .planning import allowed_actions, edit_availability
 from .planning_groups import unrestricted
 from .workspace_access import access_record
-from .workspace_reads import stored_checks
+from .workspace_reads import check_projection, stored_checks
 
 
 def compact(db, actor, workspace):
     from apps.api.workspace_baselines import attach as attach_baseline
-    check = stored_checks(db, [workspace])[workspace.id]
-    current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+    from .rota_summary import current_check, live_amendment, summary_check
+    amendment = live_amendment(workspace)
+    if amendment:
+        current, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+        check = check_projection(workspace, validation)
+    else:
+        check = stored_checks(db, [workspace])[workspace.id]
+        current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
     metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
     from .people import with_adjustment_names
@@ -42,9 +48,6 @@ def compact(db, actor, workspace):
             'source_revision': fork.source_revision, 'source_content_revision': fork.source_content_revision,
             'parent_changed_since': max(0, (parent_revision or fork.source_revision) - fork.source_revision)}
     health = {**check['health'], 'fresh': bool(check['checked'] and check['fingerprint'] == current)}
-    from .rota_summary import current_check
-    # The whole read's freshness test: reusable for these inputs and covering every session, not only a matching fingerprint.
-    # ponytail: a fresh check hydrates its stored coverage and every session id once per read; a coverage-count column is the upgrade if hosted timing shows it.
     metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
