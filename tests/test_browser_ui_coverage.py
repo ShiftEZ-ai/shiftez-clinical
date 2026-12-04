@@ -263,14 +263,30 @@ def test_recorder_follows_new_controls_and_page_transitions(monkeypatch, tmp_pat
             <label for="choice">Choice</label><select id="choice"><option value="first">First</option>
             <option value="second">Second</option></select>
             <label for="entry">Entry</label><input id="entry" type="search">
-            <button>Keyboard</button></main>'''))
+            <button>Keyboard</button><div role="tablist" aria-label="Views">
+            <button role="tab" aria-selected="true">Summary</button>
+            <button role="tab" aria-selected="false">Details</button></div></main>'''))
         page.goto(live_server)
-        page.evaluate("fetch('/api/me')")
-        page.wait_for_function('''() => window.__uiCoverage.flush().then(() =>
-            document.querySelector('[data-loaded-view=first]') !== null)''')
+        assert page.evaluate("Function.prototype.toString.call(window.fetch).includes('[native code]')")
+        with page.expect_event('requestfinished', predicate=lambda req: urlsplit(req.url).path == '/api/me'):
+            page.evaluate("async () => { await (await fetch('/api/me')).json(); }")
+        page.evaluate('window.__uiCoverage.flush()')
         page.get_by_role('button', name='Next screen').click()
         page.get_by_role('combobox', name='Choice').select_option('second')
         entry = page.get_by_role('searchbox', name='Entry')
+        assert entry.evaluate('''node => {
+            const visibility = Element.prototype.checkVisibility, style = window.getComputedStyle;
+            let reads = 0;
+            Element.prototype.checkVisibility = (...args) => { reads++; return true; };
+            window.getComputedStyle = (...args) => { reads++; return style(...args); };
+            try {
+                node.dispatchEvent(new Event('input', {bubbles:true}));
+                return reads;
+            } finally {
+                Element.prototype.checkVisibility = visibility;
+                window.getComputedStyle = style;
+            }
+        }''') == 0
         entry.fill('Synthetic value')
         # Leaving the field fires change, so finish the phone edit before resizing.
         entry.blur()
@@ -285,8 +301,15 @@ def test_recorder_follows_new_controls_and_page_transitions(monkeypatch, tmp_pat
             ('second', 'staff', DESKTOP_WIDTH, 'button', 'Keyboard'),
         }
         assert {r['page'] for r in coverage.rows['visits'].values()} == {'first', 'second'}
+        page.get_by_role('tab', name='Summary').evaluate("node => node.setAttribute('aria-selected', 'false')")
+        page.get_by_role('tab', name='Details').evaluate("node => node.setAttribute('aria-selected', 'true')")
+        page.evaluate('window.__uiCoverage.flush()')
+        assert ('second', 'Details') in {
+            (row['page'], tab['name']) for row in coverage.rows['visits'].values() for tab in row['tabs']}
+        page.evaluate("document.querySelector('main').dataset.loadedView = 'last'")
     finally:
         context.close()
+    assert {r['page'] for r in coverage.rows['visits'].values()} == {'first', 'second', 'last'}
 
 
 def test_inventory_probes_allow_reads_and_block_writes():

@@ -1,5 +1,6 @@
 // Installed only by browser-test contexts. Event targets are read before app handlers can replace them.
 ({record, phoneQuery, phoneWidth, desktopWidth}) => {
+  if (record && window !== window.top) return;
   const native = 'button,a[href],area[href],input:not([type=hidden]),select,textarea,summary,[contenteditable=true]';
   const focusable = '[tabindex]:not([tabindex^="-"]),[data-action],[onclick],audio[controls],video[controls],iframe,object,embed';
   const roles = 'button link menuitem menuitemcheckbox menuitemradio tab textbox searchbox combobox listbox option checkbox radio switch slider spinbutton scrollbar treeitem'.split(' ');
@@ -7,26 +8,28 @@
   const hasClick = node => typeof node.onclick === 'function';
   const isControl = node => node.matches(controls) || hasClick(node);
   const overlays = 'dialog[open],[role=dialog],.popover';
-  const hidden = node => node.matches('[hidden],[inert],[aria-hidden=true]') ||
+  const concealed = '[hidden],[inert],[aria-hidden=true],dialog:not([open])';
+  const hiddenInMarkup = node => node.matches(concealed) ||
+    node.style?.display === 'none' || node.style?.visibility === 'hidden';
+  const hidden = node => hiddenInMarkup(node) ||
     getComputedStyle(node).display === 'none' || getComputedStyle(node).visibility === 'hidden';
-  const visible = node => node.checkVisibility({visibilityProperty: true}) &&
-    !node.closest('[inert],[aria-hidden=true],dialog:not([open])');
+  const visible = node => node.checkVisibility({visibilityProperty: true}) && !node.closest(concealed);
   const clean = text => text.replace(/\s+/g, ' ').trim();
-  function words(node, includeHidden = false) {
+  function words(node, isHidden, includeHidden = false) {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent;
-    if (!(node instanceof Element) || node.matches('script,style') || (!includeHidden && hidden(node))) return '';
+    if (!(node instanceof Element) || node.matches('script,style') || (!includeHidden && isHidden(node))) return '';
     return node.getAttribute('aria-label') || node.getAttribute('alt') ||
-      [...node.childNodes].map(child => words(child, includeHidden)).join('');
+      [...node.childNodes].map(child => words(child, isHidden, includeHidden)).join('');
   }
-  function name(node) {
+  function name(node, isHidden = hidden) {
     const label = (node.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id))
-      .filter(Boolean).map(ref => words(ref, hidden(ref))).join(' ');
-    const associated = [...(node.labels || [])].map(label => words(label)).join(' ');
+      .filter(Boolean).map(ref => words(ref, isHidden, isHidden(ref))).join(' ');
+    const associated = [...(node.labels || [])].map(label => words(label, isHidden)).join(' ');
     const valueLabel = node.matches('input:is([type=button],[type=submit],[type=reset])');
     const fromContent = !node.matches('input,select,textarea,[contenteditable=true]') &&
       rolesFromContent.has(role(node));
     return clean(label || node.getAttribute('aria-label') || associated || node.getAttribute('alt') ||
-      (fromContent ? words(node) : '') || (valueLabel ? node.value : '') ||
+      (fromContent ? words(node, isHidden) : '') || (valueLabel ? node.value : '') ||
       node.getAttribute('title') || node.getAttribute('placeholder') || '');
   }
   const rolesFromContent = new Set(['button', 'link', 'tab', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'radio', 'checkbox', 'switch', 'option', 'treeitem']);
@@ -45,24 +48,28 @@
   const routetabs = new Set(['access', 'configuration', 'insights', 'system']);
   const phone = matchMedia(phoneQuery);
   const widthBucket = () => phone.matches ? phoneWidth : desktopWidth;
-  const signIn = () => document.querySelector('.login-form')?.checkVisibility({visibilityProperty: true});
-  function surface() {
-    const main = document.querySelector('#main[data-loaded-view]');
+  function surface(isVisible = visible) {
+    const main = document.getElementById('main');
+    const login = document.querySelector('.login-form');
     const width = widthBucket();
-    if (signIn()) return {page:'sign-in', tab:document.querySelector('.login-form input[type=password]')?.checkVisibility() ? 'password' : '', width};
-    if (!main) return null;
+    if (login && isVisible(login)) {
+      const password = login.querySelector('input[type=password]');
+      return {page:'sign-in', tab:password && isVisible(password) ? 'password' : '', width};
+    }
+    if (!main?.hasAttribute('data-loaded-view')) return null;
     const loaded = main.dataset.loadedView;
     const route = location.hash.slice(1).split('?')[0].split('/');
     const page = loaded === 'desktop-only' ? route[0] : loaded;
     const tab = loaded === 'desktop-only' ? 'desktop notice' : routetabs.has(page) ? main.dataset.loadedTab || '' : '';
     return {page, tab, width};
   }
-  function scope(node) {
+  function scope(node, isHidden = hidden) {
     const overlay = node.closest('dialog,[role=dialog],[role=menu],.popover');
     const panel = node.closest('[role=tabpanel]:not(#page-tab-panel)');
-    return {region:overlay ? name(overlay) : '', panel:panel ? name(panel) : ''};
+    return {region:overlay ? name(overlay, isHidden) : '', panel:panel ? name(panel, isHidden) : ''};
   }
-  const describe = node => ({control_role:role(node), name:name(node), ...scope(node)});
+  const describeWith = (node, isHidden) => ({control_role:role(node), name:name(node, isHidden), ...scope(node, isHidden)});
+  const describe = node => describeWith(node, hidden);
   function inventory() {
     const nodes = [...document.querySelectorAll('*')];
     const found = new Set(nodes.filter(node => isControl(node) && visible(node)));
@@ -70,7 +77,8 @@
       !found.has(node) && visible(node));
     return {controls: [...found].map(describe), missed: missed.map(node => ({tag:node.localName, ...describe(node)}))};
   }
-  const tabs = () => [...document.querySelectorAll('[role=tab][aria-selected=true]:not([id^=page-tab-])')]
+  const selectedTab = '[role=tab][aria-selected=true]:not([id^=page-tab-])';
+  const tabs = () => [...document.querySelectorAll(selectedTab)]
     .filter(visible).map(node => ({name:name(node), group:name(node.closest('[role=tablist]') || node), ...scope(node)}));
   const declared = '[aria-haspopup]:not([aria-haspopup=false]),.mobile-menu,.search-trigger';
   const openers = (root = document, extra = '') => [...root.querySelectorAll(extra ? `${declared},${extra}` : declared)]
@@ -98,47 +106,78 @@
       window.fetch = fetch;
     }
   }
-  window.__uiCoverage = {surface, describe, inventory, tabs, openers, popups, visible, key, probe};
+  window.__uiCoverage = {surface, describe, inventory, tabs, openers, popups, visible, key};
+  if (!record) window.__uiCoverage.probe = probe;
   if (!record) return;
 
-  let rolesHeld = [];
-  const logged = new Set();
   let lastSurface;
-  let accountRead = Promise.resolve();
+  let scheduled = false;
   let pending = Promise.resolve();
-  const send = (kind, location, detail) => {
-    const entry = {...location, ...detail, roles:location.page === 'sign-in' ? [] : rolesHeld};
-    const identity = JSON.stringify([kind, entry]);
-    if (logged.has(identity)) return;
-    logged.add(identity);
-    pending = window.__recordUiCoverage(kind, entry);
-  };
-  function visit() {
-    const location = surface();
-    if (!location) return;
-    lastSurface = location;
-    send('visits', location, {tabs:tabs()});
+  let rows = [];
+  const send = (kind, location, detail) => rows.push([kind, {...location, ...detail}]);
+  function deliver() {
+    if (!rows.length) return pending;
+    const batch = rows;
+    rows = [];
+    const recorded = window.__recordUiCoverage(batch);
+    pending = Promise.all([pending, recorded]).then(() => {});
+    return pending;
   }
-  // Observe the same account read as the app, including contexts restored from storage state.
-  const fetch = window.fetch;
-  window.fetch = function (...args) {
-    const response = fetch.apply(this, args);
-    if (typeof args[0] === 'string' && args[0].split('?')[0] === '/api/me') {
-      accountRead = response.then(reply => {
-        if (reply.ok) return reply.clone().json().then(account => { rolesHeld = account.roles || []; visit(); });
-      }).catch(() => {});
+  let visitOwed = false;
+  function collect() {
+    scheduled = false;
+    if (visitOwed) {
+      visitOwed = false;
+      const location = surface();
+      if (location) {
+        lastSurface = location;
+        send('visits', location, {tabs:tabs()});
+      }
     }
-    return response;
-  };
-  new MutationObserver(visit).observe(document, {subtree:true, childList:true, attributes:true,
-    attributeFilter:['data-loaded-view','data-loaded-tab','aria-selected','hidden']});
-  window.addEventListener('resize', visit);
+    return deliver();
+  }
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    // Background tasks keep Playwright's virtual clock out of recorder scheduling.
+    void scheduler.postTask(() => { if (scheduled) return collect(); }, {priority:'background'});
+  }
+  function scheduleVisit() {
+    visitOwed = true;
+    schedule();
+  }
+  const marker = '#main,.login-form,' + selectedTab;
+  const hasMarker = node => node instanceof Element && (node.matches(marker) || node.querySelector(marker));
+  function affectsVisit({target, type, attributeName, addedNodes, removedNodes}) {
+    if (type === 'attributes') {
+      return attributeName.startsWith('data-loaded-') ||
+        target.matches('[role=tab],.login-form,.login-form *') || hasMarker(target);
+    }
+    return (target instanceof Element && target.closest('.login-form,[role=tab]')) ||
+      [...addedNodes, ...removedNodes].some(hasMarker);
+  }
+  new MutationObserver(records => {
+    if (records.some(affectsVisit)) scheduleVisit();
+  }).observe(document, {subtree:true, childList:true, attributes:true,
+    attributeFilter:['data-loaded-view','data-loaded-tab','aria-selected','hidden','open']});
+  phone.addEventListener('change', scheduleVisit);
+  scheduleVisit();
+
+  const actionVisible = node => !hiddenInMarkup(node) && !node.closest(concealed);
   for (const type of ['click', 'input', 'change', 'keydown']) window.addEventListener(type, event => {
     // Playwright selectOption and fill on non-text fields dispatch input/change themselves.
     if ((type === 'click' || type === 'keydown') && !event.isTrusted) return;
-    const node = event.composedPath().find(node => node instanceof Element && isControl(node));
-    const location = surface() || (lastSurface && {...lastSurface, width:widthBucket()});
-    if (node && location && visible(node)) send('actions', location, describe(node));
-  }, true);
-  window.__uiCoverage.flush = async () => { await accountRead; await pending; };
+    const node = event.composedPath().find(target => target instanceof Element && isControl(target));
+    if (!node || !actionVisible(node)) return;
+    // Capture markup before handlers can replace it. Style and layout reads would run ahead of those handlers.
+    const location = surface(actionVisible) || (lastSurface && {...lastSurface, width:widthBucket()});
+    if (location) {
+      send('actions', location, describeWith(node, hiddenInMarkup));
+      schedule();
+    }
+  }, {capture:true, passive:true});
+
+  // A full navigation may leave before the next idle callback. Deliver only already captured rows on exit.
+  window.addEventListener('pagehide', deliver);
+  window.__uiCoverage.flush = collect;
 }

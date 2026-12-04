@@ -333,6 +333,10 @@ class Traced:
         def close_keeping_trace(*args,**kwargs):
             failed=any(getattr(self.node,"rep_"+when,None) and getattr(self.node,"rep_"+when).failed for when in ("setup","call"))
             self.finish(context,keep=sys.exc_info()[0] is not None or failed)
+            if self.coverage is not None and not options.get("coverage_inventory"):
+                for page in context.pages:
+                    try:page.evaluate("window.__uiCoverage?.flush?.()")
+                    except PlaywrightError as exc:print(f"UI coverage could not be flushed: {type(exc).__name__}")
             _browser_boundary("context_close_requested")
             # A route callback still running when the context closes (a route_fetch whose request the close aborts)
             # raises "Request context disposed", which Playwright reports at this worker's NEXT call: the next test's

@@ -4,6 +4,9 @@ import json
 from functools import cache
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError
 
 from packages.contracts.schemas import ROLE_NAMES
 
@@ -17,21 +20,45 @@ class UICoverage:
         self.folder = Path(folder)
         self.nodeid = nodeid
         self.rows = {kind: {} for kind in ('inventory', 'actions', 'visits')}
+        self.roles = {}
+        self.awaiting_account = {}
 
     def add(self, kind, row):
         self.rows[kind][json.dumps(row, sort_keys=True)] = row
 
-    def record(self, source, kind, row):
-        if source['frame'] != source['page'].main_frame:
+    def account_read(self, request):
+        if urlsplit(request.url).path != '/api/me':
             return
-        roles = sorted(set(row.pop('roles')) & set(ROLE_NAMES))
+        try:
+            frame = request.frame
+            page = frame.page
+            if frame != page.main_frame:
+                return
+            reply = request.response()
+            account = reply.json() if reply and reply.ok else None
+        except (PlaywrightError, ValueError):
+            return  # An interrupted read or non-account response cannot establish the role.
+        if not isinstance(account, dict) or not isinstance(account.get('roles'), list):
+            return
+        roles = sorted(role for role in ROLE_NAMES if role in account['roles'])
         # The seeded Admin has all department roles. Other combinations stay distinct.
-        row['role'] = 'admin' if 'admin' in roles else '+'.join(roles) or 'signed-out'
-        if row['page'] == 'sign-in':
-            row['role'] = 'signed-out'
-        elif not roles:
-            return  # Do not attribute a loaded page to a role before the account read arrives.
-        self.add(kind, row)
+        role = 'admin' if 'admin' in roles else '+'.join(roles)
+        self.roles[page] = role
+        rows = self.awaiting_account.pop(page, [])
+        if role:
+            for kind, row in rows:
+                self.add(kind, {**row, 'role': role})
+
+    def record(self, source, rows):
+        frame, page = source['frame'], source['page']
+        if frame != page.main_frame:
+            return
+        for kind, row in rows:
+            role = 'signed-out' if row['page'] == 'sign-in' else self.roles.get(page)
+            if role is None:
+                self.awaiting_account.setdefault(page, []).append((kind, row))
+            elif role:
+                self.add(kind, {**row, 'role': role})
 
     def write(self):
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -51,5 +78,7 @@ def init_script(record):
 
 def install(context, coverage=None):
     if coverage is not None:
+        # Reading a completed Playwright response leaves the page's fetch and response stream alone.
+        context.on('requestfinished', coverage.account_read)
         context.expose_binding('__recordUiCoverage', coverage.record)
     context.add_init_script(init_script(coverage is not None))
