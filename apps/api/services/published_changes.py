@@ -26,7 +26,7 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 1
+PUBLISHED_CHECK_VERSION = 2
 
 
 def slot(row):
@@ -111,29 +111,22 @@ def validation_scope(db, workspace, data, *, own=None):
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
     from packages.domain.recurrence import inactive
-    from packages.domain.validation import available_for_coverage, blocking_restrictions, index_person_rows
+    from packages.domain.validation import coverage_eligible, index_person_rows
     inputs = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data),
-              '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
-    # Approved calendar protection is compiled as a restriction by the coverage evaluator.
-    protection_ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
-    protection_ids.update(binding['source_policy_id'] for row in data.get('source_bindings', ())
-                          if (binding := row.get('data', row)).get('source_catalogue_id') == 'protected_time')
-    protected = []
-    if protection_ids:
-        inputs['policies'] = active_rules(inputs)
-        protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids]
+              '_coverage_availability_cache': {}, '_qualification_cache': {}, '_restriction_index_cache': {}}
+    policies = inputs.get('_active_policies')
+    inputs['policies'] = active_rules(inputs) if policies is None else policies
     for sh in own:
-        if inactive(sh):
+        if sh['id'] in changed or inactive(sh):
             continue
-        unavailable = set()
+        ineligible = set()
         for p in sh['participants']:
             pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
-            if not available_for_coverage(inputs, pid, start, end) or (
-                    protected and next(blocking_restrictions(inputs, pid, sh, start, end, policies=protected), None)):
-                unavailable.add(pid)
-        if unavailable:
+            if not coverage_eligible(inputs, sh, None, pid, start, end):
+                ineligible.add(pid)
+        if ineligible:
             affected.append(sh)
-            people.update(unavailable)
+            people.update(ineligible)
     # The person-rule pass does not replace per-participant session checks on other duties.
     affected_ids = {sh['id'] for sh in affected}
     other_duties = {a['id']: b for a, b in matched

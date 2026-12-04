@@ -1248,6 +1248,15 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     return points
 
 
+def coverage_eligible(data, shift, definition, person_id, a, b):
+    if not available_for_coverage(data, person_id, a, b):
+        return False
+    if definition is None:
+        definition = effective_type_definition(data, shift)
+    return (qualified(data, person_id, shift, definition, a, b)
+            and not restriction_blocks(data, person_id, shift, a, b))
+
+
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
     """Present, eligible and available people, shared by staffing validation and rule reach."""
     definition = effective_type_definition(data, shift) if definition is None else definition
@@ -1260,9 +1269,7 @@ def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
             return []
     return [p for p in shift['participants']
         if any(lo <= a and b <= hi for lo, hi in intervals(p))
-        and available_for_coverage(data, p['person_id'], a, b)
-        and qualified(data, p['person_id'], shift, definition, a, b)
-        and not restriction_blocks(data, p['person_id'], shift, a, b)]
+        and coverage_eligible(data, shift, definition, p['person_id'], a, b)]
 
 
 def staffing_policy_key(policy):
