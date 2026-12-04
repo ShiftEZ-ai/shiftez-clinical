@@ -456,7 +456,7 @@ def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_f
 
 
 def test_calendar_unsure_subscribe_never_reaches_the_next_account(private_feed_browser, live_server, h):
-    published(h)
+    published(h, days=2)  # the second person's duty keeps Add to calendar on the next account's Home
     # The next account has its own working link, never fetched yet: its panel must say so.
     link_person(h, h.seed['identities']['coordinator'], h.seed['people'][1])
     h.command('coordinator', 'calendar_feed.create', {})
