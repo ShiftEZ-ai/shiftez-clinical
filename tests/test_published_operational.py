@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ParticipantInput, ROLE_NAMES
 from packages.domain.time import pin_clock, now, aware
+from packages.domain.validation import finding_observations
 from .governance_support import identity
 
 
@@ -107,7 +108,8 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     assert view['health']['summary']['places_open'] == 1
     window = h.get(role, url + '/parts?part=validation&start=2026-10-04&end=2026-10-05')
     for findings in (validation['findings'], window['items']):
-        findings = [f for f in findings if f['shift_id'] == duty['id'] and f['severity'] == 'error']
+        findings = [f for f in finding_observations({'findings': findings})
+                    if f['shift_id'] == duty['id'] and f['severity'] == 'error']
         assert ('UNAVAILABLE', person) in {(f['code'], f['person_id']) for f in findings}
         assert 'COVERAGE_GAP' in {f['code'] for f in findings}
     assert [(row['places_filled'], row['places_needed']) for row in window['coverage']] == [(1, 2)]
@@ -160,19 +162,19 @@ def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
 
 
 def test_away_rotation_rechecks_cover_on_an_unchanged_published_duty(h):
-    from .test_residency import setup_residency
+    from .test_residency import rotation_value, setup_residency
 
-    _, _, cohort, _, people, _ = setup_residency(h)
+    _, _, cohort, types, people, _ = setup_residency(h)
     pub, amendment = two_person_duty_amendment(h)
     before = frozen(h, pub)
-    h.configure('rotations', {'person_id': people[0], 'cohort_id': cohort['id'],
-        'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'department_available': False}, role='coordinator')
+    rotation = rotation_value(people[0], cohort, types[0], start='2026-10-04', end='2026-10-05')
+    h.configure('rotations', {**rotation, 'department_available': False}, role='coordinator')
 
     detail = h.detail(amendment)
     check = detail['workspace']['validation']
     assert detail['change_diff']['sessions'] == []
     assert not check['valid']
-    assert {(f['code'], f['person_id']) for f in check['findings'] if f['severity'] == 'error'} >= {
+    assert {(f['code'], f['person_id']) for f in finding_observations(check) if f['severity'] == 'error'} >= {
         ('EXTERNAL_ROTATION', people[0]), ('COVERAGE_GAP', None)}
     assert [(row['places_filled'], row['places_needed']) for row in check['coverage']] == [(1, 2)]
     assert frozen(h, pub) == before
@@ -197,7 +199,7 @@ def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h
     check = detail['workspace']['validation']
     assert detail['change_diff']['sessions'] == []
     assert not check['valid']
-    assert {(f['code'], f['person_id']) for f in check['findings'] if f['severity'] == 'error'} >= {
+    assert {(f['code'], f['person_id']) for f in finding_observations(check) if f['severity'] == 'error'} >= {
         ('RESTRICTION', person), ('COVERAGE_GAP', None)}
     assert [(row['places_filled'], row['places_needed']) for row in check['coverage']] == [(1, 2)]
     assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
