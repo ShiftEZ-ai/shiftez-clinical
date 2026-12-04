@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import subprocess
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
@@ -360,7 +361,10 @@ def download_steps(tmp_path, monkeypatch):
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
 
-    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None):
+    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
+              archive_sizes=None, archive_limits=None):
+        archive_sizes = archive_sizes or {}
+        archive_limits = archive_limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
             data = BytesIO()
@@ -372,6 +376,8 @@ def download_steps(tmp_path, monkeypatch):
             row = {"id": artifact_id, "name": name, "expired": False}
             if fault != "missing_digest":
                 row["digest"] = "sha256:" + digest
+            if name in archive_sizes:
+                row["size_in_bytes"] = archive_sizes[name]
             artifacts.append(row)
 
         def list_artifacts(command, *, timeout, stderr):
@@ -380,16 +386,18 @@ def download_steps(tmp_path, monkeypatch):
             return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
 
         def get_archive(command, *, stdout, stderr, timeout, check):
-            assert timeout == ci_artifacts.ARCHIVE_SECONDS and check and stderr == subprocess.PIPE
             assert command[-1].startswith("repos/example/project/actions/artifacts/")
             artifact_id = int(command[-1].split("/")[-2])
-            assert artifacts[artifact_id - 1]["name"] in names
+            name = artifacts[artifact_id - 1]["name"]
+            assert name in names
+            expected_limit = archive_limits.get(name, ci_artifacts.ARCHIVE_SECONDS)
+            assert timeout == expected_limit and check and stderr == subprocess.PIPE
             if fault == "timeout":
                 raise subprocess.TimeoutExpired(command, timeout)
             stdout.write(payloads[artifact_id])
 
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
-        monkeypatch.setattr(subprocess, "run", get_archive)
+        monkeypatch.setattr(subprocess, "run", Mock(side_effect=get_archive))
         scratch = tmp_path / "scratch"
         scratch.mkdir()
         root = None if destinations else tmp_path / ".candidate-evidence/test-results"
@@ -465,6 +473,48 @@ def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_step
     assert all(ci_artifacts.INPUT.fullmatch(name) for name in names)
     destinations = {name: tmp_path / name for name in names}
     files = {name: {"proof.txt": name.encode()} for name in names}
-    assert fetch(["ci-dependencies-1", "ci-plan-1", *names], files, destinations=destinations) == names
+    assert fetch(["ci-dependencies-1", "ci-plan-1", *names], files, destinations=destinations,
+                 archive_sizes={"ci-dependencies-2": 1_000_000}) == names
     for name, target in destinations.items():
         assert (target / "proof.txt").read_bytes() == name.encode()
+
+
+@pytest.mark.parametrize("name, size, limit", [
+    ("ci-browser-1", 1_000_000, 60),
+    ("ci-browser-1", 211_079_956, 106),
+    ("ci-browser-1", 500_000_000, 120),
+    ("ci-dependencies-1", 316_775_758, 159),
+    ("ci-dependencies-1", 500_000_000, 180),
+])
+def test_large_input_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, name, size, limit):
+    fetch, _ = download_steps
+    names = [name, "ci-web-1", "ci-plan-1"]
+    destinations = {artifact: tmp_path / artifact for artifact in names}
+    assert fetch(names, destinations=destinations, archive_sizes={name: size}, archive_limits={name: limit}) == names
+    log = capsys.readouterr().out
+    assert f"{name} download: " in log
+    assert f"of {size} bytes in " in log
+
+
+@pytest.mark.parametrize("size", [None, -1, True, "211079956"])
+@pytest.mark.parametrize("name", ["ci-browser-1", "ci-dependencies-1"])
+def test_invalid_large_input_archive_size_is_refused_before_download(download_steps, tmp_path, name, size):
+    fetch, _ = download_steps
+    with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
+        fetch([name], destinations={name: tmp_path / name}, archive_sizes={name: size})
+    subprocess.run.assert_not_called()
+
+
+@pytest.mark.parametrize("name, size, limit", [
+    ("ci-browser-1", 211_079_956, 106),
+    ("ci-dependencies-1", 316_775_758, 159),
+])
+def test_large_input_archive_timeout_is_terminal(download_steps, tmp_path, capsys, name, size, limit):
+    fetch, _ = download_steps
+    target = tmp_path / name
+    with pytest.raises(SystemExit, match=f"limit {limit}s"):
+        fetch([name], destinations={name: target}, fault="timeout", archive_sizes={name: size},
+              archive_limits={name: limit})
+    subprocess.run.assert_called_once()
+    assert f"{name} download: 0 of {size} bytes in " in capsys.readouterr().out
+    assert not target.exists()
