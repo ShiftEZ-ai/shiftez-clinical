@@ -3,9 +3,7 @@
   "note": "Reviewed first-slice gaps; this list may only shrink. New uncovered contract items fail the coverage gate.",
   "gaps": [
     "condition.assignment_type_ids",
-    "condition.capability_ids",
     "condition.capacity",
-    "condition.category_ids",
     "condition.cohort_ids",
     "condition.date",
     "condition.date_set_ids",
@@ -23,7 +21,6 @@
     "condition.number",
     "condition.person_ids",
     "condition.points",
-    "condition.programme_ids",
     "condition.rota_ids",
     "condition.rotation_type_ids",
     "condition.service_ids",
