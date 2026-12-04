@@ -11,6 +11,7 @@ from threading import Event, RLock
 from types import SimpleNamespace as Line
 from typing import NamedTuple
 from uuid import UUID
+from weakref import ref
 
 from sqlalchemy import case, func, literal, select, tuple_
 from sqlalchemy.sql.elements import BindParameter
@@ -36,6 +37,11 @@ _catalogue_cache_lock = RLock()
 _baseline_catalogue_cache = OrderedDict()
 
 MIGRATED = "Rule catalogue: rules as lines"
+
+
+def _cache_database(db):
+    """Key process-local data by engine without keeping disposed engines alive."""
+    return ref(db.get_bind().engine) if db is not None else None
 
 
 class RulesCapture(NamedTuple):
@@ -924,8 +930,9 @@ def _source_options(db, actor, live):
         return options
 
     workspace_ids = [workspace.id for workspace in workspaces]
+    database = _cache_database(db)
     with _catalogue_cache_lock:
-        cached_keys = tuple(_baseline_catalogue_cache)
+        cached_keys = tuple(key for scope, key in _baseline_catalogue_cache if scope == database)
     baseline = m.WorkspaceBaseline
     latest = select(
         baseline.id,
@@ -962,7 +969,7 @@ def _source_options(db, actor, live):
         included_sources = row['included_sources'] or []
         if 'rules' not in included_sources:
             continue
-        key = (row['id'], row['payload_hash'])
+        key = (database, (row['id'], row['payload_hash']))
         with _catalogue_cache_lock:
             snapshot = _baseline_catalogue_cache.get(key)
             if snapshot is not None:
@@ -1279,7 +1286,8 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
     from .read_projections import cached_department, department_audience
     audience_values = ('catalogue-shared-v1', version, include_hidden, str(day), catalogue_id, in_force_only)
     audience = department_audience(db, actor, audience_values, shared_body=True)
-    key = (actor.department_id, version, include_hidden, str(day), catalogue_id, in_force_only, stamp, audience)
+    key = (_cache_database(db), actor.department_id, version, include_hidden, str(day), catalogue_id, in_force_only,
+           stamp, audience)
     with _catalogue_cache_lock:
         cached = _catalogue_cache.get(key)
         if cached is not None:
