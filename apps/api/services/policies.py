@@ -253,6 +253,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     direct_people = []
     if isinstance(definition.rule, s.AllocationPreference):
         direct_people = definition.rule.supervisor_ids
+        condition_references(db, actor, definition.rule.supervisor_conditions, reference_rows=reference_rows)
     elif isinstance(definition.rule, s.MinimumCover):
         direct_people = definition.rule.when_person_ids
     if direct_people:
