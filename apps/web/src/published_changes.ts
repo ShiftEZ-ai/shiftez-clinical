@@ -225,10 +225,10 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const v=reply?.validation,errors=v?.error_count||0,found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
     const route=set().urgent_route;let urgency:Urgency=route.active&&urgentFirst(s,zone)?'urgent':'routine';
     const check=!reply?'':errors||v?.warning_count?el('div',{class:'pc-check'},...findingGroups(found,hooks),
-        errors?note(`${plural(errors,'must-fix finding')}: choose someone else to send this change.`,'error'):'')
+        errors?note(`${plural(errors,'must-fix finding')}: fix these findings before sending the changes.`,'error'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},'Passes every check'),
         el('button',{type:'button',class:'icon-button bare','aria-label':'What was checked','data-help':'',
-          'data-tip':`Checked: this session and ${joining}’s other duties (rest, hours, leave). Sessions you did not change keep the checks they were published with.`},icon('help')));
+          'data-tip':'This checks changed sessions, sessions with someone unavailable due to leave, protected time or an away rotation, and other duties with published findings for affected people. It also checks rules that span their duties. Other sessions you did not change keep the checks they were published with.'},icon('help')));
     const why=el('p',{class:'pc-why muted',id:'pc-send-why'}),sendFailed=el('div',{class:'pc-failed'});
     const send=withIcon(button(sendLabel(urgency,1),()=>go(),'primary small',{'aria-describedby':'pc-send-why'}),'send');
     const unsent=()=>live(pub).filter(x=>x.status==='draft').length||1;
