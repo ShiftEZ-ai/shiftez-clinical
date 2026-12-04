@@ -441,13 +441,15 @@ def test_draft_lead_order_uses_a_rank_that_ends_after_capture(h):
     draft = h.refresh_draft_baseline(draft)
     placed = h.shift(draft, typ=typ['id'], people=[{'person_id': first, 'start': START, 'end': END, 'team_lead': True}, fallback])
     assert placed['validation']['valid']
+    baseline_path = f"/api/workspaces/{draft['id']}/baseline"
+    baseline_hash = h.get('coordinator', baseline_path)['snapshot_hash']
 
     update_catalogue(h, 'categories', rank, ends_on=START[:10])
     checked = h.lifecycle(placed['workspace'], 'validate')
     assert {f['code'] for f in checked['validation']['findings'] if f['rule_id'] == active['id']} == {
         'LEAD_NOT_QUALIFIED', 'LEAD_GAP',
     }
-    assert checked['workspace']['snapshot_hash'] == placed['workspace']['snapshot_hash']
+    assert h.get('coordinator', baseline_path)['snapshot_hash'] == baseline_hash
 
 
 def test_leadership_dates_clock_cutover_and_strict_qualification(h):
