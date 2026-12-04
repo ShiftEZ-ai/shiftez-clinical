@@ -719,8 +719,13 @@ def test_back_to_warm_home_uses_the_report_state_already_seen_on_week(browser, l
     report_badge = 'Reported · waiting for approval'
     calendar = re.compile(r'/api/calendar\?[^#]*&person_id=' + viewer + r'$')
 
-    def is_personal_calendar(reply):
-        return bool(calendar.search(reply.url)) and reply.ok
+    initial_calendars = []
+
+    def capture_initial_calendar(route):
+        response = route_fetch(route)
+        if response.ok:
+            initial_calendars.append(response.json())
+        route.fulfill(response=response)
 
     def report_statuses(body):
         events = {e['id']: e for e in body['events'] if e['kind'] == 'duty'}
@@ -730,9 +735,12 @@ def test_back_to_warm_home_uses_the_report_state_already_seen_on_week(browser, l
         page.add_init_script('window.EventSource = undefined')
         page.route('**/api/pulse', lambda route: route.fulfill(json=pulse))
         page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
-        with page.expect_response(is_personal_calendar) as initial:
-            restart_app(page)
-        assert report_statuses(initial.value.json()) == ['submitted'] * 3
+        page.route(calendar, capture_initial_calendar)
+        restart_app(page)
+        wait_held(page, initial_calendars)
+        page.unroute(calendar, capture_initial_calendar)
+        initial = initial_calendars[0]
+        assert report_statuses(initial) == ['submitted'] * 3
         expect(hero.get_by_text(report_badge, exact=True)).to_be_visible()
         expect(coming.get_by_text('Reported', exact=True)).to_have_count(2)
         home_url = page.url
@@ -747,7 +755,7 @@ def test_back_to_warm_home_uses_the_report_state_already_seen_on_week(browser, l
         with page.expect_response(lambda reply: reply.url.endswith(week) and reply.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05?edit=none')
         current = fresh.value.json()
-        assert current['availability_revision'] > initial.value.json()['availability_revision']
+        assert current['availability_revision'] > initial['availability_revision']
         visible = {d['id']: d for d in current['shifts']}
         assert [visible[shift]['absence_reports'] for shift in shifts[:2]] == [[], []]
         assert [r['request_id'] for r in visible[shifts[2]]['absence_reports']] == [surviving['id']]
