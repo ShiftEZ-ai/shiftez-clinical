@@ -61,6 +61,10 @@ def test_every_schedule_layout_draws_a_draft_and_a_published_rota(browser, live_
         # The rule map can finish after the heading appears and bring focus into the panel.
         # Clear the selection from the grid, after the panel's initial focus has settled.
         expect(panel.locator(':focus')).to_have_count(1)
+        # The pointer leaves before the day takes focus: help still pending from the click's hover would otherwise be
+        # kept by that focus, open just before the key and take the Escape.
+        page.mouse.move(-1, -1)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
         day.focus()
         press_escape(page)
         expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
