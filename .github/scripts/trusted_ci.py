@@ -26,6 +26,19 @@ from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry,
 TRUSTED = Path(__file__).resolve().parents[2]
 PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+PR_HARD_LIMIT_TESTS = (
+    ("clinical safety",
+     ("packages/domain/", "packages/contracts/rule_catalogue.py", "packages/contracts/schemas.py",
+      "apps/worker/", "apps/api/services/rule", "apps/api/services/bulk_rule",
+      "apps/api/services/planning", "apps/api/services/generation", "apps/api/commands.py"),
+     {"tests/test_mandatory_safety_rules.py", "tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}),
+    ("organisation isolation", ("apps/api/", "packages/contracts/tenancy.py"),
+     {"tests/test_organisation_isolation.py"}),
+    ("data safety", ("migrations/", "packages/contracts/audit.py", "apps/api/services/audit_log.py",
+      "apps/api/models.py", "apps/api/db.py",
+      "apps/api/services/leaver", "apps/api/commands.py"),
+     {"tests/test_data_safety.py", "tests/test_migration_ids.py"}),
+)
 TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
@@ -42,7 +55,7 @@ def settings(*, plan=None):
                 or any(type(n) is not int or n < 1 for n in group_shards.values())):
             raise ValueError("Protected merge-group shard counts are invalid")
         event = os.getenv("GITHUB_EVENT_NAME")
-        if event == "merge_group" or (event == "pull_request" and plan is not None and "selection" not in plan):
+        if event == "merge_group" or (event == "pull_request" and plan is not None):
             data.update(group_shards)
     return data
 
@@ -96,26 +109,40 @@ def quarantine_revision(branch, default, base, candidate):
 def pr_scope(data, git, trusted_sha, base, candidate):
     pr = data["pull_request"]
     branch = pr["base"]["ref"]
-    if ((branch != policy.default_branch(data) and not policy.release_branch(branch))
+    default = policy.default_branch(data)
+    if ((branch != default and not policy.release_branch(branch))
             or any(label["name"] == "full-ci" for label in pr["labels"])):
+        print("PR test selection: FULL (event target or explicit full selection)")
+        return None
+    if branch == default and trusted_sha != base:
+        print("PR test selection: FULL (protected ownership differs from the verified PR base)")
         return None
     changed = pr_changed_files(base, candidate, git)
     if not changed:
+        print("PR test selection: FULL (no verified changed paths)")
         return None
     if any(policy.protected(path.encode()) or path.rsplit("/", 1)[-1] == "generated.ts"
-           or path.startswith(("migrations/", "packages/contracts/")) or path.endswith((".lock", "-lock.json"))
+           or path.endswith((".lock", "-lock.json"))
            for path in changed):
+        print("PR test selection: FULL (CI configuration, generated configuration or lock input)")
+        return None
+    if branch != default and any(path.startswith(("migrations/", "packages/contracts/")) for path in changed):
+        print("PR test selection: FULL (release ownership for migration or contract inputs is unresolved)")
         return None
     inventory = policy.control_inventory(base if policy.release_branch(branch) else trusted_sha)
     for path in sorted(changed):
         before, after = policy.read_file(base, path), policy.read_file(candidate, path)
-        tier, _ = policy.tier(path, before, after, inventory)
+        tier, reason = policy.tier(path, before, after, inventory)
         if tier == 1 or path.rsplit("/", 1)[-1] == "conftest.py":
+            print(f"PR test selection: FULL (test configuration or control: {reason})")
             return None
         if tier == 2 and not (
             path.startswith(("apps/", "packages/")) and path.endswith((".py", ".ts", ".css"))
+            or branch == default and (path.startswith("migrations/versions/")
+                                      or path.startswith("tests/") and not Path(path).name.startswith("test_"))
             or ordinary_test_module(path, before, after, inventory)
         ):
+            print("PR test selection: FULL (ownership of a test or build input is unresolved)")
             return None
     return changed
 
@@ -133,30 +160,37 @@ def ordinary_test_module(path, before, after, inventory):
         return False
 
 
-def affected_files(changed, files, *, exact_base=False):
-    if not changed or not PR_SMOKE <= files:
-        return None
-    required = (PR_SMOKE - {PR_BROWSER_SMOKE}) | (changed & files)
+def pr_required_files(changed, files, *, exact_base=False):
+    required = changed & files
+    if not exact_base:
+        required |= PR_SMOKE
     if any(TOP_LEVEL_TEST.fullmatch(path) for path in changed):
         required |= TEST_SOURCE_GUARDS
+    for group, prefixes, tests in PR_HARD_LIMIT_TESTS:
+        touched = {area for area in prefixes if any(path.startswith(area) for path in changed)}
+        if touched:
+            print(f"PR hard-limit coverage: {group} (changed inputs in {', '.join(sorted(touched))})")
+            required |= tests
+    return required
+
+
+def affected_files(changed, files, *, exact_base=False):
+    if not changed:
+        return None
+    required = pr_required_files(changed, files, exact_base=exact_base)
     if not required <= files:
+        print("PR test selection: FULL (the candidate inventory is missing a required test)")
         return None
     try:
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-        owners = selector["direct_test_owners"](sorted(changed), files)
+        owners = selector["direct_test_owners"](sorted(changed), files, direct_only=exact_base)
     except Exception as error:
-        print("::warning::PR selector failed (" + type(error).__name__ + "); running the full suite")
+        print(f"::warning::PR test selection: FULL (selector error: {type(error).__name__})")
         return None
     if not isinstance(owners, set) or not owners <= files:
+        print("PR test selection: FULL (missing or invalid test ownership)")
         return None
-    selected = required | owners
-    # The owner graph comes from the protected checkout, which must match the diff base for this decision.
-    narrow = exact_base and all(TOP_LEVEL_TEST.fullmatch(path) or
-                               (path.endswith(".md") and ("/" not in path or path.startswith("docs/")))
-                               for path in changed)
-    if not narrow or any(Path(path).name.startswith("test_browser") for path in selected):
-        selected.add(PR_BROWSER_SMOKE)
-    return selected
+    return required | owners
 
 
 def test_inventory():
@@ -198,13 +232,20 @@ def plan(base, measurement):
     selected_files = None
     if event is not None and not context["bootstrap"]:
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
-        changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
+        try:
+            changed = pr_scope(event, policy.git, trusted_sha, base, candidate)
+        except Exception as error:
+            print(f"::warning::PR test selection: FULL (scope reader error: {type(error).__name__})")
+            changed = None
         if changed is not None:
             selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
+        if selected_files is not None:
+            print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
     config = settings(plan=None if measurement else result)
+    pr_defaults = settings() if selected_files is not None else config
     for suite in ("unit", "browser"):
         selected = [p for p in files if Path(p).name.startswith("test_browser") == (suite == "browser")]
         seconds = data["suites"][suite]["files"]
@@ -214,6 +255,12 @@ def plan(base, measurement):
             total = sum(seconds.get(path, median) for path in selected)
             count = min(count, len(selected), max(1, math.ceil(total / 120)))
         shards = hosted.balance(selected, seconds, count) if count else []
+        smaller_count = pr_defaults[suite + "_shards"]
+        if count > smaller_count:
+            # Extra runners only help when they shorten the longest planned shard.
+            smaller = hosted.balance(selected, seconds, smaller_count)
+            if max(row["expected_seconds"] for row in smaller) <= max(row["expected_seconds"] for row in shards):
+                shards = smaller
         result["suites"][suite] = {"shards": shards,
                                   "median_files": sorted(set(selected) - seconds.keys())}
     return result
@@ -475,6 +522,9 @@ def main():
         values.update({suite + "_matrix": json.dumps(list(range(1, len(candidate["suites"][suite]["shards"]) + 1)))
                        for suite in ("unit", "browser")})
         values.update({suite + "_count": len(row["shards"]) for suite, row in candidate["suites"].items()})
+        if "selection" in candidate:
+            values["affected_unit_files"] = json.dumps(sorted(
+                path for shard in candidate["suites"]["unit"]["shards"] for path in shard["files"]))
         output(values)
         return
     if seal != args.plan_sha256 or args.replica not in candidate["replicas"] or args.suite is None:
