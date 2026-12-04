@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_overtime_volunteer import offer_rule, offer, decide, facts, conditions, REASON
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, holding, wait_held  # noqa: F401
-from .test_browser_requests import new_request, row, PHONE
+from .test_browser_requests import confirm_withdrawal, new_request, row, PHONE
 from .test_browser_live_scopes import command
 
 pytestmark = pytest.mark.browser
@@ -241,13 +241,16 @@ def test_staff_withdraw_an_approved_overtime_offer(browser, live_server, h):
         navigate(page, f"requests?open={row_['id']}")
         panel = page.get_by_role('region', name='Available for overtime')
         expect(panel).to_contain_text('Approved')
-        panel.get_by_role('button', name='Withdraw offer', exact=True).click()
-        page.get_by_role('dialog', name='Withdraw offer').get_by_role('button', name='Withdraw offer', exact=True).click()
-        expect(page.locator('#toast-tray').get_by_text('Offer withdrawn.', exact=True)).to_be_visible()
+        undo = confirm_withdrawal(page, h, row_, 'Withdraw offer', 'You will no longer be offered overtime on these days.',
+                                  'Offer withdrawn.')
+        assert h.get('coordinator', '/api/requests/all?id=' + row_['id'])['item']['stage'] == 'withdrawn'
+        assert facts(h) == []  # withdrawing retires the offer it granted
+        undo.click()
+        expect(page.locator('#toast-tray').get_by_text('Undone.', exact=False)).to_be_visible()
+        assert h.get('coordinator', '/api/requests/all?id=' + row_['id'])['item']['stage'] == 'approved'
+        assert facts(h)
     finally:
         context.close()
-    assert h.get('coordinator', '/api/requests/all?id=' + row_['id'])['item']['stage'] == 'withdrawn'
-    assert facts(h) == []  # withdrawing retires the offer it granted
 
 
 def test_coordinator_authors_an_overtime_cap_and_an_approver_can_read_it(browser, live_server, h):
