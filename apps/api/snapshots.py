@@ -1723,6 +1723,27 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in
         ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')})
+    # Amendment reach uses the actual checked rules and the facts their qualification predicates read.
+    # Keep this private with the other frozen qualification evidence.
+    from packages.domain.conditions import active_rules
+    from packages.domain.validation import supervision_commitments
+    department_id = workspace.department_id
+    person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
+    commitments = supervision_commitments(data)
+    result['fairness_qualification']['cover'] = json_value({
+        **{key: {ident: row for ident, row in data[key].items() if row['department_id'] == department_id}
+           for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')},
+        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
+                   for pid in person_ids if pid in data['people']},
+        'policies': [policy for policy in active_rules(data) if policy['department_id'] == department_id],
+        'commitments': {pid: commitments[pid] for pid in person_ids if pid in commitments},
+        'availability': [{key: row[key] for key in ('id', 'person_id', 'start', 'end')}
+                         for row in data['availability'] if row['person_id'] in person_ids],
+        'exceptions': [{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision',
+                                                   'starts_on', 'ends_on')}
+                       for row in data['exceptions'] if row['person_id'] in person_ids
+                       and row['department_id'] == department_id and row['status'] == 'approved'],
+    })
     result['leadership'] = {'format': 1, 'workspace_id': workspace.id,
         'type_lead_ownership': json_value(data.get('type_lead_ownership', [])),
         'policies': json_value([p for p in data['policies'] if p['definition']['rule']['kind'] == 'team_lead_requirement'
@@ -1754,7 +1775,6 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
                        for wish in result['wishes']]
     result["availability_revision"] = org.availability_revision
     result["input_revision"] = org.input_revision
-    person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
         select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids)))}
     # Keep issued evidence on the checked catalogue basis and scoped to this rota.
