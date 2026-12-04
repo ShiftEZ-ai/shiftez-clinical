@@ -242,6 +242,44 @@ def check_published_eligibility(data, ids, spec):
 
 
 @register_check
+def check_published_leave_cover(data, ids, spec):
+    h, expected = spec['_harness'], spec['expect']['publication']
+    first, second = expected['starts_at']
+    end_first, end_second = expected['ends_at']
+    present = h.seed['people'][:2]
+    rota = h.shift(data['workspace'], first, end_first, people=present, typ=ids['duty'])['workspace']
+    rota = h.shift(rota, second, end_second, people=present, typ=ids['duty'])['workspace']
+    pub = h.publish(rota)['publication_id']
+    pending = f'/api/publications/{pub}/pending-changes'
+    issued = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    first_duty, second_duty = sorted(issued, key=lambda row: row['start'])
+    staged = h.command('coordinator', 'publication.change', {
+        'kind': 'replace', 'shift_id': second_duty['id'], 'assignment_id': second_duty['participants'][0]['id'],
+        'person_id': h.seed['people'][2], 'reason': 'Arrange a change on another day'}, target=pub)
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the scheduled change'},
+                          target=pub, revision=staged['workspace']['revision'])['workspace']
+
+    request = h.command('coordinator', 'request.create', {
+        'person_id': present[0], 'start': first, 'end': end_first, 'private_reason': 'Synthetic annual leave'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent leave decision'},
+              request['id'], request['revision'])
+
+    url = f"/api/workspaces/{submitted['id']}"
+    review = h.get('approver', url + '/review')
+    [changed] = review['change_diff']['sessions']
+    assert changed['before']['id'] == second_duty['id'] != first_duty['id']
+    for check in (h.get('coordinator', pending)['workspace']['validation'], review['workspace']['validation']):
+        findings = [f for f in finding_observations(check) if f['severity'] == 'error']
+        assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == present[0] for f in findings)
+        bound = [f for f in findings if f['code'] == 'SCOPED_COVERAGE_GAP' and f['rule_id'] == ids['cover']]
+        assert bound
+    fix = h.get('approver', url + '/fix-list')
+    assert fix['summary']['must'] > 0
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (3, 4)
+    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
+@register_check
 def check_interaction(data, ids, spec):
     sid, night = ids['early'], ids['night']
     data = copy.deepcopy(data)
