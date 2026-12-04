@@ -275,6 +275,8 @@ def test_validation_status_read_exposes_the_compact_complete_check_delta(h):
     assert status['status'] == 'succeeded' and status['delta']['kind'] == 'complete_check'
     assert status['delta']['workspace_id'] == w['id'] and not status['delta']['partial']
     assert isinstance(status['delta']['validation']['findings'], list)
+    fix_list = h.get('coordinator', '/api/workspaces/' + w['id'] + '/fix-list')
+    assert status['delta']['health']['summary']['fix_list']['summary']['must'] == fix_list['summary']['must']
     # Status keeps the polling projection; the raw job result remains behind detail/full=true.
     assert 'input_snapshot' not in status and 'read_metadata' not in status
 
