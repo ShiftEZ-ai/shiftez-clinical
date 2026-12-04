@@ -228,7 +228,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
         errors?note(`${plural(errors,'must-fix finding')}: fix these findings before sending the changes.`,'error'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},'Passes every check'),
         el('button',{type:'button',class:'icon-button bare','aria-label':'What was checked','data-help':'',
-          'data-tip':'This checks changed sessions and duties affected by current availability, eligibility, skill seats, supervision, team lead qualifications or cover rules. It also checks published findings for affected people and rules that span their duties. All other sessions keep their published checks.'},icon('help')));
+          'data-tip':'This checks the sessions you changed and any duty that current availability, eligibility, required skills, supervision, team lead or cover rules now affect. It also checks published findings for the people affected and rules that span their duties. All other sessions keep their published checks.'},icon('help')));
     const why=el('p',{class:'pc-why muted',id:'pc-send-why'}),sendFailed=el('div',{class:'pc-failed'});
     const send=withIcon(button(sendLabel(urgency,1),()=>go(),'primary small',{'aria-describedby':'pc-send-why'}),'send');
     const unsent=()=>live(pub).filter(x=>x.status==='draft').length||1;

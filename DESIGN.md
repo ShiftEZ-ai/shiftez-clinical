@@ -1011,8 +1011,8 @@ and a desktop window narrowed below it gets the same rule at once.
   reads "This session is closed". There is no month-wide amendment form for these.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
-  assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers changed sessions, sessions with
-  current availability, eligibility, skill seats, supervision, team lead qualifications or cover rules, published
+  assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that
+  current availability, eligibility, required skills, supervision, team lead or cover rules now affect, published
   findings for affected people, and rules that span their duties. All other sessions keep their published checks. Then Approval (Urgent
   "N approvers notified now" only when an urgent route is configured, else Routine), and one primary named after the
   step ("Send for urgent approval").
