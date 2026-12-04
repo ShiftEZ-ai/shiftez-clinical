@@ -245,11 +245,13 @@ def test_inputs_changed_during_the_run_applies_what_still_fits(browser, live_ser
         context.close()
 
 
+# The inbox signal must cross from the test process to the live server process.
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browser, live_server, h):
     w, other = _workspace(h, 'Run message rota'), _workspace(h, 'Run message other rota')
     recipient = h.get('coordinator', '/api/me')['identity_id']
-    same_rota_title = 'Auto-schedule found conflicting requirements'
-    other_rota_title = 'Auto-schedule finished with gaps'
+    same_rota_title = 'Conflicting requirements for the open rota'
+    other_rota_title = 'Auto-schedule found conflicting requirements'
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'dark')
     try:
         # Opening the inbox sets the unread baseline even if the stream's first pulse has not arrived.
@@ -261,13 +263,12 @@ def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browse
         expect(menu).to_be_hidden()
         expect(panel).to_be_visible()
         toasts = page.locator('#toast-tray .toast')
-        for workspace, outcome, title, said in ((w, 'infeasible', same_rota_title, 0),
-                                               (other, 'partial', other_rota_title, 1)):
+        for workspace, title, said in ((w, same_rota_title, 0), (other, other_rota_title, 1)):
             # Wait for the rise's full notification read before testing for an absent toast.
             with page.expect_request_finished(f'{live_server}/api/notifications') as read:
                 with transaction(h.app.state.engine, write=True) as db:
                     event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='generation_finished',
-                                     payload={'job_id': str(uuid.uuid4()), 'workspace_id': workspace['id'], 'outcome': outcome},
+                                     payload={'job_id': str(uuid.uuid4()), 'workspace_id': workspace['id'], 'outcome': 'infeasible'},
                                      state='available_in_app', next_attempt_at=m.now())
                     db.add(event)
                     db.flush()
