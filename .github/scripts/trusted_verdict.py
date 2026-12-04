@@ -42,7 +42,8 @@ def policy_context(data, kind, candidate):
     return branch, policy.push_base(data, branch, candidate) if kind == "push" else candidate
 
 
-def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False, pr_labels=()):
+def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False,
+                     trusted_sha=None, pr_labels=()):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -76,8 +77,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
     if pr_unit_only:
         inventory = set(selected["unit"]) | set(selected["browser"])
         if (plan.get("selection") != PR_UNIT_ONLY or plan["replicas"] != [1]
-                or scope is None or selected_files != pr_unit_files(scope, inventory, exact_base=exact_base,
-                                                                  labels=pr_labels)):
+                or scope is None or trusted_sha is None or selected_files != pr_unit_files(
+                    scope, inventory, base=plan["base_sha"], candidate=plan["sha"], trusted_sha=trusted_sha,
+                    labels=pr_labels)):
             raise ValueError("Unit-only plan differs from the verified pull request selection")
     elif partial:
         if scope is None:
@@ -214,7 +216,7 @@ def main():
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base, pr_unit_only=pr_unit_only,
+                                      exact_base=trusted_sha == base, pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
                                       pr_labels=data["pull_request"]["labels"] if pr_unit_only else ())
     if policy.bootstrap(data, kind, base):
         if partial:

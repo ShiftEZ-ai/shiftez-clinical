@@ -120,6 +120,17 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     ("package-lock.json", [], True),
     ("requirements/ci-toolchain.lock.json", [], True),
     ("tests/quarantine.json", [], True),
+    ("tests/quarantine.py", [], True),
+    ("pyproject.toml", [], True),
+    ("package.json", [], True),
+    ("tests/example_plugin.py", [], True),
+    ("tests/example_hooks.py", [], True),
+    ("sitecustomize.py", [], True),
+    ("tsconfig.build.json", [], True),
+    ("vite.config.ts", [], True),
+    ("requirements/ci-runtimes.json", [], True),
+    ("scripts/workflow_helper.py", [], True),
+    ("tests/control_unreadable.py", [], True),
     ("apps/web/src/generated.ts", [], True),
     ("tests/conftest.py", [], True),
     ("tests/shared_fixture.py", [], True),
@@ -155,6 +166,25 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
     monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
     monkeypatch.setattr(trusted_ci.policy, "pr_test_base", lambda *args: base)
+    revisions = {
+        "pyproject.toml": (b"[tool.pytest.ini_options]\naddopts = '-q'\n",
+                           b"[tool.pytest.ini_options]\naddopts = '-x'\n"),
+        "package.json": (b'{"scripts":{"check":"npm run lint"}}', b'{"scripts":{"check":"npm run test"}}'),
+        "tests/example_plugin.py": (None, b"def pytest_configure(config): pass\n"),
+        "tests/example_hooks.py": (b"pass\n", b"def pytest_configure(config): pass\n"),
+        "tests/control_unreadable.py": (b"pass\n", b"[\n"),
+    }
+
+    def policy_inventory(revision):
+        assert revision == base
+        return {"helpers": {"scripts/workflow_helper.py"}, "product_imports": set()}
+
+    def read_file(revision, file):
+        assert revision in (base, candidate) and file in changed
+        return revisions.get(file, (b"# previous\n", b"# changed\n"))[revision == candidate]
+
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", policy_inventory)
+    monkeypatch.setattr(trusted_ci.policy, "read_file", read_file)
     monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
     monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
     monkeypatch.setattr(trusted_ci, "pr_changed_files", lambda *args: changed)
@@ -179,7 +209,8 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
-                                               exact_base=True, pr_unit_only=True, pr_labels=labels)
+                                                exact_base=True, pr_unit_only=True, trusted_sha=base,
+                                                pr_labels=labels)
 
     assert verify(plan) == expected
     with pytest.raises(ValueError, match="Unit-only plan differs"):
@@ -206,9 +237,11 @@ def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
 
+    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: False)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: owners})
     with pytest.raises(ValueError, match="Could not verify affected test ownership"):
-        trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE, exact_base=True)
+        trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE,
+                                 base="base", candidate="candidate", trusted_sha="base")
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])

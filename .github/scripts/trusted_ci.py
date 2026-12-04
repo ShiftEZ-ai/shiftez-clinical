@@ -199,16 +199,32 @@ def affected_files(changed, files, *, exact_base=False):
     return required | owners
 
 
-def pr_unit_files(changed, files, *, exact_base, labels=()):
+def pr_test_controls(changed, base, candidate, trusted_sha):
+    if not changed:
+        return False
+    inventory = policy.control_inventory(trusted_sha)
+    for path in sorted(changed):
+        try:
+            before, after = policy.read_file(base, path), policy.read_file(candidate, path)
+            tier, _ = policy.tier(path, before, after, inventory)
+        except ValueError:
+            # Working Policy refuses unreadable controls independently.
+            return True
+        if tier == 1:
+            return True
+    return False
+
+
+def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
     full = any(label["name"] == "full-ci" for label in labels) or any(
         policy.protected(path.encode()) or path.endswith((".lock", ".lock.json", "-lock.json"))
         or Path(path).name in {"generated.ts", "conftest.py"} for path in changed
     )
     owners = None
-    if not full:
+    if not full and not pr_test_controls(changed, base, candidate, trusted_sha):
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
         owners = selector["direct_test_owners"](
-            sorted(changed), files, direct_only=exact_base,
+            sorted(changed), files, direct_only=trusted_sha == base,
             optional_unowned={path for path in changed if path.endswith(".md")},
         )
         if owners is not None and (not isinstance(owners, set) or not owners <= files):
@@ -266,7 +282,7 @@ def plan(base, measurement, *, pr_unit_only=False):
             raise ValueError("Unit-only planning requires a qualified default-branch pull request")
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_changed_files(base, candidate, policy.git)
-        selected_files = pr_unit_files(changed, set(files), exact_base=trusted_sha == base,
+        selected_files = pr_unit_files(changed, set(files), base=base, candidate=candidate, trusted_sha=trusted_sha,
                                        labels=event["pull_request"]["labels"])
         full_pr_unit = selected_files == {path for path in files if not Path(path).name.startswith("test_browser")}
     elif event is not None and not context["bootstrap"]:
