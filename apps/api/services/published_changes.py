@@ -96,26 +96,39 @@ def validation_scope(db, workspace, data, *, own=None):
     before = schedule.in_force_snapshot(db, publication)['shifts']
     preview = own is not None
     own = own if own is not None else [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
-    changes = delta(before, own)
-    changed = {r['after']['id'] for r in changes if r['after']}
-    people = {p['person_id'] for r in changes for sh in (r['before'], r['after']) if sh for p in sh['participants']}
-    spans = [(aware(sh['start']), aware(sh['end'])) for r in changes for sh in (r['before'], r['after']) if sh]
-    # Pooled cover and supervision depend on simultaneous peers, even if a removed session no longer exists.
-    from packages.domain.validation_scope import affected_sessions
-    checks = changed | affected_sessions(own, [sh for r in changes for sh in (r['before'], r['after']) if sh])
-    focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
     issued = {b['id'] for a, b in pairs(before, own) if a and b
               and a['type_revision'] == b['type_revision'] and a['type_snapshot'] == b['type_snapshot']}
     data['_issued_type_versions'] = issued
     if not preview and not owns_publication_changes(db, workspace, publication):
         return False
+    changes = delta(before, own)
+    changed = {r['after']['id'] for r in changes if r['after']}
+    affected = [sh for r in changes for sh in (r['before'], r['after']) if sh]
+    people = {p['person_id'] for sh in affected for p in sh['participants']}
+    # Approved leave changes cover and assignment safety without editing the duty.
+    if availability := data.get('availability'):
+        from packages.domain.recurrence import inactive
+        from packages.domain.validation import index_person_rows, unavailability_overlaps
+        inputs = {'availability': availability}
+        inputs['_person_rows'] = index_person_rows(inputs)
+        for sh in own:
+            if inactive(sh):
+                continue
+            unavailable = {p['person_id'] for p in sh['participants']
+                           if next(unavailability_overlaps(inputs, p['person_id'], aware(p['start']), aware(p['end'])), None)}
+            if unavailable:
+                affected.append(sh)
+                people.update(unavailable)
+    # Pooled cover and supervision also depend on sessions concurrent with an affected duty.
+    from packages.domain.validation_scope import affected_sessions
+    checks = changed | affected_sessions(own, affected)
+    focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
     data.update(focus_ids=sorted(focus), person_rule_subjects=people, quota_subjects=people,
-                _published_session_checks=checks, _issued_type_versions=issued)
-    if spans:
-        from zoneinfo import ZoneInfo
+                _published_session_checks=checks)
+    if affected:
         zone = ZoneInfo(data['organisation']['timezone'])
-        data['quota_dates'] = (min(a for a, _ in spans).astimezone(zone).date().isoformat(),
-                               max(b for _, b in spans).astimezone(zone).date().isoformat())
+        data['quota_dates'] = (min(aware(sh['start']) for sh in affected).astimezone(zone).date().isoformat(),
+                               max(aware(sh['end']) for sh in affected).astimezone(zone).date().isoformat())
     return True
 
 
@@ -237,8 +250,13 @@ def pending(db, actor, publication_id, *, settings=None):
         projected = SimpleNamespace(changes=[{**c, 'return_note': notes[c['workspace_id']]}
             if notes.get(c['workspace_id']) and c['status'] in {'submitted', 'approved'} else c for c in row.changes])
     from .common import visible_rota_name
-    workspace_record = ({**record(workspace), 'name': visible_rota_name(db, actor, workspace.id, workspace.name)} if row else None)
-    changes = public_changes(projected, workspace.validation, db=db, actor=actor)
+    from .rota_summary import live_amendment, workspace_validation
+    validation, workspace_record = None, None
+    if row:
+        validation = workspace_validation(db, workspace) if live_amendment(workspace) else workspace.validation
+        workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
+                            'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
+    changes = public_changes(projected, validation, db=db, actor=actor)
     if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
         access = access_record(db, workspace)
         if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
