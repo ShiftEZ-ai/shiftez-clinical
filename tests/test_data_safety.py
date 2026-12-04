@@ -1666,6 +1666,9 @@ def test_password_login_migration_preserves_sessions_and_evidence(session_limits
                              generation_defaults={})
             identity = add('identities', issuer='synthetic', subject='retained-password-migration',
                            display_name='Synthetic retained account', disabled=False)
+            # Later upgrades require a permanent administrator for a populated installation.
+            add('role_bindings', identity_id=identity, department_id=department, role='admin',
+                starts_on=moment.date(), revoked=False)
             session_values = {'identity_id': identity, 'department_id': department, 'csrf_hash': 'c' * 64,
                               'expires_at': moment + timedelta(hours=1), 'revoked': False, 'last_active_at': moment}
             session = add('sessions', token_hash='s' * 64, **session_values)
