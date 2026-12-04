@@ -2454,7 +2454,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(job?.id)checkSettled.set(String(job.id),Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched)scheduleCache.drafts.set(w.id,patched);else{readAfresh();forgetSchedule();}  // never join a read begun before the check landed
+    if(patched)scheduleCache.drafts.set(w.id,patched);else forgetSchedule();
+    // Either way, never join a read begun before the check landed (kept replies are marked outdated above).
+    readAfresh();
     // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
     const landed=renderSerial;
     const show=()=>{if(view!=='schedule'||workspaceId!==w.id||renderSerial!==landed&&!redrawOwed)return;
