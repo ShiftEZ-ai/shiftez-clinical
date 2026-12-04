@@ -37,6 +37,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 55: invalidate checks without the counted population of supervision capacity findings.
 ENGINE_VERSION = "manual-core-55"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
+LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -950,7 +951,7 @@ def restricted_intervals(data, policy, start, end, person_id=None):
     leave_dates = [(aware(r['start']).astimezone(ZoneInfo(zone)).date(),
                    (aware(r['end']) - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date())
                   for r in person_rows(data, 'availability', person_id)
-                  if r['kind'] in {'approved_leave', 'recorded_leave'}] if buffer_days else []
+                  if r.get('leave_buffer', r.get('kind') in LEAVE_BUFFER_KINDS)] if buffer_days else []
     found = []
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
