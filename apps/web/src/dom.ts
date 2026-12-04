@@ -1720,7 +1720,8 @@ export function trackStatusFooter(footer:HTMLElement|null){
   if(!footer){document.documentElement.style.removeProperty('--status-footer-height');document.documentElement.style.removeProperty('--bottom-actions-height');document.documentElement.style.removeProperty('--topbar-height');document.documentElement.style.removeProperty('--sticky-key-height');document.documentElement.style.removeProperty('--planner-toolbar-height');return;}
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
   // The Planner's key, pinned at the bottom (app.css .page-planner .view-legend): what is scrolled into view stops above it.
-  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')].find(k=>getComputedStyle(k).position==='sticky');
+  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')]
+    .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
   const place=()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
@@ -1784,7 +1785,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     if (saved) { disarm(); return; }  // the second click: let the action run
     if (when && !when()) return;
     // A submit button with an incomplete form lets the browser say what is missing first.
-    if (b instanceof HTMLButtonElement && b.type === 'submit' && b.form && !b.form.checkValidity()) return;
+    if (b instanceof HTMLButtonElement && b.type === 'submit' && b.form && !probeValidity(b.form)) return;
     e.stopImmediatePropagation(); e.preventDefault();
     announce(`Press again to confirm: ${arm(b.getBoundingClientRect().width + 'px')}`);
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
@@ -1907,18 +1908,21 @@ let fieldSequence = 0;
  *  under its field instead (aria-invalid, aria-describedby), the first problem gets focus and is said politely, and the
  *  message goes as soon as the field is right. A value left wrong is said on leaving the field (maintenance); an empty
  *  required field waits for Save, so tabbing through a form raises nothing. Typing is never blocked. Installed once by
- *  the first field built; quiet checks (checkValidity) stay quiet. */
-let errorsWatched = false, quiet = 0, firstProblem: Control | null = null, problems = 0;
+ *  the first field built; probes leave the accessible errors for reporting. */
+let errorsWatched = false, firstProblem: Control | null = null, problems = 0;
+const probingValidity = new WeakSet<Control | HTMLFormElement>();
+/** Check native constraints without reporting errors for this form or control. */
+export function probeValidity(target: Control | HTMLFormElement): boolean {
+  if (probingValidity.has(target)) return target.checkValidity();
+  probingValidity.add(target);
+  try { return target.checkValidity(); }
+  finally { probingValidity.delete(target); }
+}
 function watchErrors() {
   if (errorsWatched || typeof document === 'undefined') return; errorsWatched = true;
-  // shortcut: checkValidity fires the same 'invalid' event as reportValidity; a counter tells them apart.
-  for (const P of [HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLFormElement, HTMLFieldSetElement]) {
-    const own = P.prototype.checkValidity;
-    P.prototype.checkValidity = function (this: HTMLElement) { quiet++; try { return own.call(this); } finally { quiet--; } };
-  }
   document.addEventListener('invalid', e => {
     const c = e.target as Element;
-    if (quiet || !isControl(c)) return;
+    if (!isControl(c) || probingValidity.has(c) || (c.form && probingValidity.has(c.form))) return;
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
@@ -1928,11 +1932,11 @@ function watchErrors() {
   const recheck = (e: Event) => recheckProblem(e.target as Element);
   document.addEventListener('input', recheck); document.addEventListener('change', recheck);
   document.addEventListener('focusout', e => { const c = e.target as Element;
-    if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || c.checkValidity() || c.validity.valueMissing) return;
+    if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || probeValidity(c) || c.validity.valueMissing) return;
     showProblem(c); announce(problemSaid(c), true); });
 }
 /** A field that shows a problem is checked again when its value changes: typed, or put in by the app (suggested). */
-function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (c.checkValidity()) clearProblem(c); else showProblem(c); } }
+function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (probeValidity(c)) clearProblem(c); else showProblem(c); } }
 const problemHost = (c: Control) => (c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own

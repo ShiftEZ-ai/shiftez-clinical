@@ -8,7 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
-import {bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
+import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -99,7 +99,7 @@ import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWor
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
-import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
+import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse} from './generated.js';
@@ -699,7 +699,7 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
   retiredRules=null;effectiveSources={};retiredVisit++;
   forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';resetFairness();
-  retiredRules=null;retiredVisit++;ruleDetailView.clear();rulePanelIds.clear();
+  retiredRules=null;retiredVisit++;ruleDetailView.clear();
   renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';publishedLive=null;selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
@@ -5161,7 +5161,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
   // Its words and help are the contract's (GENERATION_TIME_FIELDS), in the "?" beside its label like the other times.
   const step=timeField('extension_minutes',savedStep);
   // A wrong step with Timing not shown: open that tab so the browser can point at it.
-  const stepValid=()=>step.input.checkValidity()||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
+  const stepValid=()=>probeValidity(step.input)||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
   const save=button('Save defaults',()=>{if(!options.valid()||!animation.valid()||!stepValid()||!value&&!kindsChanged&&!motion&&!controlsChanged)return;
     confirmAction('Save auto-schedule defaults',[value?'New auto-schedule runs start from these.':'',kindsChanged?'New wishes follow the kinds of wish set here.':'',motion?'Auto-schedule shows its changes this way from the next run.':'',
       controlsChanged?`Add time suggests ${duration(step.value()*60)}.`:'',
@@ -5998,8 +5998,6 @@ async function openRuleSource(id:string,personId?:string){
   ruleSheet(policy,labelOf(policy),undefined,review);
 }
 const ruleDetailView=new Map<string,string>();
-// shortcut: unused since the rule tabs moved to tabs() (S8); delete with its clear() once wave-1 names-c19 has merged.
-const rulePanelIds=new Map<string,number>();
 /** Short states are badges; dates, scope and ownership keep visible labels. */
 /** Visible tabs retain each rule's selected panel; expensive history is loaded only when requested. */
 function rulePanels(key:string,details:HTMLElement,history:()=>HTMLElement,source:()=>HTMLElement):HTMLElement{
@@ -6161,7 +6159,8 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
           :d.fact?.calendar_entry_id?button('Calendar protection',()=>{const entry=find('programme_calendar_entries',d.fact.calendar_entry_id);if(entry)calendarProtectionPanel(ctx(),entry);},'link-button'):'')
       ,button('Department proposal',()=>simplifyPanel(ctx(),refresh,policy._conversion_id),'link-button')));
     if(rule.prorate_department_days)notes.push(note(`Default ${rule.amount} ${quotaUnits[rule.metric]||rule.metric} per ${rule.reference_days} days. The rota target scales to dated departmental membership and the days a person is not away, excluding external rotations. Whole sessions round ${rule.rounding}.`));
-    if(rule.supervisor_ids?.length)notes.push(note('Allocation preference applies with these named supervisors: '+rule.supervisor_ids.map((id:string)=>name('people',id)).join(', ')+'. Clinical supervision authority is checked separately.'));
+    const supervisors=supervisorConditions(rule);
+    if(supervisors)notes.push(note('Preferred supervisors: '+conditionsText(supervisors,namer(ctx()).label)+'.'));
     if(rule.leave_buffer_days)notes.push(note(`Applies only within ${rule.leave_buffer_days} calendar days before or after approved or recorded leave, on the selected weekdays. Private leave reasons are not disclosed.`));
     if(rule.kind==='allocation_preference'&&rule.balance_by&&rule.balance_by!=='none')notes.push(el('p',{},`${rule.balance_by==='service_mode'?`Target ${Math.round(rule.balance_target_share*10000)/100}% ${rule.balance_target_mode} duties`:`Prefer fewer ${rule.balance_by==='supervisor'?'duties with the same supervisor':rule.balance_by==='supervisor_group'?'duties with any selected supervisor':'matching duties'}`} per ${rule.balance_window==='rolling'?`${rule.balance_window_days} local days`:rule.balance_window==='rota'?'planning period':'configured calendar week'}. Balancing weight: ${rule.balance_weight}.`));
     if(['maximum_participants','supervision_limit'].includes(rule.kind)&&rule.overflow_maximum)notes.push(note(`Up to ${rule.overflow_maximum} extra places${rule.kind==='supervision_limit'?' per supervisor':''} for ${rule.overflow_category_ids.map((id:string)=>name('categories',id)).join(', ')}. Normal places are attempted first; overflow is flagged for review.`));
@@ -6250,6 +6249,7 @@ function linesTable(policy:Row):HTMLElement{
   const own=(d.listed_only||ANY_LINE_SETTINGS.includes(d.rule.kind)?(LINE_SETTINGS[d.rule.kind]||[]):[]).filter(k=>used(l=>l.settings?.[k]??null)||d.rule.kind==='block_quota'&&d.rule[k]!=null)
     .map(k=>[SETTING_LABELS[k]||k,(l:Row)=>{
       const v=l.settings?.[k],set=v!=null&&!(Array.isArray(v)&&!v.length);
+      if(k==='supervisor_conditions')return conditionsText(set?v:d.rule[k],namer(ctx()).label)||'—';
       const text=settingWords(k,set?v:d.rule[k],Number(l.amount??d.rule.maximum));return set||text==='—'?text:`${text} (rule)`;},k] as [string,(l:Row)=>string,string]);
   const quotaNumbers=own.filter(c=>['maximum_amount','target_amount'].includes(c[2])).map(([label,f]):LineCol=>[label,f]),settings=own.filter(c=>!['maximum_amount','target_amount'].includes(c[2])).map(([label,f]):LineCol=>[label,f]);
   const cols:LineCol[]=[
@@ -8063,7 +8063,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     stopMore.hidden=!stopOpen;stopToggle.hidden=changed;stopToggle.setAttribute('aria-expanded',String(stopOpen));stopToggle.textContent=stopOpen?'Done':'Change';
     stopWarn.hidden=stops.conflict.input.value!=='continue_flagged';};
   stopToggle.addEventListener('click',()=>{stopOpen=!stopOpen;paintStops();});
-  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(f.input.checkValidity())st().stops=stops.read();paintStops();});
+  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(probeValidity(f.input))st().stops=stops.read();paintStops();});
   minutes.input.addEventListener('input',paintStops);paintStops();
   const stopGroup=cpSat?el('fieldset',{class:'auto-stops'},el('legend',{},'Stop when'),el('div',{class:'rl-done'},stopLine,stopToggle),stopMore,stopWarn):'';
   const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
@@ -8141,8 +8141,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(active||st().starting){showRun();return;}
     let ids:string[]=[];
     if(kind==='generation'){
-      const bad=cpSat?[minutes,fairness].find(f=>!f.input.checkValidity()):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
-      const badStop=cpSat?stops.inputs.find(f=>!f.input.checkValidity()):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
+      const bad=cpSat?[minutes,fairness].find(f=>!probeValidity(f.input)):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
+      const badStop=cpSat?stops.inputs.find(f=>!probeValidity(f.input)):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
       if(!from.input.validity.valid||!to.input.validity.valid){st().step=1;st().editing=true;drawStep();from.input.reportValidity()&&to.input.reportValidity();return;}
       const t=runScope();if(typeof t==='string')throw new Error(t);ids=t;
     }
