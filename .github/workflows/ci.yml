@@ -39,6 +39,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
   checks:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
@@ -464,6 +465,7 @@ jobs:
       trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   ci-gate:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: ci-gate
     permissions:
       actions: read
@@ -746,6 +748,7 @@ jobs:
         QUALIFICATION_ARTIFACT_ID: ${{ steps.qualification.outputs.artifact-id }}
       run: printf 'Queue qualification artifact id %s\n' "$QUALIFICATION_ARTIFACT_ID"
   static:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks
     needs: checks
     if: >-
