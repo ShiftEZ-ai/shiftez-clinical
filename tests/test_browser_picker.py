@@ -2,9 +2,41 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, expect_loaded, holding, live_server, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
+
+
+def test_drafts_picker_survives_schedule_redraw_before_the_grid_mounts(browser, live_server, h):
+    draft = h.workspace("Picker draft")
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        days = "**/api/schedule/days*"
+        switcher = page.get_by_role("button", name="Switch draft · Picker draft", exact=True)
+        picker = page.get_by_role("dialog", name="Drafts", exact=True)
+        search = picker.get_by_role("combobox", name="Search Drafts")
+        with holding(page) as held:
+            held.hold(days)
+            with page.expect_request(days):
+                page.evaluate("route => location.hash = route", f"schedule/year/2026-10-04?edit={draft['id']}")
+            # The Year bar is usable while its calendar read is held and the body is still detached.
+            expect(page.locator("#main .planner-main")).to_have_count(0)
+            switcher.click()
+            search.fill("Picker")
+            old_switcher = switcher.element_handle()
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function("button => !button.isConnected", arg=old_switcher)
+            expect(switcher).to_have_attribute("aria-expanded", "true")
+            expect(picker).to_be_visible()
+            expect(search).to_have_value("Picker")
+            expect(search).to_be_focused()
+            held.release(days)
+        expect_loaded(page, "schedule")
+        expect(search).to_be_focused()
+        navigate(page, "schedule/week/2026-10-04?edit=none")
+        expect(picker).to_have_count(0)
+    finally:
+        context.close()
 
 
 def test_popover_keyboard_selection_returns_focus_without_taking_it_from_the_next_control(browser, live_server, h):
