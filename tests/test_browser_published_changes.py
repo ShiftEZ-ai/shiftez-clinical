@@ -44,6 +44,7 @@ class FakeChanges:
     """maintenance in the documented shapes: one hidden change list, its revision, the urgent route and the commands sent."""
     def __init__(self, h, urgent=False, closes=False):
         self.h, self.changes, self.revision, self.sent, self.prepared, self.closes = h, [], 1, [], 0, closes
+        self.error_count = 0
         self.route = {'active': urgent, 'approver_count': 3}
         a, b, c = h.seed['people']
         ok = lambda pid, name, hours: {'person_id': pid, 'display_name': name, 'status': 'ok', 'findings': [], 'week_hours': hours,
@@ -57,7 +58,7 @@ class FakeChanges:
                            blocked('p-ma', 'Grace Jensen', 'RULE', 'MIN_REST', 'Minimum rest: 9 h since the last duty, needs 11 h', True)]
 
     def set(self):
-        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': 0}} if self.changes else None,
+        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': self.error_count}} if self.changes else None,
                 'changes': self.changes, 'urgent_route': self.route}
 
     def install(self, page):
@@ -98,7 +99,8 @@ class FakeChanges:
                     change['sessions'] = [{'id': payload['shift_id'], 'closed': False, 'closes_session': True,
                                            'open_places': 1, 'replace_available': True}]
             self.changes = [*self.changes, change]
-            reply = {'change': change, 'validation': {'error_count': 0, 'warning_count': 0, 'scope': 'published_changes'}, 'issues': {'added': []}}
+            reply = {'change': change, 'validation': {'error_count': self.error_count, 'warning_count': 0,
+                     'scope': 'published_changes'}, 'issues': {'added': []}}
         else:
             ids = ([c['id'] for c in self.changes if c['status'] == 'submitted'] if kind == 'publication.changes.withdraw'
                    else payload.get('change_ids') or ([payload['change_id']] if payload.get('change_id') else [c['id'] for c in self.changes if c['status'] == 'draft']))
@@ -172,8 +174,10 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         panel.get_by_role('button', name='Assign Taylor Noor').click()
         # Review: was / now, the scoped check, the route, who is told; the change is in the list, not sent.
         expect(panel.get_by_text('Passes every check')).to_be_visible()
-        expect(panel.get_by_role('button', name='What was checked')).to_have_attribute(
-            'data-tip', re.compile('sessions with someone unavailable'))
+        scope = panel.get_by_role('button', name='What was checked')
+        expect(scope).to_have_attribute('data-tip', re.compile('sessions with someone unavailable'))
+        expect(scope).to_have_attribute('data-tip', re.compile('protected time or an away rotation'))
+        expect(scope).to_have_attribute('data-tip', re.compile('sessions you did not change keep the checks they were published with'))
         expect(panel.locator('.change-summary')).to_contain_text('Alex Morgan · leave')
         expect(panel.locator('.change-summary')).to_contain_text('Taylor Noor')
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
@@ -197,6 +201,24 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
         assert fake.sent[-1][0] == 'publication.changes.withdraw' and set(fake.sent[-1][1]) == {'reason'}
+    finally:
+        context.close()
+
+
+def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live_server, h):
+    tomorrow, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        fake = FakeChanges(h)
+        fake.error_count = 2
+        fake.install(page)
+        panel = open_session(page, h, tomorrow)
+        panel.get_by_role('button', name='Change Alex Morgan on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('button', name='Assign Taylor Noor').click()
+        expect(panel.get_by_text('2 must-fix findings: fix these findings before sending the changes.', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='Send for approval')).to_be_disabled()
+        expect(panel.get_by_text('Passes every check')).to_have_count(0)
     finally:
         context.close()
 

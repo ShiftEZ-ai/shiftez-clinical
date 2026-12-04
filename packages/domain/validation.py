@@ -31,8 +31,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 48: invalidate stored checks for actionable, grouped session overlap findings.
 # 49: bind finding causes and working-day quota amounts to validation results.
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
-# 52.1: invalidate amendment checks that retained issued cover for duties affected by unavailability.
-ENGINE_VERSION = "manual-core-52.1"
+ENGINE_VERSION = "manual-core-52"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -970,8 +969,8 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
     yield from found
 
 
-def blocking_restrictions(data, pid, shift, a, b):
-    policies = data['policies']
+def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
+    policies = data['policies'] if policies is None else policies
     cache = data.get('_restriction_index_cache')
     if cache is None and data.get('_line_index_cache') is not None:
         cache = data['_line_index_cache'].setdefault('blocking_restrictions', {})

@@ -2636,9 +2636,13 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
             validation = data['workspace']['validation'] = workspace_validation(db, workspace)
-            data['workspace']['validation_current'] = (
-                validation.get('fingerprint') == current_fingerprint if live_amendment(workspace)
-                else current_check(db, workspace, current_fingerprint))
+            if live_amendment(workspace):
+                from .services.planning import health
+                fresh = validation.get('fingerprint') == current_fingerprint
+                data['workspace']['validation_current'] = fresh
+                data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
+            else:
+                data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
             fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)

@@ -42,7 +42,7 @@ def _home_stamp(db, actor, now, max_days):
     # The audit timestamp closes the commit-to-notification gap.  Keep this
     # stamp process-independent so the durable Home projection is shared by
     # every API worker after a deploy.
-    from packages.domain.validation import ENGINE_VERSION
+    from .published_changes import PUBLISHED_CHECK_VERSION
     from .rota_summary import validation_job_stamp
     # Dated grants start and expire at the department's midnight.
     today = now.astimezone(ZoneInfo(row.timezone)).date()
@@ -57,7 +57,7 @@ def _home_stamp(db, actor, now, max_days):
             .where(W.department_id == actor.department_id, W.status == 'submitted', W.archived_at.is_(None),
                    W.ends_on > today - horizon, W.starts_on < today + horizon,
                    C.kind == 'fingerprint', C.audience == CANONICAL_AUDIENCE).order_by(W.id)))
-    return (*row, latest_audit, today, review_stamps, ENGINE_VERSION,
+    return (*row, latest_audit, today, review_stamps, PUBLISHED_CHECK_VERSION,
             validation_job_stamp(db, department_id=actor.department_id))
 
 

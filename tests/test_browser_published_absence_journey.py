@@ -240,3 +240,22 @@ def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(bro
         expect(card).not_to_contain_text('Rules: all pass')
     finally:
         context.close()
+
+
+def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, live_server, h):
+    _, amendment = two_person_duty_amendment(h)
+    [duty] = h.detail(amendment)['shifts']
+    person = h.seed['people'][0]
+    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
+        expect_loaded(page, 'schedule')
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid').click()
+        expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_in_viewport()
+        page.locator(f".pchip[data-person='{person}'][data-shift='{duty['id']}']").hover()
+        card = page.get_by_role('tooltip').filter(has_text='1 broken rule')
+        expect(card).to_be_in_viewport()
+        expect(card).not_to_contain_text('Rules: all pass')
+    finally:
+        context.close()

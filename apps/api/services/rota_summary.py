@@ -89,10 +89,12 @@ def current_check(db, workspace, current_fingerprint=None):
     if workspace.base_publication_id:
         from packages.domain.validation import ENGINE_VERSION, check_contracts
         from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
+        from .published_changes import PUBLISHED_CHECK_VERSION
         input_manifest = (check or {}).get('input_manifest') or {}
         components = input_manifest.get('components') or {}
         base_until = db.get(m.Publication, workspace.base_publication_id).effective_until
         reuse = bool(check and check.get('scope') == 'published_changes'
+            and check.get('published_check_version') == PUBLISHED_CHECK_VERSION
             and check.get('base_publication_id') == workspace.base_publication_id
             and 'base_effective_until' in check
             and check['base_effective_until'] == (base_until.isoformat() if base_until else None)
@@ -149,6 +151,7 @@ def summary_check(db, workspace, *, include_shifts=True):
         checked_at = validation.get('evaluated_at')
     else:
         from .read_projections import cached
+        from .published_changes import PUBLISHED_CHECK_VERSION
         from packages.domain.input_manifest import digest
         # Scoped checks also compare against the base's mutable in-force window, outside the draft manifest.
         base_until = db.scalar(select(m.Publication.effective_until).where(
@@ -171,12 +174,13 @@ def summary_check(db, workspace, *, include_shifts=True):
                 remember_fix_list(workspace.validation, check, accepted_issues=workspace.accepted_issues or [])
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
-        value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id:
-            # The current fingerprint carries the versioned toolchain.  Do not
-            # invalidate this durable projection for a source-only deployment.
-            digest([current_fingerprint, defaults, workspace.validation,
-                    workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
-                    base_until.isoformat() if base_until else None])}, build)[workspace.id]
+        # Invalidate amendment projections when their check scope changes.
+        stamp = [current_fingerprint, defaults, workspace.validation,
+                 workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
+                 base_until.isoformat() if base_until else None]
+        if workspace.base_publication_id:
+            stamp.append(PUBLISHED_CHECK_VERSION)
+        value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
     return current_fingerprint, {**validation, 'checking': checking,

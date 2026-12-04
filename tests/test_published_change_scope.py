@@ -43,8 +43,7 @@ def test_foreign_department_publication_cannot_scope_or_mutate_validation(monkey
     assert data == {'focus_ids': ['unchanged']}
 
 
-@pytest.mark.parametrize('availability_only', [False, True])
-def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch, availability_only):
+def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch):
     workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
     publication = SimpleNamespace(id='pub', department_id='d')
     person = lambda pid: {'person_id': pid, 'start': '2026-10-04T08:00:00Z',
@@ -56,7 +55,7 @@ def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch
     peer = {**base, 'id': 'old-peer', 'location_id': 'peer', 'participants': []}
     later = {**base, 'id': 'old-later', 'start': '2026-10-08T08:00:00Z',
              'end': '2026-10-08T12:00:00Z', 'participants': []}
-    own = [{**base, 'id': 'changed', 'participants': [person('first' if availability_only else 'second')]},
+    own = [{**base, 'id': 'changed', 'participants': [person('second')]},
            {**peer, 'id': 'peer'}, {**later, 'id': 'later'}]
     own = [{**row, 'workspace_id': workspace.id} for row in own]
     neighbour = {**later, 'id': 'other-rota', 'participants': [person('first')]}
@@ -65,15 +64,41 @@ def test_owned_changes_keep_people_simultaneous_peers_and_quota_days(monkeypatch
     monkeypatch.setattr(changes.schedule, 'in_force_snapshot', lambda *args: {'shifts': [base, peer, later]})
     monkeypatch.setattr(changes, 'workspace_shifts', lambda *args: own)
     data = {'shifts': [*own, neighbour], 'focus_ids': ['changed', 'peer', 'later'], 'organisation': {'timezone': 'UTC'}}
-    if availability_only:
-        data['availability'] = [
-            {'person_id': 'first', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
-            {'person_id': 'second', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
-        ]
     assert changes.validation_scope(db, workspace, data)
     assert data['_published_session_checks'] == {'changed', 'peer'}
     assert data['focus_ids'] == ['changed', 'other-rota', 'peer']
-    assert data['person_rule_subjects'] == data['quota_subjects'] == (
-        {'first'} if availability_only else {'first', 'second'})
+    assert data['person_rule_subjects'] == data['quota_subjects'] == {'first', 'second'}
     assert data['quota_dates'] == ('2026-10-04', '2026-10-04')
     assert data['_issued_type_versions'] == {'changed', 'peer', 'later'}
+
+
+def test_availability_only_scope_keeps_unavailable_people_peers_and_quota_days(monkeypatch):
+    workspace = SimpleNamespace(id='candidate', base_publication_id='pub', department_id='d')
+    person = {'person_id': 'first', 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
+              'participation': 'staff', 'overtime': False}
+    duty = {'id': 'issued', 'assignment_type_id': 't', 'location_id': 'l', 'service_ids': [],
+            'start': person['start'], 'end': person['end'], 'type_revision': 1, 'type_snapshot': {},
+            'participants': [person], 'cancelled': False, 'locked': False, 'attributes': {}, 'series_id': None}
+    peer = {**duty, 'id': 'issued-peer', 'location_id': 'peer', 'participants': []}
+    later = {**duty, 'id': 'issued-later', 'start': '2026-10-08T08:00:00Z',
+             'end': '2026-10-08T12:00:00Z', 'participants': []}
+    own = [{**row, 'id': sid, 'workspace_id': workspace.id}
+           for row, sid in ((duty, 'copy'), (peer, 'peer'), (later, 'later'))]
+    publication = SimpleNamespace(id='pub', department_id='d')
+    db = SimpleNamespace(get=Mock(return_value=publication), scalar=Mock(return_value=None))
+    monkeypatch.setattr(changes, 'change_list', lambda *args: SimpleNamespace(workspace_id=workspace.id, changes=[]))
+    monkeypatch.setattr(changes.schedule, 'in_force_snapshot', lambda *args: {'shifts': [duty, peer, later]})
+    neighbour = {**later, 'id': 'other-rota', 'participants': [
+        {**person, 'start': later['start'], 'end': later['end']}]}
+    data = {'shifts': [*own, neighbour], 'organisation': {'timezone': 'UTC'},
+            'availability': [
+                {'id': 'leave', 'person_id': 'first', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
+                {'id': 'other-leave', 'person_id': 'second', 'start': '2026-10-04T09:00:00Z', 'end': '2026-10-04T10:00:00Z'},
+            ]}
+
+    assert changes.validation_scope(db, workspace, data)
+    assert data['_published_session_checks'] == {'copy', 'peer'}
+    assert data['focus_ids'] == ['copy', 'other-rota', 'peer']
+    assert data['person_rule_subjects'] == data['quota_subjects'] == {'first'}
+    assert data['quota_dates'] == ('2026-10-04', '2026-10-04')
+    assert data['_issued_type_versions'] == {'copy', 'peer', 'later'}

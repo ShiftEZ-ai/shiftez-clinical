@@ -1011,8 +1011,10 @@ and a desktop window narrowed below it gets the same rule at once.
   reads "This session is closed". There is no month-wide amendment form for these.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
-  assign"), then Review: WAS / NOW, one line "Passes every check". Its help describes the scope: changed sessions,
-  other duties of affected people, and sessions with someone unavailable. Then Approval (Urgent
+  assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers changed sessions, sessions with
+  someone unavailable due to leave, protected time or an away rotation, other duties with published findings for
+  affected people, and rules that span their duties. Other sessions you did not change keep the checks they were
+  published with. Then Approval (Urgent
   "N approvers notified now" only when an urgent route is configured, else Routine), and one primary named after the
   step ("Send for urgent approval").
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber

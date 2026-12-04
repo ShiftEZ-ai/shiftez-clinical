@@ -26,6 +26,9 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
+PUBLISHED_CHECK_VERSION = 1
+
+
 def slot(row):
     return (row['assignment_type_id'], row['location_id'], aware(row['start']), aware(row['end']),
             tuple(sorted(row['service_ids'])))
@@ -96,7 +99,8 @@ def validation_scope(db, workspace, data, *, own=None):
     before = schedule.in_force_snapshot(db, publication)['shifts']
     preview = own is not None
     own = own if own is not None else [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
-    issued = {b['id'] for a, b in pairs(before, own) if a and b
+    matched = list(pairs(before, own))
+    issued = {b['id'] for a, b in matched if a and b
               and a['type_revision'] == b['type_revision'] and a['type_snapshot'] == b['type_snapshot']}
     data['_issued_type_versions'] = issued
     if not preview and not owns_publication_changes(db, workspace, publication):
@@ -105,20 +109,40 @@ def validation_scope(db, workspace, data, *, own=None):
     changed = {r['after']['id'] for r in changes if r['after']}
     affected = [sh for r in changes for sh in (r['before'], r['after']) if sh]
     people = {p['person_id'] for sh in affected for p in sh['participants']}
-    # Approved leave changes cover and assignment safety without editing the duty.
-    if availability := data.get('availability'):
-        from packages.domain.recurrence import inactive
-        from packages.domain.validation import index_person_rows, unavailability_overlaps
-        inputs = {'availability': availability}
-        inputs['_person_rows'] = index_person_rows(inputs)
-        for sh in own:
-            if inactive(sh):
-                continue
-            unavailable = {p['person_id'] for p in sh['participants']
-                           if next(unavailability_overlaps(inputs, p['person_id'], aware(p['start']), aware(p['end'])), None)}
-            if unavailable:
-                affected.append(sh)
-                people.update(unavailable)
+    from packages.domain.conditions import active_rules
+    from packages.domain.recurrence import inactive
+    from packages.domain.validation import available_for_coverage, blocking_restrictions, index_person_rows
+    inputs = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data),
+              '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
+    # Approved calendar protection is compiled as a restriction by the coverage evaluator.
+    protection_ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
+    protection_ids.update(binding['source_policy_id'] for row in data.get('source_bindings', ())
+                          if (binding := row.get('data', row)).get('source_catalogue_id') == 'protected_time')
+    protected = []
+    if protection_ids:
+        inputs['policies'] = active_rules(inputs)
+        protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids]
+    for sh in own:
+        if inactive(sh):
+            continue
+        unavailable = set()
+        for p in sh['participants']:
+            pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
+            if not available_for_coverage(inputs, pid, start, end) or (
+                    protected and next(blocking_restrictions(inputs, pid, sh, start, end, policies=protected), None)):
+                unavailable.add(pid)
+        if unavailable:
+            affected.append(sh)
+            people.update(unavailable)
+    # The person-rule pass does not replace per-participant session checks on other duties.
+    affected_ids = {sh['id'] for sh in affected}
+    other_duties = {a['id']: b for a, b in matched
+                    if a and b and b['id'] not in affected_ids and not inactive(b)
+                    and any(p['person_id'] in people for p in b['participants'])}
+    if other_duties:
+        flagged = {f['shift_id'] for f in publication.validation.get('findings', [])
+                   if f.get('shift_id') in other_duties and f.get('person_id') in people}
+        affected.extend(other_duties[sid] for sid in sorted(flagged))
     # Pooled cover and supervision also depend on sessions concurrent with an affected duty.
     from packages.domain.validation_scope import affected_sessions
     checks = changed | affected_sessions(own, affected)
@@ -159,6 +183,7 @@ def retain_issued_checks(db, workspace, data, result):
         result = {**result, 'quota_report': report}
     from packages.domain.fairness import goal_reports, quota_goal_reports
     return {**result, 'findings': findings, 'coverage': coverage,
+            'published_check_version': PUBLISHED_CHECK_VERSION,
             # Inherited publication evidence stays intact, but it is not a new
             # amendment cause. The Fix list/toast describes only current checks.
             'change_findings': result['findings'],
