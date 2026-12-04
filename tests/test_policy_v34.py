@@ -211,13 +211,14 @@ class ImporterV34Tests(unittest.TestCase):
     def test_concurrency_cancels_only_superseded_pull_requests(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         pr_only = "${{ github.event_name == 'pull_request' }}"
+        pr_ref = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
         expected = {
             'ci.yml': {
-                'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'group': '${{ github.workflow }}-' + pr_ref,
                 'cancel-in-progress': pr_only,
             },
             'working-policy.yml': {
-                'group': 'working-policy-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only,
+                'group': 'working-policy-' + pr_ref, 'cancel-in-progress': pr_only,
             },
             'image.yml': {'group': 'image-${{ github.ref }}-${{ github.sha }}', 'cancel-in-progress': 'false'},
             'dependency-graph.yml': {
@@ -235,6 +236,10 @@ class ImporterV34Tests(unittest.TestCase):
                 config = doc.get('concurrency')
                 if path.name in expected:
                     self.assertEqual(config, expected[path.name])
+                elif 'pull_request' in doc['on']:
+                    self.assertIsInstance(config, dict)
+                    self.assertEqual(config.get('cancel-in-progress'), pr_only)
+                    self.assertTrue(config.get('group', '').endswith('-' + pr_ref))
                 elif isinstance(config, dict):
                     self.assertEqual(config.get('cancel-in-progress', 'false'), 'false')
                 for job in doc['jobs'].values():
