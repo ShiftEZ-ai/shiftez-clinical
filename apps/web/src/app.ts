@@ -8,7 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
-import {bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
+import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -51,7 +51,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -699,7 +699,7 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
   retiredRules=null;effectiveSources={};retiredVisit++;
   forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';resetFairness();
-  retiredRules=null;retiredVisit++;ruleDetailView.clear();rulePanelIds.clear();
+  retiredRules=null;retiredVisit++;ruleDetailView.clear();
   renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';publishedLive=null;selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
@@ -1191,10 +1191,14 @@ let wasDown=false,probing=false,pageFailed=false;
  *  header and toolbar, which stay); any successful read of the page clears it. A page that showed nothing shows
  *  readFailed() instead. */
 let stale=false,staleError:unknown=null,freshAt=Date.now(),staleBanner:{text:string;node:HTMLElement}|null=null;
+// A page whose reads all failed as it opened has no data of its own to be stale, whichever failure says so later (a
+// pulse, the connection probe; N-10), until one of its reads answers: readsDone() then passes this mark. -1: it has data
+// (a read answered, or it read nothing: lists in memory, kept replies).
+let pageReadsFrom=-1;
 function showStale(on:boolean,error?:unknown){
   if(!on){stale=false;staleError=null;freshAt=Date.now();}else{if(!stale)staleError=null;stale=true;if(error)staleError=error;}
   const main=document.querySelector<HTMLElement>('#main');main?.querySelector(':scope>.stale-banner')?.remove();
-  if(!stale||!main?.hasAttribute('data-loaded-view')||['restricted','desktop-only'].includes(main.dataset.loadedView||''))return;
+  if(!stale||!main?.hasAttribute('data-loaded-view')||readsDone()<=pageReadsFrom||['restricted','desktop-only'].includes(main.dataset.loadedView||''))return;
   // One line (N-11): what failed and how old the data is; a server's own words (errorWords) follow it as text (read on
   // touch and by keyboard too) with Report this problem (lost connection: nothing for the team to fix, so no report, N-10).
   // Worded again when offline becomes a server error.
@@ -1481,7 +1485,7 @@ function openPage():Promise<void>{
   feedShown=null;
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
-    if(error){showStale(true,error);return;}
+    if(error){pageReadsFrom=-1;showStale(true,error);return;}  // a check of the kept replies it shows failed: they are its data
     if(shiftLink?.serial===serial&&!routeShift)routeShift=shiftLink.id;  // re-resolved against the fresh replies
     if(readerBusy()){redrawOwed=true;return;}
     // Its reads were just checked: the redraw is drawn from them (a further change waits for the live update).
@@ -1625,7 +1629,10 @@ async function loadLists(full=false){
 }
 // What was saved since the last refresh: the nav badges reload only the counts those saves can change.
 const savedKinds=new Set<string>();
-window.addEventListener('rota-saved',e=>{const kind=(e as CustomEvent).detail?.kind;if(kind&&!READ_ONLY_COMMANDS.has(kind))savedKinds.add(kind);accessRead=null;});
+// Every save of the person's own, counted: a live redraw that read before one landed never draws over it (drawPage).
+let ownSaveCount=0;
+window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent).detail||{};if(kind&&!READ_ONLY_COMMANDS.has(kind))savedKinds.add(kind);
+  if(kind&&!automatic(kind,payload))ownSaveCount++;accessRead=null;});
 // The live scopes the account (/api/me: settings, roles, duty-type colours, training) and the lists (/api/catalogues) carry.
 const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOPES:LiveScope[]=['catalogue','people','rules','access'];
 async function refreshOnce(stale=()=>false){
@@ -1785,7 +1792,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false){return latestRender=drawPage(live);}
 async function drawPage(live=false){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone();captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;const route=paths[view]||paths.home;leaveCheck=null;if(view!=='rules')revealRules=[];
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;const route=paths[view]||paths.home;leaveCheck=null;if(view!=='rules')revealRules=[];
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
   // Owner, 6 Nov 2026: the top bar only for what the person is waiting for (a page or address being opened, their own
@@ -1914,7 +1921,11 @@ async function drawPage(live=false){
   const shown=serial===renderSerial&&await settle(waiting);
   // Someone began using the page while this live update read (refreshOnce's rule, checked again now): the page stays as
   // it is, with its popover or dialog open, and the update is owed (onPulse replays it once they are done).
-  if(serial===renderSerial&&frameShown&&readerBusy()){if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
+  // So does a save of theirs that landed meanwhile: this update read before it, and the page already shows what it saved
+  // (its reply, in place); drawn, the older answers would put the value before the save back on screen (#1772). The
+  // update is read again at once, after the save (refresh joins the run on its way: it runs once more).
+  const savedMeanwhile=ownSaveCount!==savesAtStart;
+  if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){if(savedMeanwhile)void refresh(true);if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
     document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
     leaveCheck=frameShown.leave;main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);redrawOwed=refreshSkipped=true;return;}
   if(serial===renderSerial){pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
@@ -1928,6 +1939,7 @@ async function drawPage(live=false){
       // `keep`: a redraw of the page on screen (a save, a live update), which the PC measures read (PC-STEPS).
       performance.measure?.(`render:${view}${keep?':redraw':''}`,{start:renderStarted});
       // The banner speaks for data this page showed before; a page just opened has none of its own to be stale (N-10).
+      if(changedPage)pageReadsFrom=readsDone()===readsAtStart&&readsAsked()>askedAtStart?readsAtStart:-1;
       if(!changedPage||readsDone()>readsAtStart)showStale(stale&&readsDone()===readsAtStart);main.setAttribute('data-loaded-tab',routeParts[0]||'');
       if(lostFocus&&!changedPage&&document.activeElement===document.body){const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];found[sameControl(lostFocus,found.map(controlKey))]?.focus({preventScroll:true});}lostFocus=null;
       orient();restoreTableScroll(main);restoreRulesScroll(main);trackWidths(main);markOpen(main);openCatalogueSource(content);
@@ -5170,7 +5182,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
   // Its words and help are the contract's (GENERATION_TIME_FIELDS), in the "?" beside its label like the other times.
   const step=timeField('extension_minutes',savedStep);
   // A wrong step with Timing not shown: open that tab so the browser can point at it.
-  const stepValid=()=>step.input.checkValidity()||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
+  const stepValid=()=>probeValidity(step.input)||(target.querySelector<HTMLElement>('[role=tab][id$="-timing-tab"]')?.click(),step.input.reportValidity());
   const save=button('Save defaults',()=>{if(!options.valid()||!animation.valid()||!stepValid()||!value&&!kindsChanged&&!motion&&!controlsChanged)return;
     confirmAction('Save auto-schedule defaults',[value?'New auto-schedule runs start from these.':'',kindsChanged?'New wishes follow the kinds of wish set here.':'',motion?'Auto-schedule shows its changes this way from the next run.':'',
       controlsChanged?`Add time suggests ${duration(step.value()*60)}.`:'',
@@ -6007,8 +6019,6 @@ async function openRuleSource(id:string,personId?:string){
   ruleSheet(policy,labelOf(policy),undefined,review);
 }
 const ruleDetailView=new Map<string,string>();
-// shortcut: unused since the rule tabs moved to tabs() (S8); delete with its clear() once wave-1 names-c19 has merged.
-const rulePanelIds=new Map<string,number>();
 /** Short states are badges; dates, scope and ownership keep visible labels. */
 /** Visible tabs retain each rule's selected panel; expensive history is loaded only when requested. */
 function rulePanels(key:string,details:HTMLElement,history:()=>HTMLElement,source:()=>HTMLElement):HTMLElement{
@@ -8074,7 +8084,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     stopMore.hidden=!stopOpen;stopToggle.hidden=changed;stopToggle.setAttribute('aria-expanded',String(stopOpen));stopToggle.textContent=stopOpen?'Done':'Change';
     stopWarn.hidden=stops.conflict.input.value!=='continue_flagged';};
   stopToggle.addEventListener('click',()=>{stopOpen=!stopOpen;paintStops();});
-  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(f.input.checkValidity())st().stops=stops.read();paintStops();});
+  for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(probeValidity(f.input))st().stops=stops.read();paintStops();});
   minutes.input.addEventListener('input',paintStops);paintStops();
   const stopGroup=cpSat?el('fieldset',{class:'auto-stops'},el('legend',{},'Stop when'),el('div',{class:'rl-done'},stopLine,stopToggle),stopMore,stopWarn):'';
   const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
@@ -8152,8 +8162,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(active||st().starting){showRun();return;}
     let ids:string[]=[];
     if(kind==='generation'){
-      const bad=cpSat?[minutes,fairness].find(f=>!f.input.checkValidity()):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
-      const badStop=cpSat?stops.inputs.find(f=>!f.input.checkValidity()):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
+      const bad=cpSat?[minutes,fairness].find(f=>!probeValidity(f.input)):undefined;if(bad){st().step=1;drawStep();bad.input.reportValidity();return;}
+      const badStop=cpSat?stops.inputs.find(f=>!probeValidity(f.input)):undefined;if(badStop){st().step=1;st().editing=stopOpen=true;paintStops();drawStep();badStop.input.reportValidity();return;}
       if(!from.input.validity.valid||!to.input.validity.valid){st().step=1;st().editing=true;drawStep();from.input.reportValidity()&&to.input.reportValidity();return;}
       const t=runScope();if(typeof t==='string')throw new Error(t);ids=t;
     }

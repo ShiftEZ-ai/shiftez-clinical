@@ -442,7 +442,7 @@ class ImporterV34Tests(unittest.TestCase):
         run = next(step["run"] for step in job["steps"] if step.get("name") == "Run the exact planned shard once")
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
-    def test_pipeline_keeps_default_limits_until_measurement(self):
+    def test_pipeline_limits_follow_hosted_measurements(self):
         # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
@@ -461,6 +461,13 @@ class ImporterV34Tests(unittest.TestCase):
         def job_limit(workflow, job_id):
             record = measured[workflow][job_id]
             events = record['events']
+            for event in events.values():
+                p95 = event['p95_seconds']
+                p90 = event.get('p90_seconds', p95)
+                self.assertLessEqual(event.get('p50_seconds', p90), p90)
+                self.assertLessEqual(p90, p95)
+                self.assertLessEqual(p95, event['max_seconds'])
+                self.assertLessEqual(event.get('cancelled_runs', 0), event['runs'])
             p95_seconds = max(event['p95_seconds'] for event in events.values())
             self.assertAlmostEqual(record['p95_minutes'], p95_seconds / 60, places=6)
             return math.ceil(p95_seconds * 1.25 / 60), max(event['max_seconds'] for event in events.values())
@@ -490,8 +497,8 @@ class ImporterV34Tests(unittest.TestCase):
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
                 limits = {
-                    'unit': "${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}",
-                    'browser': "${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')

@@ -1,4 +1,4 @@
-import {el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
+import {probeValidity,el,icon,button,popover,menuItem,multiPick,field,plural,labelOf,formatDate,typeColour,WEEKDAYS,WEEKEND_DAYS,weekOrder,inlineCheck} from './dom.js';
 import {command,request} from './api.js';
 import {clashDialog,unsaved} from './double_booking.js';
 import {WEEKDAY_SHORT_LABELS as DAY,type SeriesOverlapBatchPreview} from './generated.js';
@@ -135,7 +135,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
       el('p',{class:'hint'},'24-hour time; an end before the start continues into the next day, 24:00 is midnight.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(start.input.reportValidity()&&end.input.reportValidity())finish(true);}});
     setTimeout(()=>start.input.select(),0);
-    return {node,read:()=>start.input.checkValidity()&&end.input.checkValidity()?`${start.input.value}–${end.input.value}`:g.times};
+    return {node,read:()=>probeValidity(start.input)&&probeValidity(end.input)?`${start.input.value}–${end.input.value}`:g.times};
   },g=>g.times,(g,value:string)=>{const [start,end]=value.split('–');
     return g.series.map(s=>update(s,{definition:{...s.definition,days:((s.definition.days||[]) as Row[]).map(d=>({...d,start_time:start,end_time:end}))}}));});
   const crowded=(g:SeriesGroup)=>[...g.days.values()].some(list=>list.length>1);
@@ -155,7 +155,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     from.input.addEventListener('change',check);
     const node=el('div',{class:'sr-dates-edit'},range,el('p',{class:'hint'},'Up to one year per version; leave the last day empty for no end date.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'&&!(e.target as HTMLElement).closest('.date-inline')){e.preventDefault();if(from.input.reportValidity()&&until.input.reportValidity())finish(true);}});
-    return {node,read:()=>from.input.checkValidity()&&until.input.checkValidity()?[from.input.value,until.input.value||null]:[g.starts_on,g.ends_on]};
+    return {node,read:()=>probeValidity(from.input)&&probeValidity(until.input)?[from.input.value,until.input.value||null]:[g.starts_on,g.ends_on]};
   },g=>[g.starts_on,g.ends_on],(g,[starts,ends]:[string,string|null])=>g.series.map(s=>update(s,{starts_on:starts,ends_on:ends})));
   const activeEdit:EditSpec<SeriesGroup>|undefined=deps.editable?{kind:'toggle',value:g=>g.active,afterSave:deps.refresh,
     // Switching on is checked for double bookings like any edit (all the rows together); switching off cannot clash.

@@ -1,7 +1,7 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
@@ -363,7 +363,7 @@ export function exceptionsEditor(rule:()=>Row,given:Row[],choices:{people:{value
       const f=field(label,'number',own??'',{min:0,max:100000,step:'any',placeholder:'Same'});f.input.classList.add('num');return {key,f};});
     const from=field('From','date',r.starts_on||''),until=field('Until (included)','date',r.ends_on||'');lastDayIncluded(until.input);
     const save=button('Save line',()=>{
-      const bad=[pick?.input,...nums.map(n=>n.f.input),from.input,until.input].find(x=>x&&!x.checkValidity());if(bad){bad.reportValidity();return;}
+      const bad=[pick?.input,...nums.map(n=>n.f.input),from.input,until.input].find(x=>x&&!probeValidity(x));if(bad){bad.reportValidity();return;}
       if(from.input.value&&until.input.value&&until.input.value<=from.input.value){until.input.setCustomValidity('Until must be on or after From.');until.input.reportValidity();until.input.setCustomValidity('');return;}
       const next:Row={...r,...(pick?{[kind==='Person'?'person_id':'programme_id']:pick.input.value}:{}),starts_on:from.input.value||null,ends_on:until.input.value||null};
       const settings:Record<string,number>={...(r.settings||{})};
