@@ -21,7 +21,7 @@ def assert_receipt(h, job_id, workspace_id, expected):
     return detail['result']
 
 
-def test_large_generation_edit_preserves_the_apply_and_undo_receipts(h, monkeypatch):
+def test_repeated_generation_apply_leaves_draft_and_receipt_unchanged(h, monkeypatch):
     created = h.shift(h.workspace(), people=[])
     w, session_id = created['workspace'], created['shift_id']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
