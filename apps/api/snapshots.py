@@ -14,7 +14,7 @@ from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
@@ -1994,6 +1994,10 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     return pickle.loads(cache[key])
 
 
+def issued_type_definition(shift):
+    return (shift.get('type_snapshot') or {}).get('definition') or {}
+
+
 def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_on, zone):
     from .services.published_changes import cover_comparison_policies
     from packages.domain.validation import LEAVE_BUFFER_KINDS, supervision_commitments, within_dates
@@ -2001,8 +2005,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
     # A duty starting inside the rota can cross its last midnight.
     start = min([local_midnight(starts_on, zone), *(aware(sh['start']) for sh in shifts)])
     end = max([local_midnight(ends_on, zone), *(aware(sh['end']) for sh in shifts)])
-    policies = cover_comparison_policies(data, department_id, shifts, start, end)
-    references = json_strings((policies, [sh['type_snapshot']['definition'] for sh in shifts]))
+    policies = cover_comparison_policies(data, department_id, shifts)
+    references = json_strings((policies, [issued_type_definition(sh) for sh in shifts]))
     for source, key in (('memberships', 'category_id'), ('grants', 'capability_id'),
                         ('programme_memberships', 'programme_id'), ('rotations', 'cohort_id'),
                         ('rotations', 'rotation_type_id')):
@@ -2014,9 +2018,10 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
     buffer_days = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in policies), default=0)
     # An overnight restriction can start on the previous local day. Its leave buffer also looks forward.
     tz = ZoneInfo(zone)
-    buffer_start = local_midnight(start.astimezone(tz).date() - timedelta(days=buffer_days + 1), zone)
-    buffer_end = local_midnight((end - timedelta(microseconds=1)).astimezone(tz).date()
-                                + timedelta(days=buffer_days + 1), zone)
+    first_day = start.astimezone(tz).date()
+    after_last_day = (end - timedelta(microseconds=1)).astimezone(tz).date() + timedelta(days=1)
+    buffer_start = local_midnight(first_day - timedelta(days=buffer_days + 1), zone)
+    buffer_end = local_midnight(after_last_day + timedelta(days=buffer_days), zone)
     availability = []
     for row in data['availability']:
         if row['person_id'] not in person_ids:
@@ -2028,7 +2033,16 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
             availability.append({'id': row['id'], 'person_id': row['person_id'], 'start': a, 'end': b,
                                  'leave_buffer': leave_buffer})
 
-    commitments = supervision_commitments(data)
+    # Supervision checks overlap within duties. Only leave restrictions look outside this window.
+    commitments = {}
+    for pid, rows in supervision_commitments(data).items():
+        if pid not in person_ids:
+            continue
+        clipped = [(sid, max(a, start), min(b, end)) for sid, a, b in rows if overlaps(a, b, start, end)]
+        if clipped:
+            commitments[pid] = clipped
+    # Exceptions have local-day precision, including the final day of any overnight duty.
+    first_on, after_last_on = first_day.isoformat(), after_last_day.isoformat()
     return {
         'format': COVER_EVIDENCE_FORMAT,
         **{key: {ident: row for ident, row in data[key].items()
@@ -2037,12 +2051,13 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
         'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
                    for pid in person_ids if pid in data['people']},
         'policies': policies,
-        'commitments': {pid: commitments[pid] for pid in person_ids if pid in commitments},
+        'commitments': commitments,
         'availability': availability,
-        'exceptions': [{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision',
-                                                   'starts_on', 'ends_on')}
+        'exceptions': [{**{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision')},
+                        'starts_on': max(row['starts_on'], first_on), 'ends_on': min(row['ends_on'], after_last_on)}
                        for row in data['exceptions'] if row['person_id'] in person_ids
-                       and row['department_id'] == department_id and row['status'] == 'approved'],
+                       and row['department_id'] == department_id and row['status'] == 'approved'
+                       and within_dates(row, start, end, zone)],
     }
 
 
@@ -2114,7 +2129,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['place_capacity'] = place_capacity_inputs(data, result['shifts'])
     service_ids = {ident for shift in result['shifts'] for ident in shift['service_ids']}
     pool_ids = {demand['resource_pool_id'] for shift in result['shifts']
-                for demand in shift['type_snapshot']['definition'].get('resources', [])}
+                for demand in issued_type_definition(shift).get('resources', [])}
     for key, ids in (('locations', location_ids), ('services', service_ids), ('resource_pools', pool_ids)):
         result[key] = {ident: json_value(data[key][ident]) for ident in sorted(ids) if ident in data[key]}
     calendar_ids = {row['calendar_id'] for key in ('locations', 'services', 'resource_pools')

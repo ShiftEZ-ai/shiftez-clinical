@@ -217,3 +217,24 @@ def test_publication_preserves_creation_undo_guard_for_issued_definition(h):
     result = h.command("admin", "catalogue.undo_create", {"catalogue": "capabilities", "reason": REASON},
                        row["id"], row["revision"], status=409)
     assert result["error"]["code"] == "INTEGRITY_CONFLICT"
+
+
+def test_real_publication_retains_definition_referenced_only_by_cover_rule_scope(h):
+    from apps.api.serialization import json_strings
+
+    skill = h.configure("capabilities", {"name": "Synthetic rule skill", "starts_on": "2026-01-01"})["record"]
+    scope = {"conditions": {"conditions": [{"field": "capability_ids", "values": [skill["id"]]}]}}
+    rule = h.policy({"kind": "restriction"}, scope)
+    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
+
+    with transaction(h.app.state.engine) as db:
+        snapshot = db.get(m.Publication, publication).snapshot
+        cover = snapshot["fairness_qualification"]["cover"]
+        assert skill["id"] in cover["capabilities"]
+        assert any(policy["id"] == rule["id"] and skill["id"] in json_strings(policy["definition"]["scope"])
+                   for policy in cover["policies"])
+        assert skill["id"] not in json_strings(snapshot["shifts"])
+
+    result = h.command("admin", "catalogue.undo_create", {"catalogue": "capabilities", "reason": REASON},
+                       skill["id"], skill["revision"], status=409)
+    assert result["error"]["code"] == "INTEGRITY_CONFLICT"
