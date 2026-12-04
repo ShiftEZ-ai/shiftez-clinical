@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
-from .test_browser import whole_list, reconnect
+from .test_browser import whole_list, reconnect, wait_until
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -89,21 +89,30 @@ def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
 def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, live_server, h):
     """After Withdraw the open panel draws the request as the list read after the save has it, at once: its history
     follows from the detail read, which never holds the panel on a skeleton (a slow detail read left a phone on
-    "Loading" for about ten seconds)."""
+    "Loading" for about ten seconds). Drawn twice on one open, it reads the leave balances once."""
     request = leave(h)
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
-    held = []
+    held, balances, answered = [], [], []
+
+    def hold_detail(route):
+        if 'id' in parse_qs(urlparse(route.request.url).query):
+            held.append(route)
+        else:
+            route.continue_()
+    # Counted as each read starts (a second one still on its way counts too); `answered` as each finishes.
+    page.on('request', lambda req: balances.append(req.url) if req.url.endswith('/leave-balances') else None)
+    page.on('requestfinished', lambda req: answered.append(req.url) if req.url.endswith('/leave-balances') else None)
     try:
+        page.route('**/api/requests/all?*', hold_detail)
         navigate(page, 'requests?open=' + request['id'])
         panel = page.locator('.request-panel')
+        # Drawn from the list row; its balances answer before the detail read is let go, so the detail's redraw would
+        # have to read them again rather than share the read on its way.
+        wait_held(page, held)
+        wait_until(page, lambda: len(answered) >= 1, 'the leave balances were never read')
+        held.pop().continue_()
         expect(panel.locator('.request-history')).to_be_visible()
-
-        def hold_detail(route):
-            if 'id' in parse_qs(urlparse(route.request.url).query):
-                held.append(route)
-            else:
-                route.continue_()
-        page.route('**/api/requests/all?*', hold_detail)
+        assert len(balances) == 1, balances
         panel.get_by_role('button', name='Withdraw request', exact=True).click()
         dialog = page.get_by_role('dialog', name='Withdraw request', exact=True)
         dialog.get_by_role('button', name='Withdraw request', exact=True).click()

@@ -837,6 +837,8 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   if(!row)d.body.append(skeleton('lines'));
   const self={id,close:d.close};panel=self;
   setQuery(q=>q.set('open',id));
+  // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
+  let balances:{waiting:boolean;node:HTMLElement}|null=null;
   const fill=async()=>{
     let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
@@ -857,8 +859,10 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const why=decidable(r)&&r.source!=='scheduling_fact'?'':stageDetail(r,ctx);
     // schedule_impact (published and draft duties) when the server sends it; otherwise the publication-only impact.
     const s:Row|undefined=r.schedule_impact,duties:Row[]=s?s.duties:r.impact||[],impact:number|undefined=s?s.count:r.impact_count;
-    const balance=r.source==='request'&&r.kind==='leave'&&(own||r.can_decide===true)
-      ?loadLeaveBalances(`/api/requests/${encodeURIComponent(r.id)}/leave-balances`,r.stage==='waiting'):null;
+    const waiting=r.stage==='waiting';
+    if(!(r.source==='request'&&r.kind==='leave'&&(own||r.can_decide===true)))balances=null;
+    else if(balances?.waiting!==waiting)balances={waiting,node:loadLeaveBalances(`/api/requests/${encodeURIComponent(r.id)}/leave-balances`,waiting)};
+    const balance=balances?.node;
     const cover=decidable(r)?publishedCover(r):'';
     d.body.replaceChildren(
       el('div',{class:'request-status'},statusBadge(r.stage,requestStageWord(r,ctx)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
