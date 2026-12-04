@@ -252,11 +252,41 @@ def test_home_calendar_does_not_show_a_previous_visits_create_reply(private_feed
             window.releaseHomeFeed();
         }""")
         page.wait_for_function('() => window.feedSaved === true')
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_be_visible()  # the open panel stops saying "Ready to add"
         add.click()
         add.click()
         expect(more).to_be_visible()
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_be_visible()
         assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
         assert h.get('staff', '/api/calendar-feed')['active'] is True
+    finally:
+        context.close()
+
+
+LATE_LINK = 'Your new link was made after you left and cannot be shown again. Choose ⋯ › New link to make a fresh one.'
+
+
+def test_home_calendar_says_a_link_made_after_leaving_cannot_be_shown(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        add.click()
+        hold_calendar_reply(page, '/api/commands', page.get_by_role('button', name='Subscribe in my calendar').click)
+        navigate(page, 'requests')
+        page.evaluate("""() => {
+            addEventListener('rota-saved', e => {
+                if (e.detail.kind === 'calendar_feed.create') requestAnimationFrame(() => { window.feedSaved = true; });
+            });
+            window.releaseHomeFeed();
+        }""")
+        page.wait_for_function('() => window.feedSaved === true')
+        navigate(page, 'home')
+        add.click()
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_be_visible()
+        expect(page.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_have_count(0)
+        assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
+        expect(page.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
     finally:
         context.close()
 
