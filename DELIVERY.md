@@ -93,6 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
   defers the suites, the gate records the deferral.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
+  after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies, and
   `image.yml` publishes deployable images; the published build contains public code only. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
   records first-attempt timings by job producer and event, using each run's slowest leg of each matrix.

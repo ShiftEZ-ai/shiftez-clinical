@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -289,6 +290,37 @@ def test_the_shard_evidence_upload_is_retried_once():
     paths = set(first["with"]["path"].splitlines())
     assert {"candidate/.run/reports/", "candidate/.run/traces/", "candidate/.run/api-logs/"} <= paths
     assert "${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}" in paths
+
+
+@pytest.mark.parametrize("cleanup_status", [0, 124])
+def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, monkeypatch, cleanup_status):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    job = workflow["jobs"]["tests"]
+    assert "services" not in job
+    steps = job["steps"]
+    start = next(step for step in steps if step.get("id") == "postgres")
+    cleanup = steps[-1]
+    assert "timeout --kill-after=2s 90s" in start["run"]
+    assert "--publish 127.0.0.1::5432/tcp" in start["run"]
+    assert "pg_isready -q -h 127.0.0.1" in start["run"]
+    assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
+    assert cleanup["name"] == "Remove the disposable shard database"
+    assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
+    assert steps[-2]["name"] == "Retry the evidence upload once"
+
+    timeout = tmp_path / "timeout"
+    timeout.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@"\nexit {cleanup_status}\n', encoding="utf-8")
+    timeout.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", cleanup["run"]],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:6] == [
+        "--kill-after=2s", "15s", "docker", "rm", "--force", "--volumes",
+    ]
+    assert result.stdout.splitlines()[6] == job["env"]["CI_POSTGRES_NAME"]
+    assert ("::warning::" in result.stdout) == (cleanup_status != 0)
 
 
 def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
