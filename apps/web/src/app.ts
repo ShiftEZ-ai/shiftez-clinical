@@ -699,7 +699,7 @@ function forgetSession(){setTableAccount();watchPanelJob('');leaveCheck=null;
   retiredRules=null;effectiveSources={};retiredVisit++;
   forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';resetFairness();
-  retiredRules=null;retiredVisit++;ruleDetailView.clear();rulePanelIds.clear();
+  retiredRules=null;retiredVisit++;ruleDetailView.clear();
   renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';publishedLive=null;selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
@@ -6007,8 +6007,6 @@ async function openRuleSource(id:string,personId?:string){
   ruleSheet(policy,labelOf(policy),undefined,review);
 }
 const ruleDetailView=new Map<string,string>();
-// shortcut: unused since the rule tabs moved to tabs() (S8); delete with its clear() once wave-1 names-c19 has merged.
-const rulePanelIds=new Map<string,number>();
 /** Short states are badges; dates, scope and ownership keep visible labels. */
 /** Visible tabs retain each rule's selected panel; expensive history is loaded only when requested. */
 function rulePanels(key:string,details:HTMLElement,history:()=>HTMLElement,source:()=>HTMLElement):HTMLElement{
