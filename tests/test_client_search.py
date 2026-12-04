@@ -15,11 +15,13 @@ def run(client_modules, expression):
 
 
 def test_partial_is_the_default_and_exact_compares_one_whole_field(client_modules):
-    fields = ['Dr Olivia Quinn', 'Urgent Cover', ' Urgent Cover']
-    assert run(client_modules, f"[{json.dumps(fields)}.map(m.fieldMatcher(' quinn ')),"
-                               f"{json.dumps(fields)}.map(m.fieldMatcher('quinn',{{match:'exact'}})),"
-                               f"{json.dumps(fields)}.map(m.fieldMatcher(' urgent care ',{{match:'exact'}})),"
-                               f"{json.dumps(fields)}.map(m.fieldMatcher('urgent care',{{case_sensitive:true}})),"
+    person, cover = 'Sample Person', 'Urgent Cover'
+    fields = json.dumps([person, cover, f' {cover}'])
+    partial, exact = person.split()[-1].lower(), cover.lower()
+    assert run(client_modules, f"[{fields}.map(m.fieldMatcher({json.dumps(f' {partial} ')})),"
+                               f"{fields}.map(m.fieldMatcher({json.dumps(partial)},{{match:'exact'}})),"
+                               f"{fields}.map(m.fieldMatcher({json.dumps(f' {exact} ')},{{match:'exact'}})),"
+                               f"{fields}.map(m.fieldMatcher({json.dumps(exact)},{{case_sensitive:true}})),"
                                "m.fieldMatcher('  ')]") == [
         # Only the query's ends are trimmed (as the server's text_matches): a field's own spaces are part of it.
         [True, False, False], [False, False, False], [False, True, False], [False, False, False], None]
@@ -51,12 +53,18 @@ def test_scope_reads_own_fields_related_names_or_both(client_modules):
 
 
 def test_record_matcher_compares_each_name_on_its_own_and_picked_records_by_id(client_modules):
-    record = ("{own:()=>['Dr Olivia Quinn','DEMO1'],related:()=>['Urgent Cover','Field Medicine'],id:'person-1',"
+    own = ['Sample Person', 'DEMO1']
+    related = ['Urgent Cover', 'Field Medicine']
+    own_query = json.dumps(own[0].split()[-1].lower())
+    related_query = json.dumps(related[0].split()[0].lower())
+    joined = json.dumps(' '.join(related))
+    exact = json.dumps(related[0].lower())
+    record = (f"{{own:()=>{json.dumps(own)},related:()=>{json.dumps(related)},id:'person-1',"
               "refs:()=>['programme-uc','tag-1']}")
     out = run(client_modules, f"(()=>{{const r={record};const t=(q,o)=>{{const f=m.recordMatcher(q,o);return f?f(r):null;}};return ["
-              "t('quinn'),t('quinn',{scope:'related'}),t('urgent',{scope:'self'}),t('urgent',{scope:'related'}),"
+              f"t({own_query}),t({own_query},{{scope:'related'}}),t({related_query},{{scope:'self'}}),t({related_query},{{scope:'related'}}),"
               # Exact never matches a joined multi-name text.
-              "t('Urgent Cover Field Medicine',{match:'exact'}),t('urgent care',{match:'exact',scope:'related'}),"
+              f"t({joined},{{match:'exact'}}),t({exact},{{match:'exact',scope:'related'}}),"
               # A picked person is the record itself (self); a picked programme finds who references it (related).
               "t('anything',{reference:{kind:'people',id:'person-1'}}),t('',{reference:{kind:'people',id:'person-1'},scope:'related'}),"
               "t('',{reference:{kind:'programmes',id:'programme-uc'}}),t('',{reference:{kind:'programmes',id:'programme-uc'},scope:'self'}),"
