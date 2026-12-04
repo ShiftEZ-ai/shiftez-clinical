@@ -1,16 +1,16 @@
 # Rules for agents
 
-If this file and the code or configuration disagree, the code wins; fix this file in the same PR.
+If this file and the code or config disagree, the code wins; fix this file in the same PR.
 
 ## Project facts
 - Repo ShiftEZ-ai/shiftez-clinical (main); private board https://github.com/orgs/ShiftEZ-ai/projects/2, brief in its README; release plan: milestones, never copied
 - UI project: yes. Leads: "ShiftEZ Master|Delivery|QA|Design". Environments: ci, dev, release-candidate install, production; staging is off. No other repos.
 - Links: DELIVERY.md, DESIGN.md; engineering standard, orchestration skill (private, session hooks)
 
-## Product, vision and current goal
+## Product, vision and goal
 A clinical rota product (planning, rules, CP-SAT auto-scheduling, review, approval, publication, fairness, preferences) for any clinical department, none built in. Vision (1-3 years): one hosted service for many organisations, clinical first, every employee on a phone.
 
-Built for the long run (every feature): many organisations, each record isolated in one, none assuming one department or deployment; rules, settings and organisation differences are data, not code; safety never weakens, solver status is always true; near-linear processing (≥150 people, ≥500 sessions/month, ~1,000 rules with history, years of publications); employee jobs on phone, admin jobs on desktop and phone; every role, agent and integration reads only permitted personal data.
+Built to last (every feature): many organisations, each record isolated in one, none assuming one department or deployment; rules, settings and organisation differences are data, not code; safety never weakens, solver status is always true; near-linear processing (≥150 people, ≥500 sessions/month, ~1,000 rules with history, years of publications); employee jobs on phone, admin jobs on both; every role, agent and integration reads only permitted personal data.
 
 Current goal: one ~150-person department, fast on desktop and phone: admins manage people, access, requests, rules, announcements and rotas (manual or auto-scheduled); employees, by phone, see their schedule, any duty or colleague (contacts as privacy allows), send requests and swaps, read announcements, sync a calendar.
 
@@ -18,8 +18,8 @@ Current goal: one ~150-person department, fast on desktop and phone: admins mana
 1. Safety kinds (restriction, minimum rest, next-day combination, supervision, minimum cover, maximum people) are mandatory, never relaxed: authoring refuses advisory; one effective-severity function enforces stored advisory ones as mandatory. CP-SAT status is reported as is (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN); feasible is not optimal and never weakens a mandatory constraint. Why: either silently allows an unsafe rota. Instead: only a cover target may be advisory; show the weaker status. Check (in `tests/`): `test_mandatory_safety_rules.py`, `test_cp_sat_generation.py`, `test_golden_scenarios.py` (gaps: `scenarios/golden/v1/known-gaps.json`).
 2. No record reaches another organisation. Why: it exposes personal data. Instead: follow `packages/contracts/tenancy.py`. Check: `tests/test_organisation_isolation.py`.
 3. Migrations only add (never edit, rename or delete a landed one); a release never erases production data. Why: data must survive every deploy. Instead: a new migration; real-data deletes or rewrites need the owner's separate, explicit yes. Check: `migrations/safety.py`, `.github/scripts/working_policy.py` (CI), `tests/test_data_safety.py`.
-4. Public text (repository, GitHub) holds nothing private or derived from it (digests, prefixes, re-encodings): personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data; no README, product description, screenshots, roadmap, user guides or marketing (except synthetic test-failure captures in CI artifacts kept ≤7 days, never scheduled or route screenshots); nothing shows where it runs. Why: the repository is public (proprietary, source-visible); every write is permanent. Instead: people by role (samples: role labels, names already in tests); synthetic data, never from a real roster; private facts in the private brief. Check: `scripts/privacy_check.py` (CI), `tests/test_readme_empty.py`.
-5. A critical change (below) lands only after one independent review (DELIVERY.md § Review); others merge on green required checks. Why: its failure is irreversible, silent or public. Check: the publisher's verdict gate until issue 2261 adds CI.
+4. Public text (repository, GitHub) holds nothing private or derived from it (digests, prefixes, re-encodings): personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data; no README, product description, screenshots, roadmap, user guides or marketing (except synthetic test-failure captures as CI artifacts kept ≤7 days, never scheduled or route ones); nothing shows where it runs. Why: the repository is public (proprietary, source-visible); every write is permanent. Instead: people by role (samples: role labels, names already in tests); synthetic data, never a real roster; private facts in the private brief. Check: `scripts/privacy_check.py` (CI), `tests/test_readme_empty.py`.
+5. A critical change (below) needs one independent review to land (DELIVERY.md § Review); others merge unreviewed on green required checks. Why: its failure is irreversible, silent or public. Check: the publisher's verdict gate until issue 2261 adds CI.
 
 ## Commands
 - Set up: `npm ci`; `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
@@ -48,7 +48,7 @@ Product:
 - Rule changes: propose, approve (another person), activate; audited, undoable. A department may grant audited, time-bound self-approval; each use has a reason, is announced and marked Self-approved.
 
 ## Who decides
-- Owner only: money; access he grants (admin too); secrets; production deploys; destructive operations on real data; publishing private things; closing the project.
+- Owner only: money; access he grants (admin too); secrets; production deploys; destroying real data; publishing private things; closing the project.
 - Master Lead: safety, approval and exception rules; this file. Design Lead: DESIGN.md principles and mockups. Delivery Lead: release and data-safety policy.
 
 ## Critical changes (hard limit 5)
