@@ -307,6 +307,8 @@ def test_continue_admission_matches_saved_checkpoint_actions(cp_sat_engine, boun
     model = cp_sat._prepare(inputs, 3, 1, SolverControl(), options, False, False)
     assert 'model' in model, model
     checkpoint = prepared_state(resume_key(inputs, options, False, False), model)
+    placement = next(pair for pair in model['choices'] if pair[0] in model['selected'])
+    checkpoint.update(has_solution=True, checkpoint_assignments=[list(placement)])
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, checkpoint))
     result = {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN',
               'algorithm_version': inputs['compiler_version'], 'input_fingerprint': claim['input_fingerprint'],
