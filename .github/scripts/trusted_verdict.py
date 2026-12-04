@@ -216,7 +216,8 @@ def main():
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base, pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
+                                      exact_base=scope is not None and branch == default,
+                                      pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
                                       pr_labels=data["pull_request"]["labels"] if pr_unit_only else ())
     if policy.bootstrap(data, kind, base):
         if partial:

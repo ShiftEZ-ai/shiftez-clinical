@@ -515,7 +515,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     monkeypatch.setenv("CI_UNIT_WORKERS", "4")
     monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "run", "--base-sha", "c" * 40,
                                      "--suite", "unit", "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
-    monkeypatch.setattr(trusted_ci, "plan", lambda *_: candidate)
+    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: candidate)
     monkeypatch.setattr(trusted_ci, "invocation", invocation)
     monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False})
     trusted_ci.main()

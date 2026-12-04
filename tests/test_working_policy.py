@@ -1583,6 +1583,7 @@ class BootstrapControlTests(unittest.TestCase):
                 self.assertEqual(scope['id'], 'affected-scope')
                 self.assertEqual(scope['if'].strip(),
                                  "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'"
+                                 " && steps.select.outputs.pr_unit_only != 'true'"
                                  " && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha")
                 self.assertLess(context_index + 1, plan_index)
                 plan, upload = checks[plan_index:plan_index + 2]
