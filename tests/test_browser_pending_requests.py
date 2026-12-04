@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from .test_browser import Traced, pending_request_url
+from .test_browser import Traced, browser, pending_request_url
 
 pytestmark = pytest.mark.browser
 
@@ -82,7 +82,9 @@ def test_pending_requests_captured_before_failing_context_close(tracked,monkeypa
     expected=[{"method":"POST","url":"http://localhost/api/commands","age_ms":3000}]
     assert json.loads(node.user_properties[0][1])==expected
     assert node.user_properties[0][0]=="pending_browser_requests"
-    assert node.sections==[("call","pending browser requests",node.user_properties[0][1])]
+    assert node.sections[0][:2] == ("call", "original browser test error")
+    assert "AssertionError: original failure" in node.sections[0][2]
+    assert node.sections[1:] == [("call", "pending browser requests", node.user_properties[0][1])]
     paths=list(folder.glob("*.pending-requests.json"))
     assert len(paths)==1
     assert json.loads(paths[0].read_text(encoding="utf-8"))==expected
@@ -152,3 +154,29 @@ def test_artifact_error_preserves_failure_and_trace_capture(tracked,monkeypatch,
     assert "Pending requests not saved" in capsys.readouterr().out
     assert len(stops)==1 and str(stops[0]["path"]).endswith(".zip")
     assert not browser.open
+
+
+@pytest.mark.timeout(30)
+def test_unresponsive_page_cleanup_preserves_test_error(browser, monkeypatch, tmp_path, capsys):
+    browser.trace_folder = None
+    browser.screenshot_folder = tmp_path
+    monkeypatch.setattr("tests.conftest.BROWSER_CLEANUP_SECONDS", 1)
+    context = browser.new_context()
+    has_default_routes = bool(context._impl_obj._routes)
+    page = context.new_page()
+
+    async def unresponsive_screenshot(**kwargs):
+        await page._impl_obj.evaluate("() => new Promise(() => {})")
+
+    monkeypatch.setattr(page._impl_obj, "screenshot", unresponsive_screenshot)
+    original = AssertionError("the browser test failed first")
+    with pytest.raises(AssertionError) as raised:
+        try:
+            raise original
+        finally:
+            context.close()
+    assert raised.value is original
+    assert page.is_closed()
+    assert not has_default_routes
+    assert context not in browser.contexts
+    assert "timed out in screenshot after 1s. Closing the browser context." in capsys.readouterr().out
