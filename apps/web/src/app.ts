@@ -7332,7 +7332,8 @@ function subscriptionPanel(visit:FeedVisit){
       hold();
       return run.then(async r=>{
         if(!visit.current()){
-          if(kind==='create'&&r.path){lateFeed=r.feed_id;if(feedVisit?.current())void feedVisit.draw?.();}
+          // With or without its path (a confirmed retry carries none), nobody saw this link.
+          if(kind==='create'){lateFeed=r.feed_id;if(feedVisit?.current())void feedVisit.draw?.();}
           return;
         }
         visit.shown=kind==='create'?{id:r.feed_id,path:r.path,recovered:!r.path}:null;
