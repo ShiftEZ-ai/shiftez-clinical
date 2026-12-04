@@ -226,11 +226,11 @@ def test_other_department_fact_is_never_read_or_decided(h):
     assert own["active"] == own["proposed"] == own["history"] == []
 
 
-def activate_checked(h, row, job_id=None):
+def activate_checked(h, row, job_id=None, *, kind='person.workload.activate'):
     client = h.client("approver")
     with transaction(h.app.state.engine, write=True) as db:
         actor = authenticate(db, client.cookies["rota_session"], client.cookies["rota_csrf"], write=True)
-        return scheduling_facts.command(db, actor, s.Command(kind="person.workload.activate", target_id=row["id"],
+        return scheduling_facts.command(db, actor, s.Command(kind=kind, target_id=row["id"],
             expected_revision=row["revision"], payload={"reason": "Independent contextual personal review",
                 "check_job_ids": [job_id] if job_id else []}), require_checks=True)
 
@@ -269,6 +269,43 @@ def test_native_fact_checked_activation_api_accepts_non_orm_policy_adapter(h):
     activated = h.command("approver", "person.workload.activate", {"reason": "Independent checked API review",
         "check_job_ids": [checked["id"]]}, row["id"], row["revision"])
     assert activated["fact"]["status"] == "active"
+
+
+@pytest.mark.parametrize('changed_before_check', [False, True])
+def test_proposed_protection_checks_current_scope_and_binds_selector_currency(h, changed_before_check):
+    from packages.domain.validation import evaluate, finding_observations
+    from .test_resources_calendars import update
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Synthetic future teaching rank',
+        'starts_on': '2026-10-06'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+    w = h.shift(h.workspace('Check teaching protection'), people=[person])['workspace']
+    row = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': person,
+        'line': {'id': str(uuid.uuid4()), 'who': {'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+                 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Independent calendar protection fixture',
+    })['fact']
+    if changed_before_check:
+        update(h, 'categories', rank, starts_on='2026-10-04')
+    job = h.command('approver', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': row['id'], 'expected_revision': row['revision']}]}, revision=w['revision'])['job']
+    with transaction(h.app.state.engine) as db:
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+        assert any(f['code'] == 'RESTRICTION' and f['rule_id'] == row['id']
+                   for f in finding_observations(evaluate(snapshot['proposed']))) is changed_before_check
+        [binding] = snapshot['bindings']
+        assert binding['fact_id'] == row['id'] and binding['safety_selector_currency']
+    if not changed_before_check:
+        assert process_one(h.app.state.engine)
+        checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+        assert checked['result']['full_feasibility_established']
+        update(h, 'categories', rank, starts_on='2026-10-05')
+        with pytest.raises(Problem) as error:
+            activate_checked(h, row, job['id'], kind='calendar.protection.activate')
+        assert error.value.code == 'RULE_CHECK_REQUIRED'
 
 
 def test_fact_replacement_preview_retires_predecessor_and_stale_receipt_blocks(h):

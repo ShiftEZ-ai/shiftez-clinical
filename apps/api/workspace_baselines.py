@@ -885,7 +885,7 @@ def _draft_catalogue_limits(key, row, before, live):
 
 def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, current=None, include_mandatory=False,
                        current_mandatory=False, validity_baseline=None, policies_captured=True,
-                       operational=False, prospective_policies=None):
+                       operational=False, prospective_policies=None, prospective_facts=None):
     """Overlay live facts; rows can share nested values, so callers must copy before writing."""
     def rows(value):
         return value.values() if isinstance(value, dict) else value or []
@@ -1007,7 +1007,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         frozen_policies = [policy for policy in frozen_policies
                            if (policy.get("id") not in replaced or s.safety_rule(policy.get("definition") or {})
                                or _zero_limit_policy(policy) is not None)]
-    facts = current.get("scheduling_facts", result.get("scheduling_facts", []))
+    facts = (current.get("scheduling_facts", result.get("scheduling_facts", []))
+             if prospective_facts is None else prospective_facts)
     protection = [fact for fact in facts if fact["kind"] == "protected_time"
                   and fact.get("status", "active") == "active" and fact.get("on", True)]
     scope_inputs, current_scopes = _current_safety_scopes(

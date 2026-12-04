@@ -118,6 +118,26 @@ def test_restored_solver_preparation_uses_current_safety_scope(h, monkeypatch, d
     assert list(finding_observations(resumed['validation'])) == list(finding_observations(first['validation']))
 
 
+@pytest.mark.parametrize('skip_safety_scope', [False, True])
+def test_restored_solver_keeps_advisory_cover_targets(h, skip_safety_scope):
+    from .test_rule_lines import line, rule
+
+    w = h.shift(h.workspace(), people=[])['workspace']
+    data, saved = h.snapshot(w), []
+    person = h.seed['people'][0]
+    data['people'] = {person: data['people'][person]}
+    cover = rule('people_per_session', line(numbers={'min': {'value': 1, 'level': 'mandatory'},
+        'target': {'value': 2, 'level': 'medium'}}), department_id=w['department_id'])
+    data['policies'].append({**cover, '_skip_safety_scope': skip_safety_scope})
+    first = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert first['status'] == 'candidate_feasible', first
+    findings = list(finding_observations(first['validation']))
+    assert any(f['rule_id'] == cover['id'] and f['severity'] != 'error' for f in findings)
+    resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=solver_resume.compress_state(saved[0]))
+    assert resumed['status'] == first['status'] and resumed['preparation_reused'], resumed
+    assert list(finding_observations(resumed['validation'])) == findings
+
+
 def test_preparation_preserves_live_coverage_and_rebuilds_format_four(h, monkeypatch):
     data, options = shortfall(h, quota=True), GenerationOptions()
     prepared = cp_sat._prepare(data, 3, 1, SolverControl(), options, False, False)

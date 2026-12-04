@@ -734,7 +734,7 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
     safety_ids = {p.id for p in policies if s.safety_rule(
-        (checked_records[p.id].get('definition') if checked_records is not None else p.definition) or {})}
+        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
     safety_selectors = {}
     if safety_ids:
         from apps.api.workspace_baselines import safety_selector_currency

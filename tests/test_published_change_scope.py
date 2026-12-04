@@ -121,8 +121,9 @@ def _check_unavailable_scope(monkeypatch, cause):
             protection['definition']['merged_ids'] = ['destination']
         data.update(
             types={'t': {'department_id': 'd'}}, people={'first': {'id': 'first'}, 'second': {'id': 'second'}},
-            categories={'rank': rank},
-            memberships=[{'person_id': 'first', 'category_id': 'rank', 'starts_on': '2026-01-01'}],
+            categories={'rank': rank, 'base-rank': {**rank, 'id': 'base-rank', 'ends_on': None}},
+            memberships=[{'person_id': 'first', 'category_id': ident, 'department_id': 'd', 'starts_on': '2026-01-01'}
+                         for ident in ('rank', 'base-rank')],
             _current_safety_scope_inputs={'categories': {'rank': {**rank, 'ends_on': None}}},
             policies=[protection],
             source_bindings=[{'source_policy_id': 'source', 'source_revision': 1,

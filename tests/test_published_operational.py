@@ -205,7 +205,7 @@ def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h
     assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
 
 
-@pytest.mark.parametrize('source', ['calendar_fact', 'catalogue_conversion'])
+@pytest.mark.parametrize('source', ['calendar_fact', 'catalogue_conversion', 'person_conversion', 'catalogue_policy'])
 def test_current_protection_checks_an_unchanged_amendment_duty_after_capture(h, source):
     from .test_resources_calendars import update
     from .test_rule_catalogue_api import approve, line, propose
@@ -215,10 +215,13 @@ def test_current_protection_checks_an_unchanged_amendment_duty_after_capture(h, 
     person = h.seed['people'][0]
     rank = h.configure('categories', {'name': 'Synthetic protection rank',
         'starts_on': '2026-10-05' if source == 'calendar_fact' else '2026-01-01'})['record']
-    rule_line = line(who={'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+    conditions = [{'field': 'category_ids', 'values': [rank['id']]}]
+    if source == 'person_conversion':
+        conditions.append({'field': 'person_ids', 'values': [person]})
+    rule_line = line(who={'conditions': conditions},
         weekdays=[6], start_time='08:00', end_time='12:00',
         numbers={'apply': {'value': None, 'level': 'mandatory'}})
-    if source == 'catalogue_conversion':
+    if source != 'calendar_fact':
         approve(h, propose(h, 'protected_time', [rule_line])['record'])
     pub, amendment = two_person_duty_amendment(h)
     amendment = h.lifecycle(h.lifecycle(amendment, 'submit')['workspace'], 'approve', 'approver')['workspace']
@@ -230,7 +233,7 @@ def test_current_protection_checks_an_unchanged_amendment_duty_after_capture(h, 
         })['fact']
         decide(h, fact)
         update(h, 'categories', rank, starts_on='2026-10-04')
-    else:
+    elif source.endswith('conversion'):
         conversion = proposed(h)
         h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
                   conversion['id'], conversion['revision'])
@@ -618,6 +621,30 @@ def test_amendment_scope_reaches_changed_cover_facts(h, qualification_fact_amend
 def test_amendment_api_reaches_changed_cover_facts(h, qualification_fact_amendment, case):
     amendment, change, code = qualification_fact_amendment(case)
     _assert_role_on_amendment_and_review(h, amendment, change, code)
+
+
+def test_amendment_compares_the_skill_definition_used_at_issue(h):
+    from .test_resources_calendars import update
+
+    skill = next(row for row in h.get('admin', '/api/catalogues')['capabilities']
+                 if row['id'] == h.seed['capability'])
+    skill = update(h, 'capabilities', skill, ends_on='2026-10-06')
+    typ = h.configure('assignment_types', {'name': 'Dated cover qualification', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 1, 'capabilities': [
+            {'capability_id': skill['id'], 'minimum': 1}]}]}})['record']['id']
+    draft = h.shift(h.workspace())['workspace']
+    skill = update(h, 'capabilities', skill, ends_on=None)
+    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+                    typ=typ, people=[h.seed['people'][0]])['workspace']
+    pub = h.publish(draft)['publication_id']
+    with transaction(h.app.state.engine) as db:
+        cover = db.get(m.Publication, pub).snapshot['fairness_qualification']['cover']
+        assert cover['capabilities'][skill['id']]['ends_on'] == '2026-10-06'
+        assert cover['authority']['_duty_capabilities'][skill['id']]['ends_on'] is None
+    amendment = h.workspace(base=pub)
+    update(h, 'capabilities', skill, ends_on='2026-10-06')
+
+    _assert_role_service_scope(h, amendment, 'CAPABILITY_GAP')
 
 
 @pytest.mark.parametrize('role,expected', [('seat', 2), ('supervisor', 1), ('lead', 1)])

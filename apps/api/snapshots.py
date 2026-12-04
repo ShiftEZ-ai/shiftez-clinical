@@ -25,8 +25,10 @@ from .settings import Settings, quota_policy_limit
 
 
 FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
-COVER_EVIDENCE_FORMAT = 1
+COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
                          | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
 
@@ -1384,6 +1386,13 @@ def checked_policy_shapes(policies):
     return [row for row in policies if row not in malformed]
 
 
+def _with_fact_overrides(facts, overrides):
+    by_id = {row["id"]: row for row in overrides}
+    replaced = {row.get("replaces_id") for row in by_id.values()}
+    return [({**row, "status": "retired"} if row["id"] in replaced else row)
+            for row in facts if row["id"] not in by_id] + list(by_id.values())
+
+
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
                       current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
@@ -1405,6 +1414,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     baseline = None
     policies_captured = False
     projected_overrides = set()
+    prospective_facts = None
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
         shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1473,11 +1483,14 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 prospective, projected_overrides = prospective_safety_policies(
                     shared_inputs, live_inputs,
                     [row for row in policy_overrides if row['definition'].get('workspace_id') in (None, workspace.id)])
+            if draft_capacity and fact_overrides:
+                facts = live_inputs.get("scheduling_facts", shared_inputs.get("scheduling_facts", []))
+                prospective_facts = _with_fact_overrides(facts, fact_overrides)
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
                                               validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational,
-                                              prospective_policies=prospective)
+                                              prospective_policies=prospective, prospective_facts=prospective_facts)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -1691,13 +1704,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                'revision': p['revision'] + (p['id'] in simulated)} if p['id'] in replaced and p['status'] == 'active' else p)
                               for p in result['policies'] if p['id'] not in replacements] + list(replacements.values())
     if fact_overrides:
-        overrides = {r["id"]: r for r in fact_overrides}
-        strict_goal_ids.update(overrides)
+        strict_goal_ids.update(row["id"] for row in fact_overrides)
         strict_goal_ids.update(pin['policy_id'] for row in fact_overrides
                                for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
-        replaced = {r.get("replaces_id") for r in fact_overrides}
-        result["scheduling_facts"] = [({**r, "status": "retired"} if r["id"] in replaced else r)
-            for r in result["scheduling_facts"] if r["id"] not in overrides] + list(overrides.values())
+        if prospective_facts is None:
+            result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
     from packages.domain.rule_lines import bound_policies
     # This rota's adjustments over the department rules (switch off, or another number).
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
@@ -2177,7 +2188,7 @@ def issued_type_definition(shift):
 
 def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_on, zone):
     from .services.published_changes import cover_comparison_policies
-    from packages.domain.validation import LEAVE_BUFFER_KINDS, supervision_commitments, within_dates
+    from packages.domain.validation import LEAVE_BUFFER_KINDS, ancestor_ids, supervision_commitments, within_dates
 
     # A duty starting inside the rota can cross its last midnight.
     start = min([local_midnight(starts_on, zone), *(aware(sh['start']) for sh in shifts)])
@@ -2189,8 +2200,26 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                         ('rotations', 'rotation_type_id')):
         references.update(row[key] for row in data[source] if row['person_id'] in person_ids
                           and row.get(key) and within_dates(row, start, end, zone))
-    references.update(row['programme_id'] for ident, row in data['cohorts'].items()
-                      if ident in references and row['department_id'] == department_id)
+    safety = data.get('_current_safety_scope_inputs') or {}
+    for cohorts in (data['cohorts'], safety.get('cohorts', {})):
+        references.update(row['programme_id'] for ident, row in cohorts.items()
+                          if ident in references and row['department_id'] == department_id)
+
+    def scoped(rows, ids):
+        return {ident: row for ident, row in rows.items()
+                if ident in ids and row['department_id'] == department_id}
+
+    authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if safety and any(p['definition']['scope'].get('_current_safety_scope') for p in policies):
+        # The resolved cover lines already carry expanded tag selectors.
+        scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
+        if 'locations' in safety:
+            location_ids = {ident for shift in shifts for ident in ancestor_ids(safety, shift['location_id'])}
+            scope['locations'] = scoped(safety['locations'], location_ids)
+        if '_safety_person_tags' in safety:
+            scope['_safety_person_tags'] = {pid: row for pid, row in safety['_safety_person_tags'].items()
+                                            if pid in person_ids}
+        authority['_current_safety_scope_inputs'] = scope
 
     buffer_days = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in policies), default=0)
     # An overnight restriction can start on the previous local day. Its leave buffer also looks forward.
@@ -2222,9 +2251,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
     first_on, after_last_on = first_day.isoformat(), after_last_day.isoformat()
     return {
         'format': COVER_EVIDENCE_FORMAT,
-        **{key: {ident: row for ident, row in data[key].items()
-                 if ident in references and row['department_id'] == department_id}
-           for key in COVER_CATALOGUE_KEYS},
+        **{key: scoped(data[key], references) for key in COVER_CATALOGUE_KEYS},
+        'authority': authority,
         'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
                    for pid in person_ids if pid in data['people']},
         'policies': policies,
