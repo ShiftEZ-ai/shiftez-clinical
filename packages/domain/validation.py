@@ -35,8 +35,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
-# 56: invalidate amendment checks that retained issued cover for duties now affected by unavailability.
-ENGINE_VERSION = "manual-core-56"
+ENGINE_VERSION = "manual-core-55"
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1018,8 +1017,8 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
     yield from found
 
 
-def blocking_restrictions(data, pid, shift, a, b):
-    policies = data['policies']
+def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
+    policies = data['policies'] if policies is None else policies
     cache = data.get('_restriction_index_cache')
     if cache is None and data.get('_line_index_cache') is not None:
         cache = data['_line_index_cache'].setdefault('blocking_restrictions', {})
