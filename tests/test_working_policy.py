@@ -421,9 +421,16 @@ def pytest_runtest_makereport(item, call):
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
+        pr_trigger = workflow["on"]["pull_request"]
+        self.assertEqual(set(pr_trigger), {"types"})
+        self.assertTrue({"opened", "synchronize", "reopened", "ready_for_review", "edited"} <= set(pr_trigger["types"]))
+        self.assertIn("checks", jobs["ci-gate"]["needs"])
         steps = jobs["checks"]["steps"]
         guard = next(step for step in steps if step.get("name") == "Enforce working policy before test fan-out")
         parser = next(step for step in steps if step.get("name") == "Install the trusted workflow parser")
+        checkout = next(step for step in steps if step.get("with", {}).get("path") == ".trusted-controls")
+        self.assertEqual(checkout["with"]["ref"], "refs/heads/${{ github.event.repository.default_branch }}")
+        self.assertLess(steps.index(checkout), steps.index(guard))
         self.assertLess(steps.index(parser), steps.index(guard))
         self.assertEqual(parser["working-directory"], ".trusted-controls")
         self.assertIn("--require-hashes", parser["run"])
