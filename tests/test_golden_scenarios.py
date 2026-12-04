@@ -167,7 +167,7 @@ def test_golden_configuration_reaches_api_generation_snapshots(golden_harness):
                     workspace['id'], workspace['revision'])
                 assert reply['job']['effective_options'] == options
                 assert h.snapshot(workspace)['generation_options'] == options
-                h.command('operator', 'job.cancel', {'reason': 'Synthetic configuration proof; do not solve'},
+                h.command('coordinator', 'job.cancel', {'reason': 'Synthetic configuration proof; do not solve'},
                           reply['job']['id'], reply['job']['revision'])
 
 
