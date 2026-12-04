@@ -596,3 +596,7 @@ export function scopeAsConditions(scope:Record<string,any>):Conditions|null{
   if(scope.conditions?.conditions?.length){if(!lines.length)return scope.conditions;lines.push(...(scope.conditions.match==='all'?scope.conditions.conditions:[scope.conditions]));}
   return lines.length?{match:'all',conditions:lines}:null;
 }
+
+export function supervisorConditions(rule:Record<string,any>):Conditions|null{
+  return rule.supervisor_conditions??scopeAsConditions({person_ids:rule.supervisor_ids});
+}

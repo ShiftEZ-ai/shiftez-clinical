@@ -18,9 +18,11 @@ export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&e
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 export const SESSION_CHANGED_MESSAGE='Your signed-in account changed; the previous action was discarded.';
-let sessionGeneration=0,readsOk=0;
+let sessionGeneration=0,readsOk=0,readsSent=0;
 /** How many reads have come back from the server so far (the live pulse aside). */
 export const readsDone=()=>readsOk;
+/** How many reads were asked of the server so far, answered or not (the live pulse aside). */
+export const readsAsked=()=>readsSent;
 let signingOut=false;
 export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
@@ -90,6 +92,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const {question,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
   const binding=path.startsWith('/api/')?sessionBinding:null;
+  if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=new Headers(options.headers);headers.set('Accept','application/json');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
