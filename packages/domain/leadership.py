@@ -424,8 +424,8 @@ def ordered_group_memberships(data, shift):
     """First eligible group spans by line and attendee in a cover comparison context."""
     memberships = {}
     for start, end, requirement, _, groups in _duty_lead_order(data, shift, data.get('_cover_role_boundaries')):
-        policy_id, _, line_id, line_index, slot = requirement_key(requirement)
-        line = (policy_id, line_id or line_index, slot)
+        _, policy_id, _, line_id, line_index, slot = requirement_key(requirement)
+        line = (policy_id, line_id if line_id is not None else line_index, slot)
         for index, group in enumerate(groups):
             for pid in group:
                 spans = memberships.setdefault((line, pid, index), [])
