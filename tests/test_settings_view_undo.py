@@ -1,21 +1,29 @@
 """Undo inputs retain the same ownership, revision, scope and view-count boundaries as ordinary saves."""
 import uuid
 
+from apps.api.services.display_settings import STORED_BEFORE_DEFAULTS
 from packages.contracts.schemas import DisplaySettingsInput
 from .test_table_views import definition
 
 
 def test_display_previous_values_restore_defaults_and_reject_stale_or_unauthorised_undo(h):
     dept = h.get('admin', '/api/me')['department']
-    original = DisplaySettingsInput.model_validate({**(dept['display_settings'] or {}), 'reason': 'Read defaults'}).model_dump(
-        mode='json', exclude={'reason'})
+    stored = dept['display_settings'] or {}
+    assert 'rule_catalogue' not in stored  # the seeded department predates the Rules catalogue default
+    original = DisplaySettingsInput.model_validate({
+        **STORED_BEFORE_DEFAULTS, **stored, 'reason': 'Read defaults',
+    }).model_dump(mode='json', exclude={'reason'})
     saved = h.command('admin', 'department.display', {'names_default': 'code', 'rule_catalogue': True, 'reason': 'Change display'},
                       dept['id'], dept['revision'])
-    assert saved['previous'] == original
-    undo = {**saved['previous'], 'reason': 'Undo display'}
-    h.command('coordinator', 'department.display', undo, dept['id'], saved['department']['revision'], status=403)
-    h.command('admin', 'department.display', undo, dept['id'], dept['revision'], status=409)
-    restored = h.command('admin', 'department.display', undo, dept['id'], saved['department']['revision'])['department']
+    changed = saved['department']['display_settings']
+    assert (changed['names_default'], changed['rule_catalogue']) == ('code', True)
+    assert saved['previous'] == stored
+    undo = saved['undo']
+    assert undo['kind'] == 'department.display.restore'
+    undo_args = (undo['kind'], undo['payload'], undo['target_id'])
+    h.command('coordinator', *undo_args, revision=undo['expected_revision'], status=403)
+    h.command('admin', *undo_args, revision=dept['revision'], status=409)
+    restored = h.command('admin', *undo_args, revision=undo['expected_revision'])['department']
     assert restored['display_settings'] == original
     assert h.get('staff', '/api/me')['department']['display_settings'] == original
 

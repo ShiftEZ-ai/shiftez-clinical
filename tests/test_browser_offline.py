@@ -28,5 +28,9 @@ def test_offline_pages_say_what_is_true(browser, live_server, h):
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "home")
         expect(page.locator("#main > .stale-banner")).to_have_count(0)
         expect(page.get_by_text("Showing saved data")).to_have_count(0)
+        # A later failure (the connection probe, a pulse, the device going offline) says so in the footer, not as data
+        # from before on a page that showed none (#2126: a probe failing after Home drew put the banner back).
+        page.evaluate("window.dispatchEvent(new Event('offline'))")  # handled within the dispatch: it has run on return
+        expect(page.locator("#main > .stale-banner")).to_have_count(0)
     finally:
         context.close()

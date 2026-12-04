@@ -36,16 +36,21 @@ def reply(**delta):
 def check_reply(*, stale=False, partial=False):
     return {'delta': {'kind': 'complete_check', 'workspace_id': 'w', 'revision': 4,
                       'current_fingerprint': 'checked', 'stale': stale, 'partial': partial,
+                      'health': {'summary': {'fix_list': {'summary': {'must': 2}}}},
                       'validation': {'fingerprint': 'checked', 'findings': [{'code': 'NEW'}], 'coverage': []}}}
 
 
 def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_uncertain_input(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        checked = page.evaluate(APPLY_CHECK, [held(), check_reply()])
+        previous = {**held(), 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
+        checked = page.evaluate(APPLY_CHECK, [previous, check_reply()])
         assert checked['workspace']['validation']['findings'] == [{'code': 'NEW'}]
         assert checked['current_fingerprint'] == 'checked'
-        for case in ([held(), {'delta': None}], [held(), check_reply(stale=True)],
+        assert checked['health']['summary']['fix_list']['summary']['must'] == 2
+        legacy = check_reply()
+        del legacy['delta']['health']
+        for case in ([held(), {'delta': None}], [held(), legacy], [held(), check_reply(stale=True)],
                      [held(), check_reply(partial=True)], [{**held(), 'partial': True}, check_reply()],
                      [held(revision=3), check_reply()], [None, check_reply()]):
             assert page.evaluate(APPLY_CHECK, case) is None
@@ -69,6 +74,7 @@ def test_a_delta_patches_the_held_draft_and_anything_else_reads_it_whole(browser
         assert sorted(f['code'] for f in new['workspace']['validation']['findings']) == ['KEEP', 'NEW']
         assert new['workspace']['validation']['coverage'] == [{'shift_id': 'a', 'required': 1, 'scheduled': 1}]
         assert new['workspace']['revision'] == 5 and new['workspace']['validation']['error_count'] == 0
+        assert new['health'] == reply()['health']
         assert new['current_fingerprint'] == 'new' == new['workspace']['validation']['fingerprint']
         # A session sent whole wins over assignment patches for it: its people stay in the row's own order.
         whole = page.evaluate(APPLY, [held(), reply(
