@@ -412,7 +412,8 @@ jobs:
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 8 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 10 }}
+      # Four unit jobs, three browser jobs, and one Static job per active pull request.
+      max-parallel: ${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -442,7 +443,7 @@ jobs:
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'schedule' && 10 || (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 32 || 8 }}
+      max-parallel: ${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

@@ -845,8 +845,7 @@ def _joins(page):
 
 
 def _check_after_apply(page, h, workspace_id, joined):
-    """The worker's part after Apply: when a complete check is queued, wait until the page has joined it (so it sees it
-    finish, instead of later queueing a second one nobody runs here), then let the worker take every queued job."""
+    """After Apply or Undo queues a complete check, let the page join it before the worker finishes the queued work."""
     check = next((j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace_id)['jobs']
                   if j['kind'] == 'validation' and j['status'] == 'queued'), None)
     if check:
@@ -1082,8 +1081,10 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
         # Owner, 7 Nov 2026: the score shows while anything must be fixed too, capped (the must-fix pill gives the count).
         expect(footer.locator('.score-pill .score-blocking')).to_have_text('· capped')
+        joined = _joins(page)
         toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
+        _check_after_apply(page, h, w['id'], joined)
         assert h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']['uncapped_score'] == before
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
     finally:
