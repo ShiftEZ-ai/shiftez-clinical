@@ -17,7 +17,7 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -120,7 +120,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(rota)main.append(rota.node);
   if(showToday)main.append(todayTable(ctx,today,phone));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
-  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx,today));
+  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   const recent=el('div',{class:'home-slot'}),mine=el('div',{class:'home-slot'});
   if(!phone)main.append(recent);
@@ -809,24 +809,22 @@ function noticesCard(pending:(rows:Row[])=>void){
   return node;
 }
 
-/** A credentialer's Home: eligibility and skill grants whose last day falls in the next 30 days, soonest first, from the
- *  department lists (read once). ends_on is exclusive: the last day is the day before. */
-function expiringCard(ctx:Context,today:string){
-  const until=addDays(today,31);
+/** Clinic permissions and skills expiring soon, grouped in the bounded Home read. */
+function expiringCard(ctx:Context){
   return card('expiring','Expiring in 30 days',async aside=>{
-    await ctx.ready();
-    const c=ctx.catalogues,name=(kind:string,id:string)=>(c[kind]||[]).find(r=>r.id===id)?.name||(c[kind]||[]).find(r=>r.id===id)?.display_name||'';
-    const soon=(r:Row)=>r.ends_on&&r.ends_on>today&&r.ends_on<=until&&!r.revoked;
-    const rows=[...(c.eligibilities||[]).filter(soon).map(r=>({r,what:`Can work at ${name('services',r.service_id)||'a clinic'}`})),
-      ...(c.grants||[]).filter(soon).map(r=>({r,what:name('capabilities',r.capability_id)||'A skill'}))].sort((a,b)=>a.r.ends_on.localeCompare(b.r.ends_on));
-    // A count only when something ends (H-08). L14: one row per last day and clinic or skill, with how many people (a
-    // name only when it is one person), never a department-scale list of names.
-    if(rows.length)aside.append(`${rows.length} ending`,' ',link('Open People',()=>ctx.navigate('people')));
-    if(!rows.length)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
-    const groups=new Map<string,{r:Row;what:string;n:number}>();
-    for(const x of rows){const k=x.r.ends_on+'|'+x.what,g=groups.get(k);if(g)g.n++;else groups.set(k,{...x,n:1});}
-    return [el('ul',{class:'home-request-list'},...[...groups.values()].slice(0,6).map(({r,what,n})=>el('li',{},
-      needText(what,n===1?name('people',r.person_id)||'Someone':plural(n,'person','people'),{cls:'muted'}),el('small',{},'Last day '+formatDate(addDays(r.ends_on,-1))))))];
+    const {count,groups}=await get<HomeExpiringCredentials>('/api/home/expiring-credentials');
+    if(!count)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
+    aside.replaceChildren(count+' ending',' ',link('Open People',()=>ctx.navigate('people')));
+    const c=ctx.catalogues;
+    const name=(kind:string,id:string|null)=>{
+      const row=(c[kind]||[]).find(r=>r.id===id);
+      return row?.name||row?.display_name||'';
+    };
+    return [el('ul',{class:'home-request-list'},...groups.map(group=>{
+      const what=group.kind==='clinic'?'Can work at '+(name('services',group.item_id)||'a clinic'):name('capabilities',group.item_id)||'A skill';
+      return el('li',{},needText(what,group.count===1?name('people',group.person_id)||'Someone':plural(group.count,'person','people'),{cls:'muted'}),
+        el('small',{},'Last day '+formatDate(group.last_day)));
+    }))];
   });
 }
 
