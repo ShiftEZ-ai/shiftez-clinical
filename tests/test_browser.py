@@ -356,19 +356,23 @@ class Traced:
             self.node.add_report_section("call", "original browser test error", "".join(traceback.format_exception(error)))
         try:
             self.finish(context, keep=failed)
-            # Closing aborts in-flight route.fetch calls. Ignore those handlers' errors before closing so
-            # Playwright cannot forward "Request context disposed" to the next test's first command.
-            for owner in (*context.pages, context):
-                if isinstance(owner, SyncBase) and (owner._impl_obj._routes or owner._impl_obj._har_routers):
-                    try:
-                        browser_cleanup_call(owner.unroute_all, behavior="ignoreErrors")
-                    except PlaywrightError:
-                        pass  # The page or context is already gone.
         except (TimeoutError, PlaywrightTimeoutError) as exc:
             detail = str(exc) if isinstance(exc, TimeoutError) else "Browser screenshot timed out"
             message = f"{detail}. Closing the browser context."
             self.node.user_properties.append(("browser_cleanup", message))
             print(message)
+        # Runs even after an artifact timeout: closing aborts in-flight route.fetch calls, so ignore those handlers'
+        # errors first or Playwright forwards "Request context disposed" to the next test's first command.
+        for owner in (*context.pages, context):
+            if isinstance(owner, SyncBase) and (owner._impl_obj._routes or owner._impl_obj._har_routers):
+                try:
+                    browser_cleanup_call(owner.unroute_all, behavior="ignoreErrors")
+                except (PlaywrightError, TimeoutError) as exc:
+                    if isinstance(exc, TimeoutError):  # Playwright sets the ignore flag before its driver call.
+                        message = f"{exc}. Closing the browser context."
+                        self.node.user_properties.append(("browser_cleanup", message))
+                        print(message)
+                    # Otherwise the page or context is already gone.
 
         _browser_boundary("context_close_requested")
         completed = False

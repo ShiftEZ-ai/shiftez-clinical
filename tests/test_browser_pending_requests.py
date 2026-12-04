@@ -169,6 +169,16 @@ def test_unresponsive_page_cleanup_preserves_test_error(browser, monkeypatch, tm
         await page._impl_obj.evaluate("() => new Promise(() => {})")
 
     monkeypatch.setattr(page._impl_obj, "screenshot", unresponsive_screenshot)
+    # A route handler's late error must still be silenced after the screenshot times out (issue 2416 review).
+    page.route("**/never-requested", lambda route: route.abort())
+    unrouted = []
+    impl_unroute_all = page._impl_obj.unroute_all
+
+    async def recording_unroute_all(**kwargs):
+        unrouted.append(kwargs)
+        return await impl_unroute_all(**kwargs)
+
+    monkeypatch.setattr(page._impl_obj, "unroute_all", recording_unroute_all)
     original = AssertionError("the browser test failed first")
     with pytest.raises(AssertionError) as raised:
         try:
@@ -176,6 +186,7 @@ def test_unresponsive_page_cleanup_preserves_test_error(browser, monkeypatch, tm
         finally:
             context.close()
     assert raised.value is original
+    assert unrouted == [{"behavior": "ignoreErrors"}]
     assert page.is_closed()
     assert not has_default_routes
     assert context not in browser.contexts
