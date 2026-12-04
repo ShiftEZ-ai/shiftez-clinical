@@ -77,7 +77,8 @@ def test_availability_only_scope_keeps_unavailable_people_peers_and_quota_days(m
     person = {'person_id': 'first', 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
               'participation': 'staff', 'overtime': False}
     duty = {'id': 'issued', 'assignment_type_id': 't', 'location_id': 'l', 'service_ids': [],
-            'start': person['start'], 'end': person['end'], 'type_revision': 1, 'type_snapshot': {},
+            'start': person['start'], 'end': person['end'], 'type_revision': 1,
+            'type_snapshot': {'definition': {'requirements': []}},
             'participants': [person], 'cancelled': False, 'locked': False, 'attributes': {}, 'series_id': None}
     peer = {**duty, 'id': 'issued-peer', 'location_id': 'peer', 'participants': []}
     later = {**duty, 'id': 'issued-later', 'start': '2026-10-08T08:00:00Z',

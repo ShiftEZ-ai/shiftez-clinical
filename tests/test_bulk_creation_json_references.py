@@ -176,31 +176,38 @@ def test_publication_allows_creation_undo_of_unused_definition(h, catalogue):
         assert db.get(CATALOGUES[catalogue], row["id"]) is None
 
 
-def test_legacy_cover_catalogue_copy_does_not_block_unused_programme_undo(h):
+def test_legacy_cover_catalogue_copy_does_not_block_unused_programme_undo(h, monkeypatch):
+    from apps.api.services import planning
+
     row = h.configure("programmes", {"name": "Synthetic unused programme", "starts_on": "2026-01-01"})["record"]
-    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
-    with transaction(h.app.state.engine, write=True) as db:
-        issued = db.get(m.Publication, publication)
-        qualifications = issued.snapshot["fairness_qualification"]
-        cover = {key: value for key, value in qualifications["cover"].items() if key != "format"}
+    build_snapshot = planning.publication_snapshot
+
+    def legacy_snapshot(*args, **kwargs):
+        snapshot = build_snapshot(*args, **kwargs)
+        cover = snapshot["fairness_qualification"]["cover"]
+        del cover["format"]
         cover["programmes"] = {row["id"]: row}
-        issued.snapshot = {**issued.snapshot, "fairness_qualification": {**qualifications, "cover": cover}}
+        return snapshot
+
+    monkeypatch.setattr(planning, "publication_snapshot", legacy_snapshot)
+    h.publish(h.shift(h.workspace())["workspace"])
 
     result = h.command("admin", "catalogue.undo_create", {"catalogue": "programmes", "reason": REASON},
                        row["id"], row["revision"])
     assert result["removed_ids"] == [row["id"]]
 
 
-def test_publication_preserves_creation_undo_guard_for_issued_definition(h):
+def test_publication_preserves_creation_undo_guard_for_issued_definition(h, monkeypatch):
     from apps.api.serialization import json_value
+    from apps.api.services import planning
     from apps.api.snapshots import _publication_cover
 
     # Keep the definition's only reference in the issued snapshot.
     row = h.configure("capabilities", {"name": "Synthetic issued skill", "starts_on": "2026-01-01"})["record"]
-    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
-    with transaction(h.app.state.engine, write=True) as db:
-        issued = db.get(m.Publication, publication)
-        snapshot = issued.snapshot
+    build_snapshot = planning.publication_snapshot
+
+    def snapshot_with_skill(db, workspace, *args, **kwargs):
+        snapshot = build_snapshot(db, workspace, *args, **kwargs)
         [shift] = snapshot["shifts"]
         sh = {**shift, "type_snapshot": {"definition": {"requirements": [
             {"capabilities": [{"capability_id": row["id"], "count": 1}]}]}}}
@@ -208,11 +215,15 @@ def test_publication_preserves_creation_undo_guard_for_issued_definition(h):
         previous = qualifications["cover"]
         data = {**qualifications, **previous, "_active_policies": [],
                 "organisation": {"timezone": snapshot["timezone"]}, "shifts": [sh]}
-        data["capabilities"] = {row["id"]: {"id": row["id"], "department_id": issued.department_id}}
-        cover = _publication_cover(data, issued.department_id, [sh], set(previous["people"]),
-                                   issued.starts_on, issued.ends_on, snapshot["timezone"])
+        data["capabilities"] = {row["id"]: {"id": row["id"], "department_id": workspace.department_id}}
+        cover = _publication_cover(data, workspace.department_id, [sh], set(previous["people"]),
+                                   workspace.starts_on, workspace.ends_on, snapshot["timezone"])
         assert row["id"] in cover["capabilities"]
-        issued.snapshot = {**snapshot, "fairness_qualification": {**qualifications, "cover": json_value(cover)}}
+        qualifications["cover"] = json_value(cover)
+        return snapshot
+
+    monkeypatch.setattr(planning, "publication_snapshot", snapshot_with_skill)
+    h.publish(h.shift(h.workspace())["workspace"])
 
     result = h.command("admin", "catalogue.undo_create", {"catalogue": "capabilities", "reason": REASON},
                        row["id"], row["revision"], status=409)

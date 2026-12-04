@@ -415,13 +415,13 @@ def _person_cover_amendment(h):
     who = {'conditions': [{'field': 'person_ids', 'values': h.seed['people'][:2]}]}
     scoped = line(who=who, starts_on='2026-10-06',
                   numbers={'min': {'value': 1, 'level': 'mandatory'}})
-    live = approve(h, propose(h, rule, [scoped]))
+    live = approve(h, propose(h, rule, [scoped])['record'])
     draft = h.shift(h.workspace())['workspace']
     draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
     pub = h.publish(draft)['publication_id']
     stronger = {**scoped, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
     return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [stronger],
-        policy_id=live['id'], revision=live['revision']))
+        policy_id=live['id'], revision=live['revision'])['record'])
 
 
 def _assert_role_service_scope(h, amendment, code):
@@ -536,7 +536,7 @@ def cover_rule_amendment(h):
         a, b = h.seed['people'][:2]
         start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
         draft = h.shift(h.workspace())['workspace']
-        people, typ = [a], None
+        people, typ = ([a, b] if case == 'condition_trigger' else [a]), None
         if case == 'empty':
             typ = h.configure('assignment_types', {'name': 'Optional cover', 'starts_on': '2026-10-01',
                 'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
@@ -549,11 +549,16 @@ def cover_rule_amendment(h):
                           who={'conditions': [{'field': 'person_ids', 'values': [b]}]})
         else:
             rule = 'companion_cover'
-            trigger = ({'when_person_ids': [a]} if case == 'named_trigger' else
-                       {'when_conditions': {'conditions': [{'field': 'person_ids', 'values': [a]}]}})
-            scoped = line(starts_on='2026-10-06', numbers={'min': {'value': 2, 'level': 'mandatory'}},
-                          settings={'minimum_cover': trigger})
-        return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [scoped]))
+            settings = {'when_person_ids': [a]}
+            minimum = 2
+            if case == 'condition_trigger':
+                # This release uses named triggers. Exercise a person condition on the only companion.
+                settings.update(credit_conditions={'conditions': [{'field': 'person_ids', 'values': [b]}]},
+                                credit_minimum_others=1)
+                minimum = 1
+            scoped = line(starts_on='2026-10-06', numbers={'min': {'value': minimum, 'level': 'mandatory'}},
+                          settings={'minimum_cover': settings})
+        return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [scoped])['record'])
 
     return amendment
 
@@ -614,7 +619,7 @@ def qualification_fact_amendment(h):
                                              person, row['revision'])
             approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
                 numbers={'min': {'value': 1, 'level': 'mandatory'}},
-                who={'conditions': [{'field': 'tags', 'values': [name]}]})]))
+                who={'conditions': [{'field': 'tags', 'values': [name]}]})])['record'])
             code = 'LEAD_GAP'
         else:
             rank = h.seed['trainee_category']
@@ -649,15 +654,19 @@ def test_amendment_api_reaches_changed_cover_facts(h, qualification_fact_amendme
 
 
 @pytest.mark.parametrize('role,expected', [('seat', 2), ('supervisor', 1), ('lead', 1)])
-def test_old_publication_rechecks_role_duties_without_frozen_qualifications(h, role, expected):
-    from apps.api.services import published_changes
+def test_old_publication_rechecks_role_duties_without_frozen_qualifications(h, role, expected, monkeypatch):
+    from apps.api.services import planning, published_changes
     from apps.api.snapshots import domain_snapshot
 
-    pub, amendment, _ = _role_amendment(h, role)
-    with transaction(h.app.state.engine, write=True) as db:
-        publication = db.get(m.Publication, pub)
-        publication.snapshot = {key: value for key, value in publication.snapshot.items()
-                                if key not in {'fairness_qualification', 'input_revision'}}
+    build_snapshot = planning.publication_snapshot
+
+    def legacy_snapshot(*args, **kwargs):
+        snapshot = build_snapshot(*args, **kwargs)
+        return {key: value for key, value in snapshot.items()
+                if key not in {'fairness_qualification', 'input_revision'}}
+
+    monkeypatch.setattr(planning, 'publication_snapshot', legacy_snapshot)
+    _, amendment, _ = _role_amendment(h, role)
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, amendment['id'])
         data = domain_snapshot(db, workspace)
@@ -1193,18 +1202,22 @@ def test_published_cover_line_compares_json_and_typed_instants_identically():
     assert len(_changed_cover_lines({'policies': [different]}, issued, 'department')) == 2
 
 
-def test_amendment_rechecks_unchanged_duties_when_frozen_cover_is_incomplete(h):
+def test_amendment_rechecks_unchanged_duties_when_frozen_cover_is_incomplete(h, monkeypatch):
+    from apps.api.services import planning
     from apps.api.services.published_changes import validation_scope
     from apps.api.snapshots import domain_snapshot
 
+    build_snapshot = planning.publication_snapshot
+
+    def incomplete_snapshot(*args, **kwargs):
+        snapshot = build_snapshot(*args, **kwargs)
+        del snapshot['fairness_qualification']['cover']['availability']
+        snapshot['availability_revision'] = None
+        return snapshot
+
+    monkeypatch.setattr(planning, 'publication_snapshot', incomplete_snapshot)
     _, pub, _ = issue(h, days=(4, 6))
     amendment = h.workspace(base=pub)
-    with transaction(h.app.state.engine, write=True) as db:
-        publication = db.get(m.Publication, pub)
-        qualifications = publication.snapshot['fairness_qualification']
-        cover = {key: value for key, value in qualifications['cover'].items() if key != 'availability'}
-        publication.snapshot = {**publication.snapshot, 'availability_revision': None,
-                                'fairness_qualification': {**qualifications, 'cover': cover}}
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, amendment['id'])
         data = domain_snapshot(db, workspace)
