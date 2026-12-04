@@ -590,24 +590,27 @@ export const refused=(e:unknown)=>e instanceof ApiError&&e.status===403;
  *  (DESIGN.md › Interaction contract). */
 const STATUS_PHRASE=/^(bad request|unauthori[sz]ed|forbidden|not found|method not allowed|request time-?out|conflict|gone|too many requests|(internal )?server error|not implemented|bad gateway|service (temporarily )?unavailable|gateway time-?out)\.?$/i;
 export const errorWords=(e:unknown)=>{const m=e instanceof Error?e.message.trim():'';return /\s/.test(m)&&!STATUS_PHRASE.test(m)?m:'';};
+/** A read answered with the write timeout: nothing was lost, so its note takes the warning tone (its words come from
+ *  api.ts READ_PLAIN). Matched on the code; every other failure, any other 503 included, keeps the error tone. */
+const busyReply=(e:unknown)=>e instanceof ApiError&&e.code==='COMMAND_WRITE_TIMEOUT';
 /** DL-045: the words for a read that failed, "Couldn’t load <name>." and the error's own words (errorWords): `name` is
  *  the area's own name ("the score review", "rotas"), never "data" or "this section". The only place these words are
  *  written (tests/test_web_read_errors.py); a toast for a failed read says them too. */
 export const couldntLoad=(name:string,e?:unknown)=>{const said=errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
 /** The one note for a read that failed (maintenance): a refusal says ROLE_REFUSED (info, no Retry); a read that timed out
- *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; any other failure says couldntLoad(name,
- *  e) in the error tone, then `after` (what that leaves, "The list is grouped by family."). Both with Retry inside the
- *  message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
+ *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; a busy reply (busyReply) says
+ *  couldntLoad(name, e) in the warning tone too (nothing was lost); any other failure says couldntLoad(name, e) in the error tone; then `after`
+ *  (what that leaves, "The list is grouped by family."). All with Retry inside the message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
  *  rotas"). Never empty(): "none yet" is only what an answered read says. */
 export const readFailed=(name:string,e:unknown,retry?:()=>void,what?:string,after?:string)=>
   failedNote(couldntLoad(name,e)+(after?' '+after:''),e,retry,what);
 /** The same note for a check that failed rather than a read ("Couldn’t check who can take this duty."): `failed` is the
- *  whole sentence in the same voice; a refusal and a timeout read as for readFailed. */
+ *  whole sentence in the same voice; a refusal, a timeout and a busy reply read as for readFailed. */
 export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>{
   if(refused(e))return note(ROLE_REFUSED,'info');
-  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed;
-  const n=note(message,late?'warning':'error',e);n.classList.add('read-failed');
-  if(late)say(message);  // the error tone is an alert already
+  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed,calm=late||busyReply(e);
+  const n=note(message,calm?'warning':'error',e);n.classList.add('read-failed');
+  if(calm)say(message);  // the error tone is an alert already
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
@@ -1391,9 +1394,11 @@ export function enhanceTooltips(){
   },true);
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
     const modal=e.target instanceof Element?e.target.closest('dialog[open]'):null;
-    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard.
-    const passiveModalHelp=!!modal&&hoverNode.classList.contains('help-tooltip')&&!!hoverTarget&&modal.contains(hoverTarget)&&!hoverTarget.matches('button[data-help]');
-    if(!helpFromFocus&&!passiveModalHelp){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard. Nor may help on
+    // a control behind that modal (shown while the modal was still loading; the next frame's hit test drops it).
+    const modalEscape=!!modal&&(!hoverTarget||!modal.contains(hoverTarget)
+      ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
+    if(!helpFromFocus&&!modalEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
@@ -1720,7 +1725,8 @@ export function trackStatusFooter(footer:HTMLElement|null){
   if(!footer){document.documentElement.style.removeProperty('--status-footer-height');document.documentElement.style.removeProperty('--bottom-actions-height');document.documentElement.style.removeProperty('--topbar-height');document.documentElement.style.removeProperty('--sticky-key-height');document.documentElement.style.removeProperty('--planner-toolbar-height');return;}
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
   // The Planner's key, pinned at the bottom (app.css .page-planner .view-legend): what is scrolled into view stops above it.
-  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')].find(k=>getComputedStyle(k).position==='sticky');
+  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')]
+    .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
   const place=()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
@@ -1784,7 +1790,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     if (saved) { disarm(); return; }  // the second click: let the action run
     if (when && !when()) return;
     // A submit button with an incomplete form lets the browser say what is missing first.
-    if (b instanceof HTMLButtonElement && b.type === 'submit' && b.form && !b.form.checkValidity()) return;
+    if (b instanceof HTMLButtonElement && b.type === 'submit' && b.form && !probeValidity(b.form)) return;
     e.stopImmediatePropagation(); e.preventDefault();
     announce(`Press again to confirm: ${arm(b.getBoundingClientRect().width + 'px')}`);
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
@@ -1907,18 +1913,21 @@ let fieldSequence = 0;
  *  under its field instead (aria-invalid, aria-describedby), the first problem gets focus and is said politely, and the
  *  message goes as soon as the field is right. A value left wrong is said on leaving the field (maintenance); an empty
  *  required field waits for Save, so tabbing through a form raises nothing. Typing is never blocked. Installed once by
- *  the first field built; quiet checks (checkValidity) stay quiet. */
-let errorsWatched = false, quiet = 0, firstProblem: Control | null = null, problems = 0;
+ *  the first field built; probes leave the accessible errors for reporting. */
+let errorsWatched = false, firstProblem: Control | null = null, problems = 0;
+const probingValidity = new WeakSet<Control | HTMLFormElement>();
+/** Check native constraints without reporting errors for this form or control. */
+export function probeValidity(target: Control | HTMLFormElement): boolean {
+  if (probingValidity.has(target)) return target.checkValidity();
+  probingValidity.add(target);
+  try { return target.checkValidity(); }
+  finally { probingValidity.delete(target); }
+}
 function watchErrors() {
   if (errorsWatched || typeof document === 'undefined') return; errorsWatched = true;
-  // shortcut: checkValidity fires the same 'invalid' event as reportValidity; a counter tells them apart.
-  for (const P of [HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLFormElement, HTMLFieldSetElement]) {
-    const own = P.prototype.checkValidity;
-    P.prototype.checkValidity = function (this: HTMLElement) { quiet++; try { return own.call(this); } finally { quiet--; } };
-  }
   document.addEventListener('invalid', e => {
     const c = e.target as Element;
-    if (quiet || !isControl(c)) return;
+    if (!isControl(c) || probingValidity.has(c) || (c.form && probingValidity.has(c.form))) return;
     e.preventDefault(); showProblem(c); problems++;
     // Every problem of this turn (a whole form, or several checks in a row) is shown; the first on the page gets focus.
     if (!firstProblem) { firstProblem = c; setTimeout(() => { const f = firstProblem, n = problems; firstProblem = null; problems = 0;
@@ -1928,11 +1937,11 @@ function watchErrors() {
   const recheck = (e: Event) => recheckProblem(e.target as Element);
   document.addEventListener('input', recheck); document.addEventListener('change', recheck);
   document.addEventListener('focusout', e => { const c = e.target as Element;
-    if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || c.checkValidity() || c.validity.valueMissing) return;
+    if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || probeValidity(c) || c.validity.valueMissing) return;
     showProblem(c); announce(problemSaid(c), true); });
 }
 /** A field that shows a problem is checked again when its value changes: typed, or put in by the app (suggested). */
-function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (c.checkValidity()) clearProblem(c); else showProblem(c); } }
+function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (probeValidity(c)) clearProblem(c); else showProblem(c); } }
 const problemHost = (c: Control) => (c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own

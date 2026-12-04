@@ -21,17 +21,20 @@ def phone(width):
 
 
 SHEET = '''e => {const r=e.getBoundingClientRect(),top=document.querySelector('.topbar')?.getBoundingClientRect().bottom||0,
-  foot=document.querySelector('.app-footer'),bottom=foot&&getComputedStyle(foot).display!=='none'&&!e.closest('.dock-panel')&&!e.matches('.dock-panel')?foot.getBoundingClientRect().top:innerHeight;
+  footer=document.querySelector('.app-footer')?.getBoundingClientRect().top;
+  const key=[...document.querySelectorAll('#schedule-view .view-legend:not(.side-panel *)')]
+    .find(n=>n.getClientRects().length&&getComputedStyle(n).visibility==='visible')?.getBoundingClientRect();
   const grip=e.querySelector(':scope>.panel-grip'),controls=[...e.querySelectorAll('.button,.icon-button,.link-button,.dt-tool,.step-link,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])')]
     .filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
   const small=controls.filter(n=>n.getBoundingClientRect().height<43.5).map(n=>(n.getAttribute('aria-label')||n.textContent||n.tagName).trim().slice(0,40));
   const clipped=controls.filter(n=>{const c=n.getBoundingClientRect();return c.left<-1||c.right>innerWidth+1;}).map(n=>(n.getAttribute('aria-label')||n.textContent).trim().slice(0,40));
-  return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,limit:top,footer:bottom,grip:!!grip&&getComputedStyle(grip).display!=='none',
+  return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,limit:top,footer,
+    key:key?{top:key.top,bottom:key.bottom,height:key.height}:null,grip:!!grip&&getComputedStyle(grip).display!=='none',
     small,clipped,wide:document.documentElement.scrollWidth-innerWidth};}'''
 
 
 def assert_sheet(page, panel, *, fixed_to_footer=True):
-    """Full width, no grip, not under the top bar, resting on the footer, 44px controls, nothing clipped or scrolling sideways."""
+    """Full width, no grip, 44px controls, and no clipping or sideways scroll. Schedule sheets leave the key visible."""
     expect(panel).to_be_visible()
     panel.evaluate('e => Promise.allSettled(e.getAnimations({subtree: true}).map(a => a.finished))')  # the sheet's rise
     m = panel.evaluate(SHEET)
@@ -39,7 +42,9 @@ def assert_sheet(page, panel, *, fixed_to_footer=True):
     assert not m['grip'], m
     if fixed_to_footer:
         assert m['top'] >= m['limit'] - 1, m
-        assert abs(m['bottom'] - m['footer']) <= 1, m
+        assert m['key'] and m['key']['height'] > 0, m
+        assert abs(m['bottom'] - m['key']['top']) <= 1, m
+        assert abs(m['key']['bottom'] - m['footer']) <= 1, m
     assert not m['small'], m
     assert not m['clipped'], m
     assert m['wide'] <= 1, m
