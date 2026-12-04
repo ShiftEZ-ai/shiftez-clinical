@@ -43,15 +43,17 @@ def check_reply(*, stale=False, partial=False):
 def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_uncertain_input(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        draft = {**held(), 'current_fingerprint': 'checked', 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
+        draft = {**held(validation_current=False), 'current_fingerprint': 'checked', 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
         checked = page.evaluate(APPLY_CHECK, [draft, check_reply()])
         assert checked['workspace']['validation']['findings'] == [{'code': 'NEW'}]
+        assert checked['workspace']['validation_current'] is True
         assert checked['current_fingerprint'] == 'checked'
         assert checked['health']['summary']['fix_list']['summary']['must'] == 2
         legacy = check_reply()
         del legacy['delta']['health']
         for case in ([draft, {'delta': None}], [draft, legacy], [draft, check_reply(stale=True)],
-                     [draft, check_reply(partial=True)], [{**draft, 'partial': True}, check_reply()],
+                     [draft, check_reply(stale=None)], [draft, check_reply(partial=True)],
+                     [{**draft, 'partial': True}, check_reply()],
                      [{**draft, 'workspace': {**draft['workspace'], 'revision': 3}}, check_reply()],
                      [held(), check_reply()], [None, check_reply()]):
             assert page.evaluate(APPLY_CHECK, case) is None
