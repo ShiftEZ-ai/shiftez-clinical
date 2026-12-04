@@ -549,6 +549,7 @@ def assert_department_home(result):
     assert attention['no_rank']['count'] == 5
     assert counts(h.get('approver', '/api/home'))['requests'] == 60
     assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 2
+    assert counts(h.get('admin', '/api/home'))['no_eligibility'] == 7
     assert len(h.get('auditor', '/api/home')['recent_changes']) <= 40
 
 

@@ -60,8 +60,9 @@ def test_home_people_attention_opens_exact_active_gap_and_replaces_saved_filters
         condition(filters, 'Status', ['Inactive'])
         page.keyboard.press('Escape')
         page.get_by_label('Search people', exact=True).fill(inactive['display_name'])
-        expect(page.locator('tbody tr[data-row]')).to_have_count(0 if role == 'credentialer' else 1)
-        expect(page.locator('tbody tr[data-row]')).to_have_attribute('data-row', inactive['id'])
+        expected = 0 if role == 'credentialer' else 1
+        expect(page.locator('tbody tr[data-row]')).to_have_count(expected)
+        expect(page.locator(f'tbody tr[data-row="{inactive["id"]}"]')).to_have_count(expected)
 
         navigate(page, 'home')
         row = page.locator('.home-needs-list li').filter(has_text=label)
