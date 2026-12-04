@@ -279,8 +279,10 @@ for _e in RULE_CATALOGUE:
     _e['safety'] = any(k in NEVER_OVERRIDDEN for k in entry_kinds(_e))
     _e['line_settings'] = _line_settings(_e)
     if _e['id'] == 'team_leads':
-        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders'}
-        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.'}
+        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders',
+                                'selection_order': 'Eligible groups in order'}
+        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.',
+                              'selection_order': 'Only the first group with someone eligible on the duty may lead. Put the fallback last.'}
         _e['setting_option_labels'] = {'count_scope': {
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
     if _e['id'] == 'fair_share':
