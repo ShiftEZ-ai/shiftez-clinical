@@ -95,8 +95,17 @@ def complete_validation_delta(db, job, workspace):
                and bool(watermark) and watermark == cheap_fingerprints(
                    db, [workspace], checks={workspace.id: projection}).get(workspace.id))
     partial = bool(validation.get('scope') or validation.get('checking'))
+    summary = None
+    if current and not partial:
+        from .planning import health
+        # Fix list grouping needs the stored check's context, which the job projection omits.
+        stored = workspace.validation or {}
+        if (stored.get('fingerprint') == watermark and stored.get('evaluated_at') == validation.get('evaluated_at')
+                and not (stored.get('scope') or stored.get('checking'))):
+            summary = {**health(workspace, validation=stored), 'fresh': True}
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
-            'current_fingerprint': watermark, 'partial': partial, 'stale': not current, 'validation': validation}
+            'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
+            'validation': validation, 'health': summary}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):

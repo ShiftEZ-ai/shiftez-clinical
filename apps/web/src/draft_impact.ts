@@ -1,4 +1,4 @@
-import {el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {probeValidity,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {request,command,ApiError} from './api.js';
@@ -87,7 +87,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
-  if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&form.checkValidity())calculate.click();},900);};
+  if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&probeValidity(form))calculate.click();},900);};
     form.addEventListener('input',again);form.addEventListener('change',again);form.addEventListener('participants-changed',again);window.setTimeout(again,50);}
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),
     note('Problems can be fixed later in the draft, but they block submitting it for review.'),calculate,output));
