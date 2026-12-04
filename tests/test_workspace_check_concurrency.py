@@ -26,12 +26,12 @@ def check_harness(request):
 
 
 @pytest.fixture
-def paused_check(monkeypatch, check_harness):
+def paused_check(monkeypatch):
     entered, release = Event(), Event()
     evaluate = planning.evaluate
 
     def held(data, **options):
-        if data['workspace']['id'] == check_harness.checked_workspace['id'] and not entered.is_set():
+        if not entered.is_set():
             assert all(isinstance(data.get(key), dict) for key in (
                 '_scope_interval_cache', '_policy_applies_cache', '_allocation_match_cache'))
             entered.set()
@@ -86,16 +86,15 @@ def test_slow_check_allows_an_ordinary_write_and_preserves_reply_and_audit(check
 
 
 @pytest.mark.parametrize('change', ['workspace', 'policy', 'configuration', 'wish'])
-def test_check_rejects_inputs_changed_during_computation(check_harness, paused_check, change):
+def test_check_rejects_inputs_changed_during_computation(check_harness, request, change):
     h = check_harness
     workspace = h.checked_workspace
     if change == 'configuration':
         resource = resource_pool(h, capacity=2)
         duty = typ(h, resource)
         workspace = h.shift(h.workspace(), typ=duty['id'])['workspace']
-        h.checked_workspace = workspace
     before = stored_check(h, workspace)
-    entered, release = paused_check
+    entered, release = request.getfixturevalue('paused_check')
     key = str(uuid.uuid4())
     with ThreadPoolExecutor(max_workers=1) as pool:
         check = pool.submit(h.command, 'coordinator', 'workspace.validate', CHECK_PAYLOAD, workspace['id'], workspace['revision'],

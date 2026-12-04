@@ -116,6 +116,7 @@ def check_rest(data, ids, spec):
     programme, tag = ids['programme'], ids['programme_tag']
     current_scope = data['_current_safety_scope_inputs']
     assert data['tags'][tag] == current_scope['tags'][tag]
+    assert data['tags'][tag]['members']['programmes'] == [ids[expected['tag_member_authority']['programme']]]
     assert data['programmes'][programme]['starts_on'] == expected['programme_authority']['captured']
     assert current_scope['programmes'][programme]['starts_on'] == expected['programme_authority']['current']
     programme_data = disabled(data, rid)
@@ -154,7 +155,8 @@ def check_rest(data, ids, spec):
         assert hits, 'programme authority scenario not sensitive'
         programme_bound.update((f['person_id'], f['shift_id']) for f in hits)
         assert shift(on, ids['night'])['participants'] == shift(data, ids['night'])['participants']
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness', 'programme_authority'},
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness',
+                           'programme_authority', 'tag_member_authority'},
             'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound)}}
 
 

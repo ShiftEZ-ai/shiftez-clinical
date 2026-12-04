@@ -404,6 +404,7 @@
       "rest", "programme_rest"
     ],
     "programme_authority": {"captured": "2027-01-06", "current": "2027-01-02"},
+    "tag_member_authority": {"programme": "programme"},
     "counterfactual": {
       "code": "MIN_REST",
       "person": "p0",

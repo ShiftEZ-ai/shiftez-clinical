@@ -73,10 +73,16 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
         # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
         for field, hints in (
             ('organisation', {'input_revision', 'availability_revision'}),
+            ('department', {'catalogue_revision'}),
             ('input_manifest', {'dirty_hint'}),
         ):
             if field in inputs:
                 inputs[field] = {name: value for name, value in inputs[field].items() if name not in hints}
+        if 'departments' in inputs:
+            inputs['departments'] = {
+                ident: {name: value for name, value in row.items() if name != 'catalogue_revision'}
+                for ident, row in inputs['departments'].items()
+            }
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
         'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,
