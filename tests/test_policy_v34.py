@@ -108,15 +108,34 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(command.call_count, 1)
         self.assertEqual(command.call_args.kwargs["timeout"], 8)
 
-    def test_nightly_refuses_admission_after_a_census_timeout(self):
+    def test_nightly_fails_after_a_worker_cannot_read_the_census(self):
+        failures = (
+            (subprocess.TimeoutExpired("gh", 30), "the current job budget read timed out"),
+            (subprocess.CalledProcessError(1, "gh"), "could not read the current job budget"),
+        )
+        for error, reason in failures:
+            name = type(error).__name__
+            output = self.folder / (name + "-output")
+            summary = self.folder / (name + "-summary")
+            with self.subTest(error=name), \
+                 patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
+                                         "GITHUB_STEP_SUMMARY": str(summary)}), \
+                 patch.object(nightly_budget.subprocess, "check_output", side_effect=("1\n", error)):
+                with self.assertRaises(SystemExit) as failure:
+                    nightly_budget.main()
+                self.assertEqual(failure.exception.code, 1)
+                self.assertEqual(output.read_text(), "admitted=false\n")
+                self.assertIn(reason, summary.read_text())
+
+    def test_nightly_defers_when_a_successful_census_finds_no_capacity(self):
         output = self.folder / "output"
         summary = self.folder / "summary"
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
                                     "GITHUB_STEP_SUMMARY": str(summary)}), \
-             patch.object(nightly_budget, "running_jobs", side_effect=TimeoutError):
+             patch.object(nightly_budget, "running_jobs", return_value=nightly_budget.JOB_LIMIT):
             nightly_budget.main()
         self.assertEqual(output.read_text(), "admitted=false\n")
-        self.assertIn("the current job budget read timed out", summary.read_text())
+        self.assertIn("Nightly skipped", summary.read_text())
 
     def test_affected_unit_pilot_accepts_only_the_pinned_fixture_expression(self):
         source = (b"def test_rolling():\n"

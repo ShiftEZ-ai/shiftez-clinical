@@ -48,13 +48,14 @@ def running_jobs(repository):
 
 def main():
     admitted = False
+    running = None
     started = monotonic()
     try:
         running = running_jobs(os.environ["GITHUB_REPOSITORY"])
     except (subprocess.TimeoutExpired, TimeoutError):
-        message = "Nightly skipped: the current job budget read timed out."
+        message = "Nightly capacity check failed: the current job budget read timed out."
     except (subprocess.SubprocessError, OSError, ValueError):
-        message = "Nightly skipped: could not read the current job budget."
+        message = "Nightly capacity check failed: could not read the current job budget."
     else:
         admitted = can_start(running)
         action = "admitted" if admitted else "skipped"
@@ -65,6 +66,8 @@ def main():
         output.write(f"admitted={str(admitted).lower()}\n")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(message + "\n")
+    if running is None:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

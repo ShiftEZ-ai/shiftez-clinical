@@ -91,7 +91,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  defers the suites, the gate records the deferral.
+  confirms there are too few free slots, the gate records the deferral. A failed capacity read fails the gate.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies, and
   `image.yml` publishes deployable images; the published build contains public code only. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
