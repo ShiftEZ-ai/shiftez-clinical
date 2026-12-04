@@ -37,8 +37,8 @@ def test_snapshot_cache_discards_superseded_write_epochs(monkeypatch):
         assert snapshots.domain_snapshot(db, object()) == {'epoch': epoch}
 
 
-@pytest.mark.parametrize('threshold,rss,reclaims', [(0, 2048, False), (512, 256, False), (512, 1024, True)])
-def test_reclaims_only_after_complete_response_above_configured_threshold(monkeypatch, threshold, rss, reclaims):
+@pytest.mark.parametrize('threshold,grown_rss,reclaims', [(0, 2048, False), (512, 1500, False), (512, 1536, True)])
+def test_reclaims_only_after_complete_response_above_configured_threshold(monkeypatch, threshold, grown_rss, reclaims):
     steps = []
     async def app(scope, receive, send):
         await send({'type': 'http.response.start', 'status': 200, 'headers': []})
@@ -46,11 +46,18 @@ def test_reclaims_only_after_complete_response_above_configured_threshold(monkey
         steps.append('dependency_cleanup')
     async def send(message):
         steps.append(message['type'])
+    rss = 1024
     monkeypatch.setattr(memory, 'resident_bytes', lambda: rss * 1024 * 1024)
     monkeypatch.setattr(memory, 'release_memory', lambda: steps.append('reclaim'))
-    asyncio.run(memory.MemoryReclamationMiddleware(app, threshold)({'type': 'http', 'path': '/api/workspaces'}, None, send))
-    assert steps[:3] == ['http.response.start', 'http.response.body', 'dependency_cleanup']
-    assert ('reclaim' in steps) is reclaims
+    middleware = memory.MemoryReclamationMiddleware(app, threshold)
+    scope = {'type': 'http', 'path': '/api/workspaces'}
+    response_steps = ['http.response.start', 'http.response.body', 'dependency_cleanup']
+    asyncio.run(middleware(scope, None, send))
+    assert steps == response_steps
+
+    rss = grown_rss
+    asyncio.run(middleware(scope, None, send))
+    assert steps == response_steps * 2 + (['reclaim'] if reclaims else [])
 
 
 def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monkeypatch):
@@ -61,12 +68,12 @@ def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monk
     monkeypatch.setattr(memory, 'resident_bytes', lambda: rss[0] * 1024 * 1024)
     monkeypatch.setattr(memory, 'release_memory', lambda: reclaims.append(rss[0]))
     middleware = memory.MemoryReclamationMiddleware(app, 512)
-    for value in (1024, 1024, 1100, 1500, 1600, 1100, 1500, 1700):
+    for value in (0, 1024, 1024, 1100, 0, 1500, 1600, 1100, 1500, 1700):
         rss[0] = value
         asyncio.run(middleware({'type': 'http', 'path': '/api/home'}, None, None))
-    # 1024 reclaims (floor 1024); 1100/1500 < 1536; 1600 reclaims; the floor falls to 1100, so 1500 < 1612
-    # waits and 1700 (grew 600 MiB from 1100) reclaims.
-    assert reclaims == [1024, 1600, 1700]
+    # Unavailable readings leave the floor alone. Growth first crosses the threshold at 1600,
+    # then the floor falls to 1100 before the next reclaim at 1700.
+    assert reclaims == [1600, 1700]
 
 
 def test_debug_probe_is_opt_in_and_contains_only_memory_and_job_identity(tmp_path, monkeypatch):
