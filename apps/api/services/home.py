@@ -92,7 +92,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks)
+    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -181,7 +181,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
         # Home reads saved currency. Unknown submitted rotas get no review offer.
-        current_inputs = cheap_fingerprints(db, live, checks=checks)
+        current_inputs = cheap_fingerprints(db, live, checks=checks, confirm_catalogue_changes=True)
         if can("coordinator", "approver", "programme_lead"):
             unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
             if unconfirmed:

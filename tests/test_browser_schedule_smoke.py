@@ -58,8 +58,7 @@ def test_every_schedule_layout_draws_a_draft_and_a_published_rota(browser, live_
         day.click()
         panel = page.locator('.rk-panel')
         expect(panel.get_by_role('heading', level=2)).to_be_visible()
-        # The rule map can finish after the heading appears and bring focus into the panel.
-        # Clear the selection from the grid, after the panel's initial focus has settled.
+        # The panel takes focus on open, even while its rules load. Clear the selection from the grid.
         expect(panel.locator(':focus')).to_have_count(1)
         # The pointer leaves before the day takes focus: help still pending from the click's hover would otherwise be
         # kept by that focus, open just before the key and take the Escape.
