@@ -342,7 +342,8 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
     build = next(step for step in shards["steps"] if step.get("name") == "Build web inputs for default-branch PR shards")
-    assert build["if"] == "env.PR_LOCAL_INPUTS == 'true'"
+    assert build["if"] == ("github.event_name == 'pull_request' && "
+                           "github.event.pull_request.base.ref == github.event.repository.default_branch")
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
