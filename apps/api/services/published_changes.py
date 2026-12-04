@@ -12,13 +12,15 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
-from apps.api.serialization import record
-from apps.api.snapshots import domain_snapshot, project_series_shifts, snapshot_hash, workspace_content, workspace_shifts
+from apps.api.serialization import json_value, record
+from apps.api.snapshots import (COVER_EVIDENCE_FIELDS, COVER_EVIDENCE_FORMAT, FAIRNESS_QUALIFICATION_KEYS,
+                                 domain_snapshot, project_series_shifts, snapshot_hash, workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from packages.domain.participation import replaced_participants
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
+from packages.domain.validation import STAFFING_RULE_KINDS
 from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
 from . import planning, reviews, schedule, swaps
@@ -26,7 +28,8 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 4
+PUBLISHED_CHECK_VERSION = 5
+COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement'}
 
 
 def slot(row):
@@ -93,18 +96,52 @@ def owns_publication_changes(db, workspace, publication):
         and getattr(workspace, 'status', None) in schedule.LIVE)
 
 
-def _cover_lines(data, department_id):
-    from packages.domain.validation import STAFFING_RULE_KINDS
+def cover_comparison_policies(data, department_id, shifts, start, end):
+    from packages.domain.conditions import active_rules, scope_tree, selector_sources
+    from packages.domain.validation import session_matches, within_dates
 
-    kinds = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement'}
+    active = data.get('_active_policies')
+    policies = [p for p in (active_rules(data) if active is None else active)
+                if p['department_id'] == department_id]
+    zone = data['organisation']['timezone']
+    # Who does not decide which duties a cover obligation can reach.
+    roots = [p for p in policies if p['definition']['rule']['kind'] in COVER_RULE_KINDS
+             and within_dates(p, start, end, zone)
+             and any(session_matches(data, p['definition'].get('scope') or {}, shift) for shift in shifts)]
+    # Legacy overrides can refer to a different kind. Catalogue selectors use the source descriptors on their copies.
+    selected, source_keys, cache, pending = {id(p) for p in roots}, set(), {}, list(roots)
+    while pending:
+        tree = scope_tree(pending.pop()['definition'].get('scope') or {})
+        for source in selector_sources(policies, tree, cache):
+            if 'key' in source:
+                source_keys.add(source['key'])
+            elif 'rule' in source['definition'] and id(source) not in selected:
+                selected.add(id(source))
+                pending.append(source)
+    fields = ('id', 'department_id', 'status', 'active', 'starts_on', 'ends_on', 'revision',
+              'definition', 'template_line', '_legacy_own_lines', '_protected_interval')
+    result, descriptors = [], {}
+    for policy in policies:
+        if id(policy) not in selected:
+            continue
+        row = {key: policy[key] for key in fields if key in policy}
+        if sources := policy.get('_catalogue_sources'):
+            if id(sources) not in descriptors:
+                descriptors[id(sources)] = {key: source for key, source in sources.items() if key in source_keys}
+            row['_catalogue_sources'] = descriptors[id(sources)]
+        result.append(row)
+    return result
+
+
+def _cover_lines(data, department_id):
     lines = defaultdict(list)
     for policy in data['policies']:
         definition = policy['definition']
         rule, scope = definition['rule'], definition.get('scope') or {}
-        if policy['department_id'] != department_id or rule['kind'] not in kinds:
+        if policy['department_id'] != department_id or rule['kind'] not in COVER_RULE_KINDS:
             continue
-        key = json.dumps((policy.get('starts_on'), policy.get('ends_on'), scope, rule,
-                          definition.get('severity')), sort_keys=True, default=str)
+        key = json.dumps(json_value((policy.get('starts_on'), policy.get('ends_on'), scope, rule,
+                                    definition.get('severity'), policy.get('_protected_interval'))), sort_keys=True)
         lines[key].append(policy)
     return lines
 
@@ -148,9 +185,17 @@ def _issued_cover_context(db, workspace, publication, issued, data):
 
     qualifications = issued.get('fairness_qualification') or {}
     frozen = qualifications.get('cover')
-    previous = {**data, **qualifications}
-    if frozen is not None:
-        previous.update(frozen)
+    previous = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications}}
+    if 'cover' in qualifications:
+        if (not isinstance(frozen, dict) or frozen.get('format') != COVER_EVIDENCE_FORMAT
+                or any(not isinstance(qualifications.get(key), list) for key in FAIRNESS_QUALIFICATION_KEYS)
+                or any(not isinstance(frozen.get(key), shape) for key, shape in COVER_EVIDENCE_FIELDS.items())
+                or not issued.get('timezone') or 'week_start' not in issued):
+            return None
+        if (any(p['definition']['rule'].get('leave_buffer_days') for p in frozen['policies'])
+                and any('leave_buffer' not in row for row in frozen['availability'])):
+            return None
+        previous.update({key: frozen[key] for key in COVER_EVIDENCE_FIELDS})
         previous['organisation'] = {**data['organisation'], 'timezone': issued['timezone'],
                                     'week_start': issued['week_start']}
         previous['staffing_role_bindings'] = issued.get('staffing_role_bindings', {})
@@ -217,7 +262,8 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
                                             effective_type_definition)
     unchanged = [(a, b) for a, b in matched if b and b['id'] not in changed and not inactive(b)]
-    drift = issued_snapshot.get('input_revision') != data['organisation'].get('input_revision')
+    drift = any(issued_snapshot.get(key) != data['organisation'].get(key)
+                for key in ('input_revision', 'availability_revision'))
     if unchanged and (drift or any(sh['participants'] for _, sh in unchanged)):
         if 'policies' not in evidence:
             policies = data.get('_active_policies')
@@ -228,13 +274,15 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             evidence['previous'] = previous
             evidence['lines'] = _changed_cover_lines(inputs, previous, workspace.department_id) if previous else []
         previous = evidence.get('previous')
-        frozen = (issued_snapshot.get('fairness_qualification') or {}).get('cover') is not None
+        has_cover = 'cover' in (issued_snapshot.get('fairness_qualification') or {})
+        frozen = has_cover and previous is not None
+        incomplete_cover = drift and has_cover and previous is None
         line_reach = evidence.setdefault('line_reach', {})
         lines = evidence.get('lines', ())
         for old, sh in unchanged:
             definition = effective_type_definition(inputs, sh)
             issued_definition = old['type_snapshot'].get('definition') or {}
-            legacy_role_duty = (drift and not frozen and (
+            legacy_role_duty = (drift and not has_cover and (
                 definition.get('supervision') or any(r.get('capabilities') for r in definition['requirements'])
                 or any(p.get('team_lead') for p in sh['participants'])
                 or _lead_demand(inputs, sh)))
@@ -248,7 +296,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)
-            if (affected_people or legacy_role_duty or line_reach.get(sh['id'])
+            if (affected_people or legacy_role_duty or incomplete_cover or line_reach.get(sh['id'])
                     or any(definition.get(key) != issued_definition.get(key, default)
                            for key, default in (('requirements', []), ('supervision', None)))
                     or drift and frozen and _lead_demand(inputs, sh) != _lead_demand(previous, old)):

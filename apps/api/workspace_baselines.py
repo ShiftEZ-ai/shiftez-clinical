@@ -885,9 +885,6 @@ def _draft_rule_inputs(workspace, frozen, current, *, kinds=LIVE_SAFETY_KINDS, i
     result["exceptions"] += [{**row, "policy_id": alias} for row in live_exceptions
                              for alias in aliases.get((row.get("policy_id"), row.get("policy_revision")), ())]
     result["scheduling_facts"] = current.get("scheduling_facts", result.get("scheduling_facts", []))
-    # Existing amendments read live person facts, including the tags used by qualification rules.
-    if getattr(workspace, "base_publication_id", None) and "people" in current:
-        result["people"] = current["people"]
     return result
 
 

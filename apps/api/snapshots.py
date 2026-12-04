@@ -12,7 +12,7 @@ from sqlalchemy import false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import with_tags
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
@@ -20,6 +20,13 @@ from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
 from packages.domain.validation import ENGINE_VERSION, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
+
+
+FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
+COVER_EVIDENCE_FORMAT = 1
+COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
+COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
+                         | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
 
 
 class DomainSnapshot(dict):
@@ -1701,6 +1708,58 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     return pickle.loads(cache[key])
 
 
+def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_on, zone):
+    from .services.published_changes import cover_comparison_policies
+    from packages.domain.validation import LEAVE_BUFFER_KINDS, supervision_commitments, within_dates
+
+    # A duty starting inside the rota can cross its last midnight.
+    start = min([local_midnight(starts_on, zone), *(aware(sh['start']) for sh in shifts)])
+    end = max([local_midnight(ends_on, zone), *(aware(sh['end']) for sh in shifts)])
+    policies = cover_comparison_policies(data, department_id, shifts, start, end)
+    references = json_strings((policies, [sh['type_snapshot']['definition'] for sh in shifts]))
+    for source, key in (('memberships', 'category_id'), ('grants', 'capability_id'),
+                        ('programme_memberships', 'programme_id'), ('rotations', 'cohort_id'),
+                        ('rotations', 'rotation_type_id')):
+        references.update(row[key] for row in data[source] if row['person_id'] in person_ids
+                          and row.get(key) and within_dates(row, start, end, zone))
+    references.update(row['programme_id'] for ident, row in data['cohorts'].items()
+                      if ident in references and row['department_id'] == department_id)
+
+    buffer_days = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in policies), default=0)
+    # An overnight restriction can start on the previous local day. Its leave buffer also looks forward.
+    tz = ZoneInfo(zone)
+    buffer_start = local_midnight(start.astimezone(tz).date() - timedelta(days=buffer_days + 1), zone)
+    buffer_end = local_midnight((end - timedelta(microseconds=1)).astimezone(tz).date()
+                                + timedelta(days=buffer_days + 1), zone)
+    availability = []
+    for row in data['availability']:
+        if row['person_id'] not in person_ids:
+            continue
+        leave_buffer = bool(buffer_days and row.get('kind') in LEAVE_BUFFER_KINDS)
+        lo, hi = (buffer_start, buffer_end) if leave_buffer else (start, end)
+        a, b = max(lo, aware(row['start'])), min(hi, aware(row['end']))
+        if a < b:
+            availability.append({'id': row['id'], 'person_id': row['person_id'], 'start': a, 'end': b,
+                                 'leave_buffer': leave_buffer})
+
+    commitments = supervision_commitments(data)
+    return {
+        'format': COVER_EVIDENCE_FORMAT,
+        **{key: {ident: row for ident, row in data[key].items()
+                 if ident in references and row['department_id'] == department_id}
+           for key in COVER_CATALOGUE_KEYS},
+        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
+                   for pid in person_ids if pid in data['people']},
+        'policies': policies,
+        'commitments': {pid: commitments[pid] for pid in person_ids if pid in commitments},
+        'availability': availability,
+        'exceptions': [{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision',
+                                                   'starts_on', 'ends_on')}
+                       for row in data['exceptions'] if row['person_id'] in person_ids
+                       and row['department_id'] == department_id and row['status'] == 'approved'],
+    }
+
+
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
     result = {"workspace": record(workspace, exclude=("validation", "submitted_fingerprint")),
@@ -1721,29 +1780,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_default_window'] = json_value(data.get('fairness_default_window', DEFAULT_FAIR_SHARE_WINDOW))
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
-    result['fairness_qualification'] = json_value({key: data.get(key, []) for key in
-        ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')})
-    # Amendment reach uses the actual checked rules and the facts their qualification predicates read.
-    # Keep this private with the other frozen qualification evidence.
-    from packages.domain.conditions import active_rules
-    from packages.domain.validation import supervision_commitments
-    department_id = workspace.department_id
+    result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
-    commitments = supervision_commitments(data)
-    result['fairness_qualification']['cover'] = json_value({
-        **{key: {ident: row for ident, row in data[key].items() if row['department_id'] == department_id}
-           for key in ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')},
-        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
-                   for pid in person_ids if pid in data['people']},
-        'policies': [policy for policy in active_rules(data) if policy['department_id'] == department_id],
-        'commitments': {pid: commitments[pid] for pid in person_ids if pid in commitments},
-        'availability': [{key: row[key] for key in ('id', 'person_id', 'start', 'end')}
-                         for row in data['availability'] if row['person_id'] in person_ids],
-        'exceptions': [{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision',
-                                                   'starts_on', 'ends_on')}
-                       for row in data['exceptions'] if row['person_id'] in person_ids
-                       and row['department_id'] == department_id and row['status'] == 'approved'],
-    })
+    result['fairness_qualification']['cover'] = json_value(_publication_cover(
+        data, workspace.department_id, result['shifts'], person_ids, workspace.starts_on, workspace.ends_on, org.timezone))
     result['leadership'] = {'format': 1, 'workspace_id': workspace.id,
         'type_lead_ownership': json_value(data.get('type_lead_ownership', [])),
         'policies': json_value([p for p in data['policies'] if p['definition']['rule']['kind'] == 'team_lead_requirement'

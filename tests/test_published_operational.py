@@ -1134,3 +1134,79 @@ def test_shared_mapping_keeps_score_baseline_duplicate_and_inactive_semantics():
     assert mapped_score_baseline([{**clone, 'cancelled': True}], [old], details) is None
     assert details['unmatched_sessions'] == 1 and details['ambiguous_sessions'] == 0
     assert mapped_score_baseline([clone], None, details) is None
+
+
+def test_publication_cover_clips_absences_and_keeps_only_rules_the_comparison_reads():
+    from datetime import date
+    from apps.api.snapshots import COVER_CATALOGUE_KEYS, _publication_cover
+    from packages.domain.validation import restricted_intervals
+
+    start, end = aware('2026-10-04T01:00:00Z'), aware('2026-10-04T03:00:00Z')
+    shift = {'id': 'duty', 'start': start, 'end': end, 'type_snapshot': {'definition': {}},
+             'location_id': 'place', 'assignment_type_id': 'type', 'service_ids': [],
+             'participants': [{'person_id': 'person', 'start': start, 'end': end}]}
+    restriction = {'id': 'restriction', 'department_id': 'department', 'status': 'active',
+                   'definition': {'scope': {}, 'severity': 'mandatory', 'rule': {
+                       'kind': 'restriction', 'weekdays': [5], 'start_time': '22:00', 'end_time': '04:00',
+                       'leave_buffer_days': 2}}}
+    rest = {**restriction, 'id': 'rest', 'definition': {'scope': {}, 'rule': {'kind': 'minimum_rest'}}}
+    other_duty = {**restriction, 'id': 'other-duty', 'definition': {
+        **restriction['definition'], 'scope': {'assignment_type_id': 'other-type'}}}
+    other_department = {**restriction, 'id': 'other-department', 'department_id': 'other-department'}
+    data = {**{key: {} for key in COVER_CATALOGUE_KEYS}, 'memberships': [], 'grants': [], 'rotations': [],
+            'programme_memberships': [], 'exceptions': [], 'organisation': {'timezone': 'UTC'},
+            'people': {'person': {'id': 'person', 'active': True}}, 'shifts': [shift],
+            '_active_policies': [restriction, rest, other_duty, other_department],
+            'availability': [{'id': ident, 'person_id': 'person', 'kind': kind, 'start': a, 'end': b}
+                for ident, kind, a, b in (
+                    ('overnight-buffer', 'approved_leave', '2026-10-01T10:00:00Z', '2026-10-01T11:00:00Z'),
+                    ('forward-buffer', 'recorded_leave', '2026-10-12T10:00:00Z', '2026-10-12T11:00:00Z'),
+                    ('outside-buffer', 'recorded_leave', '2026-09-28T10:00:00Z', '2026-09-28T11:00:00Z'),
+                    ('outside-rota', 'actual_absence', '2026-10-02T10:00:00Z', '2026-10-02T11:00:00Z'),
+                    ('clipped', 'actual_absence', '2026-09-29T11:00:00Z', '2026-10-04T00:30:00Z'))]}
+
+    cover = _publication_cover(data, 'department', [shift], {'person'}, date(2026, 10, 4), date(2026, 10, 11), 'UTC')
+    assert [p['id'] for p in cover['policies']] == ['restriction']
+    assert cover['availability'] == [
+        {'id': 'overnight-buffer', 'person_id': 'person', 'leave_buffer': True,
+         'start': aware('2026-10-01T10:00:00Z'), 'end': aware('2026-10-01T11:00:00Z')},
+        {'id': 'forward-buffer', 'person_id': 'person', 'leave_buffer': True,
+         'start': aware('2026-10-12T10:00:00Z'), 'end': aware('2026-10-12T11:00:00Z')},
+        {'id': 'clipped', 'person_id': 'person', 'leave_buffer': False,
+         'start': aware('2026-10-04T00:00:00Z'), 'end': aware('2026-10-04T00:30:00Z')},
+    ]
+    assert restricted_intervals({**data, **cover}, cover['policies'][0], start, end, 'person') == [(start, end)]
+
+
+def test_published_cover_line_compares_json_and_typed_instants_identically():
+    from apps.api.services.published_changes import _changed_cover_lines
+    from packages.domain.serialization import json_value
+
+    stamp = aware('2026-10-04T08:00:00+03:00')
+    policy = {'department_id': 'department', '_protected_interval': {'start': stamp},
+              'definition': {'scope': {'conditions': [{'instant': stamp}]},
+                             'severity': 'mandatory', 'rule': {'kind': 'restriction'}}}
+    current, issued = {'policies': [policy]}, {'policies': [json_value(policy)]}
+    assert _changed_cover_lines(current, issued, 'department') == []
+
+    different = {**policy, '_protected_interval': {'start': stamp + timedelta(hours=1)}}
+    assert len(_changed_cover_lines({'policies': [different]}, issued, 'department')) == 2
+
+
+def test_amendment_rechecks_unchanged_duties_when_frozen_cover_is_incomplete(h):
+    from apps.api.services.published_changes import validation_scope
+    from apps.api.snapshots import domain_snapshot
+
+    _, pub, _ = issue(h, days=(4, 6))
+    amendment = h.workspace(base=pub)
+    with transaction(h.app.state.engine, write=True) as db:
+        publication = db.get(m.Publication, pub)
+        qualifications = publication.snapshot['fairness_qualification']
+        cover = {key: value for key, value in qualifications['cover'].items() if key != 'availability'}
+        publication.snapshot = {**publication.snapshot, 'availability_revision': None,
+                                'fairness_qualification': {**qualifications, 'cover': cover}}
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, amendment['id'])
+        data = domain_snapshot(db, workspace)
+        assert validation_scope(db, workspace, data)
+        assert data['_published_session_checks'] == {sh['id'] for sh in data['shifts'] if sh['workspace_id'] == workspace.id}

@@ -29,7 +29,7 @@ from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, condit
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import DomainSnapshot, scheduling_inputs, tag_data
+from apps.api.snapshots import FAIRNESS_QUALIFICATION_KEYS, DomainSnapshot, scheduling_inputs, tag_data
 from .common import scoped
 from .date_sets import data as date_set_data
 from apps.api.services.common import neutral_rota_name
@@ -391,7 +391,8 @@ def history(db, data, policies):
         .options(defer(P.validation)).order_by(P.starts_on, P.sequence).execution_options(yield_per=1))
     for publication in db.scalars(query):
         snapshot = in_force_snapshot(db, publication)
-        context = {**data, **snapshot.get('fairness_qualification', {}),
+        qualifications = snapshot.get('fairness_qualification') or {}
+        context = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications},
             'locations': snapshot.get('locations', data.get('locations', {})),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},

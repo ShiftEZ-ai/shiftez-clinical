@@ -27,6 +27,21 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
                     '_deferred_generation')
 
 
+def json_strings(value):
+    """Exact strings in JSON-shaped evidence, including keys used as record IDs."""
+    todo, found = [value], set()
+    while todo:
+        part = todo.pop()
+        if isinstance(part, dict):
+            todo.extend(part.keys())
+            todo.extend(part.values())
+        elif isinstance(part, (list, tuple)):
+            todo.extend(part)
+        elif isinstance(part, str):
+            found.add(part)
+    return found
+
+
 def projection_json_value(value):
     """Keep FastAPI's JSON representation while fast-pathing plain projected rows."""
     if type(value) is dict:
