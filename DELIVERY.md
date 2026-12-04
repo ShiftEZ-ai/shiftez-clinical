@@ -289,9 +289,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 ## Backup and restore
 
 - Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
-  before each release and stops the deploy if the snapshot fails. It writes the snapshot to a second host and keeps
-  the last 3. On the first alpha release only, restore it once into a scratch database on the production host to
-  prove it works. Keep snapshots in production backup custody. The backup schedules, their targets
+  before each release and stops the deploy if the snapshot fails. It keeps the last 3 on the production host
+  (owner decision, 4 Dec 2026; see the backup-host deviation). On the first install, the snapshot is taken right
+  after the schema is created and before any app service starts or real data is loaded. On the first alpha release
+  only, restore it once into a scratch database on the production host to prove it works. Keep snapshots in
+  production backup custody. The backup schedules, their targets
   and alerts, and the restore tests below apply outside the alpha.
 - Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
   60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
@@ -329,6 +331,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
+| Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
 | Nightly full suite | The nightly capacity check can defer suites to stay within the hosted job budget. Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-09 |
 | Full suite on every `main` push | On a verified queue push, CI reuses the exact combined tree's full reports to avoid running identical suites twice. A push without matching evidence runs both suites. | 2026-12-23 |
 | Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
