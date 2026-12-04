@@ -56,7 +56,7 @@ class PersonRowsIndex(dict):
 
 
 def finding_observations(validation):
-    """Every checked constraint behind the visible issues, with the parent's finding context."""
+    """Every checked constraint behind the visible issues."""
     findings = validation.get('findings', [])
     if validation.get('_plain_findings'):
         return iter(findings)
@@ -66,7 +66,9 @@ def finding_observations(validation):
         children = detail.get('derived_findings', [])
         yield {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None} if children else finding
         for child in children:
-            yield from unpack({**finding, **child})
+            # Only abbreviated children need the parent's context.
+            context = {} if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else finding
+            yield from unpack({**context, **child})
 
     return (observation for finding in findings for observation in unpack(finding))
 
@@ -2581,13 +2583,18 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled)
             if lead:
-                count = lead['available']
+                for requirement, people in lead.get('_outside_selected_group', ()):
+                    for pid in sorted(people):
+                        add('LEAD_NOT_QUALIFIED', 'This team lead is outside the first eligible group on this duty',
+                            sid, pid, a, b, rule=requirement.get('policy'),
+                            extra={'lead_sources': [leadership.source(requirement)]})
                 for requirement in lead['_requirements']:
+                    count = lead['available']
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
                         continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
-                                  if g['key'] == leadership._requirement_key(requirement)
+                                  if g['key'] == leadership.requirement_key(requirement)
                                   and g['start'] < b and a < g['end']]
                         if not groups or not leadership.is_group_anchor(data, shift, requirement, a, b):
                             continue
