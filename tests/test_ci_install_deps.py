@@ -40,10 +40,6 @@ def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
             for line in (ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines():
                 if line.startswith(("-r ", "-c ")):
                     assert line[3:] in arrays["locks"], f"{name} includes {line[3:]}"
-    assert workflow["concurrency"] == {
-        "group": "ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
-        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
-    }
     assert workflow["permissions"] == {"contents": "read"}
     assert "permissions" not in workflow["jobs"]["validate"]
     assert workflow["jobs"]["validate"]["if"] == "github.event_name == 'pull_request'"

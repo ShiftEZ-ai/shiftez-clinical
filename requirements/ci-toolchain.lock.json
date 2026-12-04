@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base": "python:3.13.18-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f",
-  "recipe_sha256": "0f12093d815624113b3087e8bd48277f12287829da423afbaf008c1dbf72305a",
+  "recipe_sha256": "a7a83aaa884ee70cc2362b21e25dc1a78de03066887d4d222edf0ede4c4904ae",
   "scanner": {
     "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
     "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
@@ -25,6 +25,7 @@
       }
     ],
     "packages": [
+      "apt",
       "ca-certificates",
       "fonts-freefont-ttf",
       "fonts-ipafont-gothic",
@@ -34,6 +35,7 @@
       "fonts-unifont",
       "fonts-wqy-zenhei",
       "git",
+      "libapt-pkg6.0",
       "libasound2",
       "libatk-bridge2.0-0",
       "libatk1.0-0",
@@ -48,6 +50,10 @@
       "libglib2.0-0",
       "libnspr4",
       "libnss3",
+      "libpam-modules",
+      "libpam-modules-bin",
+      "libpam-runtime",
+      "libpam0g",
       "libpango-1.0-0",
       "libx11-6",
       "libxcb1",
@@ -57,11 +63,13 @@
       "libxfixes3",
       "libxkbcommon0",
       "libxrandr2",
+      "libzstd1",
       "procps",
       "sudo",
       "unzip",
       "xfonts-scalable",
-      "xvfb"
+      "xvfb",
+      "zlib1g"
     ]
   },
   "browser": {

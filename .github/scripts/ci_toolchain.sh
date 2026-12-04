@@ -22,7 +22,10 @@ docker buildx build --load --platform linux/amd64 --provenance=false --file "$re
     --build-arg "BASE_IMAGE=$base" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
     --label "ci.toolchain.lock=$lock_digest" --tag ci-toolchain:verified "$context"
 
-docker run --rm --network none ci-toolchain:verified python -m pip check
+docker run --rm --network none ci-toolchain:verified sh -eu -c '
+    test -z "$(command -v npm || true)"
+    python -I -c "import pytest; from importlib.util import find_spec; assert find_spec(\"pip\") is None"
+'
 docker run --rm --network none ci-toolchain:verified node node_modules/typescript/bin/tsc --version
 docker run --rm --network none ci-toolchain:verified python -c '
 from playwright.sync_api import sync_playwright

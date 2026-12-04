@@ -101,6 +101,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
   The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
   indexes and the locked Chromium and FFmpeg archive hashes, then verifies Python, Node and Chromium offline.
+  The build checks the installed dependencies before packaging the ready-to-run image. The image contains the
+  installed dependencies and runtimes. The Python and Node package managers are build tools.
   The scan blocks publication for fixable high or critical vulnerabilities. Any exception in the
   [ignore file](.github/ci-toolchain-trivy-ignore.yaml) requires independent review, a reason and an expiry.
   The default branch publishes and attests the scanned image digest for CI adoption.

@@ -216,6 +216,10 @@ class ImporterV34Tests(unittest.TestCase):
                 'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
                 'cancel-in-progress': pr_only,
             },
+            'ci-toolchain.yml': {
+                'group': "ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'cancel-in-progress': pr_only,
+            },
             'working-policy.yml': {
                 'group': 'working-policy-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only,
             },
