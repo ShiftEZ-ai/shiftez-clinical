@@ -96,7 +96,7 @@ def test_feasibility_refuses_changed_inputs_without_storing_a_receipt(h, monkeyp
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_feasibility_refuses_an_expired_projected_occurrence_on_the_same_day(h, monkeypatch):
-    clock = [datetime.fromisoformat('2026-10-11T06:58:00+00:00')]
+    clock = [datetime.fromisoformat('2026-10-11T07:58:00+00:00')]
     freeze_clock(monkeypatch, lambda: clock[0])
     event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
     with transaction(h.app.state.engine, write=True) as db:
@@ -109,7 +109,7 @@ def test_feasibility_refuses_an_expired_projected_occurrence_on_the_same_day(h, 
     def capture(db, *args, **kwargs):
         result = original(db, *args, **kwargs)
         if kwargs.get('policy_overrides') is not None:
-            clock[0] = datetime.fromisoformat('2026-10-11T07:01:00+00:00')
+            clock[0] = datetime.fromisoformat('2026-10-11T08:01:00+00:00')
         return result
 
     monkeypatch.setattr(jobs, 'domain_snapshot', capture)

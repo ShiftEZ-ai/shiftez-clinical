@@ -116,7 +116,7 @@ def test_leave_groups_only_the_shortage_it_causes_and_preserves_cover(h, minimum
                     'definition': {'requirements': [{'minimum': minimum}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:people])['workspace']
     data = h.snapshot(w)
-    start, end = ('05:00:00', '09:00:00') if minimum > people else ('06:00:00', '08:00:00')
+    start, end = ('06:00:00', '10:00:00') if minimum > people else ('07:00:00', '09:00:00')
     data['availability'] = [{'id': f'leave-{pid}', 'person_id': pid, 'kind': 'recorded_leave',
                             'start': f'2026-10-04T{start}Z', 'end': f'2026-10-04T{end}Z'}
                            for pid in h.seed['people'][:people]]

@@ -738,6 +738,26 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eeifgaipmhgabedkhkjadlbeokmddhmaokmkajjgkepmfcaeopagmlgpecdfkbee]."
     },
     {
+      "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-cafdehblembimmocfeacieaikpakemljabdaaeaknafhlmppakgpgjdfkejphdii]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-mjoljpngfhmkenmbjnfciijjmjmneffnppjcioildfeknnhbldaicnlkddjcapab]."
+    },
+    {
+      "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-dlnjnmdgkdaajggcccjgdelbchnepikdoeokjmfgenjfdlkfaegpkdobblephpaa]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-oklaoaokgaghmpklopbhbnabnjckahhjagmjhnhogiifmfaklnedbgogbilmamga]."
+    },
+    {
+      "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-eoegnnlnahbkldnjelbnephpiklhjkjaaembodhhckjbjgffmpkcceljchbmhnko]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fognpfpinenhamlfjnihhlobhlngfkofgggfbkiaeojemccjfhiplgkgngibcoeh]."
+    },
+    {
+      "node": "tests/test_lifecycle_read_stamp.py::test_an_unmaterialised_occurrence_ending_during_the_check_is_seen_by_the_writer[case-imdfnjlcepfffpbnjeanjhcfhcjpbhhmclbmbcknjapdcgbgkpnnpcomgcpfjlep]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-ggngmlkgallcbmfaodmacgmnefhbnjbedbnbjdjakpighmeghclnkjachinhidhc]."
+    },
+    {
       "node": "tests/test_operations.py::test_import_row_errors_never_become_assignments[case-gcmbmkbphoangbpjoaemacnkoaijienkhfnnafjljkelipncbgigdphlgnkmocpn]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pefgjkachpdfdggelliohfnpcdplaijnfjhpkopcchjdhgdflmfepeaghecmhhmn]."
@@ -1593,6 +1613,26 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-fkcneljdilgagdoofoidkdjmahonbjifcdeajmanmpdaglkgcmdhbpihohbbaoen]."
     },
     {
+      "node": "tests/test_worker_check_finish.py::test_a_block_quota_widened_event_window_follows_the_clock_like_the_full_rebuild[case-ejpmaomalklklfkenlmkhcffnfmohcdlnofhfpchcjppkjlkgnamgcoagjllimnf]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-pojifgalcldmnjchbfekepnhpcfineoeoienbjloiinpenaogbpdgegeemlkpknf]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_a_block_quota_widened_event_window_follows_the_clock_like_the_full_rebuild[case-lgodfafiehfagffiikfpiamipieilajjhgbfcoedaiagpffdnifplgneedoaeklg]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-kobeklmdfpdamgcdfafkaimpbpfdemalgciifakkobnllnpfpcialcmmofhhaeek]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_a_block_quota_widened_event_window_follows_the_clock_like_the_full_rebuild[case-nmehaakpelnpigmdbjdoifbeohakokmmbmbchmgmhelmnddoojpfdkfhnehgkimh]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-dkadmgiihadhffggkjcichpnapcjpbjnebpogjpkmhmokmeffceohnonbajdhjli]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_a_block_quota_widened_event_window_follows_the_clock_like_the_full_rebuild[case-pplnanpiinfmbhnghenhkhopgcaagmcaldiblpnhohfonpejdmnpgclcihpgpabj]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gdhddlmmhajendmeogbpakienflmminohmelmgjkdjkdnpliifhhckbgepgdpjop]."
+    },
+    {
       "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-bclagabiobpmkjpcakemdmaamllhencjkimgdahmbepejhmlepjmhgjoobflhkcc]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-blofbgiejpcbjomdgdchafdehogfilkkgbepkodhangeipolgpnkadjkjlhckfcn]."
@@ -1611,6 +1651,16 @@
       "node": "tests/test_worker_check_finish.py::test_an_overnight_occurrence_ending_after_the_window_end_follows_the_clock_like_the_full_rebuild[case-kadbmmgdgcghfbhmbmbemgecalcmpdkcifcaieememikfgfdmglfkepegbihkhlo]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-cgjmlccgenkacglllkgdkppoghcafkglonajacdkccodmbepahmcfbebmplpnnal]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_recurring_blocking_events_follow_the_clock_like_the_full_rebuild[case-lfjkkmpkmfepnbpinajicfldmcoebibglgjoibodpbphinahomkgnfndkkfckcmc]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-opooekaiahfloganbfnhhllffimfojohlfdmgjjceippddpemaaloeapighkcgfg]."
+    },
+    {
+      "node": "tests/test_worker_check_finish.py::test_recurring_blocking_events_follow_the_clock_like_the_full_rebuild[case-oemmnmfedjlbaogolhdmcfajlkdmplmhfdgpiifkeamnjhpblmcfpkcclfekjcnn]",
+      "owner": "maintainer",
+      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-gbefkokpbcfbnmgglnaenmoldkbhkjehkakfflifofbolmoealhepfodldbkinnm]."
     },
     {
       "node": "tests/test_worker_write_timeouts.py::test_heartbeat_timeouts_cancel_only_near_lease_expiry",

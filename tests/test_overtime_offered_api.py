@@ -353,7 +353,7 @@ def test_retirement_metadata_uses_latest_transition_and_publication_time(h, monk
     row = offer(h, person, '2026-10-04', '2026-10-20', '08:00', '16:00')
     h.policy({'kind': 'balance_goal', 'metric': 'overtime_hours', 'share_by': 'offered'},
              scope={'person_ids': [person]}, severity='advisory')
-    clock = {'at': aware('2026-10-06T06:00:00+00:00')}
+    clock = {'at': aware('2026-10-06T07:00:00+00:00')}
     original = common.history_many
 
     def record_at(db, actor, entries):
@@ -370,9 +370,9 @@ def test_retirement_metadata_uses_latest_transition_and_publication_time(h, monk
     assert offered_amounts(data, date(2026, 10, 4), date(2026, 10, 20), [person])[person] == 17
     dashboard = h.get('coordinator', '/api/fairness/distribution?metric=overtime_hours&starts_on=2026-10-04&ends_on=2026-10-20')
     assert next(r for r in dashboard['people'] if r['person_id'] == person)['overtime_offered_hours'] == 17
-    clock['at'] = aware('2026-10-07T06:00:00+00:00')
+    clock['at'] = aware('2026-10-07T07:00:00+00:00')
     row = decide(h, row, 'undo')['fact']
-    clock['at'] = aware('2026-10-08T06:00:00+00:00')
+    clock['at'] = aware('2026-10-08T07:00:00+00:00')
     decide(h, row, 'retire')
     with transaction(h.app.state.engine) as db:
         current = scheduling_inputs(db, [h.seed['department_id']], include_offer_history=True)['scheduling_facts']

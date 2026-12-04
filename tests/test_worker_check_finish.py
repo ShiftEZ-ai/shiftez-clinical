@@ -178,7 +178,7 @@ def test_a_first_draft_baseline_captured_during_the_check_takes_the_full_rebuild
 
 @pytest.mark.parametrize('moment, later, rebuilds, outcome', [
     # Sunday 09:30 to 10:30 in the event's zone: an occurrence ends during the check.
-    ('2026-10-11T06:30:00+00:00', '2026-10-11T07:30:00+00:00', 1, 'failed'),
+    ('2026-10-11T07:30:00+00:00', '2026-10-11T08:30:00+00:00', 1, 'failed'),
     # Local midnight passes with no occurrence ending: the projection is unchanged but the date moved.
     ('2026-10-05T09:00:00+00:00', '2026-10-06T09:00:00+00:00', 1, 'succeeded'),
     # The clock moves within one local day and no occurrence ends: the check is current as computed.
@@ -203,14 +203,14 @@ def test_recurring_blocking_events_follow_the_clock_like_the_full_rebuild(
 
 @pytest.mark.parametrize('later, rebuilds, outcome', [
     # The weekly 09:00-10:00 occurrence ends during the check.
-    ('2026-10-11T07:30:00+00:00', 1, 'failed'),
+    ('2026-10-11T08:30:00+00:00', 1, 'failed'),
     # Nothing ends: the widened projection is unchanged and the check is current as computed.
-    ('2026-10-11T06:45:00+00:00', 0, 'succeeded'),
+    ('2026-10-11T07:45:00+00:00', 0, 'succeeded'),
 ])
 def test_a_block_quota_widened_event_window_follows_the_clock_like_the_full_rebuild(
         h, clock, during_finish, both_paths, later, rebuilds, outcome):
     # Sunday 09:30 in the event's zone, long before the planned-ahead rota's own window (starts_on - 32 days).
-    clock['value'] = datetime.fromisoformat('2026-10-11T06:30:00+00:00')
+    clock['value'] = datetime.fromisoformat('2026-10-11T07:30:00+00:00')
     event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(delete(m.EventOccurrence))

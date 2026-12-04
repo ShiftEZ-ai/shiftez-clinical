@@ -505,7 +505,7 @@ def test_department_scale(browser, live_server, h):
         expect(today.locator('.rp.person')).to_have_count(72)
         today.get_by_role('button', name='Hide people', exact=True).click()
         expect(today.locator('.home-today-people')).to_be_hidden()
-        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '07:00–11:00', '11:00–15:00', '15:00–19:00', '19:00–23:00')])
+        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '06:00–10:00', '10:00–14:00', '14:00–18:00', '18:00–22:00')])
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('[role=alert]')).to_have_count(0)
         page.set_viewport_size(PHONE)

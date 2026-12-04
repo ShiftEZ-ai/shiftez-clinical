@@ -19,7 +19,7 @@ def test_pooled_clinic_cover_counts_people_once_and_splits_peer_absence(request,
     data = h.snapshot(w)
     gaps = [f for f in evaluate(data)['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP']
     assert len(gaps) == 3
-    middle = next(f for f in gaps if f['start'].startswith('2026-10-04T06:30'))
+    middle = next(f for f in gaps if f['start'].startswith('2026-10-04T07:30'))
     assert middle['end'].startswith('2026-10-04T08:00') and middle['detail']['available'] == 1
     assert len(middle['detail']['affected_shift_ids']) == 2
     ineligible = copy.deepcopy(data)

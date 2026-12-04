@@ -545,8 +545,8 @@ def test_inferred_period_fully_contains_overnight_duties(h):
     batch = acknowledge_missing(h, batch)
     saved = change(h, batch, 'save')
     shift, = h.detail(saved['workspace'])['shifts']
-    assert shift['start'].startswith('2026-10-04T17:00:00')
-    assert shift['end'].startswith('2026-10-05T01:00:00')
+    assert shift['start'].startswith('2026-10-04T18:00:00')
+    assert shift['end'].startswith('2026-10-05T02:00:00')
 
 
 @pytest.mark.parametrize('undo_resolution', [False, True])

@@ -80,7 +80,7 @@ def test_allowance_year_override_carry_and_decision_undo(h):
 
 
 def test_department_allowance_change_preserves_closed_year_and_carry(h, monkeypatch):
-    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 20, 59, 55, tzinfo=timezone.utc))
+    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 21, 59, 55, tzinfo=timezone.utc))
     year = {'month': 10, 'day': 4, 'carry': 3}
     setup = configure(h, 4, **year)
     earlier = request_between(h, '2026-10-03', '2026-10-04')
