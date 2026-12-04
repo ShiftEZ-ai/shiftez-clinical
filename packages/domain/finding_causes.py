@@ -446,6 +446,8 @@ class FindingCauses:
                     continue
                 exclusions = self.exclusions(pid, shift)
                 if rule['metric'] == 'lead_turns':
+                    # Estimate a Who-based upper bound on capacity across rescheduling. Higher-group
+                    # attendees can move, so today's attendance cannot rule out future fallback turns.
                     lead = leadership.summary(data, shift)
                     if not lead or lead.get('maximum') == 0 or not lead_qualified(data, pid, shift, lead, aware(shift['start']), aware(shift['end'])):
                         exclusions |= {'LEAD_NOT_QUALIFIED'}

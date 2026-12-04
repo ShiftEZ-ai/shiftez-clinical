@@ -20,7 +20,7 @@ import {swapActions,swapNext,swapOptions,offerFields} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personLink,personName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine} from './generated.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,ABSENCE_REPORT_LABEL,type REQUEST_KINDS,type RuleLine,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
@@ -32,8 +32,6 @@ import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './do
 
 /** What the page needs from the shell: the address query, a way to change it, and the published rota at a day. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void}
-type WishPoints={budget_points:number;period:string;start?:string;end?:string;used?:number;multiplier?:number};
-type Page={items:Row[];total:number;offset:number;limit:number;has_more:boolean;counts:{to_decide:number;stages?:Record<string,number>};wishes:WishPoints|null};
 type Kind='leave'|'record'|'weekly'|'wish'|'swap'|'other'|'overtime';
 
 const TABLE='requests',SIZE=100;
@@ -112,6 +110,12 @@ const pageState={shown:SIZE,loaded:'',loadedSession:-1};
 // shortcut: a change committed while that read was on its way can be missed until the next refresh; share only reads sent
 // after the refresh's change (the live activity a read was sent at) if a stale list is ever seen.
 let firstRead:{key:string;signal:AbortSignal;read:Promise<Page>}|null=null;
+// A New request link (Home's New request, #requests?new=1&type=…&duty=…) waits for the list: kept until Requests has
+// loaded (then the form opens, after a Retry too) or the person leaves Requests (api.ts leavePage renews the signal).
+let wanted:{type:string;duty?:string;signal:AbortSignal}|null=null;
+const wantedNow=()=>wanted?.signal===pageReadSignal()?wanted:null;
+/** What a failed Requests read leaves (app.ts adds it to the page's note): the New request form still to open. */
+export const requestsWaiting=()=>wantedNow()?'The new request form opens once Requests loads.':undefined;
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
@@ -162,9 +166,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   let query=new URLSearchParams(hooks.query);
   const setQuery=(change:(q:URLSearchParams)=>void)=>{query=new URLSearchParams(query);change(query);hooks.setQuery(query);};
   const creating=query.get('new')?query.get('type')||'':null;  // #requests?new=1&type=wish: the type is the new request's, not a filter
-  // Consumed before the first await: an overlapping redraw of this page (a refresh during the load) must not open a
-  // second New request sheet from the same link (SW3-C-04).
-  const duty=query.get('duty')||undefined;if(creating!==null)setQuery(q=>{q.delete('new');q.delete('type');q.delete('duty');});
+  // Taken from the address before the first await (a reload never replays it) and opened once, below (SW3-C-04).
+  if(creating!==null){if(!person)wanted={type:creating,duty:query.get('duty')||undefined,signal:pageReadSignal()};
+    setQuery(q=>{q.delete('new');q.delete('type');q.delete('duty');});}
   const listed=(key:string,known:Record<string,string>)=>(query.get(key)||'').split(',').filter(k=>k in known);
   let link:RequestLink={type:creating===null?listed('type',REQUEST_TYPES):[],status:listed('status',STAGES),person:scope};
   // maintenance: whoever decides requests opens on Waiting for you (the first built-in view, the list's default).
@@ -257,7 +261,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   let every:{q:string;stages:Record<string,number>}|null=null;
   const everyStages=()=>{const q=serverQuery(ctx,key,link,!!person,forMe,false);
     if(every?.q!==q){const asked={q,stages:every?.stages||{}};every=asked;
-      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refresh(false);}},()=>undefined);}
+      // This response only changes view counts. Rebuilding rows can interrupt Space on a focused checkbox.
+      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refreshToolbar();}},()=>undefined);}
     return every.stages;};
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Type, e.g. annual or wish',
     // Read-only readers (auditor, programme lead) see only proposed person facts here, never leave: nothing to ask for.
@@ -325,8 +330,10 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(id)showPanel(ctx,page.items.find(r=>r.id===id)||null,hooks,setQuery,id);
   // #requests?new=1&type=swap&duty=<assignment>: Home's Offer swap opens the offer on that duty.
   // A link to an overtime offer waits for that answer, so the kind is there to be chosen.
-  if(creating==='overtime')await offered;
-  if(creating!==null&&kinds.length)open(creating||undefined,duty);
+  const want=person?null:wantedNow();
+  if(want?.type==='overtime')await offered;
+  // Consumed by the first render to get here: an overlapping redraw of this page never opens a second sheet (SW3-C-04).
+  if(want&&wanted===want){wanted=null;if(kinds.length)open(want.type||undefined,want.duty);}
 }
 
 /** A person's requests in their panel: a compact list (type, dates, status; schedule impact under it), newest 50 in the
@@ -731,8 +738,13 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks):{buttons:HTMLElement[];me
     buttons.push(button('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
   if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh()));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
-      &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r)))menu.push({label:isOvertime(r)?'Withdraw offer':'Withdraw request',icon:'close',danger:true,run:()=>confirmAction(isOvertime(r)?'Withdraw offer':'Withdraw request',`${title(r)} · ${when(r,ctx.me.organisation.timezone)}. ${isOvertime(r)?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`,
-    async reason=>{await command('request.decide',{decision:'withdraw',reason},r.id,r.revision);notify(isOvertime(r)?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();},isOvertime(r)?'Withdraw offer':'Withdraw request',undefined,true)});
+      &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
+    const overtime=isOvertime(r),label=overtime?'Withdraw offer':'Withdraw request';
+    const explanation=`${title(r)} · ${when(r,ctx.me.organisation.timezone)}. ${overtime?`${r.person_id===ctx.me.person_id?'You':r.person_name||'They'} will no longer be offered overtime on these days.`:r.stage==='approved'?'The approved leave is withdrawn.':'It will no longer wait for a decision.'}`;
+    menu.push({label,icon:'close',danger:true,run:()=>formDialog(label,explanation,()=>async()=>{
+      await withdrawRequest(r);notify(overtime?'Offer withdrawn.':'Request withdrawn.');await ctx.refresh();
+    },label)});
+  }
   if(r.source==='request'&&r.stage==='approved'&&coordinator&&!isOvertime(r))menu.push({label:r.workspace_id?'Change rota link':'Link rota',icon:'calendar',run:()=>linkRota(ctx,r)});
   // A rare correction: in the menu, not a button on every row.
   const record=r.source==='availability'?(r.stage==='approved'?{id:r.id,revision:r.revision}:null):r.record_id&&!r.record_retracted?{id:r.record_id,revision:r.record_revision}:null;
@@ -831,11 +843,12 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   const self={id,close:d.close};panel=self;
   setQuery(q=>q.set('open',id));
   const fill=async()=>{
-    let data:{item:Row;history:Row[]};
+    let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
     catch(e){if(panel===self)d.body.replaceChildren(readFailed('the request',e,fill));return;}
     if(panel!==self)return;
-    const r=data.item,{buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
+    const r:Row=data.item;
+    const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
     const facts:[string,Node|string][]=[...(own?[]:[[r.source==='swap'?'People':'Person',requestPeople(ctx,r)] as [string,Node]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(detail(r,zone,ctx)?[['Details',detail(r,zone,ctx)] as [string,string]]:[]),

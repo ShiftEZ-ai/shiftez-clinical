@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select
 
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_roles, require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
 from apps.api.serialization import record
@@ -21,9 +21,12 @@ from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
-from . import planning, reviews, schedule, swaps
+from . import notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
+
+
+PUBLISHED_CHECK_VERSION = 1
 
 
 def slot(row):
@@ -96,26 +99,60 @@ def validation_scope(db, workspace, data, *, own=None):
     before = schedule.in_force_snapshot(db, publication)['shifts']
     preview = own is not None
     own = own if own is not None else [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
-    changes = delta(before, own)
-    changed = {r['after']['id'] for r in changes if r['after']}
-    people = {p['person_id'] for r in changes for sh in (r['before'], r['after']) if sh for p in sh['participants']}
-    spans = [(aware(sh['start']), aware(sh['end'])) for r in changes for sh in (r['before'], r['after']) if sh]
-    # Pooled cover and supervision depend on simultaneous peers, even if a removed session no longer exists.
-    from packages.domain.validation_scope import affected_sessions
-    checks = changed | affected_sessions(own, [sh for r in changes for sh in (r['before'], r['after']) if sh])
-    focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
-    issued = {b['id'] for a, b in pairs(before, own) if a and b
+    matched = list(pairs(before, own))
+    issued = {b['id'] for a, b in matched if a and b
               and a['type_revision'] == b['type_revision'] and a['type_snapshot'] == b['type_snapshot']}
     data['_issued_type_versions'] = issued
     if not preview and not owns_publication_changes(db, workspace, publication):
         return False
+    changes = delta(before, own)
+    changed = {r['after']['id'] for r in changes if r['after']}
+    affected = [sh for r in changes for sh in (r['before'], r['after']) if sh]
+    people = {p['person_id'] for sh in affected for p in sh['participants']}
+    from packages.domain.conditions import active_rules
+    from packages.domain.recurrence import inactive
+    from packages.domain.validation import available_for_coverage, blocking_restrictions, index_person_rows
+    inputs = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data),
+              '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
+    # Approved calendar protection is compiled as a restriction by the coverage evaluator.
+    protection_ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
+    protection_ids.update(binding['source_policy_id'] for row in data.get('source_bindings', ())
+                          if (binding := row.get('data', row)).get('source_catalogue_id') == 'protected_time')
+    protected = []
+    if protection_ids:
+        inputs['policies'] = active_rules(inputs)
+        protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids]
+    for sh in own:
+        if inactive(sh):
+            continue
+        unavailable = set()
+        for p in sh['participants']:
+            pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
+            if not available_for_coverage(inputs, pid, start, end) or (
+                    protected and next(blocking_restrictions(inputs, pid, sh, start, end, policies=protected), None)):
+                unavailable.add(pid)
+        if unavailable:
+            affected.append(sh)
+            people.update(unavailable)
+    # The person-rule pass does not replace per-participant session checks on other duties.
+    affected_ids = {sh['id'] for sh in affected}
+    other_duties = {a['id']: b for a, b in matched
+                    if a and b and b['id'] not in affected_ids and not inactive(b)
+                    and any(p['person_id'] in people for p in b['participants'])}
+    if other_duties:
+        flagged = {f['shift_id'] for f in publication.validation.get('findings', [])
+                   if f.get('shift_id') in other_duties and f.get('person_id') in people}
+        affected.extend(other_duties[sid] for sid in sorted(flagged))
+    # Pooled cover and supervision also depend on sessions concurrent with an affected duty.
+    from packages.domain.validation_scope import affected_sessions
+    checks = changed | affected_sessions(own, affected)
+    focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
     data.update(focus_ids=sorted(focus), person_rule_subjects=people, quota_subjects=people,
-                _published_session_checks=checks, _issued_type_versions=issued)
-    if spans:
-        from zoneinfo import ZoneInfo
+                _published_session_checks=checks)
+    if affected:
         zone = ZoneInfo(data['organisation']['timezone'])
-        data['quota_dates'] = (min(a for a, _ in spans).astimezone(zone).date().isoformat(),
-                               max(b for _, b in spans).astimezone(zone).date().isoformat())
+        data['quota_dates'] = (min(aware(sh['start']) for sh in affected).astimezone(zone).date().isoformat(),
+                               max(aware(sh['end']) for sh in affected).astimezone(zone).date().isoformat())
     return True
 
 
@@ -146,6 +183,7 @@ def retain_issued_checks(db, workspace, data, result):
         result = {**result, 'quota_report': report}
     from packages.domain.fairness import goal_reports, quota_goal_reports
     return {**result, 'findings': findings, 'coverage': coverage,
+            'published_check_version': PUBLISHED_CHECK_VERSION,
             # Inherited publication evidence stays intact, but it is not a new
             # amendment cause. The Fix list/toast describes only current checks.
             'change_findings': result['findings'],
@@ -164,7 +202,6 @@ def urgent_route(db, workspace):
     except Problem:
         return {'active': False, 'approver_count': 0}
     roles = {step['role'] for step in route['steps']}
-    from apps.api.auth import department_roles
     holders = department_roles(db, workspace.department_id)
     ids = [key for key, held in holders.items() if held & roles]
     identities = db.scalars(select(m.Identity).where(m.Identity.id.in_(ids), m.Identity.disabled.is_(False)))
@@ -223,7 +260,7 @@ def change_list(db, publication_id):
     return db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == publication_id))
 
 
-def pending(db, actor, publication_id):
+def pending(db, actor, publication_id, *, settings=None):
     require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
     publication = scoped(db, m.Publication, publication_id, actor)
     row = change_list(db, publication.id)
@@ -238,9 +275,96 @@ def pending(db, actor, publication_id):
         projected = SimpleNamespace(changes=[{**c, 'return_note': notes[c['workspace_id']]}
             if notes.get(c['workspace_id']) and c['status'] in {'submitted', 'approved'} else c for c in row.changes])
     from .common import visible_rota_name
-    workspace_record = ({**record(workspace), 'name': visible_rota_name(db, actor, workspace.id, workspace.name)} if row else None)
-    return {'workspace': workspace_record, 'changes': public_changes(projected, workspace.validation, db=db, actor=actor),
+    from .rota_summary import live_amendment, workspace_validation
+    validation, workspace_record = None, None
+    if row:
+        validation = workspace_validation(db, workspace) if live_amendment(workspace) else workspace.validation
+        workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
+                            'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
+    changes = public_changes(projected, validation, db=db, actor=actor)
+    if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
+        access = access_record(db, workspace)
+        if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
+            reach = change_reach(db, actor, publication, workspace, row.changes, settings)
+            for change in changes:
+                if change['id'] in reach:
+                    change['reach'] = reach[change['id']]
+    return {'workspace': workspace_record, 'changes': changes,
             'urgent_route': urgent_route(db, workspace)}
+
+
+def _reach_change_sets(pending):
+    """Changes sharing a session must be sent together. A submitted workspace is already one set."""
+    keys = [[('session', sh['id']) for sh in change['after']] if change['status'] == 'draft'
+            else [('review', change['workspace_id'])] for change in pending]
+    peers = defaultdict(list)
+    for index, change_keys in enumerate(keys):
+        for key in change_keys:
+            peers[key].append(index)
+    remaining = set(range(len(pending)))
+    for index in range(len(pending)):
+        if index not in remaining:
+            continue
+        remaining.remove(index)
+        group, work = [], [index]
+        while work:
+            current = work.pop()
+            group.append(current)
+            for key in keys[current]:
+                connected = remaining.intersection(peers.pop(key, ()))
+                remaining.difference_update(connected)
+                work.extend(connected)
+        yield [pending[i] for i in sorted(group)]
+
+
+def change_reach(db, actor, publication, workspace, changes, settings):
+    pending = [change for change in changes if change['status'] in {'draft', 'submitted', 'approved'}]
+    if not pending:
+        return {}
+    snapshot = publication.snapshot
+    zone = snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    by_set = {}
+    for change_set in _reach_change_sets(pending):
+        before, after = {}, {}
+        for change in change_set:
+            for sh in change['before']:
+                before.setdefault(sh['id'], sh)
+            after.update((sh['id'], sh) for sh in change['after'])
+        by_set[tuple(c['id'] for c in change_set)] = personal_shift_changes(
+            schedule.in_force_shifts(publication, before.values(), zone),
+            schedule.in_force_shifts(publication, after.values(), zone), snapshot, snapshot)
+    department = db.get(m.Department, publication.department_id)
+    roles = department_roles(db, department.id)
+    if 'coordinator' not in roles.get(actor.identity_id, ()):
+        return {}
+    identities = {identity.id: identity for identity in db.execute(select(
+        m.Identity.id, m.Identity.person_id, m.Identity.display_name).where(
+            m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))}
+    # Estimate publication as the requesting coordinator. The eventual publisher may be someone else.
+    context = SimpleNamespace(id=None, snapshot={'wishes': wishes.snapshot_wishes(
+        db, [department.id], workspace, publication.effective_until)})
+    audiences = {change_ids: notification_audience.publication_audience(db, context, roles, identities,
+        exclude_identity_id=actor.identity_id, person_changes=person_changes,
+        publisher_identity_id=actor.identity_id).identities for change_ids, person_changes in by_set.items()}
+    audience_ids = set().union(*audiences.values())
+    channels = pwa.reach_channels(db, department, audience_ids, settings) if audience_ids else {}
+    order = ('inbox_only', 'unknown', 'outside')
+    result = {}
+    for change_ids, affected_people in by_set.items():
+        event = SimpleNamespace(kind='publication', payload={'person_changes': affected_people})
+        reach_by_person = {}
+        for identity_id in audiences[change_ids]:
+            identity = identities[identity_id]
+            category = channels.get((identity_id, pwa.classify_event(event, identity)))
+            if category is not None:
+                person = identity.person_id or identity.id
+                reach_by_person[person] = max(reach_by_person.get(person, 0), order.index(category))
+        counts = dict.fromkeys(order, 0)
+        for category in reach_by_person.values():
+            counts[order[category]] += 1
+        reach = s.PublicationChangeReach(**counts).model_dump()
+        result.update((change_id, reach) for change_id in change_ids)
+    return result
 
 
 def public_changes(row, validation=None, *, db=None, actor=None):
@@ -701,20 +825,23 @@ def staged_availability(db, workspace):
 
 def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
-    result = {}
-    indices = {pub.id: {p['id']: (sh, p) for sh in pub.snapshot['shifts'] for p in sh['participants']}
-               for pub in (previous, publication)}
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
+    return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+def personal_shift_changes(before, after, before_snapshot, after_snapshot):
+    result = {}
     for change in delta(before, after):
-        for side, key, pub in (('before', 'removed', previous), ('after', 'added', publication)):
+        for side, key, snapshot in (('before', 'removed', before_snapshot), ('after', 'added', after_snapshot)):
             shift = change[side]
             if not shift or shift.get('cancelled') or shift.get('closed'):
                 continue
+            service_ids = sorted(shift['service_ids'])
             for person in shift['participants']:
-                duty = swaps.summary(pub, person['id'], index=indices[pub.id])
-                entry = {k: duty[k] for k in ('start', 'end', 'type', 'location', 'participation', 'overtime', 'segments')}
-                entry.update(location_id=shift['location_id'], service_ids=sorted(shift['service_ids']),
-                             services=[pub.snapshot['services'][sid]['name'] for sid in sorted(shift['service_ids'])])
+                entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+                entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
+                             segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
+                             services=[snapshot['services'][sid]['name'] for sid in service_ids])
                 result.setdefault(person['person_id'], {'removed': [], 'added': []})[key].append(entry)
     return {pid: change for pid, change in result.items() if change['removed'] != change['added']}
 

@@ -10,8 +10,8 @@ def check_diagnostic_minima(data, ids, spec):
     expected = spec['expect']
     initial = evaluate(data)
     observations = finding_observations(initial)
-    assert {row['rule_id'] for row in observations if row['code'] == 'QUOTA_BELOW_MINIMUM'} == {
-        ids[key] for key in expected['binding_rules']}
+    shortfalls = [row['rule_id'] for row in observations if row['code'] == 'QUOTA_BELOW_MINIMUM']
+    assert set(shortfalls) == {ids[key] for key in expected['binding_rules']}
     for seed in expected['seed_robustness']['seeds']:
         result = solve(data, seed, diagnostic_proposal=True)
         assert result['status'] == 'candidate_with_gaps', result
@@ -26,4 +26,5 @@ def check_diagnostic_minima(data, ids, spec):
         assert count['tier'] < depth['tier'] and count['proven_optimal'] and depth['proven_optimal']
         assert count['value'] == expected['shortfall']['count']
         assert depth['value'] == expected['shortfall']['depth'] * SCORE_SCALE
-    return {'assertions': {'shortfall'}, 'bindings': {key: 1 for key in expected['binding_rules']}}
+    return {'assertions': {'shortfall', 'seed_robustness'},
+            'bindings': {key: shortfalls.count(ids[key]) for key in expected['binding_rules']}}

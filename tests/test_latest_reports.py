@@ -1,13 +1,19 @@
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
+import subprocess
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / ".github/scripts"), str(ROOT / "ci")]
+import ci_artifacts
+from cut_root_measurements import unpack
 import latest_reports
 import make_known_failures as maker
 import node_census
@@ -322,32 +328,187 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     for job in ("unit", "browser"):
         assert ci[job]["with"]["artifact_attempt"] == source
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
-    names = set()
-    for jobs, attempt in [(ci, source), (reusable["jobs"], "${{ inputs.artifact_attempt }}")]:
-        for job in jobs.values():
-            for step in job.get("steps", []):
-                if step.get("uses", "").startswith("actions/download-artifact@"):
-                    name = step["with"].get("name", "")
-                    for prefix in ("ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"):
-                        if name.startswith(prefix):
-                            names.add(prefix)
-                            assert name == prefix + attempt
-    assert names == {"ci-plan-", "ci-dependencies-", "ci-browser-", "ci-web-"}
+    shards = reusable["jobs"]["tests"]
+    shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
+    assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
+    for name in ("ci-web-", "ci-browser-", "ci-plan-"):
+        assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
+    shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
+    assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
+    assert shards["permissions"] == {"actions": "read", "contents": "read"}
+    for job in ("unit", "browser"):
+        assert ci[job]["permissions"] == shards["permissions"]
+    for job in (*ci.values(), shards):
+        for step in job.get("steps", []):
+            assert not step.get("uses", "").startswith("actions/download-artifact@")
+            assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
-    downloads = {step["with"]["pattern"]: step for step in steps if "pattern" in step.get("with", {})}
-    assert downloads["ci-test-*"]["with"]["merge-multiple"] == "false"
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
     ordinary = f"{run_verdict} && needs.checks.outputs.queue_run == ''"
-    assert downloads["ci-test-*"]["if"] == f"{ordinary} && steps.reports.outputs.mixed_attempts == 'true'"
-    assert downloads["ci-test-${{ github.run_attempt }}-*"]["if"] == f"{ordinary} && steps.reports.outputs.mixed_attempts != 'true'"
-    detect = next(step for step in steps if step.get("id") == "reports")
-    assert "test -f .trusted-verdict/.github/scripts/latest_reports.py" in detect["run"]
+    transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
+    plan_artifact = next(step for step in steps if step.get("name") == "Download the exact Checks plan")
+    download = next(step for step in steps if step.get("id") == "reports")
+    verify = next(step for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
+    assert transport["with"]["ref"] == "${{ github.workflow_sha }}"
+    assert transport["if"] == plan_artifact["if"] == run_verdict
+    assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
+    assert download["if"] == verify["if"] == ordinary
+    assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
     reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
     assert seal["if"] == run_verdict
-    assert steps.index(seal) < steps.index(detect) < steps.index(verdict)
+    assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
     assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
+
+
+@pytest.fixture
+def download_steps(tmp_path, monkeypatch):
+    steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
+    verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
+    monkeypatch.chdir(tmp_path)
+
+    def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
+              browser_size=None, browser_limit=60):
+        payloads, artifacts = {}, []
+        for artifact_id, name in enumerate(names, 1):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                for path, raw in (files or {}).get(name, {"junit.xml": b"report"}).items():
+                    archive.writestr(path, raw)
+            payloads[artifact_id] = payload = data.getvalue()
+            digest = "0" * 64 if fault == "digest" else hashlib.sha256(payload).hexdigest()
+            row = {"id": artifact_id, "name": name, "expired": False}
+            if fault != "missing_digest":
+                row["digest"] = "sha256:" + digest
+            if name.startswith("ci-browser-") and browser_size is not None:
+                row["size_in_bytes"] = browser_size
+            artifacts.append(row)
+
+        def list_artifacts(command, *, timeout, stderr):
+            assert timeout == ci_artifacts.LIST_SECONDS and stderr == subprocess.PIPE
+            assert command[-1] == "repos/example/project/actions/runs/10/artifacts?per_page=100"
+            return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
+
+        def get_archive(command, *, stdout, stderr, timeout, check):
+            assert command[-1].startswith("repos/example/project/actions/artifacts/")
+            artifact_id = int(command[-1].split("/")[-2])
+            name = artifacts[artifact_id - 1]["name"]
+            assert name in names
+            expected_limit = browser_limit if name.startswith("ci-browser-") else ci_artifacts.ARCHIVE_SECONDS
+            assert timeout == expected_limit and check and stderr == subprocess.PIPE
+            if fault == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout)
+            stdout.write(payloads[artifact_id])
+
+        monkeypatch.setattr(subprocess, "check_output", list_artifacts)
+        monkeypatch.setattr(subprocess, "run", Mock(side_effect=get_archive))
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        root = None if destinations else tmp_path / ".candidate-evidence/test-results"
+        downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch, unpack)
+        monkeypatch.setenv("EXPECTED_NAMES", ",".join(downloaded))
+        return downloaded
+
+    return fetch, verify
+
+
+@pytest.mark.parametrize("red", [False, True])
+def test_single_download_retains_provider_identity_and_test_outcome(download_steps, tmp_path, plan, current, red):
+    select, verify = download_steps
+    name = "ci-test-1-unit-1-1"
+    root = Path(".candidate-evidence/test-results")
+    plan["suites"]["unit"]["shards"] = plan["suites"]["unit"]["shards"][:1]
+    source = write_shard(tmp_path / "upload", plan, 1, 1, red=red)
+    files = {f"reports/{path.name}": path.read_bytes() for path in source.iterdir()}
+    assert select(["ci-plan-1", name], {name: files}) == [name]
+    exec(verify, {})
+    latest_reports.keep_latest(root, plan)
+    latest_reports.validate_selected_reports(plan, root)
+    runs = maker.collect_reports(plan, root, "10", "1")
+    assert node_census.base_nodes(plan, root, plan["base_sha"], "10", "1", maker.canonical_node,
+                                  {"tests/test_a.py"}) == set(runs[0])
+    if red:
+        with pytest.raises(ValueError, match="New failures outside"):
+            maker.evaluate(current, current, runs)
+    else:
+        assert maker.evaluate(current, current, runs)
+
+
+def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_directories(download_steps):
+    select, verify = download_steps
+    names = ["ci-test-1-unit-1-1", "ci-test-2-unit-1-1"]
+    assert select(names, report_attempt=None) == names
+    root = Path(".candidate-evidence/test-results")
+    exec(verify, {})
+    (root / names[1]).rename("temporary-report")
+    with pytest.raises(SystemExit, match="differ"):
+        exec(verify, {})
+    Path("temporary-report").rename(root / names[1])
+    exec(verify, {})
+    (root / "unexpected").touch()
+    with pytest.raises(SystemExit, match="differ"):
+        exec(verify, {})
+
+
+@pytest.mark.parametrize("names", [[], ["ci-test-1-../unit"], ["ci-test-1-unit-1-1"] * 2])
+def test_download_inventory_refuses_invalid_provider_metadata(download_steps, names):
+    select, _ = download_steps
+    with pytest.raises(SystemExit):
+        select(names)
+
+
+@pytest.mark.parametrize("fault, error, match", [
+    ("timeout", SystemExit, "limit 60s"),
+    ("missing_digest", SystemExit, "Invalid run artifact metadata"),
+    ("digest", ValueError, "digest differs"),
+    ("empty", SystemExit, "Empty run artifact"),
+])
+def test_failed_or_invalid_archives_refuse_the_transport(download_steps, fault, error, match):
+    fetch, _ = download_steps
+    name = "ci-test-1-unit-1-1"
+    files = {name: {}} if fault == "empty" else None
+    with pytest.raises(error, match=match):
+        fetch([name], files, fault=fault)
+
+
+def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_steps, tmp_path):
+    fetch, _ = download_steps
+    names = ["ci-plan-2", "ci-web-2"]
+    destinations = {name: tmp_path / name for name in names}
+    files = {name: {"proof.txt": name.encode()} for name in names}
+    assert fetch(["ci-plan-1", *names], files, destinations=destinations) == names
+    for name, target in destinations.items():
+        assert (target / "proof.txt").read_bytes() == name.encode()
+
+
+@pytest.mark.parametrize("size, limit", [(1_000_000, 60), (211_079_956, 106), (500_000_000, 120)])
+def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, size, limit):
+    fetch, _ = download_steps
+    names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
+    destinations = {name: tmp_path / name for name in names}
+    assert fetch(names, destinations=destinations, browser_size=size, browser_limit=limit) == names
+    assert f"of {size} bytes in " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("size", [None, -1, True, "211079956"])
+def test_invalid_browser_archive_size_is_refused_before_download(download_steps, tmp_path, size):
+    fetch, _ = download_steps
+    name = "ci-browser-1"
+    with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
+        fetch([name], destinations={name: tmp_path / name}, browser_size=size)
+    subprocess.run.assert_not_called()
+
+
+def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
+    fetch, _ = download_steps
+    name = "ci-browser-1"
+    target = tmp_path / name
+    with pytest.raises(SystemExit, match="limit 106s"):
+        fetch([name], destinations={name: target}, fault="timeout", browser_size=211_079_956, browser_limit=106)
+    subprocess.run.assert_called_once()
+    assert "0 of 211079956 bytes in " in capsys.readouterr().out
+    assert not target.exists()

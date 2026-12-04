@@ -322,6 +322,152 @@ def test_pg_dump_subprocess_receives_private_file_not_credentials_in_argv_or_env
     assert 'secret' not in json.dumps(data)
 
 
+@pytest.mark.parametrize(("options", "message"), [
+    (["--username", "bootstrap-admin"], "Operator grant requires --username, --reason and --output"),
+    (["--username", "bootstrap-admin", "--reason", "   ", "--output", "receipt"], "Enter a valid reason"),
+    (["--username", "bootstrap-admin", "--output", "receipt"], "Enter a valid reason"),
+    (["--username", "bootstrap-admin", "--reason", "Initialize access", "--output", "receipt"],
+     "requires direct PostgreSQL database access"),
+])
+def test_grant_operator_validates_arguments_before_opening_the_database(monkeypatch, capsys, options, message):
+    from scripts import manage
+
+    clean_env(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["manage.py", "grant-operator", *options])
+    monkeypatch.setattr(manage, "make_engine", lambda *args: pytest.fail("Invalid input must never open a database"))
+    with pytest.raises(SystemExit) as caught:
+        manage.main()
+    assert caught.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_grant_operator_refuses_non_posix_before_opening_the_database(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from scripts import manage
+
+    monkeypatch.setattr(manage, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(manage, "make_engine", lambda *args: pytest.fail("An unsupported host must never open a database"))
+    with pytest.raises(RuntimeError, match="needs a POSIX host"):
+        manage.grant_operator("unused", "bootstrap-admin", "Initialize access", tmp_path / "receipt")
+
+
+@pytest.mark.postgres
+def test_grant_operator_uses_audited_role_binding_and_is_idempotent(pg, tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+    from apps.api import models as m
+    from apps.api.auth import digest
+    from apps.api.services.independence import today
+    from scripts import manage
+    from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
+
+    clean_env(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", pg.settings.database_url)
+    pg.client("admin")
+    engine = pg.app.state.engine
+    target = pg.seed["identities"]["admin"]
+    department = pg.seed["department_id"]
+    role_payload = {"identity_id": pg.seed["identities"]["staff"], "role": "auditor",
+                    "starts_on": "2020-01-01", "reason": "Verify system role authority"}
+    denied = pg.command("admin", "role.grant", role_payload, status=403)
+    assert denied["error"]["code"] == "SYSTEM_ROLE_GRANT"
+
+    username = "bootstrap-admin"
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, pg.seed["identities"]["operator"]).disabled = True
+        account = m.Account(identity_id=target, username=username, email="bootstrap@example.test")
+        db.add(account)
+        db.flush()
+        account_id = account.id
+
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    output = private / "receipt"
+
+    def grant(name=username, reason="  Initialize operator access  "):
+        monkeypatch.setattr(sys, "argv", ["manage.py", "grant-operator", "--username", name,
+                                        "--reason", reason, "--output", str(output)])
+        manage.main()
+
+    def refused(message, name=username):
+        with pytest.raises(SystemExit) as caught:
+            grant(name)
+        assert caught.value.code == 2
+        capture = capsys.readouterr()
+        assert message in capture.err
+        assert not capture.out
+
+    with transaction(engine) as db:
+        maintenance_before = set(db.scalars(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER)))
+    refused("No unique account", "unknown")
+    refused("accepted its invitation")
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, target).disabled = True
+        db.get(m.Account, account_id).accepted_at = m.now()
+    refused("enabled account")
+    assert not output.exists()
+
+    with transaction(engine, write=True) as db:
+        db.get(m.Identity, target).disabled = False
+        link = m.AccountLink(department_id=department, identity_id=target, purpose="reset",
+                             token_hash=digest("Synthetic reset link fixture"), expires_at=m.now() + timedelta(hours=1),
+                             created_by=target)
+        db.add(link)
+        db.flush()
+        link_id = link.id
+    with transaction(engine, write=True) as db:
+        other = m.Department(organisation_id=db.get(m.Department, department).organisation_id,
+                             name="Second department (test)")
+        db.add(other)
+        db.flush()
+        other_binding = m.RoleBinding(department_id=other.id, identity_id=target, role="staff",
+                                      starts_on=today(db, department))
+        db.add(other_binding)
+        db.flush()
+        other_binding_id = other_binding.id
+    refused("Could not determine a single department")
+    assert not output.exists()
+    with transaction(engine, write=True) as db:
+        db.get(m.RoleBinding, other_binding_id).revoked = True
+
+    output.write_text("Retained content", encoding="utf-8")
+    refused("needs a new receipt file")
+    assert output.read_text(encoding="utf-8") == "Retained content"
+    with transaction(engine) as db:
+        # The app creates the maintenance identity during setup; refusals must not add one or write a grant.
+        assert set(db.scalars(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER))) == maintenance_before
+        assert not db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "role.grant")).all()
+        assert db.get(m.AccountLink, link_id).revoked_at is None
+    output = private / "operator"
+    grant()
+    assert capsys.readouterr().out == "Operator access granted. Private receipt written.\n"
+    receipt_text = output.read_text(encoding="utf-8")
+    receipt = json.loads(receipt_text)
+    assert set(receipt) == {"account_id", "role", "utc"}
+    assert receipt["account_id"] == target and receipt["role"] == "operator"
+    assert datetime.fromisoformat(receipt["utc"]).utcoffset() == timezone.utc.utcoffset(None)
+    assert output.stat().st_mode & 0o777 == 0o600
+
+    grant(reason="Verify repeat grant")
+    assert capsys.readouterr().out == "Account already holds the operator role.\n"
+    assert output.read_text(encoding="utf-8") == receipt_text
+    with transaction(engine) as db:
+        binding = db.scalars(select(m.RoleBinding).where(
+            m.RoleBinding.identity_id == target, m.RoleBinding.role == "operator")).one()
+        assert binding.department_id == department and binding.starts_on == today(db, department)
+        event = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "role.grant")).one()
+        actor = db.get(m.Identity, event.actor_id)
+        assert actor.disabled and (actor.issuer, actor.subject) == (MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT)
+        assert event.target_id == target and event.reason == "Initialize operator access"
+        command_receipt = db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == actor.id)).one()
+        assert event.detail["maintenance"] is True and event.detail["receipt_id"] == command_receipt.id
+        assert command_receipt.result["record"]["id"] == binding.id
+        history = db.scalars(select(m.DefinitionHistory).where(
+            m.DefinitionHistory.kind == "access", m.DefinitionHistory.object_id == binding.id)).one()
+        assert history.actor_id == actor.id and history.reason == event.reason
+        assert db.get(m.AccountLink, link_id).revoked_at is not None
+    assert pg.command("admin", "role.grant", role_payload)["record"]["role"] == "auditor"
+
+
 @pytest.mark.parametrize('action,environment',[('init-demo','production'),('init-institution','test')])
 def test_invalid_bootstrap_request_cannot_migrate_or_create_a_database(tmp_path,monkeypatch,action,environment):
     clean_env(monkeypatch);path=tmp_path/'must-not-be-created.db'

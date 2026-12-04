@@ -42,8 +42,10 @@ def published(h):
 
 class FakeChanges:
     """maintenance in the documented shapes: one hidden change list, its revision, the urgent route and the commands sent."""
-    def __init__(self, h, urgent=False, closes=False):
+    def __init__(self, h, urgent=False, closes=False, reach=None):
         self.h, self.changes, self.revision, self.sent, self.prepared, self.closes = h, [], 1, [], 0, closes
+        self.error_count = 0
+        self.reach = reach  # the counts the read gives a role that may send; None: omitted, as for any other role
         self.route = {'active': urgent, 'approver_count': 3}
         a, b, c = h.seed['people']
         ok = lambda pid, name, hours: {'person_id': pid, 'display_name': name, 'status': 'ok', 'findings': [], 'week_hours': hours,
@@ -57,8 +59,8 @@ class FakeChanges:
                            blocked('p-ma', 'Grace Jensen', 'RULE', 'MIN_REST', 'Minimum rest: 9 h since the last duty, needs 11 h', True)]
 
     def set(self):
-        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': 0}} if self.changes else None,
-                'changes': self.changes, 'urgent_route': self.route}
+        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': self.error_count}} if self.changes else None,
+                'changes': [{**c, 'reach': self.reach} for c in self.changes] if self.reach else self.changes, 'urgent_route': self.route}
 
     def install(self, page):
         self.shifts = self.copies()  # read now: a route callback only fulfils (conftest Harness.route_json)
@@ -98,7 +100,8 @@ class FakeChanges:
                     change['sessions'] = [{'id': payload['shift_id'], 'closed': False, 'closes_session': True,
                                            'open_places': 1, 'replace_available': True}]
             self.changes = [*self.changes, change]
-            reply = {'change': change, 'validation': {'error_count': 0, 'warning_count': 0, 'scope': 'published_changes'}, 'issues': {'added': []}}
+            reply = {'change': change, 'validation': {'error_count': self.error_count, 'warning_count': 0,
+                     'scope': 'published_changes'}, 'issues': {'added': []}}
         else:
             ids = ([c['id'] for c in self.changes if c['status'] == 'submitted'] if kind == 'publication.changes.withdraw'
                    else payload.get('change_ids') or ([payload['change_id']] if payload.get('change_id') else [c['id'] for c in self.changes if c['status'] == 'draft']))
@@ -172,6 +175,10 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         # Review: was / now, the scoped check, the route, who is told; the change is in the list, not sent.
         expect(panel.get_by_text('Passes every check')).to_be_visible()
+        scope = panel.get_by_role('button', name='What was checked')
+        expect(scope).to_have_attribute('data-tip', re.compile('sessions with someone unavailable'))
+        expect(scope).to_have_attribute('data-tip', re.compile('protected time or an away rotation'))
+        expect(scope).to_have_attribute('data-tip', re.compile('sessions you did not change keep the checks they were published with'))
         expect(panel.locator('.change-summary')).to_contain_text('Staff 01(test) · leave')
         expect(panel.locator('.change-summary')).to_contain_text('Staff 03(test)')
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
@@ -195,6 +202,24 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
         assert fake.sent[-1][0] == 'publication.changes.withdraw' and set(fake.sent[-1][1]) == {'reason'}
+    finally:
+        context.close()
+
+
+def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live_server, h):
+    tomorrow, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        fake = FakeChanges(h)
+        fake.error_count = 2
+        fake.install(page)
+        panel = open_session(page, h, tomorrow)
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('button', name='Assign Staff 03(test)').click()
+        expect(panel.get_by_text('2 must-fix findings: fix these findings before sending the changes.', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='Send for approval')).to_be_disabled()
+        expect(panel.get_by_text('Passes every check')).to_have_count(0)
     finally:
         context.close()
 
@@ -273,6 +298,65 @@ def test_a_coordinator_replaces_someone_from_a_phone(browser, live_server, h):
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         expect(panel.get_by_role('button', name='Send for approval')).to_be_visible()
         assert page.evaluate('() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+    finally:
+        context.close()
+
+
+REACH = 'Affected people outside the app: '
+
+
+def review_urgent(page, h, day, fake):
+    """Replace Staff 01(test) with Staff 03(test) on a session tomorrow: Review opens with Urgent chosen."""
+    fake.install(page)
+    panel = open_session(page, h, day)
+    panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+    page.get_by_role('menuitem', name='Replace…').click()
+    panel.get_by_role('button', name='Assign Staff 03(test)').click()
+    expect(panel.get_by_role('radio', name=re.compile('^Urgent'))).to_be_checked()
+    return panel
+
+
+@pytest.mark.parametrize('size', ['desktop', 'phone'])
+def test_urgent_review_says_how_the_change_reaches_people_outside_the_app(browser, live_server, h, size):
+    """Three people the change notifies: phone notifications installed and accepted, no channel, an expired subscription."""
+    tomorrow, _ = published(h)
+    # The phone scope is on, as a coordinator's phone has it (D10).
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE if size == 'phone' else DESKTOP, phone_notice=size == 'phone')
+    try:
+        panel = review_urgent(page, h, tomorrow, FakeChanges(h, urgent=True, reach={'outside': 1, 'inbox_only': 1, 'unknown': 1}))
+        line = panel.locator('.pc-reach')
+        expect(line).to_have_text(REACH + '1 by phone notification or email · 1 Inbox only · 1 may not get it')
+        expect(line.locator('.badge.warn')).to_have_text(['1 Inbox only', '1 may not get it'])
+        send = panel.get_by_role('button', name='Send for urgent approval')
+        # Under the approval cards and before the primary, at both sizes; the phone has no sideways scroll.
+        route, said, primary = (n.bounding_box() for n in (panel.locator('.pc-route'), line, send))
+        assert route['y'] + route['height'] <= said['y'] and said['y'] + said['height'] <= primary['y']
+        assert page.evaluate('() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
+        panel.locator('.pc-route .sd-option').filter(has_text='Routine').click()
+        expect(line).to_be_hidden()
+        expect(panel.get_by_role('button', name='Send for approval')).to_be_visible()
+        panel.locator('.pc-route .sd-option').filter(has_text='Urgent').click()
+        expect(line).to_have_text(REACH + '1 by phone notification or email · 1 Inbox only · 1 may not get it')
+    finally:
+        context.close()
+
+
+def test_urgent_review_says_all_when_everyone_is_reached_and_nothing_without_counts(browser, live_server, h):
+    tomorrow, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        panel = review_urgent(page, h, tomorrow, FakeChanges(h, urgent=True, reach={'outside': 3, 'inbox_only': 0, 'unknown': 0}))
+        line = panel.locator('.pc-reach')
+        expect(line).to_have_text(REACH + 'all 3 by phone notification or email')
+        expect(line.locator('.badge')).to_have_count(0)
+    finally:
+        context.close()
+    # A reader the server gives no counts to (a role that may not send) sees no line, Urgent or not.
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        panel = review_urgent(page, h, tomorrow, FakeChanges(h, urgent=True))
+        expect(panel.get_by_role('button', name='Send for urgent approval')).to_be_visible()
+        expect(panel.get_by_text(REACH)).to_have_count(0)
     finally:
         context.close()
 

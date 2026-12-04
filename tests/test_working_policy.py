@@ -36,6 +36,26 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -571,7 +591,10 @@ def pytest_runtest_makereport(item, call):
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        self.assertEqual(next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")["env"], guard_env)
+        standalone_guard = next(step for step in standalone_steps if step.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(standalone_guard["env"], {**guard_env, "POLICY_CHECK_PR_BODY": "true"})
+        self.assertIn("edited", standalone["on"]["pull_request"]["types"])
+        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
@@ -1132,7 +1155,7 @@ def pytest_runtest_makereport(item, call):
         with self.assertRaises(ValueError): verifier.assert_inventory(plan, rows.replace(b"100644", b"120000", 1), {"unit": 1, "browser": 1})
         partial = {**plan, "replicas": [1], "selection": {"reason": "affected"}}
         rows += b"100644 blob " + b"c" * 40 + b"\ttests/test_unobserved.py\0"
-        with patch.object(verifier, "PR_SMOKE", {"tests/test_browser_a.py"}):
+        with patch("trusted_ci.PR_SMOKE", {"tests/test_browser_a.py"}), patch("trusted_ci.TEST_SOURCE_GUARDS", set()):
             self.assertEqual(verifier.assert_inventory(partial, rows, {"unit": 2, "browser": 2}, {"tests/test_a.py"}),
                              {"tests/test_a.py", "tests/test_browser_a.py"})
             with self.assertRaisesRegex(ValueError, "ordinary pull request targeting a working branch"):
@@ -1142,6 +1165,68 @@ def pytest_runtest_makereport(item, call):
             with self.assertRaisesRegex(ValueError, "Partial selection disagrees"):
                 verifier.assert_inventory({**partial, "selection": {"reason": "selector-error"}}, rows,
                                           {"unit": 2, "browser": 2}, {"tests/test_a.py"})
+
+    def test_trusted_partial_verdict_rejects_missing_clinical_safety_coverage(self):
+        unit = ["tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_mandatory_safety_rules.py",
+                "tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"]
+        browser = "tests/test_browser_schedule_smoke.py"
+        rows = b"".join(b"100644 blob " + b"a" * 40 + b"\t" + name.encode() + b"\0"
+                        for name in [*unit, browser])
+        plan = {"smoke": False, "selection": {"reason": "affected"},
+                "suites": {"unit": {"shards": [{"files": unit}]},
+                           "browser": {"shards": [{"files": [browser]}]}}}
+        scope = {"packages/domain/cp_sat.py"}
+        counts = {"unit": 1, "browser": 1}
+        self.assertEqual(verifier.assert_inventory(plan, rows, counts, scope, exact_base=True), {*unit, browser})
+        unit.remove("tests/test_mandatory_safety_rules.py")
+        with self.assertRaisesRegex(ValueError, "omits required test files"):
+            verifier.assert_inventory(plan, rows, counts, scope, exact_base=True)
+
+    def test_pr_hard_limits_cover_their_changed_areas_and_log_the_reason(self):
+        clinical = {"tests/test_mandatory_safety_rules.py", "tests/test_cp_sat_generation.py",
+                    "tests/test_golden_scenarios.py"}
+        isolation = {"tests/test_organisation_isolation.py"}
+        data_safety = {"tests/test_data_safety.py", "tests/test_migration_ids.py"}
+        cases = (
+            ("apps/api/main.py", "organisation isolation", isolation),
+            ("apps/api/snapshots.py", "organisation isolation", isolation),
+            ("apps/api/services/reads.py", "organisation isolation", isolation),
+            ("packages/contracts/tenancy.py", "organisation isolation", isolation),
+            ("packages/domain/cp_sat.py", "clinical safety", clinical),
+            ("packages/contracts/rule_catalogue.py", "clinical safety", clinical),
+            ("packages/contracts/schemas.py", "clinical safety", clinical),
+            ("migrations/versions/change.py", "data safety", data_safety),
+            ("packages/contracts/audit.py", "data safety", data_safety),
+            ("apps/api/services/audit_log.py", "data safety", data_safety | isolation),
+        )
+        for path, group, files in cases:
+            with self.subTest(path=path), patch("builtins.print") as log:
+                self.assertEqual(verifier.pr_required_files({path}, set(), exact_base=True), files)
+                self.assertTrue(any(f"hard-limit coverage: {group} (changed inputs in " in call.args[0]
+                                    for call in log.call_args_list))
+        self.assertEqual(verifier.pr_required_files({"apps/web/src/requests.ts"}, set(), exact_base=True), set())
+
+    def test_trusted_verdict_allows_browser_only_with_proven_owners(self):
+        scope = {"apps/web/src/requests.ts"}
+        browser = "tests/test_browser_a.py"
+        inventory = {browser, "tests/test_other.py"}
+        rows = b"".join(b"100644 blob " + b"a" * 40 + b"\t" + name.encode() + b"\0"
+                        for name in sorted(inventory))
+        plan = {"smoke": False, "selection": {"reason": "affected"},
+                "suites": {"unit": {"shards": []}, "browser": {"shards": [{"files": [browser]}]}}}
+        counts = {"unit": 1, "browser": 1}
+        with patch.object(verifier, "affected_files", return_value={browser}) as select:
+            self.assertEqual(verifier.assert_inventory(plan, rows, counts, scope, exact_base=True), {browser})
+            select.assert_called_once_with(scope, inventory, exact_base=True)
+            with self.assertRaises(ValueError):
+                verifier.assert_inventory(plan, rows, counts, scope)
+        statuses = {name: {"result": "success"} for name in ("checks", "static", "browser")}
+        statuses["unit"] = {"result": "skipped"}
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
+            verifier.required_producers(json.dumps(statuses), plan)
+            statuses["browser"] = {"result": "skipped"}
+            with self.assertRaises(ValueError):
+                verifier.required_producers(json.dumps(statuses), plan)
 
     def test_computed_conftest_attack_refused(self):
         attack = b'''import sys
