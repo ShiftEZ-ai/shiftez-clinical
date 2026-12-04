@@ -56,7 +56,7 @@ class PersonRowsIndex(dict):
 
 
 def finding_observations(validation):
-    """Every checked constraint behind the visible issues, with the parent's finding context."""
+    """Every checked constraint behind the visible issues."""
     findings = validation.get('findings', [])
     if validation.get('_plain_findings'):
         return iter(findings)
@@ -66,7 +66,9 @@ def finding_observations(validation):
         children = detail.get('derived_findings', [])
         yield {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None} if children else finding
         for child in children:
-            yield from unpack({**finding, **child})
+            # Only abbreviated children need the parent's context.
+            context = {} if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else finding
+            yield from unpack({**context, **child})
 
     return (observation for finding in findings for observation in unpack(finding))
 
