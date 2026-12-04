@@ -57,12 +57,23 @@ jobs:
         esac
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ inputs.trusted_sha }}
+        ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
         fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Pin the protected Checks controls
+      if: inputs.bootstrap != 'true'
+      working-directory: .trusted-controls
+      env:
+        CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
+      run: |
+        if ! [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
+          echo 'Checks controls are outside the protected branch history'
+          exit 1
+        fi
+        git switch --detach "$CHECKS_CONTROLS"
     - name: Detect bootstrap controls
       id: bootstrap
       working-directory: .
@@ -87,18 +98,45 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Bind the candidate to the triggering event
+      id: event-candidate
+      working-directory: .
+      env:
+        CHECKS_CANDIDATE: ${{ inputs.candidate_sha }}
+        CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
+      run: |
+        selection=$(mktemp)
+        GITHUB_OUTPUT="$selection" python3 -I .trusted-controls/.github/scripts/trusted_ci.py select
+        for field in "candidate_sha=$CHECKS_CANDIDATE" "trusted_sha=$CHECKS_CONTROLS" "measurement=$MEASUREMENT"; do
+          if ! grep -Fxq -- "$field" "$selection"; then
+            echo 'Checks revisions differ from the event and protected controls'
+            exit 1
+          fi
+        done
+        sed -n 's/^candidate_sha=/candidate=/p' "$selection" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ inputs.candidate_sha }}
+        ref: ${{ steps.event-candidate.outputs.candidate }}
         path: candidate
         fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Bind the census revision to the triggering event
+      id: event-census
+      run: |
+        context=$(mktemp)
+        GITHUB_OUTPUT="$context" python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "$MEASUREMENT"
+        census=$(sed -n 's/^census_base_sha=//p' "$context")
+        if [ "$census" != "$CENSUS_BASE_SHA" ] || { [ "$MEASUREMENT" != true ] && [ -z "$census" ]; }; then
+          echo 'Checks census base differs from the event census base'
+          exit 1
+        fi
+        printf 'census=%s\n' "$census" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       if: github.event_name != 'pull_request' || inputs.bootstrap == 'true' || inputs.census_base_sha != inputs.trusted_sha
       with:
-        ref: ${{ inputs.census_base_sha }}
+        ref: ${{ steps.event-census.outputs.census }}
         path: .base-census
         fetch-depth: 0
         persist-credentials: false

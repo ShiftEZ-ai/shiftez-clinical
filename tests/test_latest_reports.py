@@ -341,6 +341,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
+    steps = shards["steps"]
+    for step_id, path, revision in (("event-candidate", "candidate", "candidate"),
+                                    ("event-census", ".base-census", "census")):
+        bound = next(step for step in steps if step.get("id") == step_id)
+        checkout = next(step for step in steps if step.get("with", {}).get("path") == path)
+        assert steps.index(bound) < steps.index(checkout)
+        assert checkout["with"]["ref"] == f"${{{{ steps.{step_id}.outputs.{revision} }}}}"
     build = next(step for step in shards["steps"] if step.get("name") == "Build web inputs for default-branch PR shards")
     assert build["if"] == ("github.event_name == 'pull_request' && "
                            "github.event.pull_request.base.ref == github.event.repository.default_branch")
@@ -372,6 +379,34 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
+
+
+@pytest.mark.parametrize(("step_id", "variable", "revision"), [
+    ("event-candidate", "CHECKS_CANDIDATE", "candidate"),
+    ("event-census", "CENSUS_BASE_SHA", "census"),
+])
+def test_shard_checkout_ref_requires_the_event_revision(tmp_path, step_id, variable, revision):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == step_id)
+    scripts = tmp_path / ".trusted-controls/.github/scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "trusted_ci.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "Path(os.environ['GITHUB_OUTPUT']).write_text("
+        "'candidate_sha=' + 'a'*40 + '\\ntrusted_sha=' + 'b'*40 + "
+        "'\\nmeasurement=false\\ncensus_base_sha=' + 'a'*40 + '\\n')\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "outputs"
+    env = {**os.environ, "GITHUB_WORKSPACE": str(tmp_path), "GITHUB_OUTPUT": str(output),
+           "CHECKS_CONTROLS": "b" * 40, "MEASUREMENT": "false", variable: "a" * 40}
+    command = ["bash", "-e", "-c", step["run"]]
+    subprocess.run(command, cwd=tmp_path, env=env, check=True)
+    assert output.read_text().splitlines() == [f"{revision}=" + "a" * 40]
+    output.unlink()
+    with pytest.raises(subprocess.CalledProcessError):
+        subprocess.run(command, cwd=tmp_path, env={**env, variable: "c" * 40}, check=True)
+    assert not output.exists()
 
 
 def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(tmp_path):
