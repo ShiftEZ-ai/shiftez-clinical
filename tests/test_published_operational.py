@@ -1210,3 +1210,95 @@ def test_amendment_rechecks_unchanged_duties_when_frozen_cover_is_incomplete(h):
         data = domain_snapshot(db, workspace)
         assert validation_scope(db, workspace, data)
         assert data['_published_session_checks'] == {sh['id'] for sh in data['shifts'] if sh['workspace_id'] == workspace.id}
+
+
+def test_published_cover_compares_only_rules_reaching_duties_on_each_side():
+    from apps.api.services.published_changes import _changed_cover_lines
+
+    duty = {'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z', 'location_id': 'room',
+            'assignment_type_id': 'type', 'service_ids': ['clinic']}
+    later = {**duty, 'start': '2026-10-06T08:00:00Z', 'end': '2026-10-06T12:00:00Z', 'service_ids': ['other']}
+
+    def policy(ident, scope, **dates):
+        return {'id': ident, 'department_id': 'department', 'status': 'active', **dates,
+                'definition': {'scope': scope, 'rule': {'kind': 'minimum_cover', 'minimum': 1}}}
+
+    moved = policy('newly-reached', {'location_id': 'new-parent', 'person_ids': ['unassigned']})
+    removed = policy('no-longer-reached', {'location_id': 'old-parent'})
+    wrong_duty = policy('different-clinic', {'service_id': 'unrelated'})
+    wrong_date = policy('wrong-date-for-clinic', {'service_id': 'clinic'}, starts_on='2026-10-06')
+    previous = {'organisation': {'timezone': 'UTC'}, 'locations': {'room': {'parent_id': 'old-parent'}},
+                'policies': [moved, removed, wrong_duty]}
+    current = {**previous, 'locations': {'room': {'parent_id': 'new-parent'}},
+               'policies': [moved, removed, wrong_date]}
+
+    lines = _changed_cover_lines(current, previous, 'department', shifts=[duty, later])
+
+    assert [(context is current, row['id']) for context, row in lines] == [
+        (False, 'no-longer-reached'), (True, 'newly-reached')]
+
+
+def test_publication_cover_clips_commitments_and_exception_dates_at_overnight_edge():
+    from datetime import date
+    from apps.api.snapshots import COVER_CATALOGUE_KEYS, _publication_cover
+    from packages.domain.validation import exception_for, qualified_supervisor
+
+    person = {'person_id': 'person', 'participation': 'supervisor',
+              'start': '2026-10-10T22:00:00Z', 'end': '2026-10-11T02:00:00Z'}
+    duty = {'id': 'duty', 'start': person['start'], 'end': person['end'],
+            'type_snapshot': {'definition': {}}, 'participants': [person]}
+
+    def commitment(ident, start, end):
+        return {**duty, 'id': ident, 'start': start, 'end': end,
+                'participants': [{**person, 'start': start, 'end': end}]}
+
+    def exception(ident, start, end, **fields):
+        return {'id': ident, 'policy_id': 'rule', 'policy_revision': 1, 'status': 'approved',
+                'department_id': 'department', 'person_id': 'person', 'starts_on': start, 'ends_on': end, **fields}
+
+    data = {**{key: {} for key in COVER_CATALOGUE_KEYS}, 'memberships': [], 'grants': [], 'rotations': [],
+            'programme_memberships': [], 'availability': [], '_active_policies': [],
+            'organisation': {'timezone': 'UTC'}, 'people': {'person': {'id': 'person', 'active': True}},
+            'shifts': [duty,
+                commitment('before', '2026-10-03T22:00:00Z', '2026-10-04T00:00:00Z'),
+                commitment('crosses-start', '2026-10-03T22:00:00Z', '2026-10-04T02:00:00Z'),
+                commitment('crosses-end', '2026-10-11T01:00:00Z', '2026-10-11T05:00:00Z'),
+                commitment('after', '2026-10-11T02:00:00Z', '2026-10-11T05:00:00Z')],
+            'exceptions': [exception('before', '2026-10-01', '2026-10-04'),
+                           exception('crosses-start', '2026-10-01', '2026-10-05'),
+                           exception('crosses-end', '2026-10-11', '2026-10-14'),
+                           exception('after', '2026-10-12', '2026-10-14'),
+                           exception('other-department', '2026-10-11', '2026-10-12', department_id='other'),
+                           exception('other-person', '2026-10-11', '2026-10-12', person_id='other'),
+                           exception('proposed', '2026-10-11', '2026-10-12', status='proposed')]}
+    cover = _publication_cover(data, 'department', [duty], {'person'}, date(2026, 10, 4), date(2026, 10, 11), 'UTC')
+
+    assert cover['commitments']['person'] == [
+        ('duty', aware(duty['start']), aware(duty['end'])),
+        ('crosses-start', aware('2026-10-04T00:00:00Z'), aware('2026-10-04T02:00:00Z')),
+        ('crosses-end', aware('2026-10-11T01:00:00Z'), aware(duty['end'])),
+    ]
+    assert [(row['id'], row['starts_on'], row['ends_on']) for row in cover['exceptions']] == [
+        ('crosses-start', '2026-10-04', '2026-10-05'), ('crosses-end', '2026-10-11', '2026-10-12')]
+    start, end = aware('2026-10-11T01:00:00Z'), aware(duty['end'])
+    issued = {**data, **cover, '_supervision_commitments': cover['commitments']}
+    rule = {'id': 'rule', 'revision': 1, 'definition': {'exception_allowed': True, 'rule': {'kind': 'max_duties'}}}
+    for context in (data, issued):
+        assert qualified_supervisor(context, duty, person, aware(duty['start']), start, definition={})
+        assert not qualified_supervisor(context, duty, person, start, end, definition={})
+        assert exception_for(context, rule, 'person', start, end)['id'] == 'crosses-end'
+
+
+def test_publication_cover_reads_legacy_duty_without_a_type_definition():
+    from datetime import date
+    from apps.api.snapshots import COVER_CATALOGUE_KEYS, _publication_cover
+
+    duty = {'id': 'duty', 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z',
+            'type_snapshot': {}, 'participants': []}
+    data = {**{key: {} for key in COVER_CATALOGUE_KEYS}, 'memberships': [], 'grants': [], 'rotations': [],
+            'programme_memberships': [], 'availability': [], 'exceptions': [], '_active_policies': [],
+            'organisation': {'timezone': 'UTC'}, 'people': {}, 'shifts': [duty]}
+
+    cover = _publication_cover(data, 'department', [duty], set(), date(2026, 10, 4), date(2026, 10, 11), 'UTC')
+
+    assert all(not cover[key] for key in COVER_CATALOGUE_KEYS)

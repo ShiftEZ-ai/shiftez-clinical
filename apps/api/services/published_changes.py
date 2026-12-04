@@ -14,7 +14,8 @@ from apps.api.db import current_request_parent
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import (COVER_EVIDENCE_FIELDS, COVER_EVIDENCE_FORMAT, FAIRNESS_QUALIFICATION_KEYS,
-                                 domain_snapshot, project_series_shifts, snapshot_hash, workspace_content, workspace_shifts)
+                                 domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
+                                 workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from packages.domain.participation import replaced_participants
@@ -96,18 +97,32 @@ def owns_publication_changes(db, workspace, publication):
         and getattr(workspace, 'status', None) in schedule.LIVE)
 
 
-def cover_comparison_policies(data, department_id, shifts, start, end):
-    from packages.domain.conditions import active_rules, scope_tree, selector_sources
+def _cover_policies(data, policies, department_id, shifts):
     from packages.domain.validation import session_matches, within_dates
+
+    cover = [p for p in policies if p['department_id'] == department_id
+             and p['definition']['rule']['kind'] in COVER_RULE_KINDS]
+    if shifts is None:
+        return cover
+    if not shifts:
+        return []
+    zone = data['organisation']['timezone']
+    duties = [(sh, aware(sh['start']), aware(sh['end'])) for sh in shifts]
+    start = min(a for _, a, _ in duties)
+    end = max(b for _, _, b in duties)
+    # A cover obligation can reach a duty even if nobody on it matches Who.
+    return [p for p in cover if within_dates(p, start, end, zone)
+            and any(within_dates(p, a, b, zone) and session_matches(data, p['definition'].get('scope') or {}, sh)
+                    for sh, a, b in duties)]
+
+
+def cover_comparison_policies(data, department_id, shifts):
+    from packages.domain.conditions import active_rules, scope_tree, selector_sources
 
     active = data.get('_active_policies')
     policies = [p for p in (active_rules(data) if active is None else active)
                 if p['department_id'] == department_id]
-    zone = data['organisation']['timezone']
-    # Who does not decide which duties a cover obligation can reach.
-    roots = [p for p in policies if p['definition']['rule']['kind'] in COVER_RULE_KINDS
-             and within_dates(p, start, end, zone)
-             and any(session_matches(data, p['definition'].get('scope') or {}, shift) for shift in shifts)]
+    roots = _cover_policies(data, policies, department_id, shifts)
     # Legacy overrides can refer to a different kind. Catalogue selectors use the source descriptors on their copies.
     selected, source_keys, cache, pending = {id(p) for p in roots}, set(), {}, list(roots)
     while pending:
@@ -133,23 +148,22 @@ def cover_comparison_policies(data, department_id, shifts, start, end):
     return result
 
 
-def _cover_lines(data, department_id):
+def _cover_lines(policies):
     lines = defaultdict(list)
-    for policy in data['policies']:
+    for policy in policies:
         definition = policy['definition']
         rule, scope = definition['rule'], definition.get('scope') or {}
-        if policy['department_id'] != department_id or rule['kind'] not in COVER_RULE_KINDS:
-            continue
         key = json.dumps(json_value((policy.get('starts_on'), policy.get('ends_on'), scope, rule,
                                     definition.get('severity'), policy.get('_protected_interval'))), sort_keys=True)
         lines[key].append(policy)
     return lines
 
 
-def _changed_cover_lines(data, previous, department_id):
+def _changed_cover_lines(data, previous, department_id, *, shifts=None):
     from packages.domain.validation import session_scope
 
-    current, issued = (_cover_lines(context, department_id) for context in (data, previous))
+    current, issued = (_cover_lines(_cover_policies(context, context['policies'], department_id, shifts))
+                       for context in (data, previous))
     result = []
     for context, lines, other in ((previous, issued, current), (data, current, issued)):
         for key, policies in lines.items():
@@ -272,7 +286,8 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         if drift and 'previous' not in evidence:
             previous = _issued_cover_context(db, workspace, publication, issued_snapshot, inputs)
             evidence['previous'] = previous
-            evidence['lines'] = _changed_cover_lines(inputs, previous, workspace.department_id) if previous else []
+            evidence['lines'] = (_changed_cover_lines(inputs, previous, workspace.department_id, shifts=before)
+                                 if previous else [])
         previous = evidence.get('previous')
         has_cover = 'cover' in (issued_snapshot.get('fairness_qualification') or {})
         frozen = has_cover and previous is not None
@@ -281,7 +296,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         lines = evidence.get('lines', ())
         for old, sh in unchanged:
             definition = effective_type_definition(inputs, sh)
-            issued_definition = old['type_snapshot'].get('definition') or {}
+            issued_definition = issued_type_definition(old)
             legacy_role_duty = (drift and not has_cover and (
                 definition.get('supervision') or any(r.get('capabilities') for r in definition['requirements'])
                 or any(p.get('team_lead') for p in sh['participants'])
@@ -473,8 +488,7 @@ def public_changes(row, validation=None, *, db=None, actor=None):
             first = [p['person_id'] for p in before.get('participants', [])]
             last = [p['person_id'] for p in sh['participants']]
             people.update(first + last)
-            definition = ((sh.get('series_snapshot') or {}).get('definition') or
-                          (sh.get('type_snapshot') or {}).get('definition') or {})
+            definition = (sh.get('series_snapshot') or {}).get('definition') or issued_type_definition(sh)
             closure_configured = bool(definition.get('close_when_all_usual_unavailable'))
             # A session closes only through the explicit coordinator close/cancel
             # command. `closes_session` is the warning fact for an empty result,
