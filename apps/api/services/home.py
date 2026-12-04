@@ -10,16 +10,16 @@ from copy import deepcopy
 from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import load_only
 from apps.api import models as m
-from apps.api.auth import department_person
+from apps.api.auth import department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
-from . import availability, independence, reviews, schedule, scheduling_facts, published_operational
+from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
 from apps.api.settings import Settings
@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 5
+_HOME_PROJECTION_VERSION = 6
 
 
 def _home_stamp(db, actor, now):
@@ -92,7 +92,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks)
+    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -113,6 +113,33 @@ def rota_strip(db, actor, start, end, limit, offset):
                            'name': names[row.id],
                            'health': value, **({'proposal': proposal_by_workspace[row.id]} if row.id in proposal_by_workspace else {})})
     return {'workspaces': workspaces, 'limit': limit, 'offset': offset, 'has_more': len(rows) > limit}
+
+def expiring_credentials(db, actor):
+    """The Home card needs the nearest groups and the exact count for its 30-day window."""
+    require_role(actor, 'credentialer')
+    org = db.get(m.Organisation, actor.organisation_id)
+    today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+    after = today + timedelta(days=31)  # ends_on is exclusive
+    E, G = m.Eligibility, m.CapabilityGrant
+    candidates = union_all(*(
+        select(literal(kind).label('kind'), item.label('item_id'), model.ends_on, model.id, model.person_id)
+        .where(model.department_id == actor.department_id, model.ends_on > today, model.ends_on <= after, live)
+        for kind, model, item, live in (
+            ('clinic', E, E.service_id, E.withdrawn.is_(False)),
+            ('skill', G, G.capability_id, G.revoked.is_(False)),
+        )
+    )).subquery().c
+    count = func.count()
+    # The window sum counts all matches before the group limit.
+    rows = db.execute(select(candidates.kind, candidates.item_id, candidates.ends_on, count,
+                             func.min(candidates.person_id), func.sum(count).over())
+                      .group_by(candidates.kind, candidates.item_id, candidates.ends_on)
+                      .order_by(candidates.ends_on, candidates.kind, func.min(candidates.id)).limit(6)).all()
+    return {'count': int(rows[0][5]) if rows else 0,
+            'groups': [{'kind': kind, 'item_id': item_id, 'last_day': end - timedelta(days=1),
+                        'count': size, 'person_id': person_id if size == 1 else None}
+                       for kind, item_id, end, size, person_id, _ in rows]}
+
 
 def _home_uncached(db, actor, *, max_days, now=None):
     org = db.get(m.Organisation, actor.organisation_id)
@@ -154,7 +181,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
         # Home reads saved currency. Unknown submitted rotas get no review offer.
-        current_inputs = cheap_fingerprints(db, live, checks=checks)
+        current_inputs = cheap_fingerprints(db, live, checks=checks, confirm_catalogue_changes=True)
         if can("coordinator", "approver", "programme_lead"):
             unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
             if unconfirmed:
@@ -382,7 +409,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         grouped = select(E.id,
             func.count().over(partition_by=group).label("count"),
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_like('auth.%'),
+            .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
         recent = [{**record(e, exclude=("detail",)), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')

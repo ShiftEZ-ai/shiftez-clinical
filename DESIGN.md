@@ -218,9 +218,10 @@ drag; ←/→ step 16px (Shift 64px), Home/End go to the limits, double-click re
 a person's resize stays within 360px … 60% of the window, the default is each panel's own width, and the page beside
 always keeps 360px; the width is kept per panel kind in this browser (`rota.panel.*`, forgotten at sign-out);
 phones and sheets have no handle. Phones (≤720px): every side panel is a full-width sheet.
-The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up
-to the top bar, never under it (a session or help stops at 60% so the ringed session stays in sight); a list's item
-panel covers the screen. Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
+The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise above the Schedule key, which stays
+against the status footer while a panel is open. Without a key, the sheet meets the footer. Sheets may grow up to the
+top bar (a session or help stops at 60% so the ringed session stays in sight); a list's item panel covers the screen.
+Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
 the calendar, and
 replacing a panel with unsaved changes asks Keep editing / Discard changes first. The header (`panelHead`) names exactly what is open ("Line 3 of 20"), with icon buttons ↑ ↓
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
@@ -234,7 +235,7 @@ in `app.css` and `phoneQuery` in `dom.ts` (scripts never write their own query);
 and a desktop window narrowed below it gets the same rule at once.
 
 - **On a phone:** Home (the employee Home: next duties, my requests, and only the requests waiting for your decision under
-  Needs you), the Schedule (your published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
+  Needs you), the Schedule (your own and colleagues’ published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
@@ -255,11 +256,11 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
-- **Your own duties:** a Schedule view that holds only the reader's duties (staff, or My duties on)
-  says "You have no duties this week" when it is empty, never "Nothing published" (the rota may be published without
-  them), with **Show everyone** where the reader may read the team's duties, else **Next duty: <day>** when there is
-  one. Staff have no My duties control: their Schedule is always their own duties (`scheduleEmptyWords` in
-  `schedule.ts`).
+- **My duties** is the staff Schedule default. **View settings › Layers › Everyone** shows the department’s
+  published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty is ahead.
+  A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
+  **Open in Schedule** shows that colleague’s
+  published duties, and Back returns to the previous view.
 - **Approver review on a phone:** Home's **Rota to review** opens the
   approval review at once (`#schedule?approve=<rota>`, the one `phone` exception for approvers and programme leads):
   the combined rota in one section per scheduling group, each adjustment and acknowledged gap quoted with its author,
@@ -556,6 +557,11 @@ and a desktop window narrowed below it gets the same rule at once.
   locked); a refusal says why under the password, keeps the input and focuses the password; success has no splash —
   the app frame appears at once with the page as a skeleton while the sign-in card fades out (~150 ms). A page reload
   takes the same path. Work being done rather than read (rule checks) is one spinner line (`working`).
+  If a session ends during an edit, sign-in covers the current page. Institutional sign-in opens in a new tab.
+  The editor returns with its entries after sign-in to the same account and department. A change of account or
+  department opens a fresh page.
+  If the new tab can't report back, returning to the page checks the sign-in; a browser without tab messaging offers
+  same-tab sign-in and says it clears the entries.
   Form dialogs' Save is the same busy button ("Saving…" with the spinner after 300 ms).
   Actions apply optimistically where the reply allows (`savingMark` / `savedMark` / `failedMark`): the change shows at
   once, what is still saving carries a small spinner and a dotted underline, ✓ once confirmed; a refusal puts the row
@@ -952,7 +958,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - Submit for review… / Publish… is the one way to staff (one dialog, named after the step it takes): a summary (period, sessions, people notified, rule
   check, open places), then what changed since you started (overlaps, other drafts with
   Compare and an unticked "Discard … after publishing"), then Submit for review or Publish
-  (press twice). Staff see the same page, published only, their own duties.
+  (press twice). Staff see the same page, with published duties only.
 - **People, teams and issues**. Four rules:
   - **One person pill** (`personPill` in `person_pill.ts`) for every person on every surface: Week, Month, Day bar,
     List, session panel, agenda, Home, My duties, the person card and published views. It is sized by the pill tokens
