@@ -5,7 +5,7 @@ checked against the canonical validator and the final candidate is checked again
 """
 import copy
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
