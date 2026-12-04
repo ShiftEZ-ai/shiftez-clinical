@@ -112,24 +112,41 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     assert run(base, False, "browser", 1, seal) is rebuilt
 
 
-def test_default_branch_pr_plan_and_verdict_bind_one_affected_unit_shard(monkeypatch):
+@pytest.mark.parametrize(("path", "labels", "full"), [
+    ("apps/api/services/test_owner.py", [], False),
+    (".github/workflows/ci.yml", [], True),
+    ("ci/bootstrap-settings.json", [], True),
+    ("requirements/test.lock", [], True),
+    ("package-lock.json", [], True),
+    ("requirements/ci-toolchain.lock.json", [], True),
+    ("tests/quarantine.json", [], True),
+    ("apps/web/src/generated.ts", [], True),
+    ("tests/conftest.py", [], True),
+    ("tests/shared_fixture.py", [], True),
+    ("scripts/unowned.py", [], True),
+    ("apps/api/services/test_owner.py", [{"name": "full-ci"}], True),
+])
+def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, path, labels, full):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
     import trusted_verdict
 
     base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
-    product = "apps/api/services/test_owner.py"
-    workflow = ".github/workflows/ci.yml"
+    doc = "docs/example.md"
     unit = "tests/test_owned_api.py"
-    changed = {product, workflow}
+    changed = {path, doc}
     required = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_organisation_isolation.py", unit}
     browser = trusted_ci.PR_BROWSER_SMOKE
     files = sorted(required | {browser, "tests/test_unrelated.py"})
-    event = {"repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}}}
+    event = {"repository": {"default_branch": "main"},
+             "pull_request": {"base": {"ref": "main"}, "labels": labels}}
+    unit_inventory = set(files) - {browser}
 
     def owners(paths, inventory, *, direct_only, optional_unowned):
         assert set(paths) == changed and inventory == set(files)
-        assert direct_only and optional_unowned == {workflow}
+        assert direct_only and optional_unowned == {doc}
+        if path in {"tests/shared_fixture.py", "scripts/unowned.py"}:
+            return None
         return {unit, browser}
 
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
@@ -143,31 +160,55 @@ def test_default_branch_pr_plan_and_verdict_bind_one_affected_unit_shard(monkeyp
     monkeypatch.setattr(trusted_ci, "pr_changed_files", lambda *args: changed)
     monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": dict.fromkeys(unit_inventory, 70)},
+                   "browser": {"files": {browser: 240}}},
+    })
 
     plan = trusted_ci.plan(base, False, pr_unit_only=True)
     assert plan["selection"] == trusted_ci.PR_UNIT_ONLY
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
-    (shard,) = plan["suites"]["unit"]["shards"]
-    assert set(shard["files"]) == required
+    shards = plan["suites"]["unit"]["shards"]
+    assert len(shards) == (3 if full else 1)
+    expected = unit_inventory if full else required
+    assert {path for shard in shards for path in shard["files"]} == expected
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
     counts = {"unit": 25, "browser": 28}
-    verify = trusted_verdict.assert_inventory
-    assert verify(plan, inventory, counts, changed, exact_base=True, pr_unit_only=True) == required
-    with pytest.raises(ValueError, match="Single-unit plan differs"):
-        verify(dict(plan, replicas=[1, 2]), inventory, counts, changed, exact_base=True, pr_unit_only=True)
-    shard["files"].remove(unit)
-    with pytest.raises(ValueError, match="Single-unit plan differs"):
-        verify(plan, inventory, counts, changed, exact_base=True, pr_unit_only=True)
+
+    def verify(candidate_plan):
+        return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
+                                               exact_base=True, pr_unit_only=True, pr_labels=labels)
+
+    assert verify(plan) == expected
+    with pytest.raises(ValueError, match="Unit-only plan differs"):
+        verify(dict(plan, replicas=[1, 2]))
+    plan["suites"]["browser"]["shards"] = [{"files": [browser]}]
+    with pytest.raises(ValueError, match="misclassifies"):
+        verify(plan)
+    plan["suites"]["browser"]["shards"] = []
+    if not full:
+        plan["suites"]["unit"]["shards"] = [{"files": [path]} for path in sorted(required)]
+        with pytest.raises(ValueError, match="misclassifies"):
+            verify(plan)
+    plan["suites"]["unit"]["shards"] = [{"files": sorted(trusted_ci.PR_SMOKE - {browser})}]
+    with pytest.raises(ValueError, match="Unit-only plan differs"):
+        verify(plan)
 
     event["pull_request"]["base"]["ref"] = "release/v0.1.1"
     with pytest.raises(ValueError, match="default-branch pull request"):
         trusted_ci.plan(base, False, pr_unit_only=True)
-    event["pull_request"]["base"]["ref"] = "main"
-    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: None})
+
+
+@pytest.mark.parametrize("owners", [[], {"tests/test_missing.py"}])
+def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: owners})
     with pytest.raises(ValueError, match="Could not verify affected test ownership"):
-        trusted_ci.plan(base, False, pr_unit_only=True)
+        trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE, exact_base=True)
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])

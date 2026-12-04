@@ -68,12 +68,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Finish v0.1.1 on its existing release branch (see § Deviations).
 
 ## Checks
-- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and a
-  single Unit job. The job runs the protected smoke tests, affected hard-limit tests and unit tests selected from
-  the verified diff. The gate fails if the diff, selection or evidence cannot be verified. Static includes lint,
-  typechecking, privacy, generated contracts, the migration head and the protected pipeline tests.
-- Browser shards and the Unit shard and replica matrix move out of the default-branch PR gate. The scheduled full
-  suite retains them. During the transition the existing merge queue and main pushes retain both full suites until
+- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and the
+  protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
+  CI or dependency lock changes, generated inputs, shared fixtures or unresolved ownership select the full Unit
+  inventory. Affected selections use one Unit job. The full inventory uses duration-balanced shards when needed.
+  The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
+  generated contracts, the migration head and the protected pipeline tests.
+- Default-branch PRs use one Unit replica and zero Browser shards. The scheduled full suite retains both suites.
+  During the transition the existing merge queue and main pushes retain both full suites until
   the main fast guard and scheduled full suite are verified. Release pull requests retain their protected target
   plans, including the affected-unit pilot where it qualifies. Release-branch pushes still run both full suites.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,

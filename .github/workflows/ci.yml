@@ -405,11 +405,11 @@ jobs:
       always() && !cancelled() && needs.checks.result == 'success'
       && needs.checks.outputs.queue_run == ''
       && needs.checks.outputs.quota_scope == ''
-      && needs.checks.outputs.pr_unit_only != 'true'
+      && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
-      # Four unit jobs, three browser jobs, and one Static job per active pull request.
+      # Keep the Unit matrix to four concurrent jobs per pull request.
       max-parallel: ${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
@@ -424,6 +424,7 @@ jobs:
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
       artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
       replica: ${{ matrix.replica }}
+      pr_unit_only: ${{ needs.checks.outputs.pr_unit_only == 'true' }}
       base_sha: ${{ needs.checks.outputs.base_sha }}
       census_base_sha: ${{ needs.checks.outputs.census_base_sha }}
       candidate_sha: ${{ needs.checks.outputs.candidate_sha }}
@@ -543,12 +544,17 @@ jobs:
         scope = checks.get("quota_scope", "")
         pr_unit_only = checks.get("pr_unit_only") == "true"
         if pr_unit_only:
+            unit_count = checks.get("unit_count", "")
+            single_unit = unit_count == "1"
+            expected_unit = ("skipped", "success") if single_unit else ("success", "skipped")
             if (os.environ["GITHUB_EVENT_NAME"] != "pull_request" or not os.environ["PR_TARGET"]
                     or os.environ["PR_TARGET"] != os.environ["DEFAULT_BRANCH"]
-                    or queue_run or scope or checks.get("unit_count") != "1" or checks.get("browser_count") != "0"
-                    or needs["unit"]["result"] != "skipped" or pr_unit["result"] != "success"):
-                raise SystemExit("Single-unit producer results or plan counts differ from the default-branch PR")
-            needs["unit"] = pr_unit
+                    or queue_run or scope or not unit_count.isdecimal() or int(unit_count) < 1
+                    or checks.get("browser_count") != "0"
+                    or (needs["unit"]["result"], pr_unit["result"]) != expected_unit):
+                raise SystemExit("Unit producer results or plan counts differ from the default-branch PR")
+            if single_unit:
+                needs["unit"] = pr_unit
         elif pr_unit["result"] != "skipped":
             raise SystemExit("Single-unit producer ran outside its protected PR plan")
         results = {job: row["result"] for job, row in needs.items()}

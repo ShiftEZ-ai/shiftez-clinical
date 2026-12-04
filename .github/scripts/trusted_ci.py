@@ -199,15 +199,23 @@ def affected_files(changed, files, *, exact_base=False):
     return required | owners
 
 
-def pr_unit_files(changed, files, *, exact_base):
-    """Keep smoke and hard limits even for changes covered by Static rather than a unit owner."""
-    optional = {path for path in changed if policy.protected(path.encode())
-                or path.endswith((".md", ".lock", "-lock.json"))}
-    selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-    owners = selector["direct_test_owners"](sorted(changed), files, direct_only=exact_base,
-                                          optional_unowned=optional)
-    if not isinstance(owners, set) or not owners <= files:
-        raise ValueError("Could not verify affected test ownership for the pull request")
+def pr_unit_files(changed, files, *, exact_base, labels=()):
+    full = any(label["name"] == "full-ci" for label in labels) or any(
+        policy.protected(path.encode()) or path.endswith((".lock", ".lock.json", "-lock.json"))
+        or Path(path).name in {"generated.ts", "conftest.py"} for path in changed
+    )
+    owners = None
+    if not full:
+        selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
+        owners = selector["direct_test_owners"](
+            sorted(changed), files, direct_only=exact_base,
+            optional_unowned={path for path in changed if path.endswith(".md")},
+        )
+        if owners is not None and (not isinstance(owners, set) or not owners <= files):
+            raise ValueError("Could not verify affected test ownership for the pull request")
+    if owners is None:
+        print("PR unit selection: full inventory (explicit selection, shared input or unresolved ownership)")
+        owners = files
     required = pr_required_files(changed, files) | owners
     unit = {path for path in required if not Path(path).name.startswith("test_browser")}
     if not unit or not unit <= files:
@@ -252,12 +260,15 @@ def plan(base, measurement, *, pr_unit_only=False):
     if ALLOWANCE_DATE_ENV in os.environ:
         result["allowance_date"] = utc_today().isoformat()
     selected_files = None
+    full_pr_unit = False
     if pr_unit_only:
         if event is None or not default_branch_pr(event, "pull_request") or replicas != [1]:
-            raise ValueError("Single-unit planning requires a qualified default-branch pull request")
+            raise ValueError("Unit-only planning requires a qualified default-branch pull request")
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         changed = pr_changed_files(base, candidate, policy.git)
-        selected_files = pr_unit_files(changed, set(files), exact_base=trusted_sha == base)
+        selected_files = pr_unit_files(changed, set(files), exact_base=trusted_sha == base,
+                                       labels=event["pull_request"]["labels"])
+        full_pr_unit = selected_files == {path for path in files if not Path(path).name.startswith("test_browser")}
     elif event is not None and not context["bootstrap"]:
         trusted_sha = subprocess.check_output(["git", "-C", str(TRUSTED), "rev-parse", "HEAD"], text=True).strip()
         try:
@@ -278,7 +289,7 @@ def plan(base, measurement, *, pr_unit_only=False):
         selected = [p for p in files if Path(p).name.startswith("test_browser") == (suite == "browser")]
         seconds = data["suites"][suite]["files"]
         count = config[suite + "_shards"]
-        if pr_unit_only:
+        if pr_unit_only and (suite == "browser" or not full_pr_unit):
             count = 1 if suite == "unit" else 0
         elif selected_files is not None:
             median = statistics.median(seconds.values())

@@ -143,6 +143,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
              (full - {'unit', 'browser'}) | {'pr-unit'}),
+            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
@@ -183,6 +184,7 @@ class ImporterV34Tests(unittest.TestCase):
                         results[job] = 'skipped'
                         return
 
+                    unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
                         "github.event_name != 'schedule'": event != 'schedule',
@@ -195,11 +197,12 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.checks.outputs.queue_run == ''": not queue_run,
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
-                        "needs.checks.outputs.pr_unit_only == 'true'": label == 'single unit pull request',
-                        "needs.checks.outputs.pr_unit_only != 'true'": label != 'single unit pull request',
+                        "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
+                        "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
                         "needs.checks.outputs.unit_count == '1'": label == 'single unit pull request',
-                        "needs.checks.outputs.browser_count == '0'": label == 'single unit pull request',
-                        "needs.checks.outputs.browser_count != '0'": label != 'no affected browsers',
+                        "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
+                        "needs.checks.outputs.browser_count == '0'": unit_only,
+                        "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
                         "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
                     }
                     for expression, value in values.items():
@@ -401,7 +404,7 @@ class ImporterV34Tests(unittest.TestCase):
                 if deferred:
                     self.assertIn('Nightly suites deferred', summary.read_text())
 
-    def test_single_unit_gate_requires_default_branch_and_exact_producers(self):
+    def test_unit_only_gate_requires_default_branch_and_exact_producers(self):
         workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
         gate = workflow['jobs']['ci-gate']
         step = next(s for s in gate['steps'] if s.get('id') == 'producers')
@@ -413,8 +416,17 @@ class ImporterV34Tests(unittest.TestCase):
             'pr-unit': {'result': 'success'},
             'browser': {'result': 'skipped'},
         }
+        matrix = {
+            'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '0'}},
+            'unit': {'result': 'success'},
+            'pr-unit': {'result': 'skipped'},
+        }
         cases = (
             ('pull_request', 'main', {}, True),
+            ('pull_request', 'main', matrix, True),
+            ('pull_request', 'main', matrix | {'pr-unit': {'result': 'success'}}, False),
+            ('pull_request', 'main', matrix | {'unit': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', {'checks': {'result': 'success'}}, False),
             ('pull_request', 'release/v0.1.1', {}, False),
             ('merge_group', 'main', {}, False),
             ('push', 'main', {}, False),
@@ -442,6 +454,8 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertEqual(evidence['unit'], {'result': 'success'})
                 else:
                     self.assertFalse(output.exists())
+                    if override == {'checks': {'result': 'success'}}:
+                        self.assertIn('Single-unit producer ran outside its protected PR plan', result.stderr)
 
     def test_checks_allowance_date_reaches_the_plan_shards_and_verdict(self):
         workflows = HELPERS.parent / 'workflows'
@@ -540,6 +554,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertNotIn('strategy', unit)
                 self.assertEqual({key: unit['with'][key] for key in ('suite', 'shard', 'replica', 'pr_unit_only')},
                                  {'suite': 'unit', 'shard': '1', 'replica': '1', 'pr_unit_only': 'true'})
+                self.assertEqual(jobs['unit']['with']['pr_unit_only'],
+                                 "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
