@@ -70,7 +70,7 @@ def test_rapid_draft_locks_and_undos_follow_each_saved_revision(browser, live_se
 
     def lock(index):
         page.locator(DRAFT_CHIP).nth(index).click(button='right')
-        page.get_by_role('menuitem', name='Lock this session', exact=True).click()
+        page.get_by_role('menuitem', name=re.compile(r'^Lock this session\b')).click()
 
     try:
         open_rota(page, w['id'])
