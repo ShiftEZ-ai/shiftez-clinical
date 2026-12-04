@@ -5923,7 +5923,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       notify(hit?`${message} ${impact} The coordinators are told.`:message,
         hit?'warning':'success',undefined,undefined,showAffected(result),{undoOnWarning:true});};
     const showAffected=(result:Impacts|undefined)=>kind==='grants'&&result?.published_impact?.sessions?.length
-      ?{label:'View affected duties',run:()=>showDialog('Affected published duties','',body=>body.append(...coverLines(result,zone(),true)))}
+      ?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',build:({body})=>{body.append(...coverLines(result,zone(),true));}})}
       :undefined;
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
     const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
