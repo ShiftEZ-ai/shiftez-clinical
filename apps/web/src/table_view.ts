@@ -1637,5 +1637,5 @@ export function dataTable<T>(spec:TableSpec<T>){
   const position=(id:string)=>{const l=drawnOrder(),i=l.findIndex(x=>spec.rowId(x.r)===id);return i<0?undefined:positionOf(l,i);};
   /** Whether the view reads this column now (filters, grouping, sort or shown), e.g. to redraw when its values arrive. */
   const uses=(key:string)=>!!v.filters[key]||JSON.stringify(v.conditions||null).includes(`"${key}"`)||v.group===key||v.then===key||v.sort?.[0]===key||(v.then_sort||[]).some(x=>x[0]===key)||shownCols().some(c=>c.key===key);
-  return {root,refresh:draw,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position};
+  return {root,refresh:draw,refreshToolbar:bar.sync,fieldsChanged:()=>resultChanged?.(true),uses,selected:()=>bulk?[...bulk.selected]:[],parts,ids,position};
 }

@@ -294,7 +294,8 @@ class TwoObservationGateTests(unittest.TestCase):
         owned = "apps/api/quick_fixture.py"
         shared = "apps/api/models.py"
         shared_owner = "tests/test_shared_owner.py"
-        browser_owners = {"tests/test_browser_shared_owner.py", "tests/test_browser_model_owner.py"}
+        slow_browser = "tests/test_browser_model_owner.py"
+        browser_owners = {slow_browser, "tests/test_browser_shared_owner.py", "tests/test_browser_third_owner.py"}
         indirect_owner = "tests/test_indirect_owner.py"
         fixture = "tests/fixtures/test_sample.py"
         nested_conftest = "tests/fixtures/conftest.py"
@@ -303,10 +304,16 @@ class TwoObservationGateTests(unittest.TestCase):
         unrelated = {"tests/test_other.py", "tests/test_browser_other.py", indirect_owner}
         guarded_tests = {fixture, "tests/test_product_helper.py", "tests/test_runner_hook.py",
                          "tests/test_existing_hook.py", "tests/test_legacy_encoding.py"}
+        hard_limits = {"tests/test_mandatory_safety_rules.py", "tests/test_cp_sat_generation.py",
+                       "tests/test_golden_scenarios.py", "tests/test_organisation_isolation.py",
+                       "tests/test_data_safety.py"}
+        model_guards = {"tests/test_organisation_isolation.py", "tests/test_data_safety.py",
+                        "tests/test_migration_ids.py"}
         files = (trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
                  | {owner, shared_owner, timing_violation, linked_test, nested_browser}
-                 | browser_owners | unrelated | guarded_tests)
+                 | browser_owners | unrelated | guarded_tests | hard_limits)
         weights = {path: 120 + index for index, path in enumerate(sorted(files))}
+        weights[slow_browser] = 1000
         durations = {"suites": {suite: {"files": weights} for suite in ("unit", "browser")}}
         settings_path = ROOT / "ci/bootstrap-settings.json"
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -340,10 +347,14 @@ class TwoObservationGateTests(unittest.TestCase):
             added = "tests/test_new_product_case.py"
             with patch.object(trusted_ci, "TRUSTED", self.folder):
                 self.assertEqual(trusted_ci.affected_files({shared, added}, files | {added}),
-                                 trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {shared_owner, added} | browser_owners)
-                self.assertEqual(trusted_ci.affected_files({linked_test}, files, exact_base=True),
+                                 trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
+                                 | {shared_owner, added} | browser_owners | model_guards)
+                self.assertEqual(trusted_ci.affected_files({linked_test}, files),
                                  trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {linked_test, nested_browser})
+                self.assertEqual(trusted_ci.affected_files({linked_test}, files, exact_base=True),
+                                 trusted_ci.TEST_SOURCE_GUARDS | {linked_test})
                 self.assertIsNone(trusted_ci.affected_files({added}, (files | {added}) - {timing_guard}))
+                self.assertIsNone(trusted_ci.affected_files({shared}, files - {"tests/test_organisation_isolation.py"}))
             with patch.object(test_cpu_budget, "__file__", str(self.folder / timing_guard)):
                 modules = test_cpu_budget.parsed_test_modules.__wrapped__()
             with self.assertRaisesRegex(AssertionError, "test_unmarked_timing.py"):
@@ -372,9 +383,9 @@ class TwoObservationGateTests(unittest.TestCase):
             events += [("pull_request", owned, [], "main", False, True, "main"),
                        ("pull_request", shared, [], "main", False, True, "main"),
                        ("pull_request", owned, [], "dev", False, False, "main")]
-            events += [("pull_request", owner, ["exact-base-fixture"], "main", False, True, "main"),
-                       ("pull_request", linked_doc, ["exact-base-fixture"], "main", False, True, "main"),
-                       ("pull_request", unknown_doc, ["exact-base-fixture"], "main", False, False, "main")]
+            events += [("pull_request", owner, ["stale-base-fixture"], "main", False, False, "main"),
+                       ("pull_request", linked_doc, [], "main", False, True, "main"),
+                       ("pull_request", unknown_doc, [], "main", False, False, "main")]
             events += [("pull_request", owned, [], "release/v1.2.3", False, True, "main"),
                        ("pull_request", owned, ["full-ci"], "release/v1.2.3", False, False, "main"),
                        ("merge_group", owned, [], "release/v1.2.3", False, False, "main"),
@@ -411,7 +422,7 @@ class TwoObservationGateTests(unittest.TestCase):
                     if name == "tests/test_legacy_encoding.py":
                         return b"# coding: latin-1\nvalue = '\xe9'\n"
                     return b"x = 1\n"
-                exact_base = "exact-base-fixture" in labels
+                exact_base = branch == default and "stale-base-fixture" not in labels
                 trusted_sha = base if exact_base else head
                 def control_inventory(revision):
                     self.assertEqual(revision, base if branch.startswith("release/") else trusted_sha)
@@ -447,23 +458,29 @@ class TwoObservationGateTests(unittest.TestCase):
                     if partial:
                         self.assertEqual(plan["selection"], {"reason": "affected"})
                         if path == shared:
-                            expected = {shared_owner, owner} | trusted_ci.TEST_SOURCE_GUARDS | browser_owners
+                            expected = {shared_owner, owner} | trusted_ci.TEST_SOURCE_GUARDS | browser_owners | model_guards
                         elif path in {owner, timing_violation}:
                             expected = {path} | trusted_ci.TEST_SOURCE_GUARDS
                         else:
                             expected = {owner}
-                        expected |= trusted_ci.PR_SMOKE
-                        if exact_base:
-                            expected.remove(trusted_ci.PR_BROWSER_SMOKE)
+                        if path == owned:
+                            expected.add("tests/test_organisation_isolation.py")
+                        if not exact_base:
+                            expected |= trusted_ci.PR_SMOKE
                         self.assertEqual(actual, expected)
                         self.assertEqual(trusted_ci.census_files(plan, files), actual)
                     else:
                         self.assertNotIn("selection", plan)
                         self.assertEqual(actual, files)
-                    counts = settings["merge_group_shards"] if not partial and event in ("pull_request", "merge_group") else settings
+                    counts = settings["merge_group_shards"] if event in ("pull_request", "merge_group") else settings
                     for suite, row in plan["suites"].items():
                         selected = [p for p in actual if Path(p).name.startswith("test_browser") == (suite == "browser")]
                         expected_shards = min(counts[suite + "_shards"], len(selected))
+                        if partial and path == shared and suite == "browser":
+                            # Isolating the longest file already attains the lower bound at the smaller width.
+                            self.assertEqual(len(selected), 3)
+                            expected_shards = settings["browser_shards"]
+                            self.assertEqual(max(shard["expected_seconds"] for shard in row["shards"]), weights[slow_browser])
                         if expected_shards:
                             self.assertEqual(row["shards"], trusted_ci.hosted.balance(selected, weights, expected_shards))
                         else:
