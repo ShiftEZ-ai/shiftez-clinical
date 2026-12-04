@@ -32,7 +32,7 @@ RENAME_CONTEXT_PATHS = (
     "tests/__init__.py", "tests/conftest.py", "tests/quarantine.json", "tests/quarantine.py",
 )
 # Re-review the hooks, autouse fixtures and runner inputs before refreshing this Git tree seal.
-RENAME_CONTEXT_SHA256 = "72d5d4da0de89eca79641ab2173d2ca47f7c094716732ce7a8535f1e903fdd29"
+RENAME_CONTEXT_SHA256 = "a62f560adcc82c53c68e6b2787df918e19e1c19bf1539876acc5acc4510b7186"
 
 
 def git(*args):
