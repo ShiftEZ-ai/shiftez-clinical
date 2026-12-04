@@ -60,6 +60,7 @@ DIALOGS = {
     ('app.ts', "'Keyboard shortcuts'"),
     ('app.ts', '`About ${brand().sho'),
     ('app.ts', "'Print sheet','',(bo"),
+    ('app.ts', "'Calendar subscripti"),  # the subscription panel's small form (one button, its link), as on Exports
     ('app.ts', 'actionLabel(c),c.sen'),
     ('app.ts', "'What this rule chan"),
     ('app.ts', "'Group similar rules"),  # a governed proposal form (LEAD-UIUX, C26)
