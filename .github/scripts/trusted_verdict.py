@@ -157,17 +157,17 @@ def compare_census(before, after, ledger, candidate_ledger, census_base, candida
     def read_sources(path):
         return policy.read_file(census_base, path), policy.read_file(candidate, path)
 
-    possible, renames = node_census.source_renames(before, after, read_sources, maker.canonical_node)
-    if renames:
+    possible, approved = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    if approved:
         paths = policy.paths(git("diff", "--no-renames", "--name-only", "-z", census_base, candidate, "--"))
-        modules = {node.split("::", 1)[0].encode() for node in renames}
+        modules = {node.split("::", 1)[0].encode() for node in approved}
         # A changed fixture, dependency, or collection hook can change the meaning of the test.
         if (set(paths) - modules - {b"ci/removed-tests.json"}
-                or not rename_context(census_base, candidate, set(renames) | set(renames.values()), maker)):
-            renames = {}
+                or not rename_context(census_base, candidate, set(approved) | set(approved.values()), maker)):
+            approved = {}
     allowed = node_census.allowed_removals(
         ledger, candidate_ledger, before, after | possible.keys(), maker.SAFE_NODE.fullmatch)
-    return node_census.compare(before, after, allowed - possible.keys(), renames=renames)
+    return node_census.compare(before, after, allowed, renames=possible, approved_renames=approved)
 
 
 def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker, flags):

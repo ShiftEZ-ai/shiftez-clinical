@@ -18,6 +18,7 @@ if not (HELPERS/'hosted_ci.py').is_file():sys.path.insert(0,str(HELPERS.parents[
 import working_policy as policy
 import agent_names as names
 import trusted_ci
+import trusted_verdict
 import workflow_privacy as privacy
 import node_census
 import make_known_failures as maker
@@ -172,14 +173,24 @@ class V33Tests(unittest.TestCase):
         self.assertEqual(allowed,{self.node})
         self.assertEqual(node_census.compare({self.node,'tests/test_a.py::test_keep'},{'tests/test_a.py::test_keep'},allowed)['summary'],'collect=+0/-1')
     def test_census_rename_with_removal_only_flags_the_removal(self):
-        old='tests/test_a.py::test_a[x]'
-        new='tests/test_a.py::test_b[x]'
+        old=maker.canonical_node('tests/test_a.py::test_a[x]')
+        new=maker.canonical_node('tests/test_a.py::test_b[x]')
         before,after={self.node,old},{new}
-        with self.assertRaises(ValueError) as rejected:
-            node_census.compare(before,after,set())
+        source=('import pytest\n@pytest.mark.parametrize("value", ["x"])\n'
+                'def test_a(value):\n    assert value\n')
+        base_source=source+'\ndef test_old():\n    assert True\n'
+        head_source=source.replace('def test_a(', 'def test_b(')
+        renames,approved=node_census.source_renames(
+            before,after,lambda _: (base_source,head_source),maker.canonical_node)
+        self.assertEqual(approved,{})
+        base_ledger=json.dumps(self.before)
+        with patch.object(policy,'read_file',side_effect=[base_source,head_source]):
+            with self.assertRaises(ValueError) as rejected:
+                trusted_verdict.compare_census(before,after,base_ledger,base_ledger,'a'*40,'b'*40,maker)
         self.assertEqual(str(rejected.exception),'Unlisted disappeared nodes: '+self.node)
-        allowed=node_census.allowed_removals(json.dumps(self.before),json.dumps(self.after),before,after,maker.SAFE_NODE.fullmatch)
-        self.assertEqual(node_census.compare(before,after,allowed),
+        allowed=node_census.allowed_removals(
+            base_ledger,json.dumps(self.after),before,after | renames.keys(),maker.SAFE_NODE.fullmatch)
+        self.assertEqual(node_census.compare(before,after,allowed,renames=renames),
                          {'added':[],'removed':[self.node],'renamed':[new],'tier2':[self.node],
                           'summary':'collect=+0/-1 (renamed=1)','label_request':'changes what the checks run on'})
     def test_ledger_cannot_authorize_a_node_that_does_not_disappear(self):

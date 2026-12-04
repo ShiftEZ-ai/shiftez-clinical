@@ -291,18 +291,24 @@ def source_renames(before, after, read_sources, canonical):
     return possible, proven
 
 
-def compare(before,after,allowed,*,renames=None):
+def compare(before, after, allowed, *, renames=None, approved_renames=None):
+    """Compare collected nodes and enforce rename approval when supplied."""
     if not before or not after:
         raise ValueError("Complete base/head node census is missing")
     before,after=set(before),set(after)
     added,removed=after-before,before-after
+    renames = renames or {}
     renamed=[]
-    for old_node,new_node in (renames or {}).items():
+    for old_node,new_node in renames.items():
         removed.remove(old_node)
         added.remove(new_node)
         renamed.append(new_node)  # A renamed identity may contain a retired label.
-    if removed-set(allowed):
-        raise ValueError("Unlisted disappeared nodes: "+", ".join(sorted(removed-set(allowed))))
+    unlisted = removed - set(allowed)
+    # Report genuine retirements before unresolved rename approvals.
+    if not unlisted and approved_renames is not None:
+        unlisted = renames.keys() - approved_renames.keys()
+    if unlisted:
+        raise ValueError("Unlisted disappeared nodes: "+", ".join(sorted(unlisted)))
     summary="collect=+"+str(len(added))+"/-"+str(len(removed))
     if renamed:
         summary+=" (renamed="+str(len(renamed))+")"
