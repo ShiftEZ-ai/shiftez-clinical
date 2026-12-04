@@ -1573,7 +1573,10 @@ type FeedVisit=HomeSubscription&{page:AbortSignal;shown:ShownFeed;draw?:(focus?:
 let feedVisit:FeedVisit|null=null;
 /** A link made after its visit ended: nobody saw it, so whichever visit shows that subscription says so (issue 2772). */
 let lateFeed:string|null=null;
-onSessionReset(()=>{lateFeed=null;});
+/** A Subscribe whose outcome is unknown (no confirmed answer, or a server fault) and the subscription it would replace: the
+ *  next read that shows a different one finds a link nobody saw (issue 2775). */
+let unsureFeed:{before:string|null}|null=null;
+onSessionReset(()=>{lateFeed=null;unsureFeed=null;});
 /** A feed read saw a person binding newer than the account (`me`): no calendar visit opens until the account is read again. */
 let feedReaderStale=false;
 function forgetFeedVisit(){
@@ -7310,6 +7313,7 @@ function subscriptionPanel(visit:FeedVisit){
     }
     if(!current())return;
     if(state.linked!==true||state.person_id!==me!.person_id){feedReaderChanged();return;}
+    if(unsureFeed){if(state.active&&state.feed_id!==unsureFeed.before)lateFeed=state.feed_id;unsureFeed=null;}
     if(!state.active||visit.shown?.id!==state.feed_id)visit.shown=state.active&&state.feed_id===lateFeed?{id:state.feed_id,recovered:true,late:true}:null;
     const path=visit.shown?.path,recovered=!!visit.shown?.recovered;
     // The server refuses the change if the subscription or the linked person differs from what this read showed.
@@ -7343,7 +7347,10 @@ function subscriptionPanel(visit:FeedVisit){
         await visit.draw?.();
         settle();if(kind==='revoke'&&visit.current())notify('Calendar link stopped.');
       }).catch(async error=>{
+        // Only a refusal (4xx) says nothing was saved; any other failure may have saved a link nobody saw.
+        if(kind==='create'&&!(error instanceof ApiError&&error.status>=400&&error.status<500))unsureFeed={before:condition.expected_feed_id};
         if(visit.current()){await visit.draw?.();throw error;}
+        if(unsureFeed&&feedVisit?.current())void feedVisit.draw?.();
       });
     };
     const renew=()=>change('create');
@@ -7359,7 +7366,7 @@ function subscriptionPanel(visit:FeedVisit){
     const hold=()=>{for(const b of [subscribe,more])if(b)notYet(b,'Your last calendar change is still being saved.');};
     if(visit.changing)hold();
     const status=!state.active?''
-      :visit.shown?.late?'Your new link was made after you left and cannot be shown again. Choose ⋯ › New link to make a fresh one.'
+      :visit.shown?.late?'Your new link cannot be shown again. Choose ⋯ › New link to make a fresh one.'
       :recovered?'Your previous link cannot be shown again. Choose ⋯ › New link to replace it.'
       :state.last_used_at?`Fetched by a calendar app · last ${formatDate(state.last_used_at,zone())} ${formatTime(state.last_used_at,zone())}.`
       :'Ready to add · No calendar request yet.';

@@ -263,7 +263,7 @@ def test_home_calendar_does_not_show_a_previous_visits_create_reply(private_feed
         context.close()
 
 
-LATE_LINK = 'Your new link was made after you left and cannot be shown again. Choose ⋯ › New link to make a fresh one.'
+LATE_LINK = 'Your new link cannot be shown again. Choose ⋯ › New link to make a fresh one.'
 
 
 def test_home_calendar_says_a_link_made_after_leaving_cannot_be_shown(private_feed_browser, live_server, h):
@@ -287,6 +287,34 @@ def test_home_calendar_says_a_link_made_after_leaving_cannot_be_shown(private_fe
         expect(page.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_have_count(0)
         assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
         expect(page.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_home_calendar_says_a_saved_subscribe_whose_reply_failed_cannot_be_shown(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        add.click()
+        # The server saves the Subscribe; its reply is lost to a server fault, so the page never learns the link.
+        page.evaluate("""() => {
+            const fetchNow = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await fetchNow(...args);
+                if (args[0] === '/api/commands' && JSON.parse(args[1].body).kind === 'calendar_feed.create') {
+                    window.fetch = fetchNow;
+                    return new Response(JSON.stringify({error: {code: 'INTERNAL_ERROR', message: 'Reply lost'}}),
+                        {status: 500, headers: {'content-type': 'application/json'}});
+                }
+                return response;
+            };
+        }""")
+        page.get_by_role('button', name='Subscribe in my calendar').click()
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_be_visible()
+        expect(page.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_have_count(0)
+        assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
     finally:
         context.close()
 
