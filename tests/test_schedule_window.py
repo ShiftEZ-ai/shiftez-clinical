@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import identity, second_department
+from .governance_support import identity
 from .test_event_calendar import event_row
 from .test_leave_disclosure import setting
 
@@ -605,13 +605,16 @@ def test_staff_browse_resolves_people_only_in_the_acting_department(h):
     published_rota(h)
     local, outside, _ = h.seed['people']
 
-    other = second_department(h)
-    identity(h, 'other_colleague', ['staff'], person=outside, department=other)
     with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Separate synthetic department')
+        db.add(other)
+        db.flush()
+        department = other.id
         membership = db.scalars(select(m.Membership).where(m.Membership.person_id == outside,
             m.Membership.department_id == h.seed['department_id'])).one()
         db.delete(membership)
-    h.get('coordinator', f'/api/people/{outside}/card', status=404)
+    identity(h, 'other_colleague', ['staff'], person=outside, department=department)
+    h.get('staff', f'/api/people/{outside}/card', status=404)
     expanded = h.get('staff', '/api/schedule/sessions?start=2026-10-01&end=2026-11-01&include_colleagues=true')
     assert set(expanded['people']) == {local}
     assert {p['person_id'] for row in expanded['shifts'] for p in row['participants']} == {local}

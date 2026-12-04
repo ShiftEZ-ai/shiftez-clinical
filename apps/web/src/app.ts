@@ -1358,7 +1358,8 @@ function setRoute(target:string){
 }
 /** Where Back steps: a page or one of its tabs (Schedule views, days and drafts stay one entry: O-6). */
 // The Schedule's own pages and links explicitly opened for a colleague are steps, so Back returns to the previous view.
-const pageStep=()=>view+'/'+(PAGE_TABS[view]||view==='schedule'&&schedSubPage()?routeParts[0]||'':view==='schedule'?routeQuery.get('person')||'':'');
+const pageStep=()=>view+'/'+(PAGE_TABS[view]||view==='schedule'&&schedSubPage()?routeParts[0]||'':
+  view==='schedule'&&canBrowsePublishedDuties()&&staffAllDuties?onePerson():'');
 // Each history entry knows its place in this tab ({step}), so a Back the leave check refuses is stepped back over
 // (history.go) and the entry the person asked for stays where it was: Back again goes there. Address rewrites (tabs,
 // filters, the Schedule's day) keep their entry's place.
@@ -1431,7 +1432,8 @@ function applyScheduleRoute(){
     if(VIEW_ALIAS[a])a=VIEW_ALIAS[a];
     else{routeNotice=`There is no “${a}” view. Showing ${SCHED_VIEWS.find(v=>v.key===schedView)?.label||'Week'}.`;a='';}}
   const dated=/^\d{4}-\d{2}-\d{2}$/.test(b||'');
-  staffAllDuties=q.get('duties')==='all'||q.has('person')||q.has('shift');
+  const linkedPerson=q.get('person');
+  staffAllDuties=q.get('duties')==='all'||!!linkedPerson&&linkedPerson!==me?.person_id;
   selected.clear();pickedDay='';plannerViewId='';routeView=a?.startsWith('v.')?a.slice(2):'';
   // A link must not inherit a search, saved-view restriction or "my duties" filter hiding the linked person/day.
   searchText='';schedSearch=undefined;schedFilters=q.get('person')?{person_ids:[q.get('person')!]}:{};schedConditions=null;mineOnly=false;gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';
