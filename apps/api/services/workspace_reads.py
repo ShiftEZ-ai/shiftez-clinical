@@ -38,7 +38,8 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     if workspace.base_publication_id:
         from packages.domain.validation import ENGINE_VERSION
         from .published_changes import PUBLISHED_CHECK_VERSION
-        stamp.extend((ENGINE_VERSION, PUBLISHED_CHECK_VERSION))
+        base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
+        stamp.extend((ENGINE_VERSION, PUBLISHED_CHECK_VERSION, base_until))
     if include_check_state:
         from .rota_summary import validation_job_stamp
         stamp.append(validation_job_stamp(db, workspace_id=workspace.id))
@@ -133,7 +134,10 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     from .rota_summary import validation_job_stamp
     now = m.now()
     day = now.astimezone(ZoneInfo(row.timezone)).date()
-    versions = (ENGINE_VERSION, PUBLISHED_CHECK_VERSION) if workspace.base_publication_id else (ENGINE_VERSION,)
+    versions = (ENGINE_VERSION,)
+    if workspace.base_publication_id:
+        base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
+        versions += (PUBLISHED_CHECK_VERSION, base_until)
     return revision_etag("workspace-summary", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          validation_job_stamp(db, workspace_id=workspace.id),

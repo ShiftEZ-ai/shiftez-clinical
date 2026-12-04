@@ -806,8 +806,9 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
     issued, later = sorted(original['shifts'], key=lambda duty: duty['start'])
     assignment, = issued['participants']
     report = report_duty(h, pub, assignment['id'])['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
-              report['id'], report['revision'])
+    if replacement == 'different-replacement':
+        h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                  report['id'], report['revision'])
     path = f"/api/requests/{report['id']}/replacement"
     identity(h, 'home_coordinator', ['coordinator'])
     pulse = h.get('home_coordinator', '/api/pulse')
@@ -825,7 +826,10 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
         home_url = page.url
 
         if replacement == 'unchanged-amendment':
+            # An approved absence would block issuing a successor that still assigns this person.
             successor = amend_other_duty(h, pub, later)
+            h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                      report['id'], report['revision'])
         else:
             w = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota', 'starts_on': '2026-10-06',
                 'ends_on': '2026-10-11', 'replaces_publication_id': pub})['workspace']

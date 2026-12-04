@@ -17,8 +17,9 @@ from .workspace_reads import check_projection, stored_checks
 
 def compact(db, actor, workspace):
     from apps.api.workspace_baselines import attach as attach_baseline
-    from .rota_summary import live_amendment, summary_check
-    if live_amendment(workspace):
+    from .rota_summary import current_check, live_amendment, summary_check
+    amendment = live_amendment(workspace)
+    if amendment:
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False)
         check = check_projection(workspace, validation)
     else:
@@ -45,6 +46,8 @@ def compact(db, actor, workspace):
             'source_revision': fork.source_revision, 'source_content_revision': fork.source_content_revision,
             'parent_changed_since': max(0, (parent_revision or fork.source_revision) - fork.source_revision)}
     health = {**check['health'], 'fresh': bool(check['checked'] and check['fingerprint'] == current)}
+    if amendment:
+        metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     return {'view': 'compact', 'workspace': metadata,
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),

@@ -2561,10 +2561,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const reading=partial(draftData),hold=<T extends HTMLElement>(n:T):T=>reading?notYet(n,WHOLE_LOADING):n;
   let wholeBusy:HTMLElement|null=null;  // the footer's busy pill while reading: gone if the whole read fails
   // A shared sandbox someone else owns is view only (D18): copy it to change it.
-  const draft=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id),fresh=!!draftData&&w!.validation_current===true;
+  const draft=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id),checkCurrent=!!draftData&&w!.validation_current===true;
+  // Live amendments can display current findings before a new check is saved.
+  const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(draft&&w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own.
-  if(draft&&whole&&(!fresh||serverChecking(w!.validation)))autoCheck(whole);
+  if(draft&&whole&&(!checkCurrent||serverChecking(w!.validation)))autoCheck(whole);
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
   // Add session starts on the first day in view that is in the rota, not the rota's first day (LIVE-37).
@@ -4052,6 +4054,12 @@ function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|und
   const patched=scheduleCache.drafts.get(id)?.workspace;
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
     :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});}
+/** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
+function heldAlready(c:LiveChange):boolean{
+  const edit=remoteEdit(c);
+  const d=edit&&c.id?scheduleCache.drafts.get(c.id):undefined,rev=Number(edit?.workspace?.revision);
+  return !!d&&!d.partial&&rev>0&&Number(d.workspace.revision)>=rev;
+}
 /** Another person's edit on its pulse (remoteEdit), applied as this page's own reply is: patchDraft (only at the held
  *  draft's base revision) and the Fix list delta. True only when the held draft now is that edit's: drawn from memory. */
 function applyRemoteEdit(r:Row):boolean{
@@ -8910,7 +8918,7 @@ async function onPulse(given?:Row){
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
     // reader busy with a form or popover keeps the whole pulse for later, as before (readerBusy, below).
     let drawn=false;
-    const remote=others&&moved&&!savingNow()&&!readerBusy()?others.filter(c=>{const r=remoteEdit(c);return !!r&&applyRemoteEdit(r);}):[];
+    const remote=others&&moved&&!savingNow()&&!readerBusy()?others.filter(c=>{if(heldAlready(c))return true;const r=remoteEdit(c);return !!r&&applyRemoteEdit(r);}):[];
     const changes=remote.length?others!.filter(c=>!remote.includes(c)):others;
     // The next schedule view reads afresh; a pulse kept for later (a popover, dialog or field open) forgets when it is
     // applied, not now: the 10 s replay of a kept pulse wiped the cache and every filter change read the rota again (maintenance).
