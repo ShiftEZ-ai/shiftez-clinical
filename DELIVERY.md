@@ -26,7 +26,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
   own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
   added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
-  the `Changelog:` lines.
+  the `Changelog:` lines. The required `ci-gate` checks the issue line and all four sections on every pull request
+  and on body edits. Queue admission uses that pull-request result.
 - Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
   considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".

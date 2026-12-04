@@ -36,6 +36,55 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+PR_BODY = "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none"
+
+
+@pytest.mark.parametrize("body", [
+    PR_BODY,
+    "\nCloses #1\r\n\r\n## What ##\r\nUpdate checks.\r\n## Why\r\nKeep them current.\r\n"
+    "## Test\r\n```sh\r\nrun-tests\r\n```\r\n## Changelog\r\nnone",
+    PR_BODY.replace("Refs #1", "No issue: small repair"),
+    PR_BODY.replace("Why:", "```text\n<!--\n````\nWhy:"),
+    PR_BODY.replace("Why:", "~~~text\n<!--\n~~~~\nWhy:"),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- unmatched"),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- unmatched\n\n## Notes\nExtra details."),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- hidden -->"),
+    PR_BODY.replace("Update checks.", "Mention `<!--`. ") + "\nLiteral `-->`.",
+    PR_BODY.replace("Update checks.", r"Mention \<!--.") + "\nLiteral `-->`.",
+    PR_BODY.replace("Update checks.\nWhy: Keep them current.", "Update checks. <!--\n## Why\nKeep them current.\n-->"),
+])
+def test_pr_body_accepts_visible_sections(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (PR_BODY.replace("Why: Keep them current.\n", ""), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "Why:   "), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "## Why\n## Notes\nOther text."), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "Why: <!-- no visible text -->"), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "<!--\nWhy: Keep them current.\n-->"), "Why"),
+    (PR_BODY.replace("Update checks.\nWhy: Keep them current.", "Update checks. <!--\nWhy: hidden\n-->"), "Why"),
+    (PR_BODY.replace("Why:", "<!--\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "```text\n~~~\n```` trailing text\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "~~~~text\n~~~\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "    Why:"), "Why"),
+])
+def test_pr_body_refuses_missing_empty_or_hidden_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body has missing or empty sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize("opening", ["", "Fixes #1", "No issue:", "<!-- Refs #1 -->", "```\nRefs #1\n```"])
+def test_pr_body_requires_visible_opening_issue_line(opening):
+    with pytest.raises(ValueError, match="^PR body must start with"):
+        policy.require_pr_body(PR_BODY.replace("Refs #1", opening))
+
+
+def test_pr_body_requires_event_body():
+    with pytest.raises(ValueError, match="^PR body is required$"):
+        policy.require_pr_body(None)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -465,13 +514,16 @@ def pytest_runtest_makereport(item, call):
     def run_guard(self, changed, branch="dev", after_known=None, merge_tree=None, preview_history=False,
                   kind="pull_request", after_removed=None, after_python=None, preview_probe=None,
                   candidate_helpers=None, base_helpers=None, files=None,
-                  real_inventory=False, default="dev", accepted=None):
+                  real_inventory=False, default="dev", accepted=None, body=PR_BODY):
         base, head, candidate, source = (c * 40 for c in "abcd")
         data = {"number": 1, "pull_request": {"base": {"ref": branch, "sha": base, "repo": {"id": policy.REPOSITORY}},
                  "head": {"ref": "feature", "sha": head, "repo": {"id": policy.REPOSITORY}}, "merge_commit_sha": candidate}}
         data["repository"] = {"default_branch": default, "full_name": "example/repo"}
-        data["pull_request"]["merge_commit_sha"] = None
-        data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
+        if kind == "merge_group":
+            del data["pull_request"]
+            data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
+        else:
+            data["pull_request"].update(merge_commit_sha=None, body=body)
         report = {}
         preview_ref = "refs/heads/preview"
         fetch = policy.fetch
@@ -535,6 +587,12 @@ def pytest_runtest_makereport(item, call):
             policy.guard()
         return report
 
+    def test_guard_refuses_incomplete_body_on_any_pr_base(self):
+        body = PR_BODY.replace("Why: Keep them current.\n", "")
+        for branch in ("main", "release/v0.1.1", "topic"):
+            with self.subTest(branch=branch), self.assertRaisesRegex(ValueError, "missing or empty sections: Why"):
+                self.run_guard("apps/example.py", branch=branch, default="main", body=body)
+
     def test_guard_checks_privacy_of_every_candidate_workflow_blob(self):
         safe = b"on: [pull_request, merge_group]\n"
         bad = b"on: {issue_comment: null}\n"
@@ -549,6 +607,10 @@ def pytest_runtest_makereport(item, call):
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
+        pr_trigger = workflow["on"]["pull_request"]
+        self.assertEqual(set(pr_trigger), {"types"})
+        self.assertTrue({"opened", "synchronize", "reopened", "edited"} <= set(pr_trigger["types"]))
+        self.assertIn("checks", jobs["ci-gate"]["needs"])
         steps = jobs["checks"]["steps"]
         guard = next(step for step in steps if step.get("name") == "Enforce working policy before test fan-out")
         parser = next(step for step in steps if step.get("name") == "Install the trusted workflow parser")
