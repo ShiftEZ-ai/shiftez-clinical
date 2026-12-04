@@ -571,7 +571,13 @@ def pytest_runtest_makereport(item, call):
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
-        self.assertEqual(standalone_guard["run"].splitlines()[-1], "python -I .github/scripts/working_policy.py guard")
+        self.assertEqual(
+            standalone_guard["run"],
+            'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
+            '  exec python3 -I "$CI_MERGE_GROUP_LIVENESS" env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"\n'
+            'fi\n'
+            'python -I .github/scripts/working_policy.py guard\n',
+        )
         self.assertEqual(standalone_guard["env"], guard_env)
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],

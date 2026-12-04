@@ -33,22 +33,41 @@ class ImporterV34Tests(unittest.TestCase):
     def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
         ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
         sha = "b" * 40
-        live = f"{sha}\t{ref}\n".encode()
-        moved = f"{'c' * 40}\t{ref}\n".encode()
-        for status, stdout, failure in ((0, live, None), (0, moved, "different commit"),
-                                        (2, b"", "no longer exists"), (128, b"", None), (0, b"", None)):
-            with self.subTest(status=status, failure=failure), patch.object(
-                    liveness.subprocess, "run", return_value=subprocess.CompletedProcess([], status, stdout)) as git:
+        live = subprocess.CompletedProcess([], 0, f"{sha}\t{ref}\n".encode())
+        moved = subprocess.CompletedProcess([], 0, f"{'c' * 40}\t{ref}\n".encode())
+        moved_again = subprocess.CompletedProcess([], 0, f"{'d' * 40}\t{ref}\n".encode())
+        missing = subprocess.CompletedProcess([], 2, b"")
+        failed = subprocess.CompletedProcess([], 128, b"")
+        malformed = subprocess.CompletedProcess([], 0, b"")
+        timed_out = subprocess.TimeoutExpired("git", 10)
+        cases = (
+            ("current", [live], None),
+            ("missing", [missing, missing], "no longer exists"),
+            ("moved", [moved, moved], "different commit"),
+            ("newly visible", [missing, live], None),
+            ("moved twice", [moved, moved_again], None),
+            ("lookup failed", [missing, failed], None),
+            ("malformed response", [missing, malformed], None),
+            ("lookup timed out", [missing, timed_out], None),
+            ("lookup could not start", [OSError()], None),
+        )
+        for name, responses, failure in cases:
+            with self.subTest(name=name), patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://example.test"}), \
+                    patch.object(liveness.subprocess, "run", side_effect=responses) as git, \
+                    patch.object(liveness.time, "sleep") as delay:
                 if failure:
                     with self.assertRaisesRegex(liveness.SupersededGroup, failure):
                         liveness.require_current("example/repo", ref, sha)
                 else:
                     liveness.require_current("example/repo", ref, sha)
-                self.assertEqual(git.call_args.args[0][-1], ref)
+                self.assertEqual(git.call_count, len(responses))
+                if len(responses) == 2:
+                    delay.assert_called_once_with(60)
+                else:
+                    delay.assert_not_called()
+                self.assertEqual(git.call_args.args[0][-2:], ["https://example.test/example/repo.git", ref])
                 self.assertEqual(git.call_args.kwargs["timeout"], 10)
                 self.assertEqual(git.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
-        with patch.object(liveness.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 10)):
-            liveness.require_current("example/repo", ref, sha)
 
     def test_merge_group_guard_checks_before_launch_and_stops_an_owned_child(self):
         check = Mock(side_effect=liveness.SupersededGroup("superseded"))

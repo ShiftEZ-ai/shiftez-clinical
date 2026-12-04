@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 
 POLL_SECONDS = 60
@@ -15,27 +16,41 @@ class SupersededGroup(RuntimeError):
     pass
 
 
-def require_current(repository, ref, sha):
-    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
-            or not re.fullmatch(r"refs/heads/gh-readonly-queue/[A-Za-z0-9_./-]+", ref)
-            or not re.fullmatch(r"[0-9a-f]{40}", sha)):
-        raise SystemExit("Invalid merge-group identity")
+def lookup_ref(repository, ref):
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     try:
         result = subprocess.run(
-            ["git", "ls-remote", "--exit-code", "--refs", f"https://github.com/{repository}.git", ref],
+            ["git", "ls-remote", "--exit-code", "--refs", f"{server}/{repository}.git", ref],
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         print("::warning::Merge-group ref lookup unavailable", flush=True)
-        return
+        return None
     if result.returncode == 2:
-        raise SupersededGroup("Merge-group ref no longer exists")
+        return b""
     match = re.fullmatch(rb"([0-9a-f]{40})\t" + re.escape(ref.encode()) + rb"\n?", result.stdout)
     if result.returncode != 0 or match is None:
         print("::warning::Merge-group ref lookup unavailable", flush=True)
-    elif match[1] != sha.encode():
-        raise SupersededGroup("Merge-group ref now points to a different commit")
+        return None
+    return match[1]
+
+
+def require_current(repository, ref, sha):
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+            or not re.fullmatch(r"refs/heads/gh-readonly-queue/[A-Za-z0-9_./-]+", ref)
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+        raise SystemExit("Invalid merge-group identity")
+    observed = lookup_ref(repository, ref)
+    if observed in (None, sha.encode()):
+        return
+    # A new queue ref can be temporarily absent from the read path.
+    time.sleep(POLL_SECONDS)
+    if lookup_ref(repository, ref) != observed:
+        return
+    if observed == b"":
+        raise SupersededGroup("Merge-group ref no longer exists")
+    raise SupersededGroup("Merge-group ref now points to a different commit")
 
 
 def terminate(process):
