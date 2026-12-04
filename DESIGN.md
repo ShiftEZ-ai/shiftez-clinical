@@ -218,9 +218,10 @@ drag; ←/→ step 16px (Shift 64px), Home/End go to the limits, double-click re
 a person's resize stays within 360px … 60% of the window, the default is each panel's own width, and the page beside
 always keeps 360px; the width is kept per panel kind in this browser (`rota.panel.*`, forgotten at sign-out);
 phones and sheets have no handle. Phones (≤720px): every side panel is a full-width sheet.
-The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up
-to the top bar, never under it (a session or help stops at 60% so the ringed session stays in sight); a list's item
-panel covers the screen. Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
+The Schedule's own panels (Auto-schedule, Rules in context, a session, help) rise above the Schedule key, which stays
+against the status footer while a panel is open. Without a key, the sheet meets the footer. Sheets may grow up to the
+top bar (a session or help stops at 60% so the ringed session stays in sight); a list's item panel covers the screen.
+Controls in panels and the wish calendar are 44px tall, a stepper's steps share one row, a date range is one tap row ("Sun 4 Oct → Sat 10 Oct · 7 days") that opens
 the calendar, and
 replacing a panel with unsaved changes asks Keep editing / Discard changes first. The header (`panelHead`) names exactly what is open ("Line 3 of 20"), with icon buttons ↑ ↓
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
@@ -556,6 +557,11 @@ and a desktop window narrowed below it gets the same rule at once.
   locked); a refusal says why under the password, keeps the input and focuses the password; success has no splash —
   the app frame appears at once with the page as a skeleton while the sign-in card fades out (~150 ms). A page reload
   takes the same path. Work being done rather than read (rule checks) is one spinner line (`working`).
+  If a session ends during an edit, sign-in covers the current page. Institutional sign-in opens in a new tab.
+  The editor returns with its entries after sign-in to the same account and department. A change of account or
+  department opens a fresh page.
+  If the new tab can't report back, returning to the page checks the sign-in; a browser without tab messaging offers
+  same-tab sign-in and says it clears the entries.
   Form dialogs' Save is the same busy button ("Saving…" with the spinner after 300 ms).
   Actions apply optimistically where the reply allows (`savingMark` / `savedMark` / `failedMark`): the change shows at
   once, what is still saving carries a small spinner and a dotted underline, ✓ once confirmed; a refusal puts the row

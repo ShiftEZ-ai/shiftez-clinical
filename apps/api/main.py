@@ -1280,6 +1280,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return home_service.rota_strip(db, actor_for(request, db), start, end, limit, offset)
 
+    @app.get('/api/home/expiring-credentials', response_model=s.HomeExpiringCredentials)
+    def home_expiring_credentials(request: Request):
+        with transaction(engine) as db:
+            return home_service.expiring_credentials(db, actor_for(request, db))
+
     @app.get("/api/integrations/github", response_model=s.GithubIntegrationStatus)
     def github_integration_status(request: Request):
         from .services import github_integrations
@@ -4218,7 +4223,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if before_at is not None:
                 from packages.domain.time import aware
                 instant = aware(before_at).astimezone(timezone.utc)
-                query = query.where(audit_log._older(instant, before_id))
+                query = query.where(audit_log._older(query, instant, before_id))
             if fold:
                 page = audit_log.folded(db, query, zone, limit, cursor)
             else:
@@ -4231,7 +4236,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
-                    m.AuditEvent.actor_id == m.Identity.id).exists())
+                    m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, page['events']),
