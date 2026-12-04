@@ -7665,6 +7665,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [
@@ -20686,6 +20694,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [

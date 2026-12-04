@@ -126,6 +126,28 @@ def test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft(h):
     assert row['fix_list']['summary']['checked_at'] == before_checked_at
 
 
+def test_home_keeps_a_checked_draft_current_after_role_grant_and_revoke(h):
+    workspace = h.shift(h.workspace())['workspace']
+    h.lifecycle(workspace, 'validate')
+    path = f"/api/home/rotas?start={workspace['starts_on']}&end={workspace['ends_on']}"
+
+    def checked_fingerprint():
+        attention = [row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == workspace['id']]
+        timeline = h.get('coordinator', path)['workspaces']
+        detail = h.detail(workspace)
+        assert detail['workspace']['validation_current'] is True
+        assert [(row['key'], row['checked']) for row in attention] == [('ready_to_submit', True)]
+        assert [(row['id'], row['health']['fresh']) for row in timeline] == [(workspace['id'], True)]
+        return detail['current_fingerprint']
+
+    before = checked_fingerprint()
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'coordinator',
+        'starts_on': '2020-01-01', 'reason': 'Synthetic temporary access'})['record']
+    assert checked_fingerprint() == before
+    h.command('admin', 'role.revoke', {'reason': 'End synthetic temporary access'}, binding['id'], binding['revision'])
+    assert checked_fingerprint() == before
+
+
 def test_home_lists_each_unchecked_draft_as_its_own_attention_row(h):
     drafts = [h.workspace(f'Unchecked draft {index}') for index in range(3)]
     rows = [row for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'unchecked']

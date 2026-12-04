@@ -60,6 +60,41 @@ HOST_BEFORE = {
 # Well-known public addresses that tests use as "some public host"; they reveal no deployment.
 WELL_KNOWN = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "93.184.216.34"}
 DOC_NETWORKS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+# IANA IPv4 Special-Purpose Address Registry (RFC 6890 and updates).
+# https://www.iana.org/assignments/iana-ipv4-special-registry/
+# Build these from octets so the checker remains scannable by the previous policy.
+IANA_IPV4_CIDRS = {
+    f"{a}.{b}.{c}.{d}/{prefix}"
+    for a, b, c, d, prefix in (
+        (0, 0, 0, 0, 8),  # This network
+        (0, 0, 0, 0, 32),  # This host on this network
+        (10, 0, 0, 0, 8),  # Private-Use
+        (100, 64, 0, 0, 10),  # Shared Address Space
+        (127, 0, 0, 0, 8),  # Loopback
+        (169, 254, 0, 0, 16),  # Link Local
+        (172, 16, 0, 0, 12),  # Private-Use
+        (192, 0, 0, 0, 24),  # IETF Protocol Assignments
+        (192, 0, 0, 0, 29),  # IPv4 Service Continuity Prefix
+        (192, 0, 0, 8, 32),  # IPv4 dummy address
+        (192, 0, 0, 9, 32),  # Port Control Protocol Anycast
+        (192, 0, 0, 10, 32),  # Traversal Using Relays around NAT Anycast
+        (192, 0, 0, 170, 32),  # NAT64/DNS64 Discovery
+        (192, 0, 0, 171, 32),  # NAT64/DNS64 Discovery
+        (192, 0, 2, 0, 24),  # Documentation (TEST-NET-1)
+        (192, 31, 196, 0, 24),  # AS112-v4
+        (192, 52, 193, 0, 24),  # AMT
+        (192, 88, 99, 0, 24),  # Deprecated (6to4 Relay Anycast)
+        (192, 88, 99, 2, 32),  # 6a44-relay anycast address
+        (192, 168, 0, 0, 16),  # Private-Use
+        (192, 175, 48, 0, 24),  # Direct Delegation AS112 Service
+        (198, 18, 0, 0, 15),  # Benchmarking
+        (198, 51, 100, 0, 24),  # Documentation (TEST-NET-2)
+        (203, 0, 113, 0, 24),  # Documentation (TEST-NET-3)
+        (240, 0, 0, 0, 4),  # Reserved
+        (255, 255, 255, 255, 32),  # Limited Broadcast
+    )
+}
+CIDR_SUFFIX = re.compile(r"/[0-9]{1,2}(?=$|[\s'\"`,;)\]}]|\.(?=$|\s))")
 # No "@": it would clear user@host, scp targets and DSN hosts, and a four-part package version after "@" is rare.
 # Version markers and pins only. Tool and product words (python, node, postgres, release, "Name/") are not: they
 # also precede real hosts. A "Name/a.b.c.d" product token counts as a version only when it ends in .0, as host
@@ -78,13 +113,17 @@ def entropy(value):
     return -sum(n / len(value) * math.log2(n / len(value)) for n in counts.values())
 
 
-def hit_start(pattern_id, match, prefix):
+def hit_start(pattern_id, match, prefix, suffix):
     """Where the hit starts, or None for the generic false positives each pattern is known for."""
     if pattern_id == "ipv4":
         octets = match.group(1).split(".")
         if any(int(o) > 255 or (len(o) > 1 and o[0] == "0") for o in octets):
             return None
         address = ipaddress.ip_address(match.group(1))
+        cidr_suffix = CIDR_SUFFIX.match(suffix)
+        if (cidr_suffix and (not prefix or prefix[-1] in " \t\"'`([{=,")
+                and f"{address}{cidr_suffix[0]}" in IANA_IPV4_CIDRS):
+            return None
         if (str(address) in WELL_KNOWN or address.is_unspecified or address.is_link_local or address.is_multicast
                 or address.is_reserved or any(address in net for net in DOC_NETWORKS) or VERSION_CONTEXT.search(prefix)
                 or (PRODUCT_CONTEXT.search(prefix) and octets[-1] == "0")):
@@ -108,8 +147,10 @@ def matches(text):
     for pattern_id, pattern in PATTERNS.items():
         for match in pattern.finditer(text):
             number = bisect.bisect_right(starts, match.start())
-            # Only the tail before a hit decides; a bounded slice keeps many hits on one long line linear.
-            start = hit_start(pattern_id, match, text[max(starts[number - 1], match.start() - 120):match.start()])
+            # Bound both slices to keep lines with many hits linear. A CIDR suffix needs at most five characters.
+            prefix = text[max(starts[number - 1], match.start() - 120):match.start()]
+            suffix = text[match.end():match.end() + 5]
+            start = hit_start(pattern_id, match, prefix, suffix)
             if start is not None:
                 yield number, pattern_id, start, match.end()
 

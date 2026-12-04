@@ -13,7 +13,8 @@
     "kind.block_quota.proration_basis": [
       "validator",
       "counterfactual",
-      "precheck"
+      "precheck",
+      "partial_bounds"
     ],
     "kind.block_quota.proration_weekdays": [
       "validator",
@@ -386,6 +387,13 @@
       "code": "QUOTA_STRUCTURAL_SHORTFALL",
       "required": 4,
       "available": 2
+    },
+    "partial_bounds": {
+      "ends_on": "2027-03-02",
+      "configured": 6,
+      "amount": 2,
+      "display": "0 of 2 (prorated: 1 of 5 days)",
+      "codes": ["QUOTA_BELOW_MINIMUM", "QUOTA_BELOW_TARGET"]
     },
     "weekend_minimum": {
       "line_ends_on": "2027-03-02",
