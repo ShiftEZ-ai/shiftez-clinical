@@ -116,12 +116,19 @@ def validation_scope(db, workspace, data, *, own=None):
               '_coverage_availability_cache': {}, '_restriction_index_cache': {}}
     # Approved calendar protection is compiled as a restriction by the coverage evaluator.
     protection_ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
-    protection_ids.update(binding['source_policy_id'] for row in data.get('source_bindings', ())
-                          if (binding := row.get('data', row)).get('source_catalogue_id') == 'protected_time')
+    for row in data.get('source_bindings', ()):
+        binding = row.get('data', row)
+        if binding.get('source_catalogue_id') == 'protected_time':
+            protection_ids.add(binding['source_policy_id'])
+            protection_ids.update(destination['id'] for destination in binding['destinations']
+                                  if destination['kind'] == 'policy')
     protected = []
     if protection_ids:
         inputs['policies'] = active_rules(inputs)
-        protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids]
+        # Current-scope copies can have a new id while retaining their approved source.
+        protected = [policy for policy in inputs['policies'] if policy['id'] in protection_ids
+                     or policy.get('_source_policy_id') in protection_ids
+                     or protection_ids.intersection(policy['definition'].get('merged_ids') or ())]
     for sh in own:
         if inactive(sh):
             continue
