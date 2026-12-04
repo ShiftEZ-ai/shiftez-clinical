@@ -482,7 +482,7 @@ def test_on_behalf_legacy_withdrawal_wording_belongs_to_author(h, withdrawer):
         assert response.json()['rows'][0]['decision_reason'] == expected
 
 
-@pytest.mark.parametrize('pick', [0, 1, 'together', 'together-staged'])
+@pytest.mark.parametrize('pick', [0, 1, 'together', 'together-staged', 'ready-only'])
 def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick):
     from .governance_support import identity
     from .test_bulk import preview
@@ -501,6 +501,27 @@ def test_bulk_withdrawal_separates_current_and_deferred_decision_reasons(h, pick
     change = {'item_kind': 'request.decide', 'reason': reason, 'items': [
         {'target_id': row['id'], 'expected_revision': row['revision'], 'payload': {'decision': decision}}
         for row, decision, *_ in outcomes]}
+    if pick == 'ready-only':
+        rejected = change['items'][1]
+        rejected['expected_revision'] += 1
+        rejected['payload']['reason'] = reason
+        key = m.uid()
+        applied = h.command(role, 'bulk.apply', {**change, 'apply_ready_only': True}, key=key)
+        assert [row['result'] for row in applied['items']] == ['changed', 'staged']
+        stage = applied['staged']
+        fixed = 'Bulk changes including withdrawals'
+        assert stage['payload']['reason'] == fixed
+        assert stage['payload']['items'][0]['payload']['reason'] == fixed
+        assert reason not in json.dumps(applied)
+        assert reason not in json.dumps(h.committed(role, key))
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.RequestRecord, own['id']).status == 'withdrawn'
+            assert db.get(m.RequestRecord, other['id']).status == 'submitted'
+            assert reason not in json.dumps(db.get(m.BulkStaged, stage['id']).payload)
+            audit_reasons = dict(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(
+                m.AuditEvent.detail['receipt_id'].as_string() == applied['receipt_id'])).all())
+            assert audit_reasons == {'bulk.apply': fixed, 'request.decide': 'Request withdrawn'}
+        return
     if pick in {'together', 'together-staged'}:
         fixed = 'Bulk changes including withdrawals'
         assert preview(h, role, change)['items'][1]['after']['decision_reason'] == fixed

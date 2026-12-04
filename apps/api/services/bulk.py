@@ -2420,6 +2420,7 @@ def preview(db, actor, command, settings):
 
 
 def apply(db, actor, command, settings):
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
@@ -2453,17 +2454,16 @@ def apply(db, actor, command, settings):
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
     deferred = value
-    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
-
     reason = _withdrawal_plan_reason(value, plan)
-    if reason is None and suggestions:
-        # A trial may have excluded a withdrawal that made the incoming reason ambiguous.
+    if suggestions and reason != BULK_MIXED_WITHDRAWAL_REASON:
+        # A trial can defer either part of a mixed batch. Its shared text stays private in both parts.
         if _withdrawal_plan_reason(value, _planned_items(value, items, only=only)) == BULK_MIXED_WITHDRAWAL_REASON:
             reason = BULK_MIXED_WITHDRAWAL_REASON
     if reason:
         shared = value["reason"]
         value = deepcopy(value)
         replace_withdrawal_reasons(value, reason, shared)
+        items = value["items"]
         for entry in plan.values():
             if entry["status"] == "execute":
                 entry["item"], entry["extra"] = deepcopy((entry["item"], entry["extra"]))
@@ -2494,7 +2494,7 @@ def apply(db, actor, command, settings):
     with _batch(db, actor, batch_id, undo_source, session_creation=creation_only) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
-        for index, original in enumerate(items):
+        for index, original in enumerate(deferred["items"]):
             row_preview = suggestions.get(index, {})
             entry = plan[index]
             if error := entry.get("resolution_error"):
