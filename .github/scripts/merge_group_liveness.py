@@ -64,11 +64,11 @@ def terminate(process):
         process.wait(timeout=5)
 
 
-def run_current(command, check):
+def run_current(command, check, *, cwd=None):
     check()
     if not command:
         return 0
-    process = subprocess.Popen(command, start_new_session=True)
+    process = subprocess.Popen(command, cwd=cwd, start_new_session=True)
     try:
         while True:
             try:
@@ -89,10 +89,14 @@ def main():
     if os.environ["GITHUB_EVENT_NAME"] != "merge_group":
         raise SystemExit("Merge-group liveness is only valid for merge-group jobs")
     signal.signal(signal.SIGTERM, stop)
+    command, cwd = [], None
+    if len(sys.argv) != 1:
+        cwd, script = sys.argv[1:]
+        command = ["bash", "-e", script]
     try:
-        return run_current(sys.argv[1:], lambda: require_current(
+        return run_current(command, lambda: require_current(
             os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"],
-        ))
+        ), cwd=cwd)
     except SupersededGroup as error:
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as outputs:
             print("CI_MERGE_GROUP_SUPERSEDED=true", file=outputs)

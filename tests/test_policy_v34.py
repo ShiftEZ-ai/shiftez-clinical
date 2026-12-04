@@ -46,6 +46,8 @@ class ImporterV34Tests(unittest.TestCase):
             ("moved", [moved, moved], "different commit"),
             ("newly visible", [missing, live], None),
             ("moved twice", [moved, moved_again], None),
+            ("missing then moved", [missing, moved], None),
+            ("moved then missing", [moved, missing], None),
             ("lookup failed", [missing, failed], None),
             ("malformed response", [missing, malformed], None),
             ("lookup timed out", [missing, timed_out], None),
@@ -82,7 +84,7 @@ class ImporterV34Tests(unittest.TestCase):
                 patch.object(liveness.os, "killpg") as kill:
             with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
                 liveness.run_current(["test-command"], check)
-            start.assert_called_once_with(["test-command"], start_new_session=True)
+            start.assert_called_once_with(["test-command"], cwd=None, start_new_session=True)
             self.assertEqual(check.call_count, 2)
             self.assertEqual([entry.args for entry in kill.call_args_list],
                              [(process.pid, liveness.signal.SIGTERM), (process.pid, liveness.signal.SIGKILL)])
@@ -95,11 +97,15 @@ class ImporterV34Tests(unittest.TestCase):
         output = self.folder / "github-env"
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
                 patch.object(liveness.signal, "signal"), \
-                patch.object(liveness, "run_current", return_value=7):
+                patch.object(liveness.sys, "argv", ["guard", str(self.folder), "/tmp/test-step.sh"]), \
+                patch.object(liveness, "run_current", return_value=7) as monitor:
             self.assertEqual(liveness.main(), 7)
+            self.assertEqual(monitor.call_args.args[0], ["bash", "-e", "/tmp/test-step.sh"])
+            self.assertEqual(monitor.call_args.kwargs, {"cwd": str(self.folder)})
             self.assertFalse(output.exists())
         with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
                 patch.object(liveness.signal, "signal"), \
+                patch.object(liveness.sys, "argv", ["guard"]), \
                 patch.object(liveness, "run_current", side_effect=liveness.SupersededGroup("superseded")):
             with self.assertRaisesRegex(SystemExit, "superseded"):
                 liveness.main()
@@ -121,10 +127,16 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(load["with"]["sparse-checkout"], ".github/scripts/merge_group_liveness.py")
                 self.assertEqual(job.get("permissions", doc["permissions"])["contents"], "read")
                 self.assertNotIn("write", job.get("permissions", doc["permissions"]).values())
-                self.assertIn('$RUNNER_TEMP/merge_group_liveness.py', check["run"])
+                self.assertIn('$RUNNER_TEMP/merge-group-liveness', check["run"])
                 self.assertIn('printf \'CI_MERGE_GROUP_LIVENESS=%s\\n\'', check["run"])
-                self.assertTrue(any('env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"' in step.get("run", "")
-                                    for step in job["steps"][3:]))
+                scripts = [check["run"], *(step["run"].split("\nfi\n", 1)[0] for step in job["steps"][3:]
+                                           if 'exec env -u CI_MERGE_GROUP_LIVENESS' in step.get("run", ""))]
+                self.assertGreater(len(scripts), 1)
+                helper = ".github/scripts/merge_group_liveness.py"
+                for script in scripts:
+                    arguments = list(policy.script_arguments(script, name, {helper}))
+                    self.assertIn(helper, arguments)
+                    self.assertFalse(any("$" in arg and not isinstance(arg, policy.Unresolved) for arg in arguments))
         ci_gate = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]
         self.assertEqual(ci_gate["if"], "always()")
         self.assertFalse(any(step.get("name") == "Require the current merge group" for step in ci_gate["steps"]))

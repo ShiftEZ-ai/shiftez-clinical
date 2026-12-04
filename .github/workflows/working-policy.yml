@@ -32,9 +32,11 @@ jobs:
       if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       working-directory: .
       run: |
-        guard="$RUNNER_TEMP/merge_group_liveness.py"
-        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard"
-        python3 -I "$guard"
+        guard="$RUNNER_TEMP/merge-group-liveness"
+        mkdir -p "$guard/.github/scripts"
+        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard/.github/scripts/"
+        cd "$guard"
+        python3 -I .github/scripts/merge_group_liveness.py
         printf 'CI_MERGE_GROUP_LIVENESS=%s\n' "$guard" >> "$GITHUB_ENV"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -78,7 +80,9 @@ jobs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
-          exec python3 -I "$CI_MERGE_GROUP_LIVENESS" env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
         fi
         python -I .github/scripts/working_policy.py guard
     - name: Retain policy findings for publisher label custody

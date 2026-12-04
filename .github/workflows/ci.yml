@@ -91,9 +91,11 @@ jobs:
       if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       working-directory: .
       run: |
-        guard="$RUNNER_TEMP/merge_group_liveness.py"
-        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard"
-        python3 -I "$guard"
+        guard="$RUNNER_TEMP/merge-group-liveness"
+        mkdir -p "$guard/.github/scripts"
+        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard/.github/scripts/"
+        cd "$guard"
+        python3 -I .github/scripts/merge_group_liveness.py
         printf 'CI_MERGE_GROUP_LIVENESS=%s\n' "$guard" >> "$GITHUB_ENV"
     - name: Pin the UTC allowance date
       id: allowances
@@ -260,7 +262,9 @@ jobs:
         CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
-          exec python3 -I "$CI_MERGE_GROUP_LIVENESS" env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
         fi
         wheels="$RUNNER_TEMP/public-ci-wheels"
         if [ "$CACHE_HIT" != true ]; then
@@ -305,7 +309,9 @@ jobs:
         BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
-          exec python3 -I "$CI_MERGE_GROUP_LIVENESS" env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
         fi
         build_web() {
           python scripts/build_web.py && python scripts/compiled_client.py stamp
@@ -834,7 +840,9 @@ jobs:
     - name: Install hash-locked dependencies
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
-          exec python3 -I "$CI_MERGE_GROUP_LIVENESS" env -u CI_MERGE_GROUP_LIVENESS bash -e "$0"
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
         fi
         python3 -m venv "$RUNNER_TEMP/public-ci-venv"
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
