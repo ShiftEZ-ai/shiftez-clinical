@@ -12,6 +12,7 @@ data, and the whole unit of work runs under it:
 - Requests: the signed-in session names its department; the department names its organisation.
 - Streams: the context is fixed when the stream opens, and each event is checked against it before it is sent.
 - Calendar feed tokens: the token resolves to one feed row, which names its department.
+- Agent tokens: the token resolves to one grant, which names its organisation and department from stored data.
 - Sign-in callbacks: the flow row written when sign-in starts names the organisation; the callback never takes it
   from the provider's response.
 - Background jobs and outbox messages: the claimed row names its department; the worker sets the context per
@@ -28,10 +29,12 @@ Principals and roles
 
 Data split
 - Platform data: identities and accounts, sign-in configuration and flows, rate limits, branding, and worker and
-  system state. It never holds customer content.
+  system state. It never holds customer content. Agent client metadata and pending consents are platform data.
 - Organisation data: everything else. A row is owned directly (it carries organisation_id) or through a named
   parent (a shift through its workspace, an assignment through its shift). Stored JSON, job and outbox payloads,
   files and cache entries belong to the row or scope they were made for, and their keys carry that scope.
+  Agent grants belong to their organisation. Agent tokens and call records carry that same organisation through
+  a composite foreign key to the grant.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement

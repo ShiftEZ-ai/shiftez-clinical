@@ -734,5 +734,10 @@
     "class": "additive",
     "sha256": "892f54594e680390b076f186d2cef0b75d5b76579bca4a53746c2b648aa10138",
     "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
+  },
+  "0164_agent_access": {
+    "class": "additive",
+    "sha256": "618342c4f461142c5b0b46ee64bff3a57a3ca6c8e16aec946a6b6cd64fc43328",
+    "review": "Adds agent access settings with lifetime checks, consent and grant storage, token and call records, and indexes without rewriting existing rows."
   }
 }
