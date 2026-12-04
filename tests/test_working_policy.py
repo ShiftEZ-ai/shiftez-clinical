@@ -609,7 +609,6 @@ def pytest_runtest_makereport(item, call):
         jobs = workflow["jobs"]
         pr_trigger = workflow["on"]["pull_request"]
         self.assertEqual(set(pr_trigger), {"types"})
-        self.assertTrue({"opened", "synchronize", "reopened", "edited"} <= set(pr_trigger["types"]))
         self.assertIn("checks", jobs["ci-gate"]["needs"])
         steps = jobs["checks"]["steps"]
         guard = next(step for step in steps if step.get("name") == "Enforce working policy before test fan-out")

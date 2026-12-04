@@ -474,8 +474,9 @@ class ImporterV34Tests(unittest.TestCase):
             if name == 'ci.yml':
                 # A label added by a person must not start a new run and cancel the running one, and marking a
                 # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
+                # Edits must recheck the pull request body.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened'])
+                                 ['opened', 'synchronize', 'reopened', 'edited'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
                 self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
