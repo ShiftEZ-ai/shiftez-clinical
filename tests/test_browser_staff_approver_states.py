@@ -115,10 +115,11 @@ def test_staff_week_without_their_duties_says_so_not_nothing_published(browser, 
         view = page.locator('#schedule-view')
         expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_be_visible()
         expect(view).not_to_contain_text('Nothing published')
-        # Staff read only their own duties: no Show everyone, and no My duties look-alike toggle that does nothing.
-        expect(view.get_by_role('button', name='Show everyone', exact=True)).to_have_count(0)
-        expect(page.locator('#main .planner-toolbar')).not_to_contain_text('My duties')
+        expect(view.locator('[data-shift]')).to_have_count(0)
         expect(view.get_by_role('button', name=re.compile('^Next duty'))).to_have_count(0)  # none ahead
+        view.get_by_role('button', name='Show everyone', exact=True).click()
+        expect(view.locator('[data-shift]').first).to_be_visible()
+        expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_have_count(0)
         navigate(page, 'home')
         expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Add to calendar', exact=True)).to_have_count(0)  # L18: nothing to add
@@ -135,6 +136,7 @@ def test_staff_empty_week_offers_their_next_duty(browser, live_server, h):
         navigate(page, f'schedule/week/{day()}')
         view = page.locator('#schedule-view')
         expect(view.get_by_role('heading', name='You have no duties this week', exact=True)).to_be_visible()
+        expect(view.get_by_role('button', name='Show everyone', exact=True)).to_be_visible()
         view.get_by_role('button', name=re.compile('^Next duty: ')).click()
         expect(page).to_have_url(re.compile(rf'#schedule/week/{day(15)}$'))
         expect(view.locator('[data-shift]').first).to_be_visible()

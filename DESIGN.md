@@ -257,8 +257,9 @@ and a desktop window narrowed below it gets the same rule at once.
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
 - **My duties** is the staff Schedule default. **View settings › Layers › Everyone** shows the department’s
-  published duties. An empty own-duty view offers **Show everyone**. A colleague’s card shows today’s duties and up
-  to three upcoming duties, using the existing contact visibility rules. **Open in Schedule** shows that colleague’s
+  published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty is ahead.
+  A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
+  **Open in Schedule** shows that colleague’s
   published duties, and Back returns to the previous view.
 - **Approver review on a phone:** Home's **Rota to review** opens the
   approval review at once (`#schedule?approve=<rota>`, the one `phone` exception for approvers and programme leads):
