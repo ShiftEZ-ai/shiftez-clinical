@@ -276,6 +276,39 @@ def test_the_last_batch_keeps_its_undo_after_the_message_goes(browser, live_serv
         context.close()
 
 
+def test_the_last_batch_keeps_its_undo_when_the_page_redraws(browser, live_server, h):
+    """Issue 2204: a redraw of the same rota's page (here the reconnect's full refresh; in CI the 10 s live check after
+    the batch) draws the header anew, and "Undo last batch" is drawn with it, still undoing that batch."""
+    w, _ = conflicted(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
+        main = issues_page(page)
+        counts = main.locator('.issues-counts')
+        total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
+        undo_batch = page.get_by_role('button', name='Undo last batch', exact=True)
+        main.get_by_role('checkbox', name='Select all On leave or away', exact=True).check()
+        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Unassign').click()
+        expect(page.locator('.toast').filter(has_text='issues resolved')).to_be_visible()
+        expect(undo_batch).to_be_visible()
+        main.locator('.issues-head').evaluate("head => head.setAttribute('data-drawn-before', '')")
+        connection = page.locator('#connection')
+        context.set_offline(True)
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        expect(connection).to_have_attribute('aria-label', 'Offline · retrying')
+        context.set_offline(False)
+        page.evaluate("window.dispatchEvent(new Event('online'))")  # the reconnect owes a full redraw of the page
+        expect(connection).to_have_attribute('aria-label', 'Connected', timeout=20000)
+        expect(main.locator('.issues-head[data-drawn-before]')).to_have_count(0, timeout=20000)
+        issues_page(page)
+        expect(undo_batch).to_be_visible()
+        undo_batch.click()
+        expect(counts).to_contain_text(f'{total} open · 0 resolved')
+        expect(undo_batch).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_phone_dark_cards_select_a_group(browser, live_server, h):
     w, _ = conflicted(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
