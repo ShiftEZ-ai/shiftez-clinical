@@ -2625,6 +2625,19 @@ export type GrantInput = {
   "ends_on"?: string | null;
 };
 
+export type HomeExpiringCredentialGroup = {
+  "kind": "clinic" | "skill";
+  "item_id": string;
+  "last_day": string;
+  "count": number;
+  "person_id": string | null;
+};
+
+export type HomeExpiringCredentials = {
+  "count": number;
+  "groups": Array<HomeExpiringCredentialGroup>;
+};
+
 export type HomeProposal = {
   "job_id": string;
   "outcome": "complete" | "partial";
