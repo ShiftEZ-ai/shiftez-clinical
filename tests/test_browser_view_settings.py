@@ -4,7 +4,7 @@ import os
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, view_settings, choose_radio, choose_layout, save_dialog, pick_view, choose
+from .test_browser import browser, live_server, sign_in, navigate, toolbar, close_popover, view_settings, choose_radio, choose_layout, save_dialog, pick_view, choose, draft_chip
 from .test_browser_combined_acceptance import save_view
 
 pytestmark = pytest.mark.browser
@@ -25,18 +25,21 @@ def person_with_pager(h):
     people = h.get("admin", "/api/catalogues")["people"]
     p = next(x for x in people if x["id"] == h.seed["people"][0])
     value = {k: p[k] for k in ("display_name", "active", "title", "work_phone", "work_extension", "staff_number", "directory_section", "directory_order", "short_code", "tags", "colour") if k in p}  # legacy phone fields are absent without contacts
-    h.configure("people", {**value, "pager": "4471"}, p["id"], p["revision"])
-    return p
+    return h.configure("people", {**value, "pager": "4471"}, p["id"], p["revision"])["record"]
 
 
 def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
     w = h.workspace("View settings rota")
-    h.shift(w, people=h.seed["people"][:1])
     person = person_with_pager(h)
+    h.shift(w, people=[person["id"]])
+    given, family = person["display_name"].split()
+    pager_prefix = f'{person["pager"]}, '
+    expected_label = f"{pager_prefix}{given[0]}. {family}"
     context, page = sign_in(browser, live_server, "coordinator")
     try:
         navigate(page, "schedule/week/2026-10-04")
         bar = page.locator(".planner-toolbar")
+        chip_name = page.locator("#schedule-view").locator(draft_chip(person["id"])).locator(".pchip-name")
         # One order everywhere : saved view (named after what is shown), period, Search, Filter, Group, Sort, View settings.
         order = bar.evaluate("""bar => [...bar.querySelectorAll(':scope > .dt-tool, :scope > .wk-nav, :scope > .dt-search-wrap')].map(n =>
             n.classList.contains('dt-saved') ? 'saved' : n.classList.contains('wk-nav') ? 'period' : n.matches('.dt-search-wrap') ? 'search'
@@ -69,10 +72,13 @@ def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
         expect(place).to_have_value("before")
         expect(place).to_be_focused()
         panel.get_by_label("Separator", exact=True).select_option("comma")
-        expect(panel.get_by_label("Preview")).to_contain_text("4471, ")
+        expect(panel.get_by_label("Preview")).to_contain_text(pager_prefix)
         shot(page, "settings-label")
         close_popover(page)
-        expect(page.locator(".pchip-name", has_text="4471, ").first).to_be_visible()
+        # The default fortnight columns show a compact name. Widen them to show the chosen label.
+        page.get_by_role("separator", name="Resize Day columns", exact=True).press("Shift+ArrowRight")
+        expect(chip_name).to_have_text(expected_label)
+        expect(chip_name).to_be_visible()
 
         # Save it as a view: the dropdown now names it, and a reload brings it back from the server.
         toolbar(bar, "Saved views").get_by_role("menuitem", name="New view…", exact=True).click()
@@ -86,7 +92,8 @@ def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
         page.reload()
         expect(bar.locator(".dt-saved .dt-tool-label")).to_have_text("Two weeks by pager")
         expect(page.locator(".wk-grid .wk-head .wk-day")).to_have_count(14)
-        expect(page.locator(".pchip-name", has_text="4471, ").first).to_be_visible()
+        expect(chip_name).to_have_text(expected_label)
+        expect(chip_name).to_be_visible()
 
         # Rename in View settings; the name changes, the settings stay.
         panel = view_settings(bar)

@@ -252,6 +252,18 @@ def test_the_tag_list_carries_how_many_rule_lines_use_each_tag(h):
 
 
 def test_fairness_filters_and_announcement_audiences_read_tags_as_members(h):
+    check_tagged_member_without_duties(h)
+
+
+@pytest.mark.postgres
+def test_fairness_filters_and_announcement_audiences_read_tags_as_members_postgres(pg):
+    check_tagged_member_without_duties(pg)
+
+
+def check_tagged_member_without_duties(h):
+    from datetime import date
+    from apps.api.auth import authenticate
+    from apps.api.services.fairness import _dashboard_etag
     from tests.outbox_support import process_one_after_undo as process_one
     from .governance_support import identity
     from .test_announcements_operations import announce, inbox
@@ -260,8 +272,23 @@ def test_fairness_filters_and_announcement_audiences_read_tags_as_members(h):
     tag = h.configure('tags', {'name': 'Night team', 'labels': ['people']})['record']
     tag = members(h, tag, add=[('people', staff)])['record']
     who = json.dumps(tree(line('person_ids', tag['id'])))
-    people = h.get('coordinator', '/api/fairness/distribution?metric=duties&starts_on=2026-10-01&ends_on=2026-11-01&who=' + who)['people']
-    assert [r['person_id'] for r in people] == [staff]
+    url = '/api/fairness/distribution?metric=duties&starts_on=2026-10-01&ends_on=2026-11-01'
+    assert h.get('coordinator', url)['people'] == []
+    client = h.client('coordinator')
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies['rota_session'])
+        old_etag = _dashboard_etag(db, actor, 'fairness-distribution', 'duties', who, [], [],
+                                   date(2026, 10, 1), date(2026, 11, 1), None, [], True, None, None)
+
+    url += '&who=' + who
+    response = client.get(url, headers={'If-None-Match': old_etag})
+    assert response.status_code == 200
+    assert [(r['person_id'], r['value']) for r in response.json()['people']] == [(staff, 0)]
+    current_etag = response.headers['etag']
+    assert current_etag != old_etag
+    repeat = client.get(url, headers={'If-None-Match': current_etag})
+    assert repeat.status_code == 304 and repeat.content == b''
+    assert repeat.headers['etag'] == current_etag
     identity(h, 'colleague', ['staff'], other)
     row = announce(h, {'everyone': False, 'where': tree(line('tags', tag['id']))}, name='Night team briefing')
     process_one(h.app.state.engine)
@@ -270,3 +297,19 @@ def test_fairness_filters_and_announcement_audiences_read_tags_as_members(h):
     # The overview (one viewer, many notices) reads the same way.
     assert row['id'] in [i['id'] for i in h.get('staff', '/api/content')['items']]
     assert row['id'] not in [i['id'] for i in h.get('colleague', '/api/content')['items']]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_fairness_tag_filter_with_duties_counts_only_tag_members(h):
+    staff = h.get('staff', '/api/me')['person_id']
+    other = next(p for p in h.seed['people'] if p != staff)
+    tag = h.configure('tags', {'name': 'Night team', 'labels': ['people']})['record']
+    tag = members(h, tag, add=[('people', staff)])['record']
+    workspace = h.workspace('Tag audience with duties')
+    workspace = h.shift(workspace, people=[staff])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+                        people=[other])['workspace']
+    h.publish(workspace)
+    who = json.dumps(tree(line('person_ids', tag['id'])))
+    people = h.get('coordinator', '/api/fairness/distribution?metric=duties&starts_on=2026-10-01&ends_on=2026-11-01&who=' + who)['people']
+    assert [(row['person_id'], row['value']) for row in people] == [(staff, 1)]

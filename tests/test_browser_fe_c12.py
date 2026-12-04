@@ -615,10 +615,11 @@ def test_a_run_stopped_by_an_incompatible_rule_says_which_and_opens_rules(browse
     w = _incompatible_run(h, 'Incompatible rule rota')
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        navigate(page, 'planner')
-        open_scheduling(page)
         open_rota(page, w['id'])
-        page.locator('#auto-panel').get_by_role('button', name='View run details', exact=True).click()
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        auto_result(panel)
+        panel.get_by_role('button', name='View run details', exact=True).click()
         dialog = page.get_by_role('dialog')
         stopped = dialog.locator('.auto-outcome.err')
         expect(stopped).to_contain_text('A rule can’t be scheduled automatically')
@@ -626,6 +627,8 @@ def test_a_run_stopped_by_an_incompatible_rule_says_which_and_opens_rules(browse
         expect(stopped.get_by_role('button', name='Open Rules')).to_be_visible()
         expect(dialog).not_to_contain_text('Check your access')
         expect(dialog).not_to_contain_text('Reference:')
+        stopped.get_by_role('button', name='Open Rules').click()
+        expect(page).to_have_url(re.compile(r'#rules(?:[/?]|$)'))
     finally:
         context.close()
 
