@@ -20,11 +20,13 @@ def node(script):
 
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
     resumable = cut(source, r'const resumable\s*=\s*(.*?);')
     got = node(r"""
 const check=reason=>{
   const editable=true,cpSat=true,currentDraft=true,stale=false,discarded=false,canContinue=false;
   const latest={currency:'',status:'succeeded'},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const continuationAllowed=(""" + allowed + r""");
   return (""" + resumable + r""");
 };
 console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau')}));""")
