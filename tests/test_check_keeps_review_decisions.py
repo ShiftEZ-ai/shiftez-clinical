@@ -99,6 +99,47 @@ console.log(JSON.stringify(applyDecision(held,row,undefined,reply)));"""
     assert 'approval_detail' not in historical
 
 
+def test_approval_of_live_amendment_with_validation_job_serializes_fresh_and_replay(h, client_modules, monkeypatch):
+    freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=UTC))
+    base = h.shift(h.workspace('Issued rota'))['workspace']
+    pub = h.publish(base)['publication_id']
+    amendment = h.workspace('Live amendment', base=pub)
+    amendment = h.lifecycle(amendment, 'validate')['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, amendment['id'])
+        db.add(m.Job(department_id=row.department_id, workspace_id=row.id, kind='validation',
+                     status='succeeded', requested_by=h.seed['identities']['coordinator'],
+                     input_fingerprint=(row.validation or {}).get('fingerprint') or '', input_snapshot={}))
+    amendment = h.lifecycle(amendment, 'submit')['workspace']
+    detail_path = '/api/workspaces/' + amendment['id'] + '?view=schedule'
+    held = h.get('approver', detail_path)
+    def list_row():
+        return next(item for item in h.get('approver', '/api/workspaces')['workspaces'] if item['id'] == amendment['id'])
+    row = list_row()
+    key = str(uuid.uuid4())
+    payload = {'note': 'Amendment reviewed'}
+    receipt = h.command('approver', 'workspace.approve', payload, amendment['id'], held['workspace']['revision'],
+                        key=key, hydrate_validation=False)
+    replay = h.command('approver', 'workspace.approve', payload, amendment['id'], held['workspace']['revision'],
+                       key=key, hydrate_validation=False)
+    assert replay == receipt
+    fresh = h.get('approver', detail_path)
+    assert fresh['workspace']['status'] == 'approved'
+    assert isinstance(receipt['approval_detail']['validation']['check_queued_at'], str)
+    assert receipt['approval_detail']['validation']['check_queued_at'] == fresh['workspace']['validation']['check_queued_at']
+    assert h.committed('approver', key)['workspace'] == receipt['workspace']
+    module = (client_modules / 'edit_delta.js').as_uri()
+    script = """import {readFileSync} from 'node:fs';
+const {applyDecision}=await import(process.argv[1]);
+const [held,row,reply]=JSON.parse(readFileSync(0,'utf8'));
+console.log(JSON.stringify(applyDecision(held,row,undefined,reply)));"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script, module],
+                         input=json.dumps([held, row, receipt]), capture_output=True, text=True, check=True, timeout=15)
+    patched = json.loads(run.stdout)
+    assert patched['draft'] == fresh
+    assert patched['row'] == list_row()
+
+
 def pause_next_check(monkeypatch):
     """Hold the next rota check inside its evaluation; set up after the rota so set-up checks run freely."""
     entered, release, evaluate = Event(), Event(), planning.evaluate

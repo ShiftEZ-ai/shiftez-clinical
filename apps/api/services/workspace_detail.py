@@ -15,18 +15,19 @@ from .workspace_access import access_record
 from .workspace_reads import check_projection, stored_checks
 
 
-def reader_validation(db, actor, workspace):
+def reader_validation(db, actor, workspace, current_fingerprint=None):
     from copy import deepcopy
     from .rota_summary import workspace_validation
     from .series_conflicts import finding_actions
     from .leave_disclosure import disclose_leave
     # Leave presentation writes into the projection, never into the stored check.
-    return disclose_leave(db, actor, finding_actions(db, actor, deepcopy(workspace_validation(db, workspace))))
+    return disclose_leave(db, actor, finding_actions(
+        db, actor, deepcopy(workspace_validation(db, workspace, current_fingerprint))))
 
 
 def approval_reply(db, actor, result, *, current_fingerprint=None):
     """Keep the committed workspace stable and attach a patch only for its current revision."""
-    from apps.api.serialization import schedule_check
+    from apps.api.serialization import projection_json_value, schedule_check
     from apps.api.snapshots import cheap_fingerprints
     from .acknowledged_gaps import review_items
     from .common import scoped
@@ -48,7 +49,8 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
         if current_fingerprint is None or current_fingerprint != saved['submitted_fingerprint']:
             return result
-        result['review_progress'] = reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint)
+        result['review_progress'] = projection_json_value(
+            reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint))
 
     org = db.get(m.Organisation, actor.organisation_id)
     fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
@@ -59,7 +61,7 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         'current_availability_revision': org.availability_revision,
         'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
         'validation_current': current_check(db, workspace, current_fingerprint),
-        'validation': schedule_check(reader_validation(db, actor, workspace)),
+        'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)),
         'health': {**health(workspace), 'fresh': bool(check and check.get('fingerprint') == current_fingerprint)},
     }
     if saved['purpose'] == 'integrated':
@@ -69,7 +71,7 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
                       linked_summary=combined['planning_context']['held'])
     else:
         detail['review_items'] = review_items(workspace)
-    return {**result, 'approval_detail': detail}
+    return {**result, 'approval_detail': projection_json_value(detail)}
 
 
 def compact(db, actor, workspace):
