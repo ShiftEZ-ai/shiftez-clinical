@@ -167,7 +167,7 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         # One primary: the first who passes every rule; every Assign says whom.
         expect(panel.locator('.wk-cand .button.primary')).to_have_count(1)
         expect(panel.get_by_role('button', name='Assign Staff 03(test)')).to_have_class(re.compile('primary'))
-        expect(panel.get_by_role('button', name='Luca Davies')).to_be_visible()
+        expect(panel.get_by_role('button', name='Assign Keiko Stone', exact=True)).to_be_visible()
         # A published change never breaks a rule on purpose (maintenance has no override): not even an overridable one.
         expect(panel.get_by_role('button', name=re.compile('^Break rule and assign'))).to_have_count(0)
         assert fake.prepared == 1  # candidates come from the hidden draft's copy of the session
@@ -176,9 +176,9 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         # Review: was / now, the scoped check, the route, who is told; the change is in the list, not sent.
         expect(panel.get_by_text('Passes every check')).to_be_visible()
         scope = panel.get_by_role('button', name='What was checked')
-        expect(scope).to_have_attribute('data-tip', re.compile('sessions with someone unavailable'))
-        expect(scope).to_have_attribute('data-tip', re.compile('protected time or an away rotation'))
-        expect(scope).to_have_attribute('data-tip', re.compile('sessions you did not change keep the checks they were published with'))
+        expect(scope).to_have_attribute('data-tip', re.compile('This checks the sessions you changed'))
+        expect(scope).to_have_attribute('data-tip', re.compile('availability, eligibility, required skills, supervision, team lead or cover rules now affect'))
+        expect(scope).to_have_attribute('data-tip', re.compile('All other sessions keep their published checks'))
         expect(panel.locator('.change-summary')).to_contain_text('Staff 01(test) · leave')
         expect(panel.locator('.change-summary')).to_contain_text('Staff 03(test)')
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')

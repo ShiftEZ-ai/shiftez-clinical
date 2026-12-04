@@ -537,6 +537,19 @@ def test_a_named_conflict_says_the_limit_of_its_proof_and_a_timed_out_one_its_un
     assert 'The rules can’t all be met' in got['timedHead'] and 'not been identified' not in got['timedHead']
 
 
+def test_allocation_quality_holds_explain_worsening_and_missing_evidence(client_modules):
+    result = run(client_modules, """console.log(JSON.stringify(a.map(r=>[
+        m.allocationQualityHeld(r), m.allocationQualityWords(r.allocation_quality)
+    ])));""", [
+        {'status': 'allocation_quality_held', 'allocation_quality': [{'decision': 'over_limit'}]},
+        {'status': 'allocation_quality_held', 'allocation_quality': [{'decision': 'missing_measurement'}]},
+        {'status': 'unresolved'},
+    ])
+    assert result[0][0] and 'further from an advisory quota' in result[0][1] and 'Choose other changes' in result[0][1]
+    assert result[1][0] and 'could not be checked' in result[1][1]
+    assert result[2][0] is False
+
+
 NONE_FIT = 'None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'
 
 

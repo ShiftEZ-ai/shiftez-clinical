@@ -2,13 +2,14 @@
 import copy
 from datetime import timedelta
 from random import Random
+from threading import Event
 
 import pytest
 from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat
+from packages.domain import cp_sat, solver_control
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import FillPriority, allocation_tier
 from packages.domain.generation import generate as greedy_generate
@@ -41,6 +42,79 @@ def synthetic_fill_tiers(monkeypatch, count):
             rows.append((f'fill:desired:synthetic-{index}', [cost], 0))
         return rows
     monkeypatch.setattr(FillPriority, 'objectives', objectives)
+
+
+@pytest.mark.parametrize('ending', ['later_optimum', 'later_infeasible', 'clock'])
+def test_tier_search_keeps_the_reason_for_an_unproven_run(h, monkeypatch, ending):
+    data = tier_loop_data(h)
+    synthetic_fill_tiers(monkeypatch, 2)
+    elapsed = [0.0]
+    now = [aware('2026-01-01T11:59:00+00:00')]
+    if ending == 'clock':
+        data['organisation']['timezone'] = 'UTC'
+        data['generation_options']['stop_by'] = '12:00'
+    original, native = SolverControl.solve, cp_model.CpSolver.solve
+    stop_search = cp_model.CpSolver.stop_search
+    slice_stopped = Event()
+    limited_solver, limit = None, None
+    searched, setup = [], []
+    first_fill, second_fill = 'fill:desired:synthetic-0', 'fill:desired:synthetic-1'
+
+    def interrupt(solver):
+        if solver is limited_solver:
+            slice_stopped.set()
+        stop_search(solver)
+
+    def native_solve(solver, model, callback):
+        if ending == 'later_infeasible' and searched and searched[-1] == second_fill:
+            native(solver, cp_model.CpModel(), None)
+            return cp_model.INFEASIBLE
+        status = native(solver, model, callback)
+        if solver is limited_solver:
+            assert status == cp_model.OPTIMAL
+            elapsed[0] += limit
+            assert slice_stopped.wait(5), 'The watcher did not record the tier slice cutoff'
+            return cp_model.FEASIBLE
+        return status
+
+    def solve(control, solver, model, tier):
+        nonlocal limited_solver, limit
+        if tier is None:
+            return original(control, solver, model, tier)
+        name = control.context['objective_names'][tier]
+        searched.append(name)
+        if name == first_fill:
+            limited_solver, limit = solver, solver.parameters.max_time_in_seconds
+        status = original(control, solver, model, tier)
+        if name == first_fill and ending == 'clock':
+            now[0] = aware('2026-01-01T12:00:00+00:00')
+        if name == second_fill and ending == 'later_infeasible':
+            assert status == cp_model.INFEASIBLE
+            assert control.stop_reason == 'slice_limit' and control.last_search_stop_reason is None
+        return status
+
+    def progress(update):
+        if update['stage'] == 'improving' and 'shared_validation_passed' not in update:
+            setup.append(update['objective_names'][update['tier']])
+
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(solver_control, 'utc_now', lambda: now[0])
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', native_solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', interrupt)
+    result = generate(data, 60, progress=progress)
+    rows = {row['name']: row for row in result['objectives']}
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert rows[first_fill]['search_status'] == 'FEASIBLE' and not rows[first_fill]['proven_optimal']
+    if ending == 'clock':
+        assert searched[-1] == setup[-1] == first_fill
+        assert second_fill not in rows and 'weighted' not in rows
+        assert result['search_stop']['reason'] == 'clock'
+    else:
+        assert searched[-2:] == [second_fill, 'weighted']
+        assert rows['weighted']['search_status'] == 'OPTIMAL'
+        assert result['search_stop']['reason'] == 'time_limit'
 
 
 @pytest.mark.parametrize('failure', [cp_model.UNKNOWN, cp_model.INFEASIBLE])
