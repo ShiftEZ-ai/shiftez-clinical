@@ -6028,7 +6028,15 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         if(Number(g?.count||0)>list.length)return undefined;const kept=list.filter(hit);return {count:kept.length,sessions:kept};};
       const published=only(res.published_impact),draft=only(res.draft_impact);
       return published&&draft?{published_impact:published,draft_impact:draft}:null;};
-    const lostCover=(hit:number)=>hit?` ${plural(hit,'published duty','published duties')} now need${hit===1?'s':''} cover; the coordinators are told.`:'';
+    const impactNotice=(message:string,result?:Impacts)=>{
+      const hit=Number(result?.published_impact?.count||0);
+      const duties=plural(hit,'published duty','published duties');
+      const impact=kind==='grants'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
+      notify(hit?`${message} ${impact} The coordinators are told.`:message,
+        hit?'warning':'success',undefined,undefined,showAffected(result),{undoOnWarning:true});};
+    const showAffected=(result:Impacts|undefined)=>kind==='grants'&&result?.published_impact?.sessions?.length
+      ?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',build:({body})=>{body.append(...coverLines(result,zone(),true));}})}
+      :undefined;
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
     const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
       // SW3-D-06: a record that has not started ends on its first day at the earliest (today was refused: "End must follow start").
@@ -6042,14 +6050,13 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         const r0=r;day.input.addEventListener('change',()=>void preview());queueMicrotask(()=>void preview());}
       const payload=()=>({ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value});
       const saveRank=kind==='memberships'?configurationImpact(form,()=>({kind:'membership.end',payload:payload(),target_id:r.id,expected_revision:r.revision})):null;
-      return async()=>{let hit=0;
+      return async()=>{let done:Impacts|undefined;
         if(saveRank)await saveRank();
-        else{const done=await command<{published_impact?:{count?:number}}>(kind==='eligibilities'?'eligibility.end':'grant.revoke',payload(),r.id,r.revision);
-          hit=Number(done?.published_impact?.count||0);}
+        else done=await command<Impacts>(kind==='eligibilities'?'eligibility.end':'grant.revoke',payload(),r.id,r.revision);
         await refresh();
         // Said, with Undo (P-10): the server's own reverse, through the one Undo registry (api.ts). F14: the published
         // duties it leaves without cover are said too (the coordinators are told separately).
-        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');};},verb),
+        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.`,done);};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
@@ -6096,8 +6103,8 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       return async()=>{const e=ends();
         const patch={...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})};
         if(!Object.keys(patch).length)throw new Error('Nothing changed.');
-        const done=await command<{published_impact?:{count?:number}}>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
-        const hit=Number(done?.published_impact?.count||0);notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');};},'Save');
+        const done=await command<Impacts>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
+        impactNotice(`${named(r[key])} dates changed.`,done);};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];
