@@ -36,15 +36,17 @@
       }
     },
     "nightly-budget": {
-      "p95_minutes": 0.266667,
+      "measured_at": "2026-12-04",
+      "p95_minutes": 0.233333,
       "events": {
-        "schedule": {"runs": 8, "first_run": 44497982877, "last_run": 45798519858, "p95_seconds": 16, "max_seconds": 16, "max_run": 44497982877, "max_job": 135469966391}
+        "schedule": {"runs": 8, "first_run": 45596947151, "last_run": 46995083141, "p50_seconds": 13, "p90_seconds": 14, "p95_seconds": 14, "max_seconds": 14, "max_run": 46402735017, "max_job": 141793108433, "cancelled_runs": 0}
       }
     },
     "static": {
-      "p95_minutes": 1.766667,
+      "measured_at": "2026-12-04",
+      "p95_minutes": 7.716667,
       "events": {
-        "pull_request": {"runs": 143, "first_run": 45584092024, "last_run": 45954233391, "p95_seconds": 106, "max_seconds": 137, "max_run": 45863115962, "max_job": 140061204512},
+        "pull_request": {"runs": 23, "first_run": 47235233804, "last_run": 47239360876, "p50_seconds": 127, "p90_seconds": 236, "p95_seconds": 463, "max_seconds": 480, "max_run": 47236477791, "max_job": 144719549736, "cancelled_runs": 4},
         "merge_group": {"runs": 30, "first_run": 45919547259, "last_run": 45954850180, "p95_seconds": 69, "max_seconds": 77, "max_run": 45921278831, "max_job": 140253036376},
         "push:main": {"runs": 30, "first_run": 45909058212, "last_run": 45955814949, "p95_seconds": 68, "max_seconds": 70, "max_run": 45932625592, "max_job": 140289049316},
         "schedule": {"runs": 8, "first_run": 44497982877, "last_run": 45798519858, "p95_seconds": 65, "max_seconds": 65, "max_run": 45596947151, "max_job": 139146591811},
@@ -94,14 +96,15 @@
     },
     {
       "workflow": ".github/workflows/working-policy.yml",
-      "runs": 48,
+      "runs": 49,
       "first_run": 45930820259,
-      "last_run": 45957582547,
+      "last_run": 47239647221,
       "jobs": {
         "policy": {
-          "p95_minutes": 0.6,
+          "measured_at": "2026-12-04",
+          "p95_minutes": 4.65,
           "events": {
-            "pull_request": {"runs": 24, "first_run": 45937641269, "last_run": 45957582547, "p95_seconds": 34, "max_seconds": 42, "max_run": 45941864823, "max_job": 140317754215},
+            "pull_request": {"runs": 25, "first_run": 47235233733, "last_run": 47239647221, "p50_seconds": 35, "p90_seconds": 248, "p95_seconds": 279, "max_seconds": 286, "max_run": 47239360783, "max_job": 144726564957, "cancelled_runs": 8},
             "merge_group": {"runs": 24, "first_run": 45930820259, "last_run": 45957543868, "p95_seconds": 36, "max_seconds": 41, "max_run": 45947033810, "max_job": 140333980006}
           }
         }
