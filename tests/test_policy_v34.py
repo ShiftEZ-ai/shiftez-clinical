@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -83,6 +84,39 @@ class ImporterV34Tests(unittest.TestCase):
         for running, admitted in ((0, True), (461, True), (462, False), (480, False)):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
+
+    def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):
+        parallel = Barrier(2, timeout=5)
+
+        def github_ids(repository, resource, query, *, deadline):
+            self.assertEqual(deadline, 100 + nightly_budget.CENSUS_SECONDS)
+            if resource.startswith("runs?"):
+                return {1, 2}
+            parallel.wait()
+            return {int(resource.split("/")[1]), 3}
+
+        with patch.object(nightly_budget, "monotonic", return_value=100), \
+             patch.object(nightly_budget, "github_ids", side_effect=github_ids):
+            self.assertEqual(nightly_budget.running_jobs("example/repo"), 3)
+
+    def test_nightly_queries_cannot_exceed_the_remaining_census_time(self):
+        with patch.object(nightly_budget, "monotonic", side_effect=(32, 40)), \
+             patch.object(nightly_budget.subprocess, "check_output", return_value="5\n") as command:
+            self.assertEqual(nightly_budget.github_ids("example/repo", "runs", ".id", deadline=40), {5})
+            with self.assertRaises(TimeoutError):
+                nightly_budget.github_ids("example/repo", "runs", ".id", deadline=40)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.kwargs["timeout"], 8)
+
+    def test_nightly_refuses_admission_after_a_census_timeout(self):
+        output = self.folder / "output"
+        summary = self.folder / "summary"
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
+                                    "GITHUB_STEP_SUMMARY": str(summary)}), \
+             patch.object(nightly_budget, "running_jobs", side_effect=TimeoutError):
+            nightly_budget.main()
+        self.assertEqual(output.read_text(), "admitted=false\n")
+        self.assertIn("the current job budget read timed out", summary.read_text())
 
     def test_affected_unit_pilot_accepts_only_the_pinned_fixture_expression(self):
         source = (b"def test_rolling():\n"
