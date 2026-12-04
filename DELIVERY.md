@@ -223,6 +223,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   containing that data out of public text. Only production holds identifiable data. Before granting access beyond
   the owner and agents, shift the dates in that data as well.
 
+### Worker job capacity
+
+Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WORKER_CPU_CAP` consistently on the API
+and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
+these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
+long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
+A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
+Operations reports current-department live leases and the shared limits. The limits govern job admission.
+
 ### Bootstrap a new installation
 
 1. On the POSIX host, create an output directory accessible only to its owner.
