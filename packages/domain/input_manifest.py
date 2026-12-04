@@ -186,6 +186,8 @@ def manifest(data, *, content_revision=None, include_sources=True):
         if row['id'] in bound_exceptions:
             value['exception_binding_revision'] = row.get('revision')
         line = row.get('template_line') or {}
+        if bound := row.get('_lead_count_sources', {}).get(line.get('id'), {}).get(line.get('slot')):
+            value['lead_count_source'] = bound
         key = row['id'] + ':' + digest([line.get('id', line.get('line')), line.get('slot'),
             row['definition']['rule']['kind'], row['definition']['rule'].get('comparison'), row['definition']['severity']])
         registry = row.get('_catalogue_sources')

@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, pick_view  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, pick_view, wait_held  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_export_tag_replacement import tag_people
 
@@ -118,6 +118,36 @@ def test_the_duty_code_is_the_configured_short_code_and_a_property(browser, live
     finally:
         context.close()
 
+
+
+def test_grid_chips_say_a_service_or_location_short_code_and_keep_its_name(browser, live_server, h):
+    """A grid chip says a service's or location's configured short code; its tip and the chip's accessible name keep the
+    name, and a record with a blank code says its name."""
+    matrix_rota(h)
+    catalogues = h.get('admin', '/api/catalogues')
+    service = next(r for r in catalogues['services'] if r['id'] == h.seed['services'][0])
+    place = next(r for r in catalogues['locations'] if r['id'] == h.seed['locations'][0])
+    assert place['short_code'] == ''
+    h.command('admin', 'catalogue.bulk_update', {'catalogue': 'services', 'items': [{'id': service['id'], 'revision': service['revision']}],
+                                                  'set': {'short_code': 'FSV'}, 'reason': 'Codes for dense grids'})
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Fictional month of service codes',
+        'definition': {'planner': {'mode': 'timeline', 'range': 'month', 'properties': [
+            {'key': 'code', 'on': False, 'form': 'chip'}, {'key': 'time', 'on': False, 'form': 'text'},
+            {'key': 'service', 'on': True, 'form': 'text'}, {'key': 'location', 'on': True, 'form': 'text'}]}}})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        navigate(page, 'planner'); settled(page)
+        pick_view(page, 'Fictional month of service codes'); settled(page)
+        chip = page.locator('#schedule-view .pg-chip[data-session]').first
+        code = chip.locator('[data-part="service"]')
+        expect(code).to_have_text('FSV')
+        expect(code).to_have_attribute('data-tip', service['name'])
+        expect(chip.locator('[data-part="location"]')).to_have_text(place['name'])
+        expect(chip.locator('[data-part="location"]')).not_to_have_attribute('data-tip', re.compile('.'))
+        label = chip.get_attribute('aria-label')
+        assert service['name'] in label and place['name'] in label and 'FSV' not in label
+    finally:
+        context.close()
 
 # Which of a pill's name forms is on screen, per pill: the label, its short form or its code (person_pill.ts, L7).
 NAME_FORMS = """() => [...document.querySelectorAll('#schedule-view .wk-grid DRAFT_CHIP')].map(p => {
@@ -268,6 +298,39 @@ def test_coverage_popover_draws_sessions_with_the_item_renderer_and_its_key(brow
         page.locator('.cov-popover .ag-item').first.click()
         expect(page.locator('.cov-popover')).to_have_count(0)
         expect(page.locator('.wk-panel').get_by_role('heading', name='People', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_esc_closes_the_coverage_popover_then_the_panel_it_opened_while_its_rules_load(browser, live_server, h):
+    """Issue 2030: a session Ctrl+clicked in the Coverage popover opens the rules panel. While the rule map was still being
+    read the panel left the focus in the popover, so the second Esc reached the page behind, which cleared the selection
+    into the rota's rules and left the panel open. The map is held here: the first Esc closes the popover (the top
+    layer), the second the panel, and the map arriving afterwards opens nothing."""
+    matrix_rota(h)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Fictional matrix coverage',
+                                                  'definition': {'planner': {'mode': 'coverage', 'range': 'week'}}})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    held = []
+    try:
+        page.route(re.compile(r'.*/rule-map$'), lambda route: held.append(route))
+        navigate(page, 'planner'); settled(page)
+        pick_view(page, 'Fictional matrix coverage'); settled(page)
+        page.locator('#schedule-view button.cov-cell[aria-label*="4 Oct 2026"]').first.click()
+        page.locator('.cov-popover .ag-item').first.click(modifiers=['Control'])
+        wait_held(page, held)
+        panel = page.locator('.rk-panel')
+        expect(panel).to_contain_text('Working out which rules apply')
+        page.keyboard.press('Escape')
+        expect(page.locator('.cov-popover')).to_have_count(0)
+        expect(panel).to_contain_text('Working out which rules apply')
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.rk-selected')).to_have_count(0)
+        for route in held:
+            route.continue_()
+        expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+        expect(panel).to_have_count(0)
     finally:
         context.close()
 

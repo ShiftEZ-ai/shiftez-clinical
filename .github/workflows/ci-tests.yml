@@ -5,6 +5,9 @@ jobs:
   tests:
     name: ${{ inputs.suite }}
     if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.suite == 'unit' && 20 || 60 }}
     env:
@@ -92,6 +95,7 @@ jobs:
         submodules: false
         lfs: false
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      if: github.event_name != 'pull_request' || inputs.bootstrap == 'true' || inputs.census_base_sha != inputs.trusted_sha
       with:
         ref: ${{ inputs.census_base_sha }}
         path: .base-census
@@ -99,36 +103,61 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-dependencies-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
-    - name: Use the shared hash-locked package downloads
+    - name: Reuse the verified commit for the PR base census
+      if: github.event_name == 'pull_request' && inputs.bootstrap != 'true' && inputs.census_base_sha == inputs.trusted_sha
+      working-directory: .trusted-controls
       run: |
-        tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-dependencies.tar"
-        {
-          printf 'PIP_NO_INDEX=1\nPIP_FIND_LINKS=%s/public-ci-wheels\n' "$RUNNER_TEMP"
-          printf 'npm_config_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
-        } >> "$GITHUB_ENV"
+        test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
+        git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
+    - name: Load artifact transport from the workflow commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: .github/scripts/ci_artifacts.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks inputs
+      id: shard-inputs
+      working-directory: .
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1) }}
+      run: |
+        inputs=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        if [ "$SUITE" = browser ]; then
+          inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
+        fi
+        if [ "$INCLUDE_PLAN" = true ]; then
+          inputs+=(--artifact "ci-plan-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/checks-plan")
+        fi
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
+        if [ "$INCLUDE_PLAN" = true ]; then
+          printf 'plan=%s/checks-plan/shard-plan.json\n' "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+        fi
     - name: Install the committed runtime pins
       env:
         PG_PORT: ${{ job.services.postgres.ports['5432'] }}
       run: |
-        python3 .github/scripts/hosted_ci.py runtime --tool python
+        python_temp="$RUNNER_TEMP"
+        if [ "$SUITE" = unit ]; then
+          python_temp=$(mktemp -d /tmp/ci-unit-python.XXXXXXXX)
+          chmod 755 "$python_temp"
+        fi
+        RUNNER_TEMP="$python_temp" python3 .github/scripts/hosted_ci.py runtime --tool python
         python3 .github/scripts/hosted_ci.py runtime --tool node
+        echo "CI_PYTHON_TEMP=$python_temp" >> "$GITHUB_ENV"
         echo "TEST_POSTGRES_URL=postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:$PG_PORT/rota_disposable_test" >> "$GITHUB_ENV"
         echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
       run: |
-        python3 -m venv "$RUNNER_TEMP/public-ci-venv"
-        "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
-        echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
+        python3 -m venv "$CI_PYTHON_TEMP/public-ci-venv"
+        "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
+        echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: inputs.suite == 'browser'
-      with:
-        name: ci-browser-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/hosted-shared
     - name: Restore the locked Chromium and install system dependencies
       if: inputs.suite == 'browser'
       run: |
@@ -165,16 +194,6 @@ jobs:
           if [ "$attempt" = 3 ]; then echo "Browser system dependencies did not install in 3 attempts"; exit 1; fi
           echo "::warning::Browser system dependency install attempt $attempt failed or stalled; retrying"
         done
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        name: ci-web-${{ inputs.artifact_attempt }}
-        path: candidate/apps/web/dist/
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      id: shard-plan
-      if: github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1)
-      with:
-        name: ci-plan-${{ inputs.artifact_attempt }}
-        path: ${{ runner.temp }}/checks-plan
     - name: Check Postgres and retain runner/setup evidence
       env:
         PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -201,10 +220,28 @@ jobs:
         ( while :; do date +%s; cat /proc/loadavg; head -1 /proc/stat; cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory 2>/dev/null; sleep 15; done > .run/reports/cpu-samples.txt 2>&1 & )
         echo "CI_POSTGRES_CONTAINER=$PG_CONTAINER" >> "$GITHUB_ENV"
         python scripts/compiled_client.py
+    - name: Make the unit test runtime readable to synthetic identities
+      if: inputs.suite == 'unit'
+      run: |
+        runtime=$(python -I -c 'import sys; print(sys.base_prefix)')
+        case "$runtime" in
+          "$CI_PYTHON_TEMP"/runtime-python-*/python) ;;
+          *) echo 'Expected the pinned runner-local Python runtime'; exit 1 ;;
+        esac
+        source="$CI_PYTHON_TEMP/source"
+        mkdir -p "$source/apps"
+        cp -R -- apps/__init__.py apps/api "$source/apps/"
+        cp -R -- packages "$source/"
+        chmod -R a+rX -- "$runtime" "$CI_PYTHON_TEMP/public-ci-venv" "$source"
+        echo "CI_UNIT_APP_SOURCE=$source" >> "$GITHUB_ENV"
     - name: Run the exact planned shard once
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
-        CI_CHECKS_PLAN: ${{ steps.shard-plan.outcome == 'success' && format('{0}/checks-plan/shard-plan.json', runner.temp) || '' }}
+        CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
+        CI_RECORD_TEST_IMPACT: >-
+          ${{ github.run_attempt == 1 && inputs.measurement == 'false'
+          && (github.event_name == 'push' || github.event_name == 'schedule')
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       run: python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
     - name: Retain first-attempt reports and failure evidence
       id: evidence

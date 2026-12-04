@@ -8,12 +8,13 @@ Every change is audited (command bus, or an audit event written here for the pub
 import secrets
 from datetime import timedelta
 from sqlalchemy import case, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import (digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
-from apps.api.errors import Problem, require
+from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
 from .access import department_identities, organisation_identities, require_role_change, require_sign_in
@@ -166,7 +167,12 @@ def invite(db, actor, value, settings):
     require(not taken, "USERNAME_TAKEN", "This sign-in name is already taken", 409)
     identity = m.Identity(issuer=issuer, subject=subject, display_name=value.display_name, person_id=value.person_id)
     db.add(identity)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        if unique_violation(exc) == 'identities_issuer_subject_key':
+            raise Problem(409, 'USERNAME_TAKEN', 'This sign-in name is already taken') from None
+        raise
     account = m.Account(identity_id=identity.id, username=value.username, email=value.email)
     db.add(account)
     from .independence import today

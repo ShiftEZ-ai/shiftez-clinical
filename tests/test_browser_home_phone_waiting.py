@@ -366,6 +366,29 @@ def test_a_stopped_check_names_its_cause_and_checks_again(browser, live_server, 
         context.close()
 
 
+def test_a_check_refused_before_it_ran_says_it_did_not_run(browser, live_server, h):
+    """A check the server refuses before it runs (a 409 such as the published amendment's change-list guard) says the
+    check did not run, never "stopped after 0:00", and keeps the server's reason (#2270)."""
+    w, day = stale_draft(h)
+
+    def commands(route):
+        if json.loads(route.request.post_data or '{}').get('kind') == 'workspace.validate':
+            route.fulfill(status=409, json={'error': {'code': 'PUBLICATION_CHANGE_LIST', 'message': 'Edit published duties through their change list'}})
+        else:
+            route.continue_()
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        unchecked(page, w['id'])
+        page.route('**/api/commands', commands)
+        navigate(page, f'schedule/week/{day}?edit={w["id"]}')
+        line = page.locator('#main .check-stopped')
+        expect(line).to_contain_text(re.compile(r'^The check didn’t run\. Edit published duties through their change list'))
+        expect(line).not_to_contain_text('stopped after')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 @pytest.mark.parametrize('canonical', [True, False], ids=['redirect', 'message'])
 def test_sign_in_from_another_address_goes_to_the_usual_one(browser, live_server, h, canonical):
     """D15 (B7 signin): ORIGIN_REJECTED with `canonical_origin` goes there; without it, plain words where to sign in and

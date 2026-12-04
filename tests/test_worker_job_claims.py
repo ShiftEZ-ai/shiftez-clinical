@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.errors import Problem
+from apps.api.logging_setup import JsonFormatter
 from apps.worker import main as worker
 from apps.worker import workspace_merge
 from tests.test_autoschedule_budget_worker import expire, generation_job, saved_state
@@ -172,7 +173,7 @@ def test_finish_preserves_the_committed_resume(pg):
         assert saved_state(job) == resume
 
 
-def test_merge_refusal_rolls_back_changes_and_commits_job(pg, monkeypatch):
+def test_merge_refusal_rolls_back_changes_and_commits_job(pg, monkeypatch, caplog):
     target, _, _ = integrated(pg)
     source = fork(pg, target)
     shift = pg.detail(source)['shifts'][0]
@@ -186,6 +187,7 @@ def test_merge_refusal_rolls_back_changes_and_commits_job(pg, monkeypatch):
     }, target['id'], target['revision'])['job']
 
     execute = workspace_merge.execute
+    private = 'Synthetic final merge refusal'
 
     def reject_final_write(db, claim, plan, *, replay=False):
         result = execute(db, claim, plan, replay=replay)
@@ -193,7 +195,7 @@ def test_merge_refusal_rolls_back_changes_and_commits_job(pg, monkeypatch):
             db.flush()
             assert result['applied_bundle_ids']
             assert db.get(m.Workspace, source['id']).archived_at is not None
-            raise Problem(409, 'MERGE_STALE', 'Synthetic final merge refusal')
+            raise Problem(409, 'MERGE_STALE', private)
         return result
 
     claim_pending = worker.claim_pending
@@ -206,6 +208,13 @@ def test_merge_refusal_rolls_back_changes_and_commits_job(pg, monkeypatch):
     monkeypatch.setattr(worker, 'claim_pending', claim_merge)
     engine = pg.app.state.engine
     assert worker.process_one(engine)
+    record, = [item for item in caplog.records if getattr(item, 'job_id', None) == job['id']
+               and hasattr(item, 'error_frames')]
+    assert (record.getMessage(), record.status, record.error_code, record.exception_type) == (
+        'job_finished', 'failed', 'MERGE_STALE', 'Problem')
+    assert [(frame['file'], frame['function']) for frame in record.error_frames] == [
+        ('apps/worker/main.py', 'finish_job')]
+    assert all(private not in JsonFormatter().format(item) for item in caplog.records)
 
     with Session(engine) as db:
         receipt = db.get(m.Job, job['id'])

@@ -302,6 +302,27 @@ def test_multi_role_accounts_get_the_employee_views_on_a_phone(browser, live_ser
         context.close()
 
 
+@pytest.mark.parametrize('roles,linked', [(['coordinator'], False), (['coordinator', 'staff'], True)])
+def test_schedule_tools_on_a_phone_are_the_same_set_whatever_the_role_mix(browser, live_server, h, roles, linked):
+    """DESIGN.md § Phone scope, Schedule tools on a phone: each tool's `phone` flag decides, never the role mix. At 390 a
+    coordinator alone and a coordinator who also holds staff both get Print or export… and Published versions…, and
+    never Change a published rota… (planner editing); at 1440 the full menu is unchanged."""
+    published(h)
+    username = 'tools_' + '_'.join(roles)
+    identity(h, username, roles, h.seed['people'][0] if linked else None)
+    for viewport, key, change in ((PHONE, f'schedule/week/{day()}', 0), (DESKTOP, f'schedule/week/{day()}?edit=none', 1)):
+        context, page = phone(browser, live_server, username, viewport=viewport)
+        try:
+            navigate(page, key)
+            page.get_by_role('button', name='Schedule tools', exact=True).click()
+            menu = page.get_by_role('menu', name='Schedule tools', exact=True)
+            for name in ('Print or export…', 'Published versions…'):
+                expect(menu.get_by_role('menuitem', name=name, exact=True)).to_be_visible()
+            expect(menu.get_by_role('menuitem', name='Change a published rota…', exact=True)).to_have_count(change)
+        finally:
+            context.close()
+
+
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_ask_for_leave_and_an_approver_decides_it_on_a_phone(browser, live_server, h, theme):
     published(h)

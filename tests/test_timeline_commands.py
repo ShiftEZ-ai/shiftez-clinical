@@ -323,3 +323,25 @@ def test_preview_keeps_pooled_cover_conflict_when_representative_shift_has_anoth
     assert finding["shift_id"] != changed_shift["id"] and finding["person_id"] is None
     assert changed_shift["id"] in finding["detail"]["affected_shift_ids"]
     assert finding["cause"] and finding["fix_hints"]
+
+
+def test_preview_and_commit_keep_only_timeline_conflict_fields_from_validator_findings(timeline, monkeypatch):
+    from apps.api.services import timeline_commands
+    h, _, _, _, _, _, value = timeline
+    real, calls = timeline_commands.evaluate, []
+
+    def evaluate(*args, **kwargs):
+        result = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) % 2 == 0:  # each check evaluates the current, then the proposed, rotations
+            result["findings"].append({
+                "code": "SUPERVISOR_CAPACITY", "message": "Synthetic capacity", "severity": "warning",
+                "person_id": value["person_id"], "shift_id": None, "start": None, "end": None, "rule_id": None,
+                "detail": {}, "outside_rota": False, "supervision_population": "synthetic-population",
+                "classification": "synthetic-leave", "leave_shift_ids": []})
+        return result
+
+    monkeypatch.setattr(timeline_commands, "evaluate", evaluate)
+    for conflicts in (check(h, value)["conflicts"], gesture(h, value)["conflicts"]):
+        [finding] = [row for row in conflicts if row["message"] == "Synthetic capacity"]
+        assert finding["code"] == "SUPERVISOR_CAPACITY" and finding.keys() <= s.TimelineConflict.model_fields.keys()

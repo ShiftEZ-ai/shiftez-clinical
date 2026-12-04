@@ -100,16 +100,29 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(review).not_to_contain_text('Incomplete proposal')
         # The run's setup is one line with Change.
         expect(panel.locator('.rl-done')).to_have_count(1)
-        # The receipt's help button adds no height to its line: the receipt is a whole number of text lines.
-        receipt = panel.locator('.solver-receipt')
+        # The help button adds no height to the receipt text above the stage list.
+        receipt = panel.locator('.solver-receipt > p')
         expect(receipt.locator('[data-help]')).to_have_count(1)
-        lines = receipt.evaluate('p => { const s = getComputedStyle(p); return (p.clientHeight - parseFloat(s.paddingTop)'
-                                 ' - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight); }')
-        assert abs(lines - round(lines)) < 0.05, lines
+        height, without_help = receipt.evaluate('''p => {
+            const help = p.querySelector('[data-help]');
+            const placeholder = document.createElement('span');
+            // Keep the same line breaks while measuring without the button's height.
+            placeholder.style.display = 'inline-block';
+            placeholder.style.inlineSize = help.getBoundingClientRect().width + 'px';
+            const height = p.getBoundingClientRect().height;
+            help.replaceWith(placeholder);
+            try {
+                return [height, p.getBoundingClientRect().height];
+            } finally {
+                placeholder.replaceWith(help);
+            }
+        }''')
+        assert height == without_help, (height, without_help)
         shot(page, f'asr-partial-{_name(view, scheme)}', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
-        expect(dialog.get_by_role('status').first).to_contain_text('These rules can’t all be met')
+        dialog_review = dialog.get_by_role('region', name='Review', exact=True)
+        expect(dialog_review.locator('.auto-outcome[role="status"]')).to_contain_text('These rules can’t all be met')
         expect(_still(dialog)).to_have_count(1)
         expect(dialog.get_by_role('button', name='Apply the change', exact=True)).to_be_visible()
         shot(page, f'asr-partial-dialog-{_name(view, scheme)}', full_page=False)
@@ -963,10 +976,7 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
 
 
 def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
-    """UX-06: Discard is saved with the job (job.dismiss, be-wave4); a reload shows it discarded, not ready to review."""
-    from pathlib import Path
-    if "'job.dismiss'" not in (Path(__file__).resolve().parents[1] / 'apps/api/commands.py').read_text(encoding='utf-8'):
-        pytest.skip('job.dismiss arrives with integration/be-wave4')
+    """Discard is saved with the job, and reload opens setup without the discarded proposal."""
     w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:

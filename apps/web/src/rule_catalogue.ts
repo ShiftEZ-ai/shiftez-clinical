@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -16,7 +16,7 @@ import {get,background,command,request,readAfresh,sessionChanged,sessionKey,onSe
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
+import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
@@ -1069,7 +1069,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         let settingsSection=lineSettings();
         // A new line is kept only once it has a number: until then Keep change says what it needs.
         const numbered=()=>Object.keys(w.numbers||{}).length>0;
-        const keepBtn=button('Keep change',()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!x.checkValidity());
+        const keepBtn=button('Keep change',()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return;}for(const r of read)r();if(fresh&&!numbered())return;keep(w,read);d.close();open(next,fresh?undefined:position);},'primary');
         const paintKeep=()=>{const off=fresh&&!numbered();keepBtn.setAttribute('aria-disabled',String(off));keepBtn.classList.toggle('is-disabled',off);
           if(off)keepBtn.dataset.tip='Add a minimum, maximum or target';else delete keepBtn.dataset.tip;};
@@ -1081,7 +1081,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // B4: the justification, required (reviewed with the rota, or with the department rule change).
         const rota=s.relax?.rota;
         const why=s.relax?area(rota?'Justification':'Reason','',2):null;if(why){why.input.required=true;why.input.minLength=3;why.input.maxLength=500;why.wrap.querySelector('label')?.classList.add('sr-only');}
-        const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!x.checkValidity());
+        const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return false;}for(const r of read)r();return numbered();};
         const applyBtn:HTMLButtonElement|null=rota?button('Apply to this rota',()=>applyLine(applyBtn!),'primary'):null;
         const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>rota?confirmAction(`Change ${e.name}`,
@@ -1438,6 +1438,7 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
   proration_basis:'Proration basis',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
   priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
+  supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
   share_adjustment:'Share of a fair amount',tolerance_percent:'Leeway around the aim (%)',tolerance_units:'Leeway of at least',
   credit_conditions:'Counts only alongside others',credit_minimum_others:'Others needed on the duty',selection_order:'Most preferred first',selection_period:'Choose the group for',
@@ -1582,7 +1583,8 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
       // A nullable number (Days around leave) is {anyOf:[{type:'integer'},{type:'null'}]}.
       const type=p.type??p.anyOf?.find((x:Row)=>x.type&&x.type!=='null')?.type;
-      const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),value=now[f],enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
+      const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
+      const value=f==='supervisor_conditions'&&now.supervisor_ids!==undefined?supervisorConditions(now):now[f];
       const list=listFor(f),choices=list?(ctx.catalogues[list]||[]).map(r=>({value:r.id,label:list==='people'?fullNameOf(r):labelOf(r as Row)})):[];
       const usual=p.default!=null?' (usual)':'';
       // An explicit empty (`null` or `[]`) stays explicit when left empty; absent inherits. A line says which with lineChoice.
@@ -1683,10 +1685,12 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
-    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!x.checkValidity());if(bad){bad.reportValidity();return;}
+    async function keepNow(){const bad=[...panel.querySelectorAll<HTMLInputElement>('input')].find(x=>!x.closest('[hidden]')&&!probeValidity(x));if(bad){bad.reportValidity();return;}
       const out:Settings={};for(const r of read){const [kind,f,v]=r();if(v!==undefined&&!slots.get(`${kind}.${f}`)?.hidden)(out[kind]??={})[f]=v;}
       // Settings the editor does not show (block dates written by the server) stay as they were.
-      for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
+      for(const [kind,v] of Object.entries(current))for(const [f,x] of Object.entries(v))if(f!=='supervisor_ids'&&!settingFields(kind,e,forLine).includes(f))(out[kind]??={})[f]=x;
+      const allocation=out.allocation_preference;
+      if(allocation?.supervisor_conditions!==undefined&&inherited.allocation_preference?.supervisor_ids?.length)allocation.supervisor_ids=[];
       clearNamedTrigger(out,inherited);
       // Pairs that belong together (conditional credit, a share and its duties) are the server check's to refuse.
       // Busy, not disabled: a disabled button drops focus, which would close the popover.

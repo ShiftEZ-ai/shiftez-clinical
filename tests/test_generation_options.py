@@ -455,11 +455,11 @@ def test_worker_does_not_reinterpret_a_queued_old_scheduler_job(h):
         row = db.get(m.Job, job['id'])
         row.input_snapshot = {**row.input_snapshot, 'compiler_version': 'older-version'}
     def must_not_solve(*args, **kwargs):
-        raise AssertionError('Old queued job must be rejected before solving')
+        pytest.fail('Old queued job must be rejected before solving')
     process_cp_sat(h, scheduler=must_not_solve)
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert completed['status'] == 'failed'
-    assert completed['error_code'] == 'ValueError'
+    assert completed['error_code'] == 'STALE_SCHEDULER'
     assert not completed['result']
     assert h.snapshot(w) == before
 

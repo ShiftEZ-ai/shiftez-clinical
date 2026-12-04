@@ -1051,6 +1051,23 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
+def preserve_quota_maximum(rule, source, fragment):
+    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+    if 'max' not in fragment['numbers']:
+        return
+    entry = _entry(rule)
+    slots = entry['numbers']['max']
+    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
+            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+        return
+    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    settings = fragment.setdefault('settings', {})
+    for slot in slots:
+        if slot['kind'] != 'block_quota':
+            settings.pop(slot['kind'], None)
+    settings.setdefault('block_quota', {})
+
+
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
     fields = entry['line_settings'][kind]
     if kind == 'balance_goal':
@@ -1546,6 +1563,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue
@@ -1562,13 +1580,15 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if key == 'max' and level == 'mandatory' and number.get('value') == 0:
                     winners = tuple((w, winner_levels.get(w, {}).get('mandatory')) for w, _ in winners
                                     if 'mandatory' in winner_levels.get(w, (lines[w]['numbers'][key].get('level', 'mandatory'),)))
-                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector), [key, []])
-                group[1].append((slot, number.get('value'), key))
+                bound = lead_bounds.get(key)
+                group = groups.setdefault((slot['kind'], json.dumps(slot['fixed'], sort_keys=True), level, winners, selector,
+                                           key if bound else None), [key, []])
+                group[1].append((slot, bound['bound']['value'] if bound else number.get('value'), key))
         plans.append((settings, groups))
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):
-            for (kind, _, level, winners, selector), (first, numbers) in groups.items():
+            for (kind, _, level, winners, selector, _), (first, numbers) in groups.items():
                 if first == key:
                     copy = _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal)
                     if copy is not None:

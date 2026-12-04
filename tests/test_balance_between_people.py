@@ -432,7 +432,11 @@ def test_department_decimal_quota_share_has_linear_bounds_and_preserves_critical
     rows = [{'policy_id': policy['id'], 'person_id': pid, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
              'metric': 'workload_credit', 'comparison': 'target', 'amount': amount * (2 if amount == 1e-9 and index >= 75 else 1),
              'severity': 'advisory', 'strength': 'critical'} for index, pid in enumerate(people)]
-    monkeypatch.setattr(quotas, 'evaluate_quotas', lambda *args: {'complete': True, 'rows': rows})
+    def quota_report(*_, include_evaluation_policy):
+        assert include_evaluation_policy
+        return {'complete': True, 'rows': [{**row, '_evaluation_policy': policy} for row in rows]}
+
+    monkeypatch.setattr(quotas, 'evaluate_quotas', quota_report)
     monkeypatch.setattr(quotas, 'quota_contribution', lambda data, policy, pid, shift, participant, members, a, b: {
         'duty': 1, 'presence': [(aware(shift['start']), aware(shift['end']))]})
     for shift in shifts:

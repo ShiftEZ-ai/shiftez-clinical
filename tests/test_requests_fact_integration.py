@@ -6,6 +6,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_requests_search import both, read, request_row  # noqa: F401
 from .test_scheduling_fact_approvals import calendar_entry, propose
@@ -18,6 +19,38 @@ def assert_page(result, expected, *, all_stages=True):
     if all_stages:
         assert sum(result['counts']['stages'].values()) == len(expected)
     assert not result['has_more']
+
+
+def test_programme_request_list_refreshes_when_membership_ends(both, monkeypatch):
+    h = both
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 21, 59, tzinfo=timezone.utc))
+    h.workspace()  # Anchor the durable Requests projection.
+    lead = identity(h, 'dated-programme-lead', ['programme_lead'])
+    trainee = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Etc/GMT-2'
+        programme = m.Programme(department_id=h.seed['department_id'], name='Synthetic programme',
+                                starts_on=date(2026, 1, 1), owner_identity_id=lead)
+        db.add(programme)
+        db.flush()
+        db.add(m.ProgrammeMembership(department_id=programme.department_id, programme_id=programme.id,
+                                     person_id=trainee, starts_on=date(2026, 1, 1), ends_on=date(2026, 10, 4)))
+    fact = propose(h, person=trainee)
+    client = h.client('dated-programme-lead')
+    path = '/api/requests/all'
+    params = {'person_id': trainee, 'type': 'other'}
+    warm = client.get(path, params=params)
+    assert warm.status_code == 200, warm.text
+    assert_page(warm.json(), [fact['id']])
+    previous = {'If-None-Match': warm.headers['etag']}
+    assert client.get(path, params=params, headers=previous).status_code == 304
+
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 22, tzinfo=timezone.utc))
+    for headers in (previous, {}):
+        refreshed = client.get(path, params=params, headers=headers)
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.headers['etag'] != warm.headers['etag']
+        assert_page(refreshed.json(), [])
 
 
 def test_person_filter_intersects_every_source_and_each_mixed_role(both):

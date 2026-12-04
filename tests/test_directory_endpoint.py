@@ -18,7 +18,7 @@ def test_anonymous_cannot_read_the_directory(h):
 def test_every_role_reads_contacts_only_of_active_people(h, role):
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    values = {'work_phone': '+966 11 000 0000', 'work_extension': '1234 / 5678',
+    values = {'work_phone': '+1 555 0103', 'work_extension': '1234 / 5678',
               'pager': '4417', 'work_email': 'synthetic-directory@example.test'}
     active = h.configure('people', {'display_name': 'Fictional Directory Contact', 'title': 'Registrar',
         **values, 'staff_number': 'PRIVATE-001', 'directory_section': 'Urgent care', 'directory_order': 1,
@@ -58,7 +58,7 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
     active = h.configure('people', {
         'display_name': 'Fictional Projection Target', 'given_name': 'Fictional', 'family_name': 'Target',
         'title': 'Registrar', 'directory_section': 'Urgent care', 'directory_order': 2,
-        'work_phone': '+966 11 000 0000', 'work_extension': '1234', 'work_email': 'projection@example.test',
+        'work_phone': '+1 555 0103', 'work_extension': '1234', 'work_email': 'projection@example.test',
         'pager': '4417', 'staff_number': 'PRIVATE-002', 'short_code': 'FPT', 'rota_name': 'Private rota',
         'rota_aliases': ['Private alias'], 'tags': ['private-tag'], 'colour': 'blue'})['record']
 
@@ -102,7 +102,7 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
 
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_linked_person_sees_all_contact_types_and_others_use_saved_policy(h, role):
-    values = {'work_phone': '+966 11 111 1111', 'work_extension': '4321',
+    values = {'work_phone': '+1 555 0111', 'work_extension': '4321',
               'pager': '5522', 'work_email': 'self@example.test'}
     own = h.configure('people', {'display_name': 'Linked Directory Contact', **values})['record']
     other = h.configure('people', {'display_name': 'Other Directory Contact', **values})['record']

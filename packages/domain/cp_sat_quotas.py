@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS
 
-from .quotas import applicable_policies, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_identity, quota_window_amount
+from .quotas import evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_window_amount
 from .fairness import quota_target_key
 from .time import aware, overlaps
 from .validation import ancestor_ids, category_scope_ids, exception_for
@@ -26,20 +26,13 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if code == 'TARGET_OVERRIDE_STALE':
             detail = {'rule_id': detail['rule'], 'person_id': detail['person'], 'detail': detail['extra']}
         findings.append({'code': code, 'message': message, **detail})
-    report = evaluate_quotas(empty, record, ancestor_ids, exception_for)
+    report = evaluate_quotas(empty, record, ancestor_ids, exception_for, include_evaluation_policy=True)
     if report is None:
         return []
     if not report['complete']:
         if staffing_demand is not None:
             staffing_demand.update(data.get('_generation_editable', selected_session_ids(data)))
         return [f for f in findings if f['code'] not in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]
-    policies = {}
-    for policy in applicable_policies(data):
-        rule, line = policy['definition']['rule'], policy.get('template_line') or {}
-        policies[quota_identity({'policy_id': policy['id'], 'starts_on': rule['starts_on'], 'ends_on': rule['ends_on'],
-            'line_id': line.get('id'), 'line': line.get('line'), 'slot': line.get('slot'), 'comparison': rule['comparison'],
-            'severity': policy['definition']['severity'], 'strength': policy['definition'].get('strength', 'medium'),
-            **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})})] = policy
     issues, targets = [], defaultdict(list)
     selected = set(selected_session_ids(data))
     editable = set(data.get('_generation_editable', selected))
@@ -51,7 +44,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         strengths = data.get('_allocation_strengths') or StrengthMultipliers().model_dump()
     for row in report['rows']:
         data.get('_check_budget', lambda: None)()
-        policy = policies[quota_identity(row)]
+        policy = row.pop('_evaluation_policy')
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')

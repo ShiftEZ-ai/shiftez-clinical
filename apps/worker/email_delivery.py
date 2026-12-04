@@ -62,10 +62,6 @@ def _choice(row, config):
     return (data.get("email_sender") or config.default_sender) if enabled else None
 
 
-def _enabled(config, mode):
-    return (mode == "smtp" and config.smtp_enabled) or (mode == "microsoft" and config.m365_enabled)
-
-
 def _pending(row, receipt, parent):
     if not parent.payload.get("reminder"):
         return True
@@ -131,7 +127,7 @@ def queue(db, parent):
             choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email', policy_value=policy,
                                          pref_value=pref_value)
             recipient_mode = mode or config.default_sender if choice == 'on' else mode
-            if choice != 'off' and _enabled(config, recipient_mode):
+            if choice != 'off' and config.sender_enabled(recipient_mode):
                 eligible.add(identity.id)
         if is_event:
             targets = event_delivery.sync_receipts(db, source, identity_ids=eligible) if eligible else set()
@@ -151,7 +147,7 @@ def queue(db, parent):
             pref_value = s.NotificationPreferences.model_validate(pref.definition if pref else {}).model_dump(mode='json')
             choice = pwa.channel_setting(db, parent.department_id, identity.id, parent.kind, 'email', policy_value=policy, pref_value=pref_value)
             recipient_mode = mode or config.default_sender if choice == 'on' else mode
-            if choice == 'off' or not _enabled(config, recipient_mode):
+            if choice == 'off' or not config.sender_enabled(recipient_mode):
                 continue
             if receipt.id in done or not _pending(row, receipt, parent):
                 continue
@@ -166,7 +162,7 @@ def queue(db, parent):
             people.update({person.id: person for person in email_audiences.extra_people(db, parent.department_id,
                 {"person_ids": previous}, day)})
         for person in filter_people(db, parent, people.values()):
-            if not _enabled(config, mode):
+            if not config.sender_enabled(mode):
                 continue
             key = (person.id, source.id if is_event else None)
             if key not in done_people:
@@ -183,7 +179,7 @@ def queue_notifications(db, parent):
     if parent.kind in ('announcement', 'event', 'email', 'push'):
         return 0
     config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
-    if not _enabled(config, config.default_sender):
+    if not config.sender_enabled(config.default_sender):
         return 0
     contacts = list(db.execute(select(m.Notification, m.Identity, m.Person, m.Account).join(
         m.Identity, m.Identity.id == m.Notification.identity_id).outerjoin(m.Person, m.Person.id == m.Identity.person_id)
@@ -434,7 +430,7 @@ def dispatch(db, settings, limit=200, department_id=None):
         counts[child.department_id] = counts.get(child.department_id, 0) + 1
         attempted = False
         try:
-            if not _enabled(config, delivery.sender_mode):
+            if not config.sender_enabled(delivery.sender_mode):
                 raise DeliveryError("EMAIL_DISABLED", draft=True)
             parent = db.get(m.Outbox, delivery.source_outbox_id)
             if child.payload.get('notification_id'):

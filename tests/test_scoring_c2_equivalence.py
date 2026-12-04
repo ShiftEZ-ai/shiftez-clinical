@@ -14,7 +14,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import scoring_defaults
 from packages.contracts.schemas import PolicyDefinition, TypeDefinition
-from packages.domain import cp_sat, cp_sat_goals, cp_sat_quotas, fairness, score
+from packages.domain import cp_sat, cp_sat_goals, fairness, score
 from packages.domain.conditions import active_rules
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, policy_applies
@@ -39,8 +39,6 @@ def c1_formulas(monkeypatch):
                             return _frozen(mean, worst, **kwargs)
                         value = compatible_share
                     patch.setattr(module, key, value, raising=False)
-        patch.setattr(cp_sat_quotas, 'applicable_policies', importlib.import_module(
-            'packages.domain.quotas').applicable_policies)
         original = cp_sat_goals.add_score_goals
         frozen_workload = importlib.import_module('packages.domain.cp_sat_score').workload_component
 

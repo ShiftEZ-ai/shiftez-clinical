@@ -2,6 +2,7 @@
  *  read with AI, and the provider profiles that read them. The API key is write-only: the server keeps it encrypted and
  *  answers only whether one is saved. Connection tests are queued, audited jobs. Every call goes through scoreCheckApi.ts. */
 import {el,button,duration,field,select,check,sectionHead,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon} from './dom.js';
+import {pageReadSignal,sessionKey} from './api.js';
 import * as api from './scoreCheckApi.js';
 
 export async function aiProviderPage(target:HTMLElement,zone:string){
@@ -24,7 +25,14 @@ export async function aiProviderPage(target:HTMLElement,zone:string){
       el('span',{class:'muted'},api.sendsTo(p)),
       p.key_set?`Saved ${p.key_saved_at?formatDate(p.key_saved_at,zone):''}`:badge('No key','warn'),
       el('div',{class:'actions'},
-        button('Test',async()=>{const r=await api.testProfile(p,()=>body.isConnected);if(!r)return;reloadCalls();notify(r.ok?`${p.name} answered.`:`${p.name} did not answer${r.message?': '+r.message:'.'}`,r.ok?'success':'warning');},'small'),
+        button('Test',async()=>{
+          const visit=pageReadSignal(),section=location.hash.split('?')[0],account=sessionKey();
+          // Configuration sections share the page signal, so also check the section's address.
+          const still=()=>!visit.aborted&&location.hash.split('?')[0]===section&&sessionKey()===account;
+          const r=await api.testProfile(p,still);if(!r||!still())return;
+          if(body.isConnected)reloadCalls();
+          notify(r.ok?`${p.name} answered.`:`${p.name} did not answer${r.message?': '+r.message:'.'}`,r.ok?'success':'warning');
+        },'small'),
         button('Edit',()=>edit(p),'small'),
         button('Delete',async()=>{apply(await api.deleteProfile(p));notify(p.name+' deleted.');},'ghost small'))]);
     body.replaceChildren(

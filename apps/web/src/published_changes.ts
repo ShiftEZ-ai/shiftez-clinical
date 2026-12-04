@@ -20,7 +20,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
-export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>Row[];redraw:()=>void;
+export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
 // The change lists read this visit, per publication; a change, Undo or send replaces its entry.
@@ -234,14 +234,20 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const unsent=()=>live(pub).filter(x=>x.status==='draft').length||1;
     const paint=()=>{send.lastChild!.textContent=sendLabel(urgency,unsent());
       const off=!navigator.onLine||!reply;send.disabled=off||errors>0;
-      why.textContent=off?'Offline. Your change is kept here; send it when the connection is back.':'';why.hidden=!why.textContent;};
+      why.textContent=off?'Offline. Your change is kept here; send it when the connection is back.':'';why.hidden=!why.textContent;
+      reach.replaceChildren(...(counts&&urgency==='urgent'?reachWords(counts):[]));reach.hidden=!reach.childNodes.length;};
+    // Only the pending-changes read carries `reach` (counts, for those who may send): read once the change is made, kept
+    // here only (a late reply must not overwrite the shared list after a send).
+    let counts:PublishedChange['reach'];
+    const readReach=()=>{const id=reply?.change.id;if(id&&route.active)pendingChanges(pub).then(r=>{counts=r.changes.find(x=>x.id===id)?.reach;paint();},()=>{});};
+    const reach=el('p',{class:'pc-reach'});
     const approval=approvalChoice(route,urgency,u=>{urgency=u;paint();});
     const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
     const discard=button('Discard',async()=>{if(reply){after(await undoChange(pub,reply.change.id,set()));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
-      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining))),check,approval,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
-    paint();
-    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);}catch(e){if(!offline(e))reportError(e);}}paint();};
+      el('p',{},el('span',{class:'change-label'},'Now'),el('strong',{},joining))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
+    paint();readReach();
+    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){try{reply=await makeChange(pub,cmd,set());after(reply);readReach();}catch(e){if(!offline(e))reportError(e);}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};
     async function go(){if(!reply)return;const id=reply.change.id;sendFailed.replaceChildren();
       // F8: a send that failed is said in the panel (the change stays in the list, not sent); Send tries again.
@@ -363,6 +369,14 @@ async function sendChanges(pub:string,o:Parameters<typeof submitChanges>[1],hook
   sets.set(pub,await pendingChanges(pub).catch(()=>sets.get(pub)!));hooks.redraw();
 }
 
+/** Before an urgent change goes: how the people it notifies are reached outside the app, from counts only (a channel set
+ *  up or accepted by its provider, never more). A part shows only above 0; the two at risk carry the warning badge. */
+function reachWords(r:NonNullable<PublishedChange['reach']>):(Node|string)[]{
+  const total=r.outside+r.inbox_only+r.unknown;if(!total)return [];
+  const parts:(Node|string)[]=r.outside===total?[`all ${r.outside} by phone notification or email`]:[r.outside?`${r.outside} by phone notification or email`:'',
+    r.inbox_only?badge(`${r.inbox_only} Inbox only`,'warn'):'',r.unknown?badge(`${r.unknown} may not get it`,'warn'):''].filter(p=>p!=='');
+  return ['Affected people outside the app: ',...parts.flatMap((p,i)=>i?[' · ',p]:[p])];
+}
 /** The approval route as two radio cards: Urgent only when the department has an active urgent route (D5). */
 function approvalChoice(route:ChangeSet['urgent_route'],value:Urgency,onChange:(u:Urgency)=>void):HTMLElement|''{
   // SW3-A-29: without an urgent route there is nothing to choose (routine, the approvers' queue): no lone radio.

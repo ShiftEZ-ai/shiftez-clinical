@@ -65,6 +65,20 @@ def test_staffing_compares_supervision_canonical_measures_without_losing_raw_evi
     assert (baseline, proposed) == original
 
 
+@pytest.mark.parametrize('code,detail', [
+    ('SUPERVISION_GAP', {'required': 2, 'available': None, 'trainees': 2, 'qualified_supervisors': 1}),
+    ('MIN_REST', {'required_hours': 24, 'actual_hours': None}),
+])
+def test_staffing_candidate_is_blocked_by_an_existing_empty_measure(code, detail):
+    from apps.api.services.staffing import _new_candidate_findings, candidate_status
+
+    finding = gap(code=code, detail=detail)
+    findings = _new_candidate_findings(phase([finding]), phase([copy.deepcopy(finding)]))
+
+    assert candidate_status(findings) == 'blocked'
+    assert [f['detail'] for f in findings] == [detail]
+
+
 @pytest.mark.parametrize('before,proposed', [
     ([gap(8, 9), gap(10, 12)], [gap()]),  # A previously covered hour cannot become short.
     ([gap()], [gap(7, 12)]),
@@ -115,6 +129,27 @@ def test_partial_day_absence_replacement_can_improve_incomplete_cover(h):
     assert len(remaining) == 1
     assert (aware(remaining[0]['start']), aware(remaining[0]['end'])) == (aware(gap()['start']), aware(gap()['end']))
     assert remaining[0]['detail']['required'] == 2 and remaining[0]['detail']['available'] == 1
+
+
+def test_replacement_rolls_back_when_whole_rota_evidence_has_an_empty_measure(h, monkeypatch):
+    from apps.api.services import issues as service
+
+    workspace, keys = partial_day_absence(h)
+    plan = preview(h, workspace, keys)
+    assert plan['replaceable'] == 1
+    before, history = h.detail(workspace), resolution_history(h, workspace)
+    finding = gap(code='MIN_REST', detail={'required_hours': 24, 'actual_hours': None})
+
+    def checked(baseline, proposed, **kwargs):
+        def with_empty_measure(check):
+            return {**check, 'findings': [*check['findings'], finding]}
+        return compare_findings(with_empty_measure(baseline), with_empty_measure(proposed), **kwargs)
+
+    monkeypatch.setattr(service, 'compare_findings', checked)
+    refused = resolve(h, workspace, 'replace', keys, plan['plan_hash'], status=409)
+
+    assert refused['error']['code'] == 'REPLACEMENT_BLOCKED'
+    assert h.detail(workspace) == before and resolution_history(h, workspace) == history
 
 
 def test_partial_day_replacement_still_blocks_a_new_mandatory_finding_on_an_untouched_session(h, monkeypatch):

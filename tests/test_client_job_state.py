@@ -32,3 +32,9 @@ def test_a_stopped_check_names_its_cause(client_modules):
         {'lead': 'The check stopped after 2:33.', 'cause': ''},
         {'lead': 'The check stopped after 2:33.', 'cause': ''},
     ]
+
+
+def test_a_check_refused_before_it_ran_says_no_elapsed_time(client_modules):
+    """A refusal answered before anything ran never says "stopped after 0:00" (#2270)."""
+    got = run(client_modules, "console.log(JSON.stringify(j.stoppedWords(0,null,false)))")
+    assert got == {'lead': 'The check didn’t run.', 'cause': ''}

@@ -22,8 +22,9 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
     value = projection(workspace, result)
     must = [c for c in value['causes'] if c['level'] == 'must']
     blocked = value['summary']['submit_blocked']
-    refresh = blocked and changed_rules and any(
-        row.get('rule_id') in changed_rules for cause in must if not cause['acknowledgement']
+    refresh = blocked and any(
+        row.get('rule_id') in changed_rules or (row.get('detail') or {}).get('refresh_baseline')
+        for cause in must if not cause['acknowledgement']
         for row in cause['evidence'])
     require(not blocked, 'VALIDATION_FAILED',
             'A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
@@ -111,10 +112,10 @@ def reject_items(db, actor, workspace, value):
     workspace.review_snapshot = None
     person = db.get(m.Identity, actor.identity_id)
     workspace.return_note = {'by': actor.identity_id, 'by_name': person.display_name,
-                            'at': m.now().isoformat(), 'reason': value.reason}
+                            'at': m.now().isoformat(), 'reason': value.recorded_reason}
     planning.outbox(db, actor, f'review_rejected:{workspace.id}:{workspace.content_revision}',
                     'returned', {'workspace_id': workspace.id})
-    reply = planning.changed(db, actor, workspace, before, value.reason, review_rejection=True)
+    reply = planning.changed(db, actor, workspace, before, value.recorded_reason, review_rejection=True)
     return {**reply, 'fix_list': projection(workspace), 'review_items': review_items(workspace),
             'gap_acknowledgements': audit_rows(workspace),
             'review_item_decisions': decision_rows(actor, value),
@@ -136,7 +137,7 @@ def record_decision(actor, workspace, value, decision):
 
 
 def decision_rows(actor, value, *, self_approval=None):
-    return [{**item.model_dump(mode='json'), 'reason': item.reason or value.reason,
+    return [{**item.model_dump(mode='json'), 'reason': item.reason or value.recorded_reason,
              'by': actor.identity_id, 'at': m.now().isoformat(), **(self_approval or {})} for item in value.decisions]
 
 

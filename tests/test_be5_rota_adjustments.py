@@ -99,12 +99,63 @@ def test_projection_retains_source_strength_precedence_and_dates_without_changin
     result = adjusted_rules(policy, [entry])
     assert policy == original
     copies = active_rules([result])
+    [minimum] = [p['definition']['rule'] for p in copies if p['template_line']['slot'] == 'min']
     maximum = [p for p in copies if (p.get('template_line') or {}).get('slot') == 'max']
     assert maximum and all(p['definition']['severity'] == 'advisory' and p['definition']['strength'] == 'high' for p in maximum)
+    assert (minimum['kind'], minimum['metric'], minimum['comparison'], minimum['amount']) == (
+        'block_quota', 'scheduled_hours', 'minimum', 1)
+    assert {p['definition']['rule']['amount'] for p in maximum} == {2, 4}
+    for p in maximum:
+        bound = p['definition']['rule']
+        assert bound == {**minimum, 'comparison': 'maximum', 'amount': bound['amount'],
+                         'starts_on': p['starts_on'], 'ends_on': p['ends_on']}
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
     assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
     assert any(p['ends_on'] == '2026-10-10' for p in maximum)
     assert any(p['starts_on'] == '2026-10-20' for p in maximum)
+
+
+@pytest.mark.parametrize(('number', 'duties', 'expected_status'), [
+    pytest.param('max', (1, 1), 'INFEASIBLE', id='maximum'),
+    pytest.param('min', (1, 0, 0), 'OPTIMAL', id='minimum'),
+])
+def test_cp_sat_enforces_person_scoped_duties_per_month_quota(h, number, duties, expected_status):
+    from ortools.sat.python import cp_model
+
+    from packages.domain.cp_sat_quotas import add_quotas
+    from packages.domain.validation import evaluate
+
+    people = h.seed['people'][:2]
+    adjusted, other = people
+    first, last = '2026-10-01', '2026-11-01'
+    who = {'conditions': [{'field': 'person_ids', 'values': people}]}
+    binding = line(who=who, starts_on=first, ends_on=last, numbers={number: {'value': 1, 'level': 'mandatory'}})
+    settings = {'block_quota': {'window_alignment': 'calendar_month'}}
+    policy = approve(h, propose(h, 'duties_per_month', [binding], settings=settings)['record'])
+    rota = h.workspace(start=first, end=last)
+    for day in range(4, 4 + len(duties)):
+        rota = h.shift(rota, start=f'2026-10-{day:02}T08:00:00+03:00',
+                       end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+    rota = h.command('coordinator', 'workspace.rule_adjust', scoped_payload(policy, binding, adjusted, number=number),
+                     rota['id'], rota['revision'])['workspace']
+    data = h.snapshot(rota)
+    data['policies'] = [row for row in data['policies'] if row['id'] == policy['id']]
+    report = evaluate(data)['quota_report']
+    assert report['complete']
+    assert {row['person_id']: row['amount'] for row in report['rows']} == {adjusted: 2, other: 1}
+
+    model = cp_model.CpModel()
+    by_person = {person: [] for person in people}
+    shifts = sorted(data['shifts'], key=lambda shift: shift['start'])
+    for shift, index in zip(shifts, duties, strict=True):
+        person = people[index]
+        participant = {'person_id': person, 'start': shift['start'], 'end': shift['end'], 'participation': 'staff'}
+        by_person[person].append((shift, participant, None, None, model.new_constant(1)))
+    assert add_quotas(model, data, by_person, None) == []
+    solver = cp_model.CpSolver()
+    solver.parameters.num_search_workers = 1
+    solver.parameters.max_time_in_seconds = 5
+    assert solver.status_name(solver.solve(model)) == expected_status
 
 
 @pytest.mark.parametrize('version', [1, 2])

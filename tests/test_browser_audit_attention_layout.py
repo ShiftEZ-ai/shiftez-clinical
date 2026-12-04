@@ -136,6 +136,10 @@ def test_issue_facts_and_collection_spacing_in_both_issue_views(browser, live_se
                 lefts = page.locator('.rt-issues input[type=checkbox]').evaluate_all(
                     'nodes => nodes.map(n=>n.getBoundingClientRect().left)')
                 assert max(lefts) - min(lefts) <= 1, lefts
+                # One visible box size: a group's select-all square is drawn as a row's (#2270).
+                sizes = page.locator('.rt-issues input[type=checkbox]').evaluate_all(
+                    'nodes => nodes.map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})')
+                assert len({tuple(s) for s in sizes}) == 1, sizes
             shot(page, f'attention-layout-{role}-{label.replace(" ", "-").lower()}-{width}-{scheme}')
             # The overflow control remains reachable, including after scrolling the phone's table.
             more = page.locator('.rt-ilines .pill-more').first
