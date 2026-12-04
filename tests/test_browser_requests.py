@@ -86,6 +86,46 @@ def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
         context.close()
 
 
+def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, live_server, h):
+    """After Withdraw the open panel draws the request as the list read after the save has it, at once: its history
+    follows from the detail read, which never holds the panel on a skeleton (a slow detail read left a phone on
+    "Loading" for about ten seconds)."""
+    request = leave(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    held = []
+    try:
+        navigate(page, 'requests?open=' + request['id'])
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-history')).to_be_visible()
+
+        def hold_detail(route):
+            if 'id' in parse_qs(urlparse(route.request.url).query):
+                held.append(route)
+            else:
+                route.continue_()
+        page.route('**/api/requests/all?*', hold_detail)
+        panel.get_by_role('button', name='Withdraw request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Withdraw request', exact=True)
+        dialog.get_by_role('button', name='Withdraw request', exact=True).click()
+        expect(dialog).to_have_count(0)
+        wait_held(page, held)
+        # The detail read is still held: the panel already says Withdrawn and offers no Withdraw.
+        expect(panel.locator('.request-status')).to_contain_text('Withdrawn')
+        expect(panel.get_by_role('button', name='Withdraw request', exact=True)).to_have_count(0)
+        # Let go: a later redraw's detail read is not held again.
+        page.unroute('**/api/requests/all?*', hold_detail)
+        for route in held:
+            route.continue_()
+        held.clear()
+        expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+        assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'withdrawn'
+    finally:
+        for route in held:
+            route.continue_()
+        page.unroute_all(behavior='wait')
+        context.close()
+
+
 def new_request(page, kind):
     page.get_by_role('button', name='New request', exact=True).click()
     dialog = page.get_by_role('dialog', name='New request')

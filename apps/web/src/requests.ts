@@ -827,19 +827,26 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
   dockPanel({key:'request',className:'request-panel',title:row?title(row):'Request',sub:row?panelSub(row,ownRequest(ctx,row)):'',position,mark:rowMark(id),
     // Closed here (not by leaving the page): the address no longer opens it.
     onClose:leaving=>{if(panel?.id===id){panel=null;if(!leaving)setQuery(q=>q.delete('open'));}},
-    build:d=>fillPanel(ctx,id,hooks,setQuery,d)});
+    build:d=>fillPanel(ctx,id,hooks,setQuery,d,row)});
 }
-function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock){
+/** `row`: the request as the list just read it (the same item the detail read returns). The panel draws from it at once
+ *  (after a save, the list read after it), and its history follows from the detail read: never a blank wait for a
+ *  second read of what is already on the page. */
+function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null){
   const zone=ctx.me.organisation.timezone;
-  d.body.append(skeleton('lines'));
+  if(!row)d.body.append(skeleton('lines'));
   const self={id,close:d.close};panel=self;
   setQuery(q=>q.set('open',id));
   const fill=async()=>{
     let data:RequestListDetail;
     try{data=await get(`/api/requests/all?id=${encodeURIComponent(id)}`);}
-    catch(e){if(panel===self)d.body.replaceChildren(readFailed('the request',e,fill));return;}
+    catch(e){if(panel!==self)return;const failed=readFailed('the request',e,fill);
+      // Drawn from the row: only its history failed to load.
+      const history=d.body.querySelector('.request-history-wait');if(history)history.replaceWith(failed);else d.body.replaceChildren(failed);return;}
     if(panel!==self)return;
-    const r:Row=data.item;
+    draw(data.item,data.history);
+  };
+  const draw=(r:Row,history?:RequestListDetail['history'])=>{
     const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
     d.setHead(title(r),panelSub(r,own));
     // Your own request does not name you again; a reviewer sees whose it is.
@@ -863,13 +870,14 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
           button('Show in Schedule',()=>{d.close();hooks.showDay(i.day,r.person_id);},'ghost small',{'aria-label':`Show ${shortDay(i.day)} in Schedule`})))):null,
         impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
         cover?el('p',{},cover):null)]:[]),
-      el('section',{class:'request-section'},el('h3',{},'History'),el('ol',{class:'request-history'},...data.history.filter(e=>!(e.action==='created'&&data.history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,data.history.some(x=>x.action.endsWith('.undo')))),e.actor?` · ${e.actor}`:'',e.self_approved?selfApprovedBadge():'',
+      el('section',{class:'request-section'},el('h3',{},'History'),!history?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>el('li',{},
+        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')))),e.actor?` · ${e.actor}`:'',e.self_approved?selfApprovedBadge():'',
           e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
         // An undo's reason is the generic "Undo": "Decision undone" says it all.
         el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))?el('p',{class:'request-history-why'},e.reason):null)))),
       ...(buttons.length||menu.length?[el('div',{class:'request-actions request-foot'},...buttons,...menu.filter(a=>a.label!=='Show in Schedule').map(a=>{
         const b=button(a.label,()=>a.run(),a.danger?'danger small':'secondary small');return a.armed?armed(b):b;}))]:[]));
   };
+  if(row)draw(row);
   void fill();
 }
