@@ -43,7 +43,7 @@ def test_capability_metadata_readers_do_not_gain_unsaved_policy_check_permission
     if role not in h.seed['identities']:
         identity(h, role, [role])
     client = h.client(role)
-    readable = role not in ('staff', 'operator')
+    readable = role in ('admin', 'coordinator', 'approver', 'programme_lead', 'auditor')
     response = client.get('/api/policies/capabilities')
     assert response.status_code == (200 if readable else 403), response.text
     if readable:
