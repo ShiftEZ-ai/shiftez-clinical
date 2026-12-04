@@ -357,17 +357,22 @@ COLOUR_BY_RANK = """async (memberships) => {
   const per = Math.max(1, Math.round(memberships / 150));
   const rows = Array.from({length: 150 * per}, (_, i) => {const p = i % 150, k = Math.floor(i / 150), now = k === per - 1;
     return {id: 'm' + i, person_id: 'p' + p, category_id: 'c' + (now ? p % 6 : (p + k + 1) % 6), starts_on: now ? '2020-01-01' : '2010-01-01', ends_on: now ? null : '2019-12-31'};});
+  let membershipReads = 0;
+  for (const [index, row] of rows.entries()) {
+    Object.defineProperty(rows, index, {get: () => { membershipReads++; return row; }});
+  }
   const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
     catalogues: {people: Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i})), services: [],
       memberships: rows, categories: Array.from({length: 6}, (_, i) => ({id: 'c' + i, name: 'Rank ' + i})), locations: [], assignment_types: []}};
   const s = {id: 's', assignment_type_id: 't', service_ids: ['v'], type_snapshot: {name: 'Duty'}};
   const was = m.weekView.colourBy; m.weekView.colourBy = 'role';
   try {
-    const draw = () => {const rule = m.colourRule(ctx, days, dom.legend('Key', true));const out = [];for (let i = 0; i < 1000; i++) out.push(rule.seenChip(s, 'p' + (i % 150), document.createElement('span')));return out;};
-    const first = draw();  // warm up
-    const t = performance.now();
-    for (let k = 0; k < 5; k++) draw();
-    return {ms: (performance.now() - t) / 5, hues: first.slice(0, 6)};
+    const rule = m.colourRule(ctx, days, dom.legend('Key', true));
+    const hues = [];
+    for (let i = 0; i < 1000; i++) {
+      hues.push(rule.seenChip(s, 'p' + (i % 150), document.createElement('span')));
+    }
+    return {membershipReads, hues: hues.slice(0, 6)};
   } finally { m.weekView.colourBy = was; }
 }"""
 
@@ -378,11 +383,11 @@ def test_colour_by_rank_reads_each_persons_rank_once_per_draw(browser, live_serv
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
-        few = page.evaluate(COLOUR_BY_RANK, 150)
-        many = page.evaluate(COLOUR_BY_RANK, 6000)  # 40 membership rows a person: the old scan grows 40 times
-        print('colour by rank', {'150 memberships': few, '6,000 memberships': many})
+        few_count, many_count = 150, 6000
+        few = page.evaluate(COLOUR_BY_RANK, few_count)
+        many = page.evaluate(COLOUR_BY_RANK, many_count)
+        assert few['membershipReads'] == few_count, few
+        assert many['membershipReads'] == many_count, many
         assert few['hues'] == many['hues'], (few, many)  # the same current rank either way
-        slack = 3 if os.environ.get('CI') else 2
-        assert many['ms'] <= few['ms'] * slack + 5, (few, many)
     finally:
         context.close()

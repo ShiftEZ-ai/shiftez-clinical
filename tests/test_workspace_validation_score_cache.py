@@ -182,8 +182,8 @@ def test_projection_returns_independent_values_even_in_activation_memo(baseline_
         assert row.validation == stored
 
 
-def uncached_validation(db, workspace):
-    """The pre-cache implementation, kept verbatim as the response-byte oracle."""
+def uncached_validation(db, workspace, current_fingerprint=None):
+    """The pre-cache response-byte oracle ignores the optional fingerprint."""
     validation = normalized_check(workspace.validation) or {}
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict)
