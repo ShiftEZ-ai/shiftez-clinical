@@ -36,6 +36,26 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -571,7 +591,10 @@ def pytest_runtest_makereport(item, call):
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        self.assertEqual(next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")["env"], guard_env)
+        standalone_guard = next(step for step in standalone_steps if step.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(standalone_guard["env"], {**guard_env, "POLICY_CHECK_PR_BODY": "true"})
+        self.assertIn("edited", standalone["on"]["pull_request"]["types"])
+        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
