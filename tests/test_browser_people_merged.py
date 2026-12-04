@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_LABELS
-from .governance_support import add_department_people, identity, second_department
+from .governance_support import add_current_rank, add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
 from .test_browser_catalogue_hydration import held_app
@@ -55,8 +55,10 @@ TABS = {
 
 
 def contact(h):
-    return h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
+    person = h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
                                   'work_phone': '+1 555 0124', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
+    add_current_rank(h, person['id'])
+    return person
 
 
 def row(page, name):
@@ -321,6 +323,7 @@ def test_old_directory_address_and_ctrl_k_person_open_people_searched(browser, l
 
 def test_credentialer_authorises_from_the_panel_and_it_stays_after_reload(browser, live_server, h):
     person = h.configure('people', {'display_name': 'Fictional Panel Person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer')
     try:

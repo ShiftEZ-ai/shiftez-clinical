@@ -313,7 +313,10 @@ GOVERNANCE = 'Membership labels do not establish clinical authority. Clinical re
 @pytest.mark.parametrize('width', [1440, 390])
 def test_credentialer_relationship_form_keeps_controls_and_save_visible(browser, live_server, h, width):
     """This sibling uses the shared grid, but relationship writes do not have a configuration-impact preview."""
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Fictional contained eligibility person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer', {'width': width, 'height': 900})
     try:
@@ -347,7 +350,11 @@ def test_credentialer_relationship_form_keeps_controls_and_save_visible(browser,
     ('credentialer', 'Grant skill', 'Grant skill', 'Skill'),
 ])
 def test_relationship_forms_show_governance_and_required_marks(browser, live_server, h, width, role, action, title, label):
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Fictional authority help person'})['record']
+    if role == 'credentialer':
+        add_current_rank(h, person['id'])
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     try:
         navigate(page, 'people')

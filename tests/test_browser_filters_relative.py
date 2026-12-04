@@ -877,9 +877,12 @@ def test_selection_by_matches_waits_while_a_relative_value_is_resolving(browser,
     all shown or matching, a group's box, Invert and Ctrl A wait, and the bar offers no action; a hand pick stays.
     Once the answer arrives, Select all matching takes only the matches: a person outside the viewer's clinics is never
     selected, nor sent to Show their…."""
+    from .governance_support import add_current_rank
+
     viewer = h.seed['people'][1]
     link_credentialer(h, viewer)
     outside = h.configure('people', {'display_name': 'Outside Clinics', 'short_code': 'OUT'})['record']
+    add_current_rank(h, outside['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     held = []
     sent = []
@@ -937,10 +940,13 @@ def test_selection_by_matches_waits_while_a_relative_value_is_resolving(browser,
 def test_my_clinics_follow_a_permission_change_without_a_reload(browser, live_server, h):
     """Review (#470) #7: Clinical eligibility, Clinics I can work at is resolved once; the viewer then gains a clinic (changed by
     someone else): the list asks again when the change arrives, and a person at that clinic now matches."""
+    from .governance_support import add_current_rank
+
     viewer = h.seed['people'][1]
     link_credentialer(h, viewer)
     clinic = h.configure('services', {'name': 'Newly permitted clinic', 'starts_on': '2020-01-01'})['record']
     other = h.configure('people', {'display_name': 'Only New Clinic', 'short_code': 'ONC'})['record']
+    add_current_rank(h, other['id'])
     h.command('admin', 'eligibility.create', {'person_id': other['id'], 'service_id': clinic['id'], 'starts_on': '2026-01-01'})
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:

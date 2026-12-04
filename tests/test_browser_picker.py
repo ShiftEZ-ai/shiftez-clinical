@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
 from .governance_support import second_department
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, route_fetch  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
@@ -336,9 +336,13 @@ def test_the_invite_profile_picker_lists_people_by_name_whatever_order_they_were
     h.configure('people', {'display_name': unranked})
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        page.route('**/api/access', h.route_json('admin', '/api/access',
-            lambda access: {**access, 'institutional_provider': {
-                'issuer': 'https://identity.example.test', 'enabled': True}}))
+        def access_with_provider(route):
+            response = route_fetch(route)
+            assert response.ok
+            route.fulfill(response=response, json={**response.json(), 'institutional_provider': {
+                'issuer': 'https://identity.example.test', 'enabled': True}})
+
+        page.route('**/api/access', access_with_provider)
         navigate(page, 'access/people')
         for action in ('Invite person', 'Add institutional sign-in'):
             page.get_by_role('button', name=action, exact=True).click()

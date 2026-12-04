@@ -1088,13 +1088,14 @@ export function programmeEligibilityForm(ctx:Context){
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
     const reason=area('Verification evidence or source','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const roster=el('div',{class:'span-2'});
-    const people=()=>[...new Set(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
-      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>String(m.person_id)))];
-    const update=()=>{const ids=people();roster.replaceChildren(note(`${ids.length} people have membership for these full dates.`),
-      ...(ids.length?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},...ids.map(id=>el('li',{},fullNameOf(lookup(ctx,'people',id)))))]:[]));};
+    const people=()=>new Map<string,string|undefined>(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
+      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>[String(m.person_id),m.person_name]));
+    const update=()=>{const members=people();roster.replaceChildren(note(`${members.size} people have membership for these full dates.`),
+      ...(members.size?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},
+        ...[...members].map(([id,name])=>{const row=lookup(ctx,'people',id);return el('li',{},row?fullNameOf(row):name||fullNameOf(undefined));}))]:[]));};
     for(const input of [programme.input,start.input,end.input])input.addEventListener('change',update);
     form.append(programme.wrap,services.wrap,dateRange('Dates',start,end),reason.wrap,roster);update();
-    return async()=>{const ids=people();if(!ids.length)throw new Error('No programme members cover the full selected dates.');
+    return async()=>{const ids=[...people().keys()];if(!ids.length)throw new Error('No programme members cover the full selected dates.');
       const result=await command('eligibility.programme',{programme_id:programme.input.value,person_ids:ids,
         service_ids:services.values(),starts_on:start.input.value,ends_on:end.input.value,reason:reason.input.value});
       notify(`${result.created_count} clinical permissions saved for ${result.people_count} people.`);await ctx.refresh();};

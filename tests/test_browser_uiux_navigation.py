@@ -32,10 +32,15 @@ def test_navigation_sets_page_title_and_moves_focus_to_main(browser, live_server
     ('admin', 'no_eligibility'), ('admin', 'no_rank'),
 ])
 def test_home_people_attention_opens_exact_active_gap_and_replaces_saved_filters(browser, live_server, h, role, gap):
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Fictional active review'})['record']
     inactive = h.configure('people', {'display_name': 'Fictional inactive review', 'active': False})['record']
     other = h.configure('people', {'display_name': 'Fictional other gap'})['record']
     if gap == 'no_eligibility':
+        if role == 'credentialer':
+            add_current_rank(h, person['id'], other['id'])
+            h.configure('people', {'display_name': 'Fictional unranked review'})
         h.command('credentialer', 'eligibility.create', {'person_id': other['id'],
             'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
         label, facts = 'Person without clinics', 'eligibilities'
@@ -55,7 +60,7 @@ def test_home_people_attention_opens_exact_active_gap_and_replaces_saved_filters
         condition(filters, 'Status', ['Inactive'])
         page.keyboard.press('Escape')
         page.get_by_label('Search people', exact=True).fill(inactive['display_name'])
-        expect(page.locator('tbody tr[data-row]')).to_have_count(1)
+        expect(page.locator('tbody tr[data-row]')).to_have_count(0 if role == 'credentialer' else 1)
         expect(page.locator('tbody tr[data-row]')).to_have_attribute('data-row', inactive['id'])
 
         navigate(page, 'home')

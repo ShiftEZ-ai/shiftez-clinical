@@ -299,12 +299,12 @@ def test_ending_an_upcoming_rank_starts_from_its_first_day(browser, live_server,
 
 
 def test_withdrawing_an_upcoming_rank_previews_published_and_draft_duties(browser, live_server, h):
-    from .test_browser_person_profile import person, open_person, section
+    from .test_browser_person_profile import open_person, section
     from .test_catalogue_preview import rank_cover_fixture
 
     ident, _, _ = rank_cover_fixture(h)
-    p = person(h)
-    cat = h.get('coordinator', '/api/catalogues')
+    cat = h.get('coordinator', '/api/catalogues?people_scope=department')
+    p = next(p for p in cat['people'] if p['id'] == h.seed['people'][0])
     rank = next(r for r in cat['memberships'] if r['id'] == ident)
     name = next(r['name'] for r in cat['categories'] if r['id'] == rank['category_id'])
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)

@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
-from .governance_support import add_department_people, developer, identity
+from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, planner_filter, view_settings, close_popover  # noqa: F401
 from .test_workspace_search import workspace_row
 
@@ -108,6 +108,7 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
         person = h.configure("people", {"display_name": "Dr. Olivia Quinn", "title": "Registrar",
                                         "directory_section": section, "work_extension": "6543" if section.startswith("Beta") else "1234",
                                         "staff_number": "PRIVATE-BETA" if section.startswith("Beta") else "PRIVATE-ALPHA"})["record"]
+        add_current_rank(h, person['id'])
     context, page = sign_in(browser, live_server, role, viewport={"width": width, "height": 900})
     try:
         page.emulate_media(color_scheme=scheme)
