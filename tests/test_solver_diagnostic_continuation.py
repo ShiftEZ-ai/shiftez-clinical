@@ -77,6 +77,18 @@ def test_diagnostic_continuation_survives_checkpoint_and_never_reprepares(h, mon
     assert resumed['additions'] == original['additions'] and resumed['removals'] == original['removals']
 
 
+def test_preparation_reuses_legacy_key_for_its_input_snapshot(h, monkeypatch):
+    data, options = shortfall(h), GenerationOptions()
+    prepared = cp_sat._prepare(data, 3, 1, SolverControl(), options, False, False)
+    legacy_key = solver_resume.resume_key(data, options, False, False, legacy=True)
+    assert legacy_key != solver_resume.resume_key(data, options, False, False)
+    state = solver_resume.compress_state(solver_resume.prepared_state(legacy_key, prepared))
+
+    monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Legacy checkpoint rebuilt preparation'))
+    result = cp_sat.generate(data, 3, deterministic=True, _diagnostic_continuation=True, resume_state=state)
+    assert result['status'] == 'candidate_with_gaps' and result['preparation_reused']
+
+
 def test_preparation_preserves_live_coverage_and_rebuilds_format_four(h, monkeypatch):
     data, options = shortfall(h, quota=True), GenerationOptions()
     prepared = cp_sat._prepare(data, 3, 1, SolverControl(), options, False, False)

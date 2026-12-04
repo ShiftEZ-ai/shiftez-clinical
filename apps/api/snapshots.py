@@ -1460,7 +1460,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
                 if current_openings:
-                    shared_inputs['_current_openings'] = {key: live_inputs[key]
+                    # Previews compare department openings. Publication also enforces the captured openings.
+                    authority = '_preview_openings' if operational else '_current_openings'
+                    shared_inputs[authority] = {key: live_inputs[key]
                         for key in (*_OPENING_KEYS, "locations", "services", "resource_pools")}
             if rule_map_bindings and workspace.status in {"draft", "submitted", "approved"}:
                 from packages.domain.rule_lines import seeded_policies

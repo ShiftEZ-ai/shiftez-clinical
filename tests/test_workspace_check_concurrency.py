@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
+from .test_resources_calendars import pool as resource_pool, typ, update
 
 CHECK_PAYLOAD = {'reason': 'Check synthetic rota'}
 
@@ -25,12 +26,12 @@ def check_harness(request):
 
 
 @pytest.fixture
-def paused_check(monkeypatch):
+def paused_check(monkeypatch, check_harness):
     entered, release = Event(), Event()
     evaluate = planning.evaluate
 
     def held(data, **options):
-        if not entered.is_set():
+        if data['workspace']['id'] == check_harness.checked_workspace['id'] and not entered.is_set():
             assert all(isinstance(data.get(key), dict) for key in (
                 '_scope_interval_cache', '_policy_applies_cache', '_allocation_match_cache'))
             entered.set()
@@ -88,6 +89,11 @@ def test_slow_check_allows_an_ordinary_write_and_preserves_reply_and_audit(check
 def test_check_rejects_inputs_changed_during_computation(check_harness, paused_check, change):
     h = check_harness
     workspace = h.checked_workspace
+    if change == 'configuration':
+        resource = resource_pool(h, capacity=2)
+        duty = typ(h, resource)
+        workspace = h.shift(h.workspace(), typ=duty['id'])['workspace']
+        h.checked_workspace = workspace
     before = stored_check(h, workspace)
     entered, release = paused_check
     key = str(uuid.uuid4())
@@ -102,7 +108,7 @@ def test_check_rejects_inputs_changed_during_computation(check_harness, paused_c
             elif change == 'policy':
                 h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][0]})
             elif change == 'configuration':
-                h.configure('categories', {'name': 'Concurrent category', 'starts_on': '2020-01-01'})
+                update(h, 'resource_pools', resource, capacity=1)
             else:
                 h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'kind': 'prefer_off',
                           'first_day': '2026-10-05', 'last_day': '2026-10-05', 'points': 1})
@@ -139,7 +145,9 @@ def test_check_reauthenticates_before_saving(check_harness, paused_check):
 
 def test_check_uses_a_coherent_read_snapshot(check_harness, monkeypatch):
     h = check_harness
-    workspace = h.checked_workspace
+    resource = resource_pool(h, capacity=2)
+    duty = typ(h, resource)
+    workspace = h.shift(h.workspace(), typ=duty['id'])['workspace']
     entered, release = Event(), Event()
     snapshot = planning.domain_snapshot
     seen = []
@@ -158,7 +166,7 @@ def test_check_uses_a_coherent_read_snapshot(check_harness, monkeypatch):
                 assert db.scalar(text('SHOW transaction_isolation')) == 'repeatable read'
                 assert db.scalar(text('SHOW transaction_read_only')) == 'on'
         data = snapshot(db, workspace, **options)
-        seen.append([row['name'] for row in data['categories'].values()])
+        seen.append(data['resource_pools'][resource['id']]['capacity'])
         return data
 
     monkeypatch.setattr(planning, 'domain_snapshot', held)
@@ -168,12 +176,12 @@ def test_check_uses_a_coherent_read_snapshot(check_harness, monkeypatch):
                             key=key, status=409)
         try:
             assert entered.wait(10)
-            h.configure('categories', {'name': 'Added after snapshot began', 'starts_on': '2020-01-01'})
+            update(h, 'resource_pools', resource, capacity=1)
         finally:
             release.set()
         assert check.result(timeout=10)['error']['code'] == 'STALE_INPUTS'
-    assert 'Added after snapshot began' not in seen[0]
-    assert 'Added after snapshot began' in seen[-1]
+    assert seen[0] == 2
+    assert seen[-1] == 1
     assert_no_receipt(h, key)
 
 

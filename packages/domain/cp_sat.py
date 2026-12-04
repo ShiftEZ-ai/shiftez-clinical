@@ -2016,7 +2016,12 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     check_resume()
     key = resume_key(snapshot, options, feasibility_only, diagnostic_proposal)
     check_resume()
-    prepared = restore(resume_state, key, check=check_resume) if _on_model is None and _on_objectives is None else None
+    prepared = None
+    if _on_model is None and _on_objectives is None:
+        restore_key = key
+        if resume_state and resume_state.get('model') and resume_state.get('key') != key:
+            restore_key = resume_key(snapshot, options, feasibility_only, diagnostic_proposal, legacy=True)
+        prepared = restore(resume_state, restore_key, check=check_resume)
     saved_checkpoint.pop('model', None)
     saved_checkpoint.pop('prepared', None)
     check_resume()

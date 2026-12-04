@@ -110,7 +110,11 @@ def test_closed_clinic_set_skips_sessions_in_every_template_generation_path(h, m
     elif method == 'expand':
         result = {'workspace': materialise(h, series)}
     else:
-        result = reconcile(h, original, series, from_on='2026-10-04')
+        captured = reconcile(h, original, series, from_on='2026-10-04')
+        assert captured['removed_count'] == 0
+        assert [row['occurrence_on'] for row in h.detail(captured['workspace'])['shifts']] == ['2026-10-04', '2026-10-05']
+        refreshed = h.refresh_draft_baseline(captured['workspace'])
+        result = reconcile(h, refreshed, series, from_on='2026-10-04')
         assert result['removed_count'] == 1
     assert [row['occurrence_on'] for row in h.detail(result['workspace'])['shifts']] == ['2026-10-05']
 
@@ -131,7 +135,10 @@ def test_short_set_opening_keeps_template_sessions_for_calendar_validation(h, me
         result = h.command('coordinator', 'series.expand',
             {'workspace_id': workspace['id'], 'series_id': series['id']}, revision=workspace['revision'])
     else:
-        result = reconcile(h, original, series, from_on='2026-10-04')
+        captured = reconcile(h, original, series, from_on='2026-10-04')
+        assert 'CALENDAR_CLOSED' not in {finding['code'] for finding in captured['validation']['findings']}
+        refreshed = h.refresh_draft_baseline(captured['workspace'])
+        result = reconcile(h, refreshed, series, from_on='2026-10-04')
         assert result['removed_count'] == 0
     shifts = h.detail(result['workspace'])['shifts']
     assert [row['occurrence_on'] for row in shifts] == ['2026-10-04', '2026-10-05']

@@ -1998,8 +1998,11 @@ def _impact_sources(db, actor, value, items):
                 'The complete batch impact exceeds the session limit; split the batch', 409)
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
     shared = snapshot_inputs(db, org) if targets else None
-    before = {w.id: domain_snapshot(db, w, operational=True, shared_inputs=shared) for w in targets}
-    return targets, before, draft_edits
+    # Session-only edits use the draft's captured openings. Configuration changes compare department openings.
+    current_openings = not _session_writes(value, items, _SESSION_EDITS)
+    before = {w.id: domain_snapshot(db, w, operational=True, current_openings=current_openings,
+                                   shared_inputs=shared) for w in targets}
+    return targets, before, draft_edits, current_openings
 
 
 def _admit_session_edits(db, rows, draft_edits):
@@ -2038,15 +2041,16 @@ _SESSION_EDITS = {kind for kind in s.BULK_ITEM_KINDS if kind.startswith('shift.'
 def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None):
     from . import catalogue_preview
     from apps.api.snapshots import domain_snapshot, snapshot_inputs
-    targets, before, draft_edits = sources
+    targets, before, draft_edits, current_openings = sources
     _admit_session_edits(db, rows, draft_edits)
-    if _session_writes(value, items, _SESSION_EDITS):
+    if not current_openings:
         admitted = {(reply.get('workspace') or {}).get('id') for row in rows for reply in row.get('results', [])}
         targets = [workspace for workspace in targets if workspace.id in admitted]
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
     shared = snapshot_inputs(db, org) if targets else None
     captured = [{"workspace_id": w.id, "name": w.name, "status": w.status, "before": before[w.id],
-                 "after": domain_snapshot(db, w, operational=True, shared_inputs=shared),
+                 "after": domain_snapshot(db, w, operational=True, current_openings=current_openings,
+                                          shared_inputs=shared),
                  "saved": None} for w in targets]
     impacts = catalogue_preview.evaluate_preview({"response": {}, "workspaces": captured})["impacts"] if captured else []
     warnings = [{"workspace_id": impact["workspace_id"], **finding} for impact in impacts for finding in impact["introduced"]]

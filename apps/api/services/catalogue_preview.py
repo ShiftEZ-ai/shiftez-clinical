@@ -188,7 +188,7 @@ def capture_before(db, actor, command, *, skip_contact_snapshots):
     snapshots, event_windows = {}, []
     for row in rows:
         event_window = []
-        snapshots[row.id] = domain_snapshot(db, row, operational=True, shared_inputs=shared,
+        snapshots[row.id] = domain_snapshot(db, row, operational=True, current_openings=True, shared_inputs=shared,
                                             include_manifest=False,
                                             live_memberships=rank_preview, _event_currency=event_window)
         if event_window:
@@ -277,7 +277,7 @@ def build_preview(engine, prepared):
             w, baseline = replayed[ident]
             memo[(ident, w.revision)] = baseline
             workspaces.append({"workspace_id": w.id, "name": w.name, "status": w.status, "before": previous,
-                "after": domain_snapshot(db, w, operational=True, shared_inputs=shared,
+                "after": domain_snapshot(db, w, operational=True, current_openings=True, shared_inputs=shared,
                                          include_manifest=False,
                                          live_memberships=rank_preview, _event_now=captured_at),
                 "saved": domain_snapshot(db, w, shared_inputs=shared, mandatory_rules=False, _event_now=captured_at)

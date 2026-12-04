@@ -241,11 +241,6 @@
                                  ]}}}}
     },
     {
-      "key": "programme_rest_active", "role": "approver", "kind": "policy.activate",
-      "target": "$programme_rest", "revision": "$programme_rest.revision",
-      "payload": {"reason": "Independent synthetic scenario approval"}
-    },
-    {
       "key": "workspace",
       "role": "coordinator",
       "kind": "workspace.create",
@@ -255,6 +250,11 @@
         "ends_on": "2027-01-05",
         "baseline": {"mode": "custom", "sources": ["calendars"]}
       }
+    },
+    {
+      "key": "programme_rest_active", "role": "approver", "kind": "policy.activate",
+      "target": "$programme_rest", "revision": "$programme_rest.revision",
+      "payload": {"reason": "Independent synthetic scenario approval"}
     },
     {
       "key": "rest_tag",
