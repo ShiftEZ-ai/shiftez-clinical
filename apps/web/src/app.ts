@@ -52,7 +52,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoRefused,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,request,newest,background,leavePage,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,refreshSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -9250,7 +9250,6 @@ window.addEventListener('online',()=>{if(me){reconnectQueued=true;void onPulse()
 // Offline: the live stream stops too (a late message must not say Connected); the 10-second check reopens it.
 window.addEventListener('offline',()=>{drops++;connectionInterrupted=true;reconnectQueued=false;stream?.close();stream=null;showConnection(false);});
 const NO_UNDO='Nothing left to undo';
-type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
 const undoEdit=(w:Row):UndoEdit|null=>w.undo_edit?.revision===w.revision?w.undo_edit:null;
 const undoEditWords=(edit:UndoEdit)=>`${edit.own?'You':edit.author||'Another rota editor'} ${edit.label} · ${stamp(edit.at)}`;
 function undoBarButton(w:Row,reading=false){
@@ -9280,8 +9279,8 @@ function undoBarButton(w:Row,reading=false){
   return armed(b,'Confirm Undo?',()=>!!edit&&!edit.own);
 }
 const draftOnScreen=async()=>scheduleCache.drafts.get(workspaceId)?.workspace||(plannerMemo?.id===workspaceId&&plannerMemo.window?.workspace)||(await rotaMeta(workspaceId)).workspace;
-async function undoLast(w:Row,edit:UndoEdit){
-  const done=[{kind:'workspace.undo',result:await command('workspace.undo',{reason:'Undo',undo_of:edit.id},w.id,edit.revision).catch(e=>{throw undoRefused(e);})}];
+async function undoLast(w:Row,selected:UndoEdit){
+  const {edit,done}=await undoLatestDraft(w.id,selected);
   const before='Undone. The rota is back to before ',after=` ${edit.label}.`;
   await applyUndone(done);
   notifyUndone(done,!edit.own&&edit.author?[before,edit.author,after]:before+(edit.own?'you':'another rota editor')+after);
