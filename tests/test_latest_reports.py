@@ -1,6 +1,9 @@
 import hashlib
+import gzip
 from io import BytesIO
 import json
+import os
+from base64 import b64encode
 from pathlib import Path
 import sys
 import subprocess
@@ -327,6 +330,8 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     source = "${{ needs.checks.outputs.artifact_attempt }}"
     for job in ("unit", "browser"):
         assert ci[job]["with"]["artifact_attempt"] == source
+        assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
+    assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
     shards = reusable["jobs"]["tests"]
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
@@ -336,6 +341,9 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
+    build = next(step for step in shards["steps"] if step.get("name") == "Build web inputs for default-branch PR shards")
+    assert build["if"] == "env.PR_LOCAL_INPUTS == 'true'"
+    assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
     for job in (*ci.values(), shards):
@@ -365,6 +373,23 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")
 
 
+def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    plan = b'{"schema":1,"suites":{}}\n'
+    output = tmp_path / "outputs"
+    env = {**os.environ, "PR_LOCAL_INPUTS": "true", "INCLUDE_PLAN": "true", "SUITE": "unit",
+           "ARTIFACT_ATTEMPT": "1", "SHARD_PLAN": b64encode(gzip.compress(plan)).decode(),
+           "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    # There is no artifact transport checkout here, so any attempted download fails the step.
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, check=True)
+    restored = tmp_path / "checks-plan/shard-plan.json"
+    assert restored.read_bytes() == plan
+    assert output.read_text().splitlines() == [f"plan={restored}"]
+    with pytest.raises(subprocess.CalledProcessError):
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
+
+
 @pytest.fixture
 def download_steps(tmp_path, monkeypatch):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
@@ -372,7 +397,8 @@ def download_steps(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              browser_size=None, browser_limit=60):
+              sizes=None, limits=None):
+        sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
             data = BytesIO()
@@ -384,8 +410,9 @@ def download_steps(tmp_path, monkeypatch):
             row = {"id": artifact_id, "name": name, "expired": False}
             if fault != "missing_digest":
                 row["digest"] = "sha256:" + digest
-            if name.startswith("ci-browser-") and browser_size is not None:
-                row["size_in_bytes"] = browser_size
+            size = sizes.get(name, len(payload))
+            if size is not None:
+                row["size_in_bytes"] = size
             artifacts.append(row)
 
         def list_artifacts(command, *, timeout, stderr):
@@ -398,10 +425,12 @@ def download_steps(tmp_path, monkeypatch):
             artifact_id = int(command[-1].split("/")[-2])
             name = artifacts[artifact_id - 1]["name"]
             assert name in names
-            expected_limit = browser_limit if name.startswith("ci-browser-") else ci_artifacts.ARCHIVE_SECONDS
+            expected_limit = limits.get(name, ci_artifacts.ARCHIVE_SECONDS)
             assert timeout == expected_limit and check and stderr == subprocess.PIPE
             if fault == "timeout":
                 raise subprocess.TimeoutExpired(command, timeout)
+            if fault == "request":
+                raise subprocess.CalledProcessError(1, command)
             stdout.write(payloads[artifact_id])
 
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
@@ -490,16 +519,16 @@ def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, ca
     fetch, _ = download_steps
     names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
     destinations = {name: tmp_path / name for name in names}
-    assert fetch(names, destinations=destinations, browser_size=size, browser_limit=limit) == names
+    assert fetch(names, destinations=destinations, sizes={names[0]: size}, limits={names[0]: limit}) == names
     assert f"of {size} bytes in " in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("size", [None, -1, True, "211079956"])
+@pytest.mark.parametrize("size", [None, -1, True, "211079956", 0, 2.5])
 def test_invalid_browser_archive_size_is_refused_before_download(download_steps, tmp_path, size):
     fetch, _ = download_steps
     name = "ci-browser-1"
     with pytest.raises(SystemExit, match="Invalid run artifact metadata"):
-        fetch([name], destinations={name: tmp_path / name}, browser_size=size)
+        fetch([name], destinations={name: tmp_path / name}, sizes={name: size})
     subprocess.run.assert_not_called()
 
 
@@ -508,7 +537,26 @@ def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
     name = "ci-browser-1"
     target = tmp_path / name
     with pytest.raises(SystemExit, match="limit 106s"):
-        fetch([name], destinations={name: target}, fault="timeout", browser_size=211_079_956, browser_limit=106)
+        fetch([name], destinations={name: target}, fault="timeout", sizes={name: 211_079_956}, limits={name: 106})
     subprocess.run.assert_called_once()
     assert "0 of 211079956 bytes in " in capsys.readouterr().out
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("name", ["ci-web-1", "ci-plan-1", "ci-test-1-unit-1-1", "ci-test-1-browser-1-1"])
+def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tmp_path, capsys, name):
+    fetch, _ = download_steps
+    destinations = None if name.startswith("ci-test-") else {name: tmp_path / name}
+    assert fetch([name], destinations=destinations, sizes={name: 121_000_000}, limits={name: 61}) == [name]
+    assert f"{name} download:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["ci-plan-1", "ci-web-1", "ci-browser-1"])
+def test_fast_archive_failure_stops_without_retry(download_steps, tmp_path, capsys, name):
+    fetch, _ = download_steps
+    target = tmp_path / name
+    with pytest.raises(SystemExit, match="download failed"):
+        fetch([name], destinations={name: target}, fault="request")
+    subprocess.run.assert_called_once()
+    assert "0 of " in capsys.readouterr().out
     assert not target.exists()

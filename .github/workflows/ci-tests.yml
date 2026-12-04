@@ -25,6 +25,7 @@ jobs:
       UNIT_COUNT: ${{ inputs.unit_count }}
       BROWSER_COUNT: ${{ inputs.browser_count }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
+      PR_LOCAL_INPUTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
       REPLICA: ${{ inputs.replica }}
       BASE_SHA: ${{ inputs.base_sha }}
       CENSUS_BASE_DIR: ${{ github.workspace }}/.base-census
@@ -110,6 +111,7 @@ jobs:
         test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
         git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
     - name: Load artifact transport from the workflow commit
+      if: env.PR_LOCAL_INPUTS != 'true' || inputs.suite == 'browser'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.workflow_sha }}
@@ -125,18 +127,30 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        SHARD_PLAN: ${{ inputs.shard_plan }}
         INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1) }}
       run: |
-        inputs=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        set -o pipefail
+        inputs=()
+        if [ "$PR_LOCAL_INPUTS" != true ]; then
+          inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        fi
         if [ "$SUITE" = browser ]; then
           inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
-          inputs+=(--artifact "ci-plan-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/checks-plan")
-        fi
-        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
-        if [ "$INCLUDE_PLAN" = true ]; then
+          if [ "$PR_LOCAL_INPUTS" = true ]; then
+            test "${#SHARD_PLAN}" -gt 0
+            test "${#SHARD_PLAN}" -le 65536
+            mkdir -p "$RUNNER_TEMP/checks-plan"
+            printf '%s' "$SHARD_PLAN" | base64 -d | gzip -d > "$RUNNER_TEMP/checks-plan/shard-plan.json"
+          else
+            inputs+=(--artifact "ci-plan-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/checks-plan")
+          fi
           printf 'plan=%s/checks-plan/shard-plan.json\n' "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+        fi
+        if [ "${#inputs[@]}" -gt 0 ]; then
+          python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
         fi
     - name: Install the committed runtime pins
       env:
@@ -158,6 +172,11 @@ jobs:
         "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
+    - name: Build web inputs for default-branch PR shards
+      if: env.PR_LOCAL_INPUTS == 'true'
+      run: |
+        python scripts/build_web.py
+        python scripts/compiled_client.py stamp
     - name: Restore the locked Chromium and install system dependencies
       if: inputs.suite == 'browser'
       run: |
@@ -299,6 +318,9 @@ jobs:
       plan_sha256:
         type: string
         required: true
+      shard_plan:
+        type: string
+        required: false
       allowance_date:
         type: string
         required: true
