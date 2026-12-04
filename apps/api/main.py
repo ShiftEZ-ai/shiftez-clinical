@@ -2452,6 +2452,43 @@ def create_app(settings: Settings | None = None, engine=None):
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies})}
 
+    @app.get("/api/workspaces/{workspace_id}/closure-proposal")
+    def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
+        """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
+        Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
+        from .snapshots import domain_snapshot
+        from .services.planning import require_open_draft
+        from .services.planning_groups import unrestricted
+        from .services.workspace_access import require_edit
+        from packages.domain import recurrence
+        from packages.domain.time import aware, local_midnight
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            access = require_edit(db, actor, workspace)
+            require_open_draft(workspace)
+            require(unrestricted(db, actor, access), 'SESSION_DEFINITION_AUTHORITY',
+                    'Only the Rota Coordinator can change session definitions', 403)
+            first, last = schedule.window(db, workspace)
+            starts_on = max(starts_on or first, first)
+            ends_on = min(ends_on or last, last)
+            require(starts_on < ends_on, "INVALID_PERIOD", "The period must end after it starts")
+            zone = schedule.zone_of(db, workspace.department_id)
+            start, end = local_midnight(starts_on, zone), local_midnight(ends_on, zone)
+            # The last duty can finish after the period's local start-day cutoff.
+            shift = m.Shift
+            finish = db.scalar(select(func.max(shift.end)).where(shift.workspace_id == workspace.id,
+                shift.start >= start, shift.start < end, shift.series_id.is_not(None),
+                shift.cancelled.is_(False), shift.locked.is_(False)))
+            sessions = []
+            if finish is not None:
+                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                                       include_objectives=False, include_fairness=False, include_manifest=False)
+                sessions = recurrence.closure_proposal(data, start, end)
+            return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them
