@@ -7077,7 +7077,7 @@ async function exportsPage(target:HTMLElement){
   const pub=await publicationSource(target,'Exports','Files are copies of this version: they do not change when the rota is amended.');
   // Staff mostly want their duties in their own calendar: the subscription comes first for them.
   if(visit!==feedVisit||serial!==renderSerial)return;
-  const subscription=me?.person_id?await subscriptionPanel(visit):null;
+  const subscription=me?.person_id?subscriptionPanel(visit):null;
   const full=holdsLists(catalogues);
   if(subscription&&!full)target.append(subscription);
   if(!pub)target.append(nothingPublished(allowed('schedule')?button('Open Schedule',()=>navigate('schedule'),'secondary'):null));
@@ -7121,7 +7121,7 @@ async function exportsPage(target:HTMLElement){
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the
  *  link ends the old one, so both ask with the same-button confirm. */
-async function subscriptionPanel(visit:FeedVisit){
+function subscriptionPanel(visit:FeedVisit){
   const box=el('section',{class:'panel subscription'}),here=()=>visit===feedVisit;
   if(!here())return box;
   // D-057: the ⋯ menu stays open across a redraw of this panel or its page (a live update after the link changed):
@@ -7307,7 +7307,12 @@ async function subscriptionPanel(visit:FeedVisit){
     paint();
   }
   for(const panel of visit.panels.keys())if(!panel.isConnected)visit.panels.delete(panel);
-  visit.panels.set(box,display);await draw(true);if(here())display();return box;
+  visit.panels.set(box,display);
+  if(!visit.state&&!visit.uncertain){
+    box.append(el('h2',{class:'panel-title'},'Calendar subscription'),skeleton('line','Loading calendar settings…'));
+  }
+  void draw(true);
+  return box;
 }
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */

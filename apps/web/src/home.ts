@@ -37,7 +37,7 @@ export interface HomeHooks {
   /** The self-approved decisions this reader may see (the department's for audit readers, else their own), in the audit log's words. */
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
-  subscription:()=>Promise<HTMLElement>;
+  subscription:()=>HTMLElement;
   /** False once another page render started (a late reply must not touch the new page's title). */
   allowed:(page:string)=>boolean;
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
@@ -609,10 +609,10 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
 
 /** The calendar subscription panel (shared with Insights › Exports) opens below `anchor`; its button stays and closes
  *  it again (LIVE-52). */
-async function subscribeAfter(anchor:HTMLElement,trigger:HTMLElement,hooks:HomeHooks){
+function subscribeAfter(anchor:HTMLElement,trigger:HTMLElement,hooks:HomeHooks){
   const open=anchor.nextElementSibling?.matches('.subscription')?anchor.nextElementSibling:null;
   if(open){open.remove();trigger.setAttribute('aria-expanded','false');return;}
-  anchor.after(await hooks.subscription());trigger.setAttribute('aria-expanded','true');}
+  anchor.after(hooks.subscription());trigger.setAttribute('aria-expanded','true');}
 
 /** A linked person who cannot open the Schedule still subscribes to their duties from Home. */
 function calendarCard(hooks:HomeHooks){
