@@ -347,8 +347,8 @@ def check_duty_rank_authority(data, ids, spec):
             sid = ids[name]
             single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
             saved = [] if name == spec['expect']['checkpoint_scope'] and seed == seeds[0] else None
-            result = solve(single, seed, feasibility_only=bool(failures),
-                           checkpoint=saved.append if saved is not None else None)
+            checkpoint = (lambda state: saved.append(state.copy())) if saved is not None else None
+            result = solve(single, seed, feasibility_only=bool(failures), checkpoint=checkpoint)
             if failures:
                 assert result['solver_status'] == 'INFEASIBLE' and not result['additions'], result
             else:
