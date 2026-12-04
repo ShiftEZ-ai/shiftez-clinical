@@ -18,7 +18,7 @@ STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
 
 
-def test_toolchain_build_tracks_its_inputs_and_is_read_only_on_pull_requests():
+def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
     workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     inputs = workflow["on"]["pull_request"]["paths"]
     assert inputs == workflow["on"]["push"]["paths"]
