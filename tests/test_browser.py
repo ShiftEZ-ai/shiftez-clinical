@@ -333,7 +333,7 @@ class Traced:
         def close_keeping_trace(*args,**kwargs):
             failed=any(getattr(self.node,"rep_"+when,None) and getattr(self.node,"rep_"+when).failed for when in ("setup","call"))
             self.finish(context,keep=sys.exc_info()[0] is not None or failed)
-            if self.coverage is not None and not options.get("coverage_inventory"):
+            if getattr(self,"coverage",None) is not None and not options.get("coverage_inventory"):
                 for page in context.pages:
                     try:page.evaluate("window.__uiCoverage?.flush?.()")
                     except PlaywrightError as exc:print(f"UI coverage could not be flushed: {type(exc).__name__}")
