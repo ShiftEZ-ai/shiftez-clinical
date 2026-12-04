@@ -221,7 +221,7 @@ def assert_qualification_loss_and_replacement(h, pub, amendment, code):
         assert view['health']['summary']['places_open'] == 1
         validation = view['workspace']['validation']
         assert validation['scope'] == 'published_changes' and not validation['valid']
-        errors = {(f['code'], f['person_id']) for f in validation['findings']
+        errors = {(f['code'], f['person_id']) for f in finding_observations(validation)
                   if f['shift_id'] == duty['id'] and f['severity'] == 'error'}
         assert {(code, person), ('COVERAGE_GAP', None)} <= errors
         assert [(row['places_filled'], row['places_needed']) for row in validation['coverage']] == [(1, 2)]
