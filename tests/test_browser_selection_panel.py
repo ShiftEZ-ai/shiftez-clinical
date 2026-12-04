@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, pick_view, press_escape, planner_tool  # noqa: F401
+from .test_browser import browser, live_server, sign_in, pick_view, press_escape, planner_tool, wait_held  # noqa: F401
 from .test_browser_rules_in_planner import rota, open_planner, synthetic_rules
 from .test_rule_templates import propose
 from .rules_support import rule_action, rule_row
@@ -39,6 +39,35 @@ def test_a_day_and_a_row_select_together_and_esc_clears(browser, live_server, h)
         expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
         expect(page.locator('.rk-selected')).to_have_count(0)
         assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_late_rule_map_keeps_focus_on_the_selected_day(browser, live_server, h):
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held = []
+    try:
+        page.route(f"**/api/workspaces/{w['id']}/rule-map", lambda route: held.append(route))
+        open_planner(page, w)
+        day = page.locator('.wk-day[data-rk*="2026-10-05"]').first
+        day.click()
+        panel = page.locator('.rk-panel')
+        expect(panel).to_contain_text('Working out which rules apply')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+        wait_held(page, held)
+
+        page.mouse.move(-1, -1)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
+        day.focus()
+        expect(day).to_be_focused()
+        held.pop().continue_()
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_be_visible()
+        expect(day).to_be_focused()
+
+        press_escape(page)
+        expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
+        expect(page.locator('.rk-selected')).to_have_count(0)
     finally:
         context.close()
 
@@ -311,5 +340,28 @@ def test_the_rule_highlight_is_never_under_the_selection_bar(browser, live_serve
         a, b = bar.bounding_box(), spot.bounding_box()
         apart = a['y'] >= b['y'] + b['height'] or b['y'] >= a['y'] + a['height'] or a['x'] >= b['x'] + b['width'] or b['x'] >= a['x'] + a['width']
         assert apart, (a, b)
+    finally:
+        context.close()
+
+
+def test_esc_right_after_a_click_closes_the_panel_it_opened(browser, live_server, h):
+    """Issue 2030: the panel took the focus only on the next frame, so an Esc pressed before it reached the page behind
+    the panel, which cleared the selection into the rota's rules and left the panel open. The click and the Esc run in
+    one task here, before any frame."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        open_planner(page, w)
+        page.locator('.wk-day[data-rk*="2026-10-05"]').first.focus()  # the rule map is read on the first focus
+        expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+        page.evaluate("() => document.activeElement.blur()")
+        page.evaluate("""() => {
+            document.querySelector('.wk-day[data-rk*="2026-10-05"]').click();
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+        }""")
+        expect(page.locator('.rk-panel')).to_have_count(0)
+        expect(page.locator('.rk-selected')).to_have_count(0)
+        assert errors == []
     finally:
         context.close()
