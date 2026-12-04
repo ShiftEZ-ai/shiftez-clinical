@@ -358,7 +358,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result['base_effective_until'] = base_until.isoformat() if base_until else None
         if report := result.get("quota_report"):
             report.update(scope="published_changes", context_complete=report["complete"], complete=False,
-                          basis="Changed duties and affected people, with retained issued evidence; not a complete department recheck. " + report["basis"])
+                          basis="Changed duties, duties affected by unavailability and affected people, with retained issued evidence, not a complete department recheck. " + report["basis"])
     if workspace.status in SETTLED:
         result["wishes"] = data["wishes"]
     if receipt is not None:

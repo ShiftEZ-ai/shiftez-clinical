@@ -27,6 +27,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
+_HOME_PROJECTION_VERSION = 1
 
 
 def _home_stamp(db, actor, now, max_days):
@@ -42,6 +43,7 @@ def _home_stamp(db, actor, now, max_days):
     # The audit timestamp closes the commit-to-notification gap.  Keep this
     # stamp process-independent so the durable Home projection is shared by
     # every API worker after a deploy.
+    from .published_changes import PUBLISHED_CHECK_VERSION
     from .rota_summary import validation_job_stamp
     # Dated grants start and expire at the department's midnight.
     today = now.astimezone(ZoneInfo(row.timezone)).date()
@@ -56,7 +58,8 @@ def _home_stamp(db, actor, now, max_days):
             .where(W.department_id == actor.department_id, W.status == 'submitted', W.archived_at.is_(None),
                    W.ends_on > today - horizon, W.starts_on < today + horizon,
                    C.kind == 'fingerprint', C.audience == CANONICAL_AUDIENCE).order_by(W.id)))
-    return (*row, latest_audit, today, review_stamps, validation_job_stamp(db, department_id=actor.department_id))
+    return (*row, latest_audit, today, review_stamps, PUBLISHED_CHECK_VERSION,
+            validation_job_stamp(db, department_id=actor.department_id))
 
 
 def rota_strip(db, actor, start, end, limit, offset):
@@ -152,12 +155,13 @@ def _home_uncached(db, actor, *, max_days):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), or_(W.status.in_(('submitted', 'approved')),
+            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces
+        from .rota_summary import checking_workspaces, summary_check
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
@@ -177,6 +181,13 @@ def _home_uncached(db, actor, *, max_days):
 
         def health(w):
             stored = checks[w.id]
+            if w.base_publication_id and w.id not in fresh:
+                from .planning import health as checked_health
+                current, validation, _, checked_at = summary_check(db, w, include_shifts=False)
+                stored = checks[w.id] = {**stored, 'health': checked_health(w, validation=validation),
+                                         'evaluated_at': checked_at}
+                if validation.get('fingerprint') == current:
+                    fresh.add(w.id)
             summary = stored.get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
@@ -204,8 +215,7 @@ def _home_uncached(db, actor, *, max_days):
 
         if can("coordinator"):
             checked = {w.id: health(w) for w in drafts}
-            # Stored blocking counts are actionable only while their check is
-            # current; stale drafts belong in the explicit unchecked bucket.
+            # Blocking counts are actionable only while their check is current.
             blocking = [w for w in drafts if checked[w.id][0] and checked[w.id][1]]
             for w in blocking:
                 add(10, "blocking", checked[w.id][1], **first([w]))
@@ -422,7 +432,8 @@ def home(db, actor, *, settings=None):
     settings = settings or Settings()
     max_days = settings.workspace_read_max_days
     from .notification_audience import is_test_identity
-    stamp = (_home_stamp(db, actor, now, max_days), settings.publish_test_people_only, is_test_identity(actor))
+    stamp = (_HOME_PROJECTION_VERSION, _home_stamp(db, actor, now, max_days),
+             settings.publish_test_people_only, is_test_identity(actor))
     from .read_projections import cached_department
     if db is not None:
         return cached_department(db, actor, 'home', digest([stamp, max_days]),

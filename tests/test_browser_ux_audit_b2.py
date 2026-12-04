@@ -806,12 +806,15 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
     issued, later = sorted(original['shifts'], key=lambda duty: duty['start'])
     assignment, = issued['participants']
     report = report_duty(h, pub, assignment['id'])['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
-              report['id'], report['revision'])
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                         report['id'], report['revision'])['record']
     path = f"/api/requests/{report['id']}/replacement"
     identity(h, 'home_coordinator', ['coordinator'])
     pulse = h.get('home_coordinator', '/api/pulse')
     stale_home = h.get('home_coordinator', '/api/home')
+    sample, = next(item['sample'] for item in stale_home['attention'] if item['key'] == 'absence_reported')
+    assert (sample['request_id'], sample['status'], sample['replace_action']) == (
+        report['id'], 'approved', report['details']['replace_action'])
     context, page = sign_in(browser, live_server, 'home_coordinator', viewport=viewport)
     try:
         page.add_init_script('window.EventSource = undefined')
@@ -825,7 +828,12 @@ def test_open_coordinator_home_replace_resolves_the_original_report(browser, liv
         home_url = page.url
 
         if replacement == 'unchanged-amendment':
+            # Publishing the unchanged duty requires the report to be pending.
+            pending = h.command('approver', 'request.undo', {'reason': 'Reconsider the report'},
+                                approved['id'], approved['revision'])['record']
             successor = amend_other_duty(h, pub, later)
+            h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                      pending['id'], pending['revision'])
         else:
             w = h.command('coordinator', 'workspace.create', {'name': 'Replacement rota', 'starts_on': '2026-10-06',
                 'ends_on': '2026-10-11', 'replaces_publication_id': pub})['workspace']
