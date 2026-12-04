@@ -1,0 +1,196 @@
+x-container: &container
+  platform: linux/amd64
+  pull_policy: missing
+  cgroup_parent: ${CGROUP_PARENT:?required}
+  security_opt: [no-new-privileges:true]
+
+x-restricted: &restricted
+  <<: *container
+  read_only: true
+  cap_drop: [ALL]
+
+x-healthcheck: &healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 6
+
+x-app: &app
+  <<: *restricted
+  image: ${APP_IMAGE_REPOSITORY:?required}@sha256:${APP_IMAGE_SHA256:?required}
+  init: true
+  tmpfs: [/tmp]
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    <<: *container
+    restart: unless-stopped
+    stop_grace_period: 60s
+    shm_size: 256m
+    image: ${DATABASE_IMAGE_REPOSITORY:?required}@sha256:${DATABASE_IMAGE_SHA256:?required}
+    env_file: ${DATABASE_ENV_FILE:?required}
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_PASSWORD_FILE: /run/runtime-inputs/bootstrap-password
+    volumes:
+      - database:/var/lib/postgresql/data
+      - type: bind
+        source: ${DATABASE_INPUT_DIR:?required}
+        target: /run/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DATABASE_INIT_DIR:?required}
+        target: /docker-entrypoint-initdb.d
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: ${DATABASE_CPUS:?required}
+    mem_limit: ${DATABASE_MEMORY:?required}
+    networks: [data]
+    healthcheck:
+      <<: *healthcheck
+      start_period: 120s
+      test: [CMD-SHELL, 'pg_isready -q -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    env_file: ${API_ENV_FILE:?required}
+    environment:
+      ROTA_ENV: production
+      DATABASE_URL_FILE: /run/runtime-inputs/database-url
+      FORWARDED_ALLOW_IPS: ${EDGE_IPV4:?required}
+      ROTA_IDENTITY_USERS_FILE: /var/lib/rota-identity/users
+    volumes:
+      - identity:/var/lib/rota-identity:rw
+      - type: bind
+        source: ${API_INPUT_DIR:?required}
+        target: /run/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: ${API_CPUS:?required}
+    mem_limit: ${API_MEMORY:?required}
+    networks: [default, data]
+    healthcheck:
+      <<: *healthcheck
+      start_period: 60s
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, os, sys, urllib.parse
+          origin = urllib.parse.urlsplit(os.environ["PUBLIC_ORIGIN"])
+          conn = http.client.HTTPConnection("localhost", 8000, timeout=3)
+          conn.request("GET", "/health/ready", headers={"Host": origin.netloc})
+          sys.exit(conn.getresponse().status != 200)
+
+  worker:
+    <<: *app
+    restart: unless-stopped
+    command: [python, -m, apps.worker.main]
+    env_file: ${WORKER_ENV_FILE:?required}
+    environment:
+      ROTA_ENV: production
+      DATABASE_URL_FILE: /run/runtime-inputs/database-url
+      ROTA_WORKER_ALIVE_FILE: /tmp/worker-alive
+    volumes:
+      - type: bind
+        source: ${WORKER_INPUT_DIR:?required}
+        target: /run/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: ${WORKER_CPUS:?required}
+    mem_limit: ${WORKER_MEMORY:?required}
+    networks: [default, data]
+    healthcheck:
+      <<: *healthcheck
+      start_period: 90s
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, sys, time
+          age = time.time() - os.stat(os.environ["ROTA_WORKER_ALIVE_FILE"]).st_mtime
+          sys.exit(not 0 <= age < int(sys.argv[1]))
+        - ${WORKER_HEARTBEAT_MAX_AGE_SECONDS:?required}
+
+  migration:
+    <<: *app
+    profiles: [ops]
+    command: [python, scripts/manage.py, check-migrations]
+    environment:
+      ROTA_ENV: production
+      DATABASE_URL_FILE: /run/runtime-inputs/database-url
+    volumes:
+      - type: bind
+        source: ${MIGRATION_INPUT_DIR:?required}
+        target: /run/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: ${MIGRATION_CPUS:?required}
+    mem_limit: ${MIGRATION_MEMORY:?required}
+    networks: [data]
+
+  edge:
+    <<: *restricted
+    restart: unless-stopped
+    # The edge image grants its binary a file capability; exec fails under cap_drop ALL without it.
+    cap_add: [NET_BIND_SERVICE]
+    image: ${EDGE_IMAGE_REPOSITORY:?required}@sha256:${EDGE_IMAGE_SHA256:?required}
+    env_file: ${EDGE_ENV_FILE:?required}
+    volumes:
+      - edge:/data
+      - type: bind
+        source: ${EDGE_CONFIG_FILE:?required}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EDGE_TLS_DIR:?required}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs: [/config]
+    cpus: ${EDGE_CPUS:?required}
+    mem_limit: ${EDGE_MEMORY:?required}
+    networks:
+      default:
+        ipv4_address: ${EDGE_IPV4:?required}
+    healthcheck:
+      <<: *healthcheck
+      start_period: 30s
+      test: [CMD, wget, -qO, /dev/null, 'http://localhost:8080/live']
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${RUNTIME_SUBNET:?required}
+          ip_range: ${RUNTIME_DYNAMIC_SUBNET:?required}
+  data:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DATA_SUBNET:?required}
+
+volumes:
+  database:
+    external: true
+    name: ${DATABASE_VOLUME:?required}
+  edge:
+    external: true
+    name: ${EDGE_VOLUME:?required}
+  identity:
+    external: true
+    name: ${IDENTITY_VOLUME:?required}
