@@ -223,6 +223,33 @@ def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser,
         context.close()
 
 
+@pytest.mark.parametrize('credential', ['eligibility', 'skill'])
+def test_published_credential_impact_is_a_warning_with_undo(browser, live_server, h, credential):
+    from .test_published_operational import _role_amendment, two_person_duty_amendment
+
+    catalogue = h.get('credentialer', '/api/catalogues')
+    if credential == 'eligibility':
+        two_person_duty_amendment(h)
+        label, verb = 'Clinics', 'End'
+        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
+    else:
+        _role_amendment(h, 'supervisor')
+        label, verb = 'Skills', 'Revoke'
+        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        panel = open_person(page, person(h))
+        section(panel, label).get_by_role('button', name=f'{verb} {name}', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'{verb} {name}')
+        dialog.get_by_label('Last day').fill('2026-10-05')
+        dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
+        dialog.get_by_role('button', name=verb, exact=True).click()
+        warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_server, h):
     from .test_published_operational import _role_amendment
 

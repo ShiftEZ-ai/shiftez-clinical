@@ -156,7 +156,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     require(workspace.status == 'draft', 'WORKFLOW_STATE', 'Staffing suggestions apply only to a draft', 409)
     source = domain_snapshot(db, workspace)
     from .published_changes import validation_scope
-    validation_scope(db, workspace, source)
+    evidence = {}
+    validation_scope(db, workspace, source, evidence=evidence)
     source.pop('_published_session_checks', None)
     source['focus_ids'] = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
@@ -201,6 +202,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     require(slot.start == s.InstantInterval(start=shift['start'], end=shift['end']).start
             and slot.end == s.InstantInterval(start=shift['start'], end=shift['end']).end,
             'FULL_ASSIGNMENT_REQUIRED', 'Staffing options must cover the complete assignment; configure a separate shorter duty when needed')
+    if 'policies' in evidence:
+        source['_active_policies'] = evidence['policies']
     source = prepare_assignment_trials(source)
     session_cache = {}
     baseline = evaluate(source, session_cache=session_cache)
@@ -222,7 +225,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
         target = {**shift, 'participants': base + [{**participant.model_dump(mode='json'),
             'id': str(uuid.uuid5(uuid.NAMESPACE_URL, source['fingerprint'] + shift['id'] + person_id)), 'shift_id': shift['id']}]}
         trial = {**source, 'shifts': [target if row['id'] == shift['id'] else row for row in source['shifts']]}
-        validation_scope(db, workspace, trial, own=[r for r in trial['shifts'] if r.get('workspace_id') == workspace.id])
+        validation_scope(db, workspace, trial, evidence=evidence,
+                         own=[r for r in trial['shifts'] if r.get('workspace_id') == workspace.id])
         result = evaluate(trial, session_cache=session_cache)
         relevant = [finding for finding in result['findings']
                     if finding['person_id'] == person_id or finding['shift_id'] == shift['id']]

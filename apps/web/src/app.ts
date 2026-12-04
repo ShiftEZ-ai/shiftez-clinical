@@ -5904,7 +5904,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const duties=plural(hit,'published duty','published duties');
       const impact=kind==='grants'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
       notify(hit?`${message} ${impact} The coordinators are told.`:message,
-        hit&&kind!=='grants'?'warning':'success',undefined,undefined,showAffected(result));};
+        hit?'warning':'success',undefined,undefined,showAffected(result),{undoOnWarning:true});};
     const showAffected=(result:Impacts|undefined)=>kind==='grants'&&result?.published_impact?.sessions?.length
       ?{label:'View affected duties',run:()=>showDialog('Affected published duties','',body=>body.append(...coverLines(result,zone(),true)))}
       :undefined;

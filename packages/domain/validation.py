@@ -36,6 +36,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
 ENGINE_VERSION = "manual-core-55"
+STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -1328,37 +1329,50 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
             and not restriction_blocks(data, person_id, shift, a, b))
 
 
-def cover_role_context(data, policies, *, grants=None):
+def cover_role_context(data, policies, *, grants=None, commitments=None):
     """Isolate qualification caches when comparing two versions of the same duty."""
     context = {**data, 'policies': policies, '_active_policies': policies,
                **{key: {} for key in ('_scope_interval_cache', '_scope_matches_cache', '_policy_applies_cache',
                                       '_line_index_cache', '_person_dates_cache', '_categories_cache',
-                                      '_capabilities_cache', '_qualification_cache')}}
+                                      '_capabilities_cache', '_qualification_cache', '_coverage_availability_cache',
+                                      '_restriction_index_cache', '_bucket_keys_cache', '_resolver_clock_cache')}}
     if grants is not None:
         context['grants'] = grants
         context['_person_rows'] = index_person_rows(context)
-    context['_supervision_commitments'] = supervision_commitments(context)
+    context.pop('_scope_membership_index', None)
+    context['_supervision_commitments'] = supervision_commitments(context) if commitments is None else commitments
     leadership.prepare(context)
     return context
 
 
-def cover_role_changed(data, previous, shift, participant, definition, *, loss_only=False):
+def cover_role_changed(data, previous, shift, participant, definition, *, loss_only=False, previous_shift=None):
     """Compare the scheduled person's skill seats, supervision and named lead qualification."""
     pid = participant['person_id']
     seats = [(requirement_window(shift, req), {c['capability_id'] for c in req['capabilities']})
              for req in definition['requirements'] if req.get('capabilities')]
-    supervises = bool(definition.get('supervision'))
+    supervision = definition.get('supervision')
     leads = bool(participant.get('team_lead'))
-    if not (seats or supervises or leads):
+    if not (seats or supervision or leads):
         return False
     if previous is None:  # A legacy publication has no frozen qualifications to compare.
         return True
 
-    def roles(context, a, b):
+    previous_shift = shift if previous_shift is None else previous_shift
+
+    def roles(context, duty, a, b):
         required = set().union(*(ids for (lo, hi), ids in seats if lo <= a and b <= hi))
-        skills = capabilities_for(context, pid, shift, a, b) & required if required else set()
-        return (skills, supervises and qualified_supervisor(context, shift, participant, a, b, definition=definition),
-                leads and leadership.coverage_qualified(context, pid, shift, a, b))
+        skills = capabilities_for(context, pid, duty, a, b) & required if required else set()
+        supervisor = bool(supervision) and qualified_supervisor(context, duty, participant, a, b, definition=definition)
+        lead = leads and leadership.coverage_qualified(context, pid, duty, a, b)
+        if loss_only:
+            return skills, supervisor, lead
+        # Rank determines trainee demand and the validator's rank-specific pairing and capacity limits.
+        trainee = bool(supervision) and is_trainee(context, supervision, participant, a, b)
+        ranks = categories_for(context, pid, a, b) if supervision else set()
+        # A lead can fail one Who and newly meet another without changing the aggregate result.
+        matches = tuple(leadership.matches(context, pid, duty, r, a, b)
+                        for r in leadership.requirements(context, duty, a, b)) if leads else ()
+        return skills, supervisor, lead, trainee, ranks, matches
 
     try:
         presence = presence_intervals(participant)
@@ -1366,15 +1380,16 @@ def cover_role_changed(data, previous, shift, participant, definition, *, loss_o
         # Keep malformed issued presence in scope so the validator can report it.
         return not loss_only
     for start, end in presence:
-        points = {t for span in authority_intervals(data, start, end) for t in span}
+        points = {t for context in (data, previous)
+                  for span in authority_intervals(context, start, end) for t in span}
         points.update(t for bounds, _ in seats for t in bounds if start < t < end)
         if leads:
-            for context in (data, previous):
-                points.update(t for a, b, _ in leadership.segments(context, shift, start, end, people=[pid])
+            for context, duty in ((data, shift), (previous, previous_shift)):
+                points.update(t for a, b, _ in leadership.segments(context, duty, start, end, people=[pid])
                               for t in (a, b))
         points = sorted(points)
         for a, b in zip(points, points[1:]):
-            old, new = roles(previous, a, b), roles(data, a, b)
+            old, new = roles(previous, previous_shift, a, b), roles(data, shift, a, b)
             if loss_only:
                 old_skills, old_supervisor, old_lead = old
                 skills, supervisor, lead = new
@@ -2315,7 +2330,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Restrictions in rule order, each with the only people it can apply to (most name one person): asked per participant.
     restrictions = [(p, named_people(p["definition"]["scope"])) for p in data["policies"]
                     if p["definition"]["rule"]["kind"] == "restriction"]
-    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in {'minimum_cover', 'maximum_participants'}]
+    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
 
     def cover_peers(policy, a, b):
         key = (policy['id'], (policy.get('template_line') or {}).get('line'), counting_key(policy), a, b)
