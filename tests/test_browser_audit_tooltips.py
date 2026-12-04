@@ -60,7 +60,7 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
               el('button',{id:'modal-help',type:'button','data-help':'','data-tip':'Deliberate modal explanation'},'About this modal'),
               rich,field('Modal draft name').wrap);
           })),'48px','570px');
-          modal.id='open-help-modal';
+          modal.id='open-help-modal';window.tooltipShowDialog=showDialog;
           const scroll=place(el('div',{id:'scroll-hints'},el('button',{id:'scroll-hint',type:'button','data-tip':'Help in a scrolling collection'},'Scroll help'),el('div',{},'More rows')),'48px','660px');
           scroll.style.setProperty('height','70px');scroll.style.setProperty('overflow','auto');
           scroll.lastElementChild.style.setProperty('height','240px');
@@ -197,6 +197,18 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
         expect(bar).to_be_visible()
         bar.get_by_role('button', name='Discard changes', exact=True).click()
         expect(modal).to_have_count(0)
+
+        # Help still shown on a control behind a modal that just opened (before the next frame's hit test drops it)
+        # is no layer of that modal: the first Escape closes the modal. One task, so no frame runs in between.
+        page.locator('#top-right').hover()
+        expect(tip).to_have_text('top-right: ' + text)
+        assert page.evaluate("""() => {
+          const {dialog}=window.tooltipShowDialog('Modal over help','',body=>body.append(document.createElement('input')));
+          const shown=!!document.querySelector('[role=tooltip]');
+          document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+          return [shown,dialog.isConnected];}""") == [True, False]
+        expect(tip).to_have_count(0)
+        page.mouse.move(width // 2, 750)
         page.keyboard.press('Shift')  # keyboard modality for the remaining focus-help checks
 
         # The same shared fallback escapes the clipped trigger parent when native popovers are unavailable.

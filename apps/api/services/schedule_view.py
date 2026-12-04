@@ -49,16 +49,15 @@ def can_read_duties(actor, *, team):
     return team or actor.person_id is not None
 
 
-def sources(db, actor, start, end, drafts=True, exclude=()):
-    """The sources meeting [start, end), light rows only (no sessions, no checks): current publications in force (staff:
-    the ones they are on) and, for planners, rotas still being planned. Returns (timezone, [(source, row, version)])."""
+def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False):
+    """Light sources in [start, end): in-force publications and, for planners, rotas still being planned."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     zone = schedule.zone_of(db, actor.department_id)
     if not can_read_duties(actor, team=planner):
         return zone, []
     pubs = [p for p in schedule.current_publications(db, [actor.department_id], start, end, light=True)
             if p.id not in exclude and p.workspace_id not in exclude]
-    if not planner:
+    if not planner and not include_colleagues:
         PP = m.PublicationPerson
         mine = set(db.scalars(select(PP.publication_id).where(PP.person_id == actor.person_id, PP.publication_id.in_(
             [p.id for p in pubs])))) if actor.person_id and pubs else set()
@@ -124,7 +123,7 @@ def summary(db, kind, row, zone):
                          for finding in check.get('findings', [])]}
 
 
-def _day_summary(source, zone, person_id=None, allowed_ids=None):
+def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False):
     """Project only this viewer's permitted sessions; staff responses never include source check facts."""
     mine = source['people'].get(person_id, set()) if person_id else None
     found = [r for r in source['rows'] if (mine is None or r.id in mine)
@@ -134,11 +133,11 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None):
     for r in found:
         entry = days.setdefault(day_of[r.id], {"sessions": 0, "open": 0, "errors": 0, "warnings": 0, "issue": None})
         entry["sessions"] += 1
-        if person_id:
+        if staff:
             entry.setdefault("duties", []).append({
                 "shift_id": r.id, "name": r.name, "short_code": r.short_code or '', "colour": r.colour or '',
                 "assignment_type_id": r.assignment_type_id, "start": aware(r.start).isoformat(), "end": aware(r.end).isoformat()})
-    if person_id or not days:
+    if staff or not days:
         return days
     for session in source['sessions']:
         if session['shift_id'] in day_of:
@@ -272,29 +271,33 @@ def operational_sources(db, actor, rows, zone, start, end, *, shifts=None, flagg
             for source, row, version in rows]
 
 
-def days(db, actor, start, end, if_none_match=None, collection_filter=None):
+def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, include_colleagues=False):
     """Day summaries of every source in [start, end). Returns (ETag, body), body None when the tag matches."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
-    zone, rows = sources(db, actor, start, end)
+    include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
+    zone, rows = sources(db, actor, start, end, include_colleagues=include_colleagues)
     rows = operational_sources(db, actor, rows, zone, start, end)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
     filtering = _collection_context(db, actor, collection_filter, zone)
-    tag = etag("days", start, end, actor.identity_id, actor.person_id, planner, zone,
+    tag = etag("days", start, end, actor.identity_id, actor.person_id, planner, zone, include_colleagues,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows], events, markers, filtering['signature'])
     if if_none_match == tag:
         return tag, None
     first, last = start.isoformat(), end.isoformat()
     result, allowed_by_source = {}, None
-    person = None if planner else actor.person_id
+    person = None if planner or include_colleagues else actor.person_id
     if filtering['tree']:
         shifts = viewer_published_shifts(db, actor, [row for source, row, _ in rows if source['kind'] == 'published'],
-                                         zone, start, end, team=planner)
+                                         zone, start, end, team=planner, include_colleagues=include_colleagues)
         for source, row, _ in rows:
             if source['kind'] == 'draft':
                 workspace = db.get(m.Workspace, row.id)
                 shifts += project_series_shifts(db, workspace, workspace_shifts(db, row.id))
-        if person:
+        if include_colleagues:
+            participants = {shift['id']: shift['participants'] for shift in shifts}
+            shifts = staff_department_shifts(db, actor, [staff_shift(shift, actor.person_id) for shift in shifts], participants)
+        elif person:
             shifts = [staff_shift(shift, person) for shift in shifts]
         _prepare_collection_data(db, actor, shifts, filtering)
         allowed_by_source = {}
@@ -309,17 +312,19 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None):
                 _summaries.pop(next(iter(_summaries)), None)
             _summaries[key] = found
         allowed = allowed_by_source.get(source['id'], set()) if allowed_by_source is not None else None
-        for d, counts in _day_summary(found, zone, person, allowed).items():
+        for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
             if first <= d < last:
                 result.setdefault(d, []).append({"source": source["id"], **counts})
     return tag, {"starts_on": first, "ends_on": last, "timezone": zone, "sources": [s for s, _, _ in rows],
                  "days": dict(sorted(result.items())), "events": events, "date_set_markers": markers}
 
 
-def viewer_published_shifts(db, actor, pubs, zone, start, end, *, team, hydrated=None):
+def viewer_published_shifts(db, actor, pubs, zone, start, end, *, team, hydrated=None, include_colleagues=False):
     if not can_read_duties(actor, team=team):
         return []
-    return published_shifts(db, pubs, zone, start, end, person_id=None if team else actor.person_id, hydrated=hydrated)
+    person_id = None if team or include_colleagues else actor.person_id
+    shifts = published_shifts(db, pubs, zone, start, end, person_id=person_id, hydrated=hydrated)
+    return [shift for shift in shifts if not inactive(shift)] if include_colleagues else shifts
 
 
 def published_shifts(db, pubs, zone, start, end, before=None, person_id=None, *, shift_ids=None, hydrated=None):
@@ -375,6 +380,36 @@ def staff_shift(shift, person_id):
         from .leave_disclosure import staff_overlap_labels
         result['double_booking_conflicts'] = staff_overlap_labels([
             row for row in result['double_booking_conflicts'] if row['person_id'] == person_id])
+    return result
+
+
+STAFF_COLLEAGUE_FIELDS = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
+
+
+def staff_colleague(participant):
+    return {key: participant[key] for key in STAFF_COLLEAGUE_FIELDS if key in participant}
+
+
+def staff_department_shifts(db, actor, shifts, participants):
+    """Extend an already redacted duty with public assignment fields for department colleagues."""
+    person_ids = {p['person_id'] for shift in shifts for p in participants[shift['id']]}
+    permitted = set(db.scalars(select(m.Person.id).where(m.Person.id.in_(person_ids),
+        department_person(actor.organisation_id, actor.department_id)))) if person_ids else set()
+    result = []
+    for shift in shifts:
+        assigned = [p for p in participants[shift['id']] if p['person_id'] in permitted]
+        assigned_ids = {p['person_id'] for p in assigned}
+        roster = []
+        for participant in assigned:
+            row = staff_colleague(participant)
+            # Preserve the viewer's existing pair only when both names are visible on this duty.
+            supervisor = participant.get('supervisor_person_id')
+            if supervisor in assigned_ids and actor.person_id in (participant['person_id'], supervisor):
+                row['supervisor_person_id'] = supervisor
+            roster.append(row)
+        result.append({**shift, 'participants': roster,
+                       'usual_assignee_unavailability': [row for row in shift.get('usual_assignee_unavailability', [])
+                                                         if row['person_id'] == actor.person_id]})
     return result
 
 
@@ -475,11 +510,12 @@ def publication_session_flags(db, actor, publication, shifts, zone):
     return [row for row in projected if row['id'] in ids]
 
 
-def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None):
-    """Published sessions in force overlapping [start, end), with their stored coverage and findings (planners) and the
-    people, places and clinics they name. Staff: only their own duties. Returns (ETag, body), body None when unchanged."""
+def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
+             include_colleagues=False):
+    """In-force published duties and their directory labels, with stored coverage and findings for planners."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
-    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude)
+    include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
+    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
     # Published duties are frozen, while names, pager numbers and places are read from current catalogues.
@@ -488,37 +524,47 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     filtering = _collection_context(db, actor, collection_filter, zone)
     hydrated = {}
     shifts = viewer_published_shifts(db, actor, [row for _, row, _ in rows], zone, start, end,
-                                     team=planner, hydrated=hydrated)
+                                     team=planner, hydrated=hydrated, include_colleagues=include_colleagues)
     coverage, findings = [], []
     visible_ids = {shift['id'] for shift in shifts}
     scheduled_participants = {shift['id']: shift['participants'] for shift in shifts} if not planner else {}
-    if shifts:
-        lo, hi = min(aware(shift['start']) for shift in shifts), max(aware(shift['end']) for shift in shifts)
+    # Staff overlap and absence flags are personal even in the department view.
+    flagged_shifts = ([shift for shift in shifts if any(p['person_id'] == actor.person_id for p in shift['participants'])]
+                      if include_colleagues else list(shifts))
+    if flagged_shifts:
+        lo = min(aware(shift['start']) for shift in flagged_shifts)
+        hi = max(aware(shift['end']) for shift in flagged_shifts)
         first, last = overlap_dates(lo, hi, zone)
         _, peers = sources(db, actor, first, last, drafts=False, exclude=exclude)
         peer_shifts = viewer_published_shifts(db, actor, [row for _, row, _ in peers], zone, lo, hi,
-                                              team=planner, hydrated=hydrated)
-        shifts.extend(shift for shift in peer_shifts if shift['id'] not in visible_ids)
-    shifts = [shift for shift in session_overlap_flags(db, actor, shifts, zone, team=planner)
-              if shift['id'] in visible_ids]
+                                             team=planner, hydrated=hydrated)
+        flagged_shifts.extend(shift for shift in peer_shifts if shift['id'] not in visible_ids)
+    flagged = session_overlap_flags(db, actor, flagged_shifts, zone, team=planner)
+    if include_colleagues:
+        flags = {shift['id']: shift for shift in flagged}
+        shifts = [flags.get(shift['id']) or staff_shift({**shift, 'absence_reports': []}, None) for shift in shifts]
+    else:
+        shifts = [shift for shift in flagged if shift['id'] in visible_ids]
     if session_id is not None:
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
     representation = "sessions-v2" if planner else "sessions-with-duty-colleague-directory-v2"
-    tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, zone, organisation.input_revision,
+    tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
+               zone, organisation.input_revision,
                organisation.availability_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'], *([session_id] if session_id is not None else []))
     if if_none_match == tag:
         return tag, None
+    if include_colleagues:
+        shifts = staff_department_shifts(db, actor, shifts, scheduled_participants)
     _prepare_collection_data(db, actor, shifts, filtering)
     shifts = _filter_shifts(shifts, filtering, collection_filter)
     staff_participant_counts = {}
-    if not planner:
-        # Resolve ranks for both lists together. Only the duty panel reads the extra assignees.
-        colleague_fields = ('id', 'person_id', 'start', 'end', 'segments', 'participation', 'team_lead', 'overtime', 'rank')
+    if not planner and not include_colleagues:
+        # Resolve ranks for both lists together. Only the duty panel reads the extra assignees in My duties.
         for shift in shifts:
             visible = {p['person_id'] for p in shift['participants']}
             if actor.person_id not in visible:
@@ -527,8 +573,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             for participant in scheduled_participants[shift['id']]:
                 if participant['person_id'] in visible:
                     continue
-                colleague = {key: participant[key] for key in colleague_fields if key in participant}
-                colleagues.append(colleague)
+                colleagues.append(staff_colleague(participant))
             if colleagues:
                 staff_participant_counts[shift['id']] = len(shift['participants'])
                 shift['participants'] = shift['participants'] + colleagues
