@@ -75,7 +75,7 @@ def test_late_worker_checkpoint_preserves_cancelled_run_for_continue(budget_h, m
         return {'status': 'cancelled', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(cp_sat, 'generate', solving)
-    assert worker.process_one(engine, settings=h.settings, kinds={'generation'})
+    assert h.process_jobs()
     assert stopped == [True]
 
     continued = h.command('coordinator', 'job.continue', {'reason': 'Continue the saved checkpoint'}, job_id)['job']
@@ -244,8 +244,8 @@ def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exi
                 return cp_model.FEASIBLE if exit_path == 'feasible' else cp_model.UNKNOWN
             assert extension_first
             assert model.proto.solution_hint.vars, 'The extended improvement lost its incumbent'
-            elapsed[0] += 35
             status = native(solver, model, callback)
+            elapsed[0] += 35
             extended_search.set()
             return status
 
@@ -256,15 +256,13 @@ def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exi
         call = len(calls)
         if call <= 3:
             native(solver, cp_model.CpModel(), None)
-        if call == 3:
-            hold_search()
-        elapsed[0] += (30, 5, 25, 35)[call - 1]
-        if call == 2:
-            return cp_model.INFEASIBLE
-        if call <= 3:
-            return cp_model.UNKNOWN
+            if call == 3:
+                hold_search()
+            elapsed[0] += (30, 5, 25)[call - 1]
+            return cp_model.INFEASIBLE if call == 2 else cp_model.UNKNOWN
         assert extension_first
         status = native(solver, model, callback)
+        elapsed[0] += 35
         extended_search.set()
         return status
 
@@ -279,7 +277,7 @@ def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exi
     monkeypatch.setattr(worker, 'close_generation_search', record_close)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        ran = pool.submit(worker.process_one, engine, settings=h.settings, kinds={'generation'})
+        ran = pool.submit(h.process_jobs)
         try:
             assert heartbeat_held.wait(15), 'The next heartbeat did not wait after reading the old allowance'
             if not extension_first:

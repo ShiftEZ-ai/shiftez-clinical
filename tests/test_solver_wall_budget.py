@@ -516,7 +516,7 @@ def test_last_unrestricted_confirmation_leaves_any_extension_for_search(h, clock
         limit = calls[-1][-1]
         if call <= 3:
             native(solver, cp_model.CpModel(), None)
-        clock[0] += min(limit, {1: 30, 2: 5, 3: confirmation_spend, 4: 35}[call])
+            clock[0] += min(limit, (30, 5, confirmation_spend)[call - 1])
         if call == 1:
             assert first_slice_stopped.wait(5), 'The watcher must record the first slice cutoff'
             return cp_model.UNKNOWN
@@ -532,6 +532,8 @@ def test_last_unrestricted_confirmation_leaves_any_extension_for_search(h, clock
             return cp_model.UNKNOWN
         assert limit >= 35
         status = native(solver, model, callback)
+        # Charge time after the first incumbent so the remaining 25 seconds can reach the weighted tier.
+        clock[0] += 35
         if outcome == 'clock_after_candidate':
             department_now[0] = cutoff
         return status

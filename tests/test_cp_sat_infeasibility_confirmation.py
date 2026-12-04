@@ -11,8 +11,12 @@ from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.solver_diagnostics import explain_conflict
 
 
-@pytest.mark.parametrize('confirmed', [cp_model.FEASIBLE, cp_model.UNKNOWN, cp_model.INFEASIBLE])
-def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, confirmed):
+CONFIRMATION_STATUSES = (cp_model.FEASIBLE, cp_model.UNKNOWN, cp_model.INFEASIBLE)
+CONFIRMATION_SECONDS = 12
+
+
+@pytest.fixture
+def generation_confirmation(h, clock, monkeypatch, confirmed):
     # Safety kinds are always mandatory. Keep a scored workload cap in the feasible cases.
     if confirmed == cp_model.INFEASIBLE:
         h.policy({'kind': 'restriction'})
@@ -21,7 +25,7 @@ def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, 
     data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
     data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report', 'diagnostic_seconds': 1}
     original, calls = SolverControl._solve_once, []
-    confirmation_seconds = 12
+    started_at = clock[0]
 
     def solve(control, solver, model, tier, *, extend_slice=True):
         if not isinstance(tier, int):
@@ -29,10 +33,10 @@ def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, 
         calls.append(solver.parameters.cp_model_presolve)
         if solver.parameters.cp_model_presolve:
             return cp_model.INFEASIBLE
-        elapsed = min(solver.parameters.max_time_in_seconds, confirmation_seconds)
+        elapsed = min(solver.parameters.max_time_in_seconds, CONFIRMATION_SECONDS)
         clock[0] += elapsed
         control.search_spent += elapsed
-        if elapsed < confirmation_seconds or confirmed == cp_model.UNKNOWN:
+        if elapsed < CONFIRMATION_SECONDS or confirmed == cp_model.UNKNOWN:
             return cp_model.UNKNOWN
         status = original(control, solver, model, tier, extend_slice=extend_slice)
         assert status == (cp_model.INFEASIBLE if confirmed == cp_model.INFEASIBLE else cp_model.OPTIMAL)
@@ -40,8 +44,14 @@ def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, 
 
     monkeypatch.setattr(SolverControl, '_solve_once', solve)
     result = generate(data, 45)
+    return result, calls, clock[0] - started_at
+
+
+@pytest.mark.parametrize('confirmed', CONFIRMATION_STATUSES)
+def test_generation_reports_only_confirmed_infeasibility(generation_confirmation, confirmed):
+    result, calls, simulated_search = generation_confirmation
     assert calls[:2] == [True, False]
-    assert result['search_elapsed_seconds'] >= confirmation_seconds
+    assert result['search_elapsed_seconds'] == pytest.approx(simulated_search)
     assert result['weighted_status'] == result['solver_status'] == confirmed.name
     if confirmed == cp_model.INFEASIBLE:
         assert result['status'] == 'requirements_conflict'
@@ -58,6 +68,13 @@ def test_generation_reports_only_confirmed_infeasibility(h, clock, monkeypatch, 
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
         else:
             assert result['status'] == 'needs_more_time' and 'conflict' not in result
+
+
+@pytest.mark.wall_benchmark
+@pytest.mark.parametrize('confirmed', CONFIRMATION_STATUSES)
+def test_infeasibility_confirmation_spend_is_included_in_search_time(generation_confirmation):
+    result, _, _ = generation_confirmation
+    assert result['search_elapsed_seconds'] >= CONFIRMATION_SECONDS
 
 
 @pytest.fixture
