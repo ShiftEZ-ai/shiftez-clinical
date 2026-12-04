@@ -2560,7 +2560,7 @@ def apply(db, actor, command, settings):
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
     item_kinds = {part["kind"] for part in batch["authorization_commands"]}
-    item_kinds.update(kind for pending in waiting.values() for item in pending
+    item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))
     undo_payload = {'items': undo, 'resolutions': undo_resolutions, 'undo_of': batch_id,
                     'reason': 'Undo: ' + value['reason'][:490]}
