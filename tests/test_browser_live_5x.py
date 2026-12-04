@@ -455,6 +455,39 @@ def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_f
         context.close()
 
 
+def test_home_calendar_says_a_saved_subscribe_whose_retry_was_refused_cannot_be_shown(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True).click()
+        # The server saves the Subscribe but its answer is lost; the retry is refused and its receipt cannot be read.
+        page.evaluate("""() => {
+            const fetchNow = window.fetch;
+            let step = 0;
+            window.fetch = async (...args) => {
+                const [path, init] = args;
+                if (path === '/api/commands' && JSON.parse(init.body).kind === 'calendar_feed.create') {
+                    step += 1;
+                    if (step === 1) { await fetchNow(...args); throw new TypeError('Failed to fetch'); }
+                    return new Response(JSON.stringify({error: {code: 'STALE_REVISION', message: 'Changed meanwhile'}}),
+                        {status: 409, headers: {'content-type': 'application/json'}});
+                }
+                if (step === 2 && typeof path === 'string' && path.startsWith('/api/commands/')) {
+                    window.fetch = fetchNow;
+                    throw new TypeError('Failed to fetch');
+                }
+                return fetchNow(...args);
+            };
+        }""")
+        page.get_by_role('button', name='Subscribe in my calendar').click()
+        expect(page.get_by_text(LATE_LINK, exact=True)).to_be_visible(timeout=15000)
+        expect(page.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_have_count(0)
+        assert page.evaluate("!document.querySelector('#main .subscription input[data-private]')")
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
+    finally:
+        context.close()
+
+
 def test_calendar_unsure_subscribe_never_reaches_the_next_account(private_feed_browser, live_server, h):
     published(h, days=2)  # the second person's duty keeps Add to calendar on the next account's Home
     # The next account has its own working link, never fetched yet: its panel must say so.
