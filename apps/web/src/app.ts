@@ -2627,11 +2627,12 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
       return [labels.join(' / '),details,...(decide?[decide(group)]:[])];});
     const list=table(['Group','Change',...(decide?['Decision']:[])],rows);list.classList.add('span-2');body.append(list);
   };
-  if(!plan.apply||!editable){
-    dockPanel({key:'baseline-review',title:editable?'Refresh draft baseline':'Review draft baseline',
+  if(!editable){
+    dockPanel({key:'baseline-review',title:'Review draft baseline',
       sub:message||undefined,width:620,build:({body})=>comparison(body)});
     return;
   }
+  if(!plan.apply){showDialog('Refresh draft baseline',message,body=>comparison(body));return;}
   const review=formDialog('Refresh draft baseline',message,form=>{
     const decisions=new Map<string,HTMLSelectElement>(),fixed:Record<string,string>={};
     // L11: Apply waits, saying why, until every conflict is decided ("Choose…" until then).
