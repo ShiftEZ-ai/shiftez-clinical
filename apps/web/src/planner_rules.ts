@@ -552,8 +552,7 @@ function drawPanel(focus=false){
     // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
     const h=aside.querySelector<HTMLElement>('h2');
     if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
-    // Only a focus request that could not land (for example, on a detached panel) is still pending.
-    drawWhenReady(state,focus&&!aside.contains(document.activeElement));
+    drawWhenReady(state);
     return;
   }
   loadSentences();
@@ -665,7 +664,7 @@ function drawPanel(focus=false){
       const into=()=>{const active=document.activeElement;if(aside.isConnected&&!aside.contains(active)&&(active===from||active===document.body))
         (aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
       into();
-      if(!aside.contains(document.activeElement))requestAnimationFrame(into);
+      if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
     }
   }
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
@@ -738,14 +737,14 @@ function dutiesOf(personId:string):HTMLElement{
 /** A pinned panel waiting for the rule map draws again once it arrives. Kept out of drawPanel on purpose: a callback
  *  waiting on the network there would share its scope (the panel, and through it the whole view) until the answer came,
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
-function drawWhenReady(state:object,focus:boolean){
+function drawWhenReady(state:object){
   if(!dataNow)return;
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
   const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
-  // Complete an opening focus move that could not land. A redraw otherwise preserves the current focus.
-  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel(focus&&(document.activeElement===document.body||document.activeElement===opener?.deref()));})
+  // The loading panel already took focus on open. A reply only restores focus that is still inside it.
+  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel();})
     .catch(e=>{if(mine())shown()?.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is

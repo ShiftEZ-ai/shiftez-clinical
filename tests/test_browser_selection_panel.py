@@ -43,6 +43,35 @@ def test_a_day_and_a_row_select_together_and_esc_clears(browser, live_server, h)
         context.close()
 
 
+def test_a_late_rule_map_keeps_focus_on_the_selected_day(browser, live_server, h):
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held = []
+    try:
+        page.route(f"**/api/workspaces/{w['id']}/rule-map", lambda route: held.append(route))
+        open_planner(page, w)
+        day = page.locator('.wk-day[data-rk*="2026-10-05"]').first
+        day.click()
+        panel = page.locator('.rk-panel')
+        expect(panel).to_contain_text('Working out which rules apply')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+        wait_held(page, held)
+
+        page.mouse.move(-1, -1)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
+        day.focus()
+        expect(day).to_be_focused()
+        held.pop().continue_()
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_be_visible()
+        expect(day).to_be_focused()
+
+        press_escape(page)
+        expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
+        expect(page.locator('.rk-selected')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_an_empty_cell_opens_its_details_and_all_rules_shows_the_rotas(browser, live_server, h):
     w, _ = rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -79,6 +108,8 @@ def test_returning_focus_to_the_grid_survives_the_rules_panel_loading_and_openin
         wait_held(page, held)
         panel = page.locator('.rk-panel')
         expect(panel.get_by_role('heading', level=2)).to_be_focused()
+        page.mouse.move(-1, -1)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
         day.focus()
         expect(day).to_be_focused()
         for route in held:
