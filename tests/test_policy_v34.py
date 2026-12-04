@@ -258,8 +258,9 @@ class ImporterV34Tests(unittest.TestCase):
                 )
             if name == 'ci.yml':
                 # A label added by a person must not start a new run and cancel the running one.
+                # Edits must recheck the pull request body.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened', 'ready_for_review'])
+                                 ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
                 self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
