@@ -408,8 +408,9 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
         show(page, 'schedule/month/2026-10-04')
         expect(page.locator('.topbar h1')).to_have_text('Schedule')
         expect(page.get_by_role('button', name=re.compile('^(Switch draft|Choose a draft)'))).to_have_count(0)
-        # QA-037: staff only ever read their own duties, so no My duties look-alike toggle that does nothing.
-        expect(page.locator('#main .planner-toolbar')).not_to_contain_text('My duties')
+        layers = view_settings(page.locator('.planner-toolbar'), 'Layers')
+        expect(layers.get_by_role('radio', name='My duties', exact=True)).to_have_attribute('aria-checked', 'true')
+        close_popover(page)
         for absent in ('Add session', 'New rota', 'Publish…', 'Filter'):
             expect(page.get_by_role('button', name=absent, exact=True)).to_have_count(0)
         month = page.get_by_role('region', name='Month view')
@@ -472,6 +473,78 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
         call = card.get_by_role('link', name=f'Call {colleague_name}, {mobile_type} {mobile}', exact=True)
         expect(call).to_have_attribute('href', 'tel:+12025550177')
         expect(card).not_to_contain_text(email)
+    finally:
+        context.close()
+
+
+def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(browser, live_server, h):
+    staff, colleague, _ = h.seed['people']
+    people = h.get('admin', '/api/catalogues?include=people')['people']
+    colleague_name = next(p['display_name'] for p in people if p['id'] == colleague)
+    types = {t['legacy_field']: t for t in h.get('admin', '/api/contact-types')['contact_types']}
+    phone, email = '+1 202 555 0177', 'private-colleague@example.test'
+    for field, value in [('work_phone', phone), ('work_email', email)]:
+        h.command('admin', 'person.contact.set', {'person_id': colleague, 'contact_type_id': types[field]['id'],
+                  'value': value, 'reason': 'Synthetic colleague contact'})
+    own = h.shift(h.workspace('Shared duty', '2026-10-04', '2026-10-06'), *at(4), people=[staff, colleague])
+    own_only = h.shift(own['workspace'], *at(5), people=[staff])
+    h.publish(own_only['workspace'])
+    first = h.shift(h.workspace('Colleague duties', '2026-10-06', '2026-10-11'), *at(6), people=[colleague])
+    second = h.shift(first['workspace'], *at(8), people=[colleague])
+    h.publish(second['workspace'])
+
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844})
+    try:
+        show(page, 'schedule/week/2026-10-04')
+        agenda = page.locator('#schedule-view')
+        own_item = agenda.locator(f'.ag-item[data-session="{own["shift_id"]}"]')
+        first_item = agenda.locator(f'.ag-item[data-session="{first["shift_id"]}"]')
+        second_item = agenda.locator(f'.ag-item[data-session="{second["shift_id"]}"]')
+        expect(first_item).to_have_count(0)
+        own_url = page.url
+        own_item.click()
+        page.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
+        card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
+        expect(card.get_by_role('list', name='Contact')).to_contain_text(phone)
+        expect(card).not_to_contain_text(email)
+        card.get_by_role('button', name='More', exact=True).click()
+        expect(card.locator('.pc-facts dd .pc-lines > span')).to_have_count(3)
+        card_url = page.url
+        card.get_by_role('button', name='Open in Schedule', exact=True).click()
+        expect(first_item).to_be_visible()
+        expect(second_item).to_be_visible()
+        expect(page.get_by_text('A saved filter refers to a record no longer available', exact=False)).to_have_count(0)
+        first_item.click()
+        expect(page.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True)).to_be_visible()
+        page.locator('.dock-panel').get_by_role('button', name='Close panel').click()
+
+        page.go_back()
+        expect(page).to_have_url(card_url)
+        if card_url != own_url:
+            page.go_back()
+        expect(page).to_have_url(own_url)
+        expect(own_item).to_be_visible()
+        expect(first_item).to_have_count(0)
+        layers = view_settings(page.locator('.planner-toolbar'), 'Layers')
+        layers.get_by_role('radio', name='Everyone', exact=True).click()
+        close_popover(page)
+        expect(first_item).to_be_visible()
+        expect(second_item).to_be_visible()
+        search = page.get_by_role('searchbox', name='Search sessions')
+        search.fill(colleague_name)
+        expect(agenda.locator(f'.ag-item[data-session="{own_only["shift_id"]}"]')).to_have_count(0)
+        expect(first_item).to_be_visible()
+        expect(second_item).to_be_visible()
+        expect(page.get_by_text('Hidden by filters', exact=True)).to_have_count(0)
+        layers = view_settings(page.locator('.planner-toolbar'), 'Layers')
+        layers.get_by_role('radio', name='My duties', exact=True).click()
+        close_popover(page)
+        expect(own_item).to_be_visible()
+        expect(first_item).to_have_count(0)
+        show(page, f'schedule/week/2026-10-04?shift={own["shift_id"]}')
+        expect(own_item).to_be_visible()
+        expect(first_item).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 2')
     finally:
         context.close()
 
