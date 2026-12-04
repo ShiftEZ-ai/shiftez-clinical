@@ -869,7 +869,7 @@ jobs:
     needs: [checks, browser]
     if: >-
       always() && !cancelled() && needs.checks.result == 'success' &&
-      (needs.browser.result == 'success' || needs.browser.result == 'skipped' && needs.checks.outputs.queue_run != '') &&
+      needs.browser.result == 'success' &&
       (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
        github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
     permissions:
@@ -893,18 +893,27 @@ jobs:
         path: candidate
         fetch-depth: 1
         persist-credentials: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: needs.checks.outputs.queue_run == ''
+    - name: Load artifact transport from the workflow commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        name: ci-plan-${{ needs.checks.outputs.artifact_attempt }}
-        path: .browser-evidence/plan
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: needs.checks.outputs.queue_run == ''
-      with:
-        pattern: ci-test-*-browser-*
-        path: .browser-evidence/shards
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: |
+          .github/scripts
+          ci
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks plan and browser shard artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+      run: |
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
+          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .browser-evidence/plan
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
+          --reports .browser-evidence/shards --report-suite browser
     - name: Generate browser coverage from the planned browser shards
-      if: needs.checks.outputs.queue_run == ''
       run: |
         python3 -I - <<'PY'
         import json
@@ -919,20 +928,6 @@ jobs:
         PY
         python3 -I candidate/.github/scripts/latest_reports.py .browser-evidence/shards --plan .browser-evidence/plan/shard-plan.json
         python3 -I candidate/scripts/ui_coverage_map.py .browser-evidence/shards .run/ui-coverage --head "$GITHUB_SHA"
-    - name: Read the verified browser evidence run and attempt
-      id: coverage-run
-      if: needs.checks.outputs.queue_run != ''
-      env:
-        QUEUE_RUN: ${{ needs.checks.outputs.queue_run }}
-      run: |
-        printf 'id=%s\nattempt=%s\n' "${QUEUE_RUN%:*}" "${QUEUE_RUN#*:}" >> "$GITHUB_OUTPUT"
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      if: needs.checks.outputs.queue_run != ''
-      with:
-        run-id: ${{ steps.coverage-run.outputs.id }}
-        github-token: ${{ github.token }}
-        name: ui-coverage-${{ steps.coverage-run.outputs.attempt }}
-        path: .run/ui-coverage
     - name: Match browser coverage to the candidate
       run: python3 -I -c 'import json, os; assert json.load(open(".run/ui-coverage/coverage.json"))["head"] == os.environ["GITHUB_SHA"]'
     - name: Keep the browser coverage map

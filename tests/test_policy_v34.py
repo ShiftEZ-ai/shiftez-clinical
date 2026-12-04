@@ -149,7 +149,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
             ('default branch push', 'push', 'refs/heads/dev', True, {}, full),
             ('failed browser', 'push', 'refs/heads/dev', True, {'browser': 'failure'}, full),
-            ('skipped browser without queue proof', 'push', 'refs/heads/dev', True,
+            ('skipped browser', 'push', 'refs/heads/dev', True,
              {'browser': 'skipped'}, full - {'browser'}),
             ('dispatch', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('admitted nightly', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
@@ -167,7 +167,7 @@ class ImporterV34Tests(unittest.TestCase):
             if label == 'queue landing' and not queue_run:
                 expected = full
             merge_base = 'refs/heads/release/v1.2.3' if label == 'release merge group' else 'refs/heads/' + default
-            if default == 'main' and label in {'queue landing', 'merge group', 'default branch push'}:
+            if default == 'main' and label in {'merge group', 'default branch push'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
@@ -205,9 +205,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.checks.outputs.queue_run == ''": not queue_run,
-                        "needs.checks.outputs.queue_run != ''": queue_run,
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
-                        "needs.browser.result == 'skipped'": results.get('browser') == 'skipped',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.browser_count != '0'": label != 'no affected browsers',
                         "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
