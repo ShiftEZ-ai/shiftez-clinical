@@ -95,18 +95,23 @@ def _protected_time_policy_ids(data):
     ids = {fact['id'] for fact in data.get('scheduling_facts', ()) if fact['kind'] == 'protected_time'}
     for row in data.get('source_bindings', ()):
         binding = row.get('data', row)
-        if binding.get('source_catalogue_id') == 'protected_time':
+        catalogue = binding.get('source_catalogue_id') or binding.get('rule_shape', {}).get('id')
+        if catalogue == 'protected_time':
             ids.add(binding['source_policy_id'])
             ids.update(destination['id'] for destination in binding['destinations']
                        if destination['kind'] == 'policy')
-    if not ids:
-        return ids
 
-    # The live snapshot retains lineage rows that the captured projection can omit.
+    # A conversion can postdate the capture. Its approved line pins identify protection without the captured binding.
     live = (data.get('_live_safety_staleness') or {}).get('policies', ())
     successors = defaultdict(set)
     for policy in chain(data.get('policies', ()), live):
         definition = policy['definition']
+        protection_sources = {pin['policy_id'] for line in definition['rule'].get('lines') or ()
+                              for pin in (line.get('source_bindings') or {}).values()
+                              if pin.get('catalogue_id') == 'protected_time'}
+        if protection_sources:
+            ids.add(policy['id'])
+            ids.update(protection_sources)
         for previous in (policy.get('_source_policy_id'), policy.get('replaces_id'),
                          definition.get('replaces_id'), *(definition.get('merged_ids') or ())):
             if previous:

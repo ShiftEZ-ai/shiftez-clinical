@@ -12,7 +12,7 @@ from math import gcd, lcm
 from fractions import Fraction
 from collections import defaultdict, deque
 from functools import cache
-from datetime import date, timedelta
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from ortools import __version__ as solver_version
@@ -25,7 +25,7 @@ from .participation import presence_intervals
 from .generation import (allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
-from .time import aware, duration_hours, local_midnight, overlaps
+from .time import aware, duration_hours, overlaps
 from .conditions import active_rules, counting_key, counting_views, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
@@ -942,13 +942,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         penalise(violation, policy, subject=pid)
 
     zone = data['organisation']['timezone']
-    authority = {local_midnight(date.fromisoformat(r[field]), zone)
-        for rows in (data['memberships'], data['grants'], data['policies'], data['eligibilities'],
-                     data.get('programme_memberships', []), data.get('rotations', []),
-                     list(data.get('programmes', {}).values()), list(data.get('cohorts', {}).values()),
-                     data.get('rotation_types', {}).values(), data['categories'].values(), data['capabilities'].values(),
-                     data.get('_duty_capabilities', {}).values(), data.get('_duty_categories', {}).values())
-        for r in rows for field in ('starts_on', 'ends_on') if r.get(field)}
+    coverage_inputs = coverage_boundary_inputs(data)
+    authority, _ = coverage_inputs
     peer_bounds = {aware(s[k]) for s in shifts for k in ('start', 'end')}
     peer_bounds.update(aware(p[k]) for p in participants.values() for k in ('start', 'end'))
     shift_lookup = {s['id']: s for s in shifts}
@@ -1313,7 +1308,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 for interval in scope_intervals(data, policy['definition']['scope'], None, start, end)
                 for boundary in interval}
 
-    lead_boundaries = coverage_boundary_inputs(data) if ordered_lead_duties else None
     for shift in shifts:
         control.check()
         sid = shift['id']
@@ -1328,7 +1322,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))} | {t for t in authority | peer_bounds if start < t < end}
         bounds.update(rule_boundaries(start, end))
         if sid in ordered_lead_duties:
-            bounds.update(coverage_boundaries(data, shift, start, end, inputs=lead_boundaries))
+            bounds.update(coverage_boundaries(data, shift, start, end, inputs=coverage_inputs))
         for r in definition['requirements']:
             bounds.update(t for t in (start + timedelta(minutes=r['from_minute']),
                 start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end) if start < t < end)

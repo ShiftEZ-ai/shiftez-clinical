@@ -88,6 +88,7 @@ def fact_policy(row):
     return {'id': row['id'], 'revision': row.get('revision', 1), 'department_id': row.get('department_id'),
             **({'_protected_interval': data['interval'], 'event_occurrence_id': row['event_occurrence_id']}
                if row.get('kind') == 'protected_time' and data.get('interval') else {}),
+            **({'_current_safety_scope': True} if row.get('_current_safety_scope') else {}),
             '_v2_source': True,
             **({'_overtime_fact': True, '_overtime_request': bool(row.get('request_id')),
                 '_overtime_source': data.get('offer_source'), '_overtime_dates': data.get('offer_dates')}
@@ -186,7 +187,7 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
                 continue
             source_id = source['policy_id']
             if safety_rule(policies[positions[source_id]]['definition']):
-                if not _has_identical_person_line(policies[positions[source_id]], fact):
+                if fact.get('_current_safety_scope') or not _has_identical_person_line(policies[positions[source_id]], fact):
                     policies.append(fact_policy(fact))
                 continue
             source_history.add(source_id)
@@ -718,8 +719,9 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
             if destination['kind'] == 'fact':
                 if (_safety_fact(row.get('data') or {})
                         and (row.get('kind') != 'protected_time'
+                             or row.get('_current_safety_scope')
                              or any(item['kind'] == 'policy' for item in binding['destinations']))):
-                    # A policy destination or non-calendar safety fact remains independently visible.
+                    # A fact that binds on current authority keeps its own scope.
                     continue
                 used_facts.add(row['id'])
                 line = row['data']['line']

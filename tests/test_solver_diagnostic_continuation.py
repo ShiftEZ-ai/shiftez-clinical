@@ -89,6 +89,35 @@ def test_preparation_reuses_legacy_key_for_its_input_snapshot(h, monkeypatch):
     assert result['status'] == 'candidate_with_gaps' and result['preparation_reused']
 
 
+@pytest.mark.parametrize('diagnostic', [False, True])
+def test_restored_solver_preparation_uses_current_safety_scope(h, monkeypatch, diagnostic):
+    from .test_resources_calendars import update
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Synthetic expiring restriction rank',
+        'starts_on': '2026-01-01'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-01-01'})
+    if diagnostic:
+        h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    draft = h.shift(h.workspace(), people=[])['workspace']
+    update(h, 'categories', rank, ends_on='2026-10-04')
+    h.policy({'kind': 'restriction'}, {'conditions': {'conditions': [
+        {'field': 'category_ids', 'op': 'any', 'values': [rank['id']]},
+    ]}})
+    data, saved = h.snapshot(draft), []
+    data['people'] = {person: data['people'][person]}
+    options = {'deterministic': True, '_diagnostic_continuation': diagnostic}
+    first = cp_sat.generate(data, 3, checkpoint=store_checkpoints(saved), **options)
+    assert [row['participant']['person_id'] for row in first['additions']] == [person], first
+
+    monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Continuation rebuilt the preparation'))
+    resumed = cp_sat.generate(data, 3, resume_state=solver_resume.compress_state(saved[0]), **options)
+    assert resumed['status'] == first['status'] and resumed['preparation_reused'], resumed
+    assert resumed['additions'] == first['additions']
+    assert list(finding_observations(resumed['validation'])) == list(finding_observations(first['validation']))
+
+
 def test_preparation_preserves_live_coverage_and_rebuilds_format_four(h, monkeypatch):
     data, options = shortfall(h, quota=True), GenerationOptions()
     prepared = cp_sat._prepare(data, 3, 1, SolverControl(), options, False, False)

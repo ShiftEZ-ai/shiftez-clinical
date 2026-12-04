@@ -320,7 +320,9 @@ def check_duty_skill_validity(data, ids, spec):
 @register_check
 def check_duty_rank_authority(data, ids, spec):
     from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.solver_resume import compress_state, decompress_state, restore
     from packages.domain.time import aware
+    from packages.domain.validation import categories_for
 
     person = ids['practitioner']
     placed = copy.deepcopy(data)
@@ -339,17 +341,27 @@ def check_duty_rank_authority(data, ids, spec):
     scope = {'conditions': {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [ids[captured['rank']]]}]}}
     assert scope_matches_throughout(data, scope, person, expired, aware(expired['start']), aware(expired['end']))
 
-    for seed in spec['expect']['seed_robustness']['seeds']:
+    seeds = spec['expect']['seed_robustness']['seeds']
+    for seed in seeds:
         for name, failures in spec['expect']['validator'].items():
             sid = ids[name]
             single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
-            result = solve(single, seed, feasibility_only=bool(failures))
+            saved = [] if name == spec['expect']['checkpoint_scope'] and seed == seeds[0] else None
+            result = solve(single, seed, feasibility_only=bool(failures),
+                           checkpoint=saved.append if saved is not None else None)
             if failures:
                 assert result['solver_status'] == 'INFEASIBLE' and not result['additions'], result
             else:
                 candidate = feasible(single, result)
                 assert [row['person_id'] for row in shift(candidate, sid)['participants']] == [person]
-    return {'assertions': {'validator', 'captured_scope', 'seed_robustness'},
+            if saved is not None:
+                prepared = restore(decompress_state(compress_state(saved[0])), saved[0]['key'])
+                assert prepared is not None
+                for view in (prepared['data'], prepared['before_data']):
+                    a, b = aware(expired['start']), aware(expired['end'])
+                    assert ids[captured['rank']] in categories_for(view, person, a, b)
+                    assert ids[captured['rank']] not in categories_for(view, person, a, b, for_duty=True)
+    return {'assertions': {'validator', 'captured_scope', 'checkpoint_scope', 'seed_robustness'},
             'bindings': {'rank_duty': len(spec['expect']['validator']['after_expiry']),
                          'supervised_duty': len(spec['expect']['validator']['after_trainee_start'])}}
 

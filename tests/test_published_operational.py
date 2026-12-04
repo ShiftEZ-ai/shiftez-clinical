@@ -205,6 +205,54 @@ def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h
     assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
 
 
+@pytest.mark.parametrize('source', ['calendar_fact', 'catalogue_conversion'])
+def test_current_protection_checks_an_unchanged_amendment_duty_after_capture(h, source):
+    from .test_resources_calendars import update
+    from .test_rule_catalogue_api import approve, line, propose
+    from .test_rule_catalogue_v2_api import proposed
+    from .test_scheduling_facts_api import decide
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Synthetic protection rank',
+        'starts_on': '2026-10-05' if source == 'calendar_fact' else '2026-01-01'})['record']
+    rule_line = line(who={'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+        weekdays=[6], start_time='08:00', end_time='12:00',
+        numbers={'apply': {'value': None, 'level': 'mandatory'}})
+    if source == 'catalogue_conversion':
+        approve(h, propose(h, 'protected_time', [rule_line])['record'])
+    pub, amendment = two_person_duty_amendment(h)
+    amendment = h.lifecycle(h.lifecycle(amendment, 'submit')['workspace'], 'approve', 'approver')['workspace']
+
+    if source == 'calendar_fact':
+        fact = h.command('coordinator', 'calendar.protection.propose', {
+            'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': person,
+            'line': rule_line, 'reason': 'Protect time for the current rank',
+        })['fact']
+        decide(h, fact)
+        update(h, 'categories', rank, starts_on='2026-10-04')
+    else:
+        conversion = proposed(h)
+        h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
+                  conversion['id'], conversion['revision'])
+    unaffected = h.detail(amendment)
+    assert unaffected['workspace']['validation']['valid']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+
+    detail = h.detail(amendment)
+    assert detail['change_diff']['sessions'] == []
+    [duty] = detail['shifts']
+    expected = {('RESTRICTION', person, duty['id']), ('COVERAGE_GAP', None, duty['id'])}
+    check = detail['workspace']['validation']
+    assert {(f['code'], f['person_id'], f['shift_id']) for f in finding_observations(check)
+            if f['severity'] == 'error'} >= expected
+    refused = h.lifecycle(amendment, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert {(f['code'], f['person_id'], f['shift_id']) for f in finding_observations(refused['details'])
+            if f['severity'] == 'error'} >= expected
+    assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
+
+
 def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch):
     from apps.api.services import published_changes
     from apps.api.services.rota_summary import current_check

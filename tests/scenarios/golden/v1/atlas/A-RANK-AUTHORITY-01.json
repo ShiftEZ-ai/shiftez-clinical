@@ -1,7 +1,7 @@
 {
   "id": "A-RANK-AUTHORITY-01",
   "check": "check_duty_rank_authority",
-  "revision": 2,
+  "revision": 3,
   "title": "Duty placement and supervision use effective ranks",
   "intent": "Require a current rank for restricted cover and supervision of a newly effective trainee even when recorded as staff.",
   "pressure": "A continuing membership loses its required rank on the second day. On the same day another rank becomes effective and requires supervision.",
@@ -66,6 +66,7 @@
       "supervised_duty"
     ],
     "captured_scope": {"session": "after_expiry", "rank": "expiring"},
+    "checkpoint_scope": "before_expiry",
     "validator": {
       "before_expiry": [],
       "after_expiry": [

@@ -595,6 +595,20 @@ def test_overnight_supervision_respects_consecutive_grants(h, gap):
     assert result['status'] == ('requirements_conflict' if gap else 'candidate_feasible')
 
 
+@pytest.mark.parametrize('collection', ['programmes', 'cohorts', 'rotation_types'])
+def test_overnight_solver_splits_coverage_at_current_definition_dates(h, collection):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain.cp_sat import _prepare
+    from packages.domain.solver_control import SolverControl
+
+    out = h.shift(h.workspace(), people=[], start='2026-10-04T20:00:00+03:00', end='2026-10-05T04:00:00+03:00')
+    data = h.snapshot(out['workspace'])
+    data['policies'] = []  # Other rule clocks may independently cut the duty at midnight.
+    data['_current_safety_scope_inputs'] = {collection: {'definition': {'starts_on': '2026-10-05'}}}
+    prepared = _prepare(data, 3, 1, SolverControl(), GenerationOptions(), False, False)
+    assert [row[0] for row in prepared['live_coverage']] == [out['shift_id']] * 2
+
+
 @pytest.mark.parametrize('named', [False, True])
 @pytest.mark.parametrize('unrelated_rule', [False, True, 'preference', 'advisory_quota', 'mandatory_quota', 'limit'])
 def test_split_overnight_authority_does_not_invent_full_duty_pairing(h, named, unrelated_rule):

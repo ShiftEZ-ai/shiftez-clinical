@@ -2,6 +2,7 @@
 from collections import OrderedDict
 from copy import deepcopy
 from functools import lru_cache
+from itertools import chain
 import json
 from typing import Annotated, Any, get_args, get_origin
 import uuid
@@ -18,6 +19,7 @@ from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_
 from packages.contracts import schemas as s
 from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.rule_lines import fact_policy
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -1005,9 +1007,19 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         frozen_policies = [policy for policy in frozen_policies
                            if (policy.get("id") not in replaced or s.safety_rule(policy.get("definition") or {})
                                or _zero_limit_policy(policy) is not None)]
+    facts = current.get("scheduling_facts", result.get("scheduling_facts", []))
+    protection = [fact for fact in facts if fact["kind"] == "protected_time"
+                  and fact.get("status", "active") == "active" and fact.get("on", True)]
+    scope_inputs, current_scopes = _current_safety_scopes(
+        frozen, current, chain(active_current_policies, map(fact_policy, protection)))
+    fact_scopes = {fact["id"] for fact in protection if fact["id"] in current_scopes}
+    for ident in fact_scopes:
+        del current_scopes[ident]
+    if current_scopes or fact_scopes:
+        result["_current_safety_scope_inputs"] = scope_inputs
+
     # A reviewed catalogue conversion replaces its source only when the destination
     # is itself present and at least as strict in the same overlay.
-    scope_inputs, current_scopes = _current_safety_scopes(frozen, current, active_current_policies)
     frozen_by_id = {policy.get("id"): policy for policy in frozen_policies}
     overlay_keys = {(policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True))
                     for policy in frozen_policies + live_policies}
@@ -1023,8 +1035,6 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                             and _catalogue_destination_at_least_as_strict(frozen_by_id[source_id], policy)}
     frozen_policies = [policy for policy in frozen_policies if policy.get("id") not in converted_source_ids]
     if current_scopes:
-        result["_current_safety_scope_inputs"] = scope_inputs
-
         def ordinary_scopes(policies):
             return [({**policy, "_skip_safety_scope": True} if policy["id"] in current_scopes else policy)
                     for policy in policies if current_scopes.get(policy["id"]) is not policy]
@@ -1147,7 +1157,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                 aliases.setdefault((source_id, policy["revision"]), []).append(policy["id"])
     result["exceptions"] += [{**row, "policy_id": alias} for row in live_exceptions
                              for alias in aliases.get((row.get("policy_id"), row.get("policy_revision")), ())]
-    result["scheduling_facts"] = current.get("scheduling_facts", result.get("scheduling_facts", []))
+    result["scheduling_facts"] = [({**fact, "_current_safety_scope": True} if fact["id"] in fact_scopes else fact)
+                                  for fact in facts]
     result["people"] = {ident: dict(row) for ident, row in (current.get("people") or {}).items()}
     result["_live_safety_staleness"] = {
         key: sorted_rows(current.get(key, []))
