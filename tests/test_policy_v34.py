@@ -440,6 +440,12 @@ class ImporterV34Tests(unittest.TestCase):
                     else:
                         self.assertNotIn('environment', job)
 
+        for path in sorted(workflows.glob('*.yml')):
+            doc = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
+            events = doc['on']
+            if events == 'push' or set(events) == {'push'}:
+                self.assertTrue(all('environment' not in job for job in doc['jobs'].values()), path.name)
+
     def test_shard_workflow_keeps_browser_diagnostics_separate(self):
         workflow = HELPERS.parent / "workflows/ci-tests.yml"
         job = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]["tests"]
