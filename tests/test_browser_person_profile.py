@@ -263,11 +263,16 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         confirm.get_by_role('button', name='Revoke', exact=True).click()
         expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         page.get_by_role('button', name='View affected duties').click()
-        impact = page.get_by_role('dialog', name='Affected published duties')
+        impact = page.get_by_role('region', name='Affected published duties')
         duties = impact.locator('.impact-list li')
         expect(duties).to_have_count(1)
         expect(duties.first).to_contain_text('Dated cover qualification')
         expect(duties.first).to_contain_text('6 Oct 2026')
+        assert impact.evaluate('n => n.contains(document.activeElement)')
+        page.keyboard.press('Escape')
+        expect(impact).to_have_count(0)
+        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
+                             " || a?.textContent?.trim() === 'View affected duties'; }")
     finally:
         context.close()
 
