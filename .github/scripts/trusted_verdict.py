@@ -13,10 +13,11 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(TRUSTED / "ci")]
 import working_policy as policy
 import known_skips
 import canary_evidence
+import hosted_ci as hosted
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, pr_changed_files,
+from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, duration_shards, pr_changed_files,
                         pr_required_files, pr_scope, pr_unit_files,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, verify_nightly_selection)
@@ -64,12 +65,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         actual = [path for row in shards for path in row["files"]]
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
-        if pr_unit_only:
-            if suite == "unit":
-                count_ok = count_ok and (len(shards) == 1 or set(actual) == set(expected))
-            else:
-                count_ok = not shards
-        elif partial and not shards:
+        if pr_unit_only and suite == "browser":
+            count_ok = not shards
+        elif not pr_unit_only and partial and not shards:
             count_ok = exact_base
         if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
@@ -81,6 +79,13 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
                     scope, inventory, base=plan["base_sha"], candidate=plan["sha"], trusted_sha=trusted_sha,
                     labels=pr_labels)):
             raise ValueError("Unit-only plan differs from the verified pull request selection")
+        durations = TRUSTED / "ci/hosted-durations.json"
+        if plan.get("duration_sha256") != canary_evidence.sha(durations):
+            raise ValueError("Unit-only plan uses different duration weights")
+        seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
+        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], settings()["unit_shards"])
+        if len(plan["suites"]["unit"]["shards"]) != len(shards):
+            raise ValueError("Unit-only plan differs from the verified balanced shard count")
     elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
