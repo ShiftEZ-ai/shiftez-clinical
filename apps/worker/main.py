@@ -19,7 +19,7 @@ import apps.api.services.catalogue_proof_identity as proof_identity
 from sqlalchemy import Text, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles
@@ -526,7 +526,11 @@ def queue_generation_outcome(db, job):
     from apps.api.serialization import job_outcome
     outcome = job_outcome(job.status, job.result)
     if outcome != 'cancelled':
-        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=f'generation-finished:{job.id}',
+        prior_attempts = (job.search_control or {}).get('attempts_before_requeue')
+        event_key = f'generation-finished:{job.id}'
+        if prior_attempts is not None:
+            event_key += f':{prior_attempts}'
+        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
 
 
@@ -576,13 +580,24 @@ def coerce_diagnostic_candidate(snapshot, result):
     return result
 
 
+def review_allocation_quality(snapshot, result):
+    from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
+
+    if (not result or result.get('status') not in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'}
+            or 'allocation_quality' in result):
+        return result
+    limits = allocation_quality_limits(snapshot)
+    quality = allocation_quality_receipt(limits, (result.get('validation') or {}).get('quota_report'))
+    return {**result, 'allocation_quality': quality} if quality else result
+
+
 def recover_checkpoint_candidate(snapshot, result):
     """Rebuild visible validation for a checkpoint before exposing it for review."""
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or (result or {}).get('diagnostic_proposal'))
     if not result:
         return result
     if not result.get('checkpointed') or isinstance(result.get('validation'), dict):
-        return coerce_diagnostic_candidate(snapshot, result)
+        return review_allocation_quality(snapshot, coerce_diagnostic_candidate(snapshot, result))
     from packages.domain.proposal_reconciliation import overlay
 
     additions = list(range(len(result.get('additions') or [])))
@@ -592,10 +607,10 @@ def recover_checkpoint_candidate(snapshot, result):
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
-    return {**result, 'status': status, 'validation': validation,
-            'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
-            'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
-                        if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')}
+    return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
+        'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
+        'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
+                    if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
 
 
 def encoded_job_json(dialect, value):
@@ -699,7 +714,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.progress = job_progress_record(old.progress)
                 old.revision += 1
                 continue
-        old.status = "queued" if old.attempts < 3 else "failed"
+        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0)
+        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
         if native_cp_sat and stale_generation_compiler(old.input_snapshot):
@@ -1015,7 +1031,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 setattr(job, key, value)
             inspect(job).info['read_projections_prepared'] = True
             job.revision += 1
-            persist_completed_candidate_evidence(db, evidence)
+            if 'input_snapshot' in values:
+                persist_completed_candidate_evidence(db, job, evidence)
             queue_generation_outcome(db, job)
             if prepared is not None:
                 for key, value in encoded.items():
@@ -1139,7 +1156,19 @@ def elapsed_progress(progress, since_report):
 
 
 def heartbeat_job(db, claim, progress):
-    job = lease_job(db, claim["id"])
+    return _renew_locked_job(db, claim, lease_job(db, claim["id"]), progress)
+
+
+def close_generation_search(db, claim, progress, extension_after):
+    """Close search under the Add time lock, or hand its accepted extension to the solver."""
+    job = lease_job(db, claim['id'])
+    controls = dict(job.search_control or {}) if job is not None else {}
+    if controls.get('stop') or controls.get('minutes', 0) * 60 <= extension_after:
+        progress = {**progress, 'stage': 'validating'}
+    return dict(job.search_control or {}) if _renew_locked_job(db, claim, job, progress) else None
+
+
+def _renew_locked_job(db, claim, job, progress):
     if not job or job.status != "running" or job.attempts != claim["attempt"] or job.worker_id != WORKER_ID:
         return False
     identity = db.get(m.Identity, job.requested_by)
@@ -1778,6 +1807,27 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         def search_control():
             with control_lock:
                 return dict(search_controls)
+        def close_search(extension_after, search_seconds):
+            nonlocal lease_deadline, search_controls
+            # Keep an older heartbeat from replacing the controls returned by the closing write.
+            with checkpoint_write_lock:
+                with progress_lock:
+                    current_progress = {**elapsed_progress(progress, time.monotonic() - progress_reported_at),
+                                        'search_elapsed_seconds': search_seconds}
+                renewed_at = time.monotonic()
+                try:
+                    controls = retry_write(engine, lambda db: close_generation_search(
+                        db, claim, current_progress, extension_after), deadline=lease_deadline, serialize=False)
+                except (DatabaseWriteTimeout, OperationalError) as exc:
+                    log.warning('job_search_close_deferred', extra={'job_id': claim['id'],
+                                'error_code': type(exc).__name__})
+                    return
+                if controls is None:
+                    stopped.set()
+                else:
+                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                    with control_lock:
+                        search_controls = controls
         def renew(db, snapshot):
             with progress_lock:
                 current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
@@ -1788,7 +1838,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
             return time.monotonic(), alive, dict(controls or {})
         def maintain_lease():
-            nonlocal lease_deadline
+            nonlocal lease_deadline, search_controls
             while not finished.wait(min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))):
                 if time.monotonic() >= lease_deadline:
                     stopped.set()
@@ -1803,14 +1853,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
                         if alive and snapshot is not None:
                             clear_checkpoint(snapshot[0])
-                    if alive:
-                        lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                        with control_lock:
-                            search_controls.clear()
-                            search_controls.update(controls)
-                    else:
-                        stopped.set()
-                        return
+                        if alive:
+                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            with control_lock:
+                                search_controls = controls
+                        else:
+                            stopped.set()
+                            return
                 except DatabaseWriteDeferred:
                     continue  # Keep liveness independent of the writer without extending an unrenewed lease.
                 except DatabaseWriteTimeout:
@@ -1851,10 +1900,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 result = (scheduler(claim["input"], progress=report, cancelled=stopped.is_set,
                                     **({'workers': solver_workers, 'resume_state': claim.get('resume_state'),
                                         'checkpoint': checkpoint, 'search_control': search_control,
+                                        'close_search': close_search,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                result = review_allocation_quality(claim['input'], result)
                 if deferred_generation:
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}

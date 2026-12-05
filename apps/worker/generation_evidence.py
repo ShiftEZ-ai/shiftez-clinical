@@ -3,7 +3,7 @@ import csv
 import io
 import json
 
-from sqlalchemy import insert
+from sqlalchemy import delete, insert
 from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import _write_timeouts
@@ -59,13 +59,20 @@ def prepare_completed_candidate_evidence(db, job, baseline, result):
     return result, manifest, prepare_evidence_rows(db, job.id, evidence if has_evidence else None)
 
 
-def persist_completed_candidate_evidence(db, batches):
-    if not batches:
+def persist_completed_candidate_evidence(db, job, batches):
+    replace = 'attempts_before_requeue' in (job.search_control or {})
+    if not batches and not replace:
         return
     connection = db.connection()
+    table = JobCandidateEvidence.__table__
+    if replace:
+        # Replace the clash phase's rows in the same transaction as the new result and reference.
+        connection.execute(delete(table).where(table.c.job_id == job.id))
+    if not batches:
+        return
     if connection.dialect.name == 'postgresql':
         _copy_evidence(connection, batches)
     else:
-        statement = insert(JobCandidateEvidence.__table__)
+        statement = insert(table)
         for batch in batches:
             connection.execute(statement, batch)

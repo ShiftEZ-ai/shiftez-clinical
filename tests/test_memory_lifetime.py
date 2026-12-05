@@ -46,11 +46,18 @@ def test_reclaims_only_after_complete_response_above_configured_threshold(monkey
         steps.append('dependency_cleanup')
     async def send(message):
         steps.append(message['type'])
-    monkeypatch.setattr(memory, 'resident_bytes', lambda: rss * 1024 * 1024)
+    observed_rss = 1024
+    monkeypatch.setattr(memory, 'resident_bytes', lambda: observed_rss * 1024 * 1024)
     monkeypatch.setattr(memory, 'release_memory', lambda: steps.append('reclaim'))
-    asyncio.run(memory.MemoryReclamationMiddleware(app, threshold)({'type': 'http', 'path': '/api/workspaces'}, None, send))
-    assert steps[:3] == ['http.response.start', 'http.response.body', 'dependency_cleanup']
-    assert ('reclaim' in steps) is reclaims
+    middleware = memory.MemoryReclamationMiddleware(app, threshold)
+    scope = {'type': 'http', 'path': '/api/workspaces'}
+    response_steps = ['http.response.start', 'http.response.body', 'dependency_cleanup']
+    asyncio.run(middleware(scope, None, send))
+    assert steps == response_steps
+
+    observed_rss += rss
+    asyncio.run(middleware(scope, None, send))
+    assert steps == response_steps * 2 + (['reclaim'] if reclaims else [])
 
 
 def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monkeypatch):
@@ -58,15 +65,19 @@ def test_a_large_steady_process_reclaims_on_growth_not_after_every_response(monk
     rss, reclaims = [1024], []
     async def app(scope, receive, send):
         pass
+    def reclaim():
+        reclaims.append(rss[0])
+        if rss[0] == 1700:
+            rss[0] = 0  # The reading just after the second reclaim is unavailable.
     monkeypatch.setattr(memory, 'resident_bytes', lambda: rss[0] * 1024 * 1024)
-    monkeypatch.setattr(memory, 'release_memory', lambda: reclaims.append(rss[0]))
+    monkeypatch.setattr(memory, 'release_memory', reclaim)
     middleware = memory.MemoryReclamationMiddleware(app, 512)
-    for value in (1024, 1024, 1100, 1500, 1600, 1100, 1500, 1700):
+    for value in (0, 1024, 1024, 1100, 0, 1500, 1536, 1100, 1500, 1700, 1750, 1800):
         rss[0] = value
         asyncio.run(middleware({'type': 'http', 'path': '/api/home'}, None, None))
-    # 1024 reclaims (floor 1024); 1100/1500 < 1536; 1600 reclaims; the floor falls to 1100, so 1500 < 1612
-    # waits and 1700 (grew 600 MiB from 1100) reclaims.
-    assert reclaims == [1024, 1600, 1700]
+    # Growth first reaches the threshold at 1536, then the floor falls to 1100. The unavailable
+    # read after reclaiming at 1700 lets the next valid reading establish a new floor.
+    assert reclaims == [1536, 1700]
 
 
 def test_debug_probe_is_opt_in_and_contains_only_memory_and_job_identity(tmp_path, monkeypatch):

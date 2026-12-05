@@ -418,6 +418,8 @@ export function legend(label='Legend'){
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
   const fit=()=>{
     width=root.hidden||!root.isConnected?0:root.clientWidth;
+    // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
+    root.dataset.lgWidth=String(width);
     if(!width)return;
     root.querySelector(':scope>.lg-more')?.remove();
     const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
@@ -572,11 +574,13 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
+export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
+  const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
 export const note = (message: string, tone: NoticeTone = 'info', error?: unknown) => {
   // An error's message sits in its own span, so the message is still found on its own beside Report this problem.
   const n=el('div', {class: `notice ${tone}`, role: tone === 'error' ? 'alert' : 'note'}, tone==='error'?el('span',{},message):message);
-  if(tone==='error'){recordError(message,'notice');staleFault(error);const r=reporter(error);
-    if(r){const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));n.append(' ',b);}}
+  if(tone==='error'){recordError(message,'notice');staleFault(error);const b=reportButton(message,error);if(b)n.append(' ',b);}
   return n;
 };
 /** Whether the department's lists (the people catalogue among them) are held: only a /api/catalogues reply carries
@@ -590,24 +594,27 @@ export const refused=(e:unknown)=>e instanceof ApiError&&e.status===403;
  *  (DESIGN.md › Interaction contract). */
 const STATUS_PHRASE=/^(bad request|unauthori[sz]ed|forbidden|not found|method not allowed|request time-?out|conflict|gone|too many requests|(internal )?server error|not implemented|bad gateway|service (temporarily )?unavailable|gateway time-?out)\.?$/i;
 export const errorWords=(e:unknown)=>{const m=e instanceof Error?e.message.trim():'';return /\s/.test(m)&&!STATUS_PHRASE.test(m)?m:'';};
+/** A read answered with the write timeout: nothing was lost, so its note takes the warning tone (its words come from
+ *  api.ts READ_PLAIN). Matched on the code; every other failure, any other 503 included, keeps the error tone. */
+const busyReply=(e:unknown)=>e instanceof ApiError&&e.code==='COMMAND_WRITE_TIMEOUT';
 /** DL-045: the words for a read that failed, "Couldn’t load <name>." and the error's own words (errorWords): `name` is
  *  the area's own name ("the score review", "rotas"), never "data" or "this section". The only place these words are
  *  written (tests/test_web_read_errors.py); a toast for a failed read says them too. */
 export const couldntLoad=(name:string,e?:unknown)=>{const said=errorWords(e);return `Couldn’t load ${name}.${said?' '+said:''}`;};
 /** The one note for a read that failed (maintenance): a refusal says ROLE_REFUSED (info, no Retry); a read that timed out
- *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; any other failure says couldntLoad(name,
- *  e) in the error tone, then `after` (what that leaves, "The list is grouped by family."). Both with Retry inside the
- *  message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
+ *  (api.ts READ_TIMEOUT) says only "Didn’t load in 1:00." in the warning tone; a busy reply (busyReply) says
+ *  couldntLoad(name, e) in the warning tone too (nothing was lost); any other failure says couldntLoad(name, e) in the error tone; then `after`
+ *  (what that leaves, "The list is grouped by family."). All with Retry inside the message, said as they happen. `what`: the area's name for its Retry when several can show at once ("Retry loading
  *  rotas"). Never empty(): "none yet" is only what an answered read says. */
 export const readFailed=(name:string,e:unknown,retry?:()=>void,what?:string,after?:string)=>
   failedNote(couldntLoad(name,e)+(after?' '+after:''),e,retry,what);
 /** The same note for a check that failed rather than a read ("Couldn’t check who can take this duty."): `failed` is the
- *  whole sentence in the same voice; a refusal and a timeout read as for readFailed. */
+ *  whole sentence in the same voice; a refusal, a timeout and a busy reply read as for readFailed. */
 export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>{
   if(refused(e))return note(ROLE_REFUSED,'info');
-  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed;
-  const n=note(message,late?'warning':'error',e);n.classList.add('read-failed');
-  if(late)say(message);  // the error tone is an alert already
+  const late=e instanceof ApiError&&e.code==='READ_TIMEOUT',message=late?(e as Error).message:failed,calm=late||busyReply(e);
+  const n=note(message,calm?'warning':'error',e);n.classList.add('read-failed');
+  if(calm)say(message);  // the error tone is an alert already
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
@@ -1432,13 +1439,13 @@ export function notifyWaiting(replies:any[],me='',after?:()=>unknown){
  *  shortcut: matched by time (the next success message within 5 s); a command-scoped message id would be exact. */
 let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
   if (clause && tone === 'success' && Date.now() - clause.at < 5000) message = `${message} ${clause.text}`;
   if (tone === 'success') clause = null;
-  const undo = !action && tone === 'success' ? takeUndo() : null;
+  const undo = !action && (tone === 'success' || tone === 'warning' && options?.undoOnWarning) ? takeUndo() : null;
   // G-04: one outcome; a refusal that changed nothing and may be tried again (undoRefused) offers Try again.
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));

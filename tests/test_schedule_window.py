@@ -262,7 +262,7 @@ def test_staff_see_only_their_own_published_duties(h):
     h.shift(h.workspace("Draft with me", "2026-10-11", "2026-10-18"), "2026-10-12T08:00:00+03:00", "2026-10-12T12:00:00+03:00", people=[a])
     # A published rota the staff member is not on.
     other = h.shift(h.workspace("Colleagues", "2026-10-18", "2026-10-25"), "2026-10-19T08:00:00+03:00", "2026-10-19T12:00:00+03:00", people=[b])
-    h.publish(other["workspace"])
+    other_pub = h.publish(other["workspace"])["publication_id"]
     mine = days(h, "staff")
     assert [s["id"] for s in mine["sources"]] == [pid]  # no drafts, no rotas they are not on
     assert set(mine["days"]) == {"2026-10-04", "2026-10-09"}
@@ -282,6 +282,30 @@ def test_staff_see_only_their_own_published_duties(h):
     assert set(window["colleague_people"]) == {b}
     team = sessions(h)
     assert len(team["shifts"]) == 3 and len(team["shifts"][1]["participants"]) == 2 and team["coverage"]
+
+    client = h.client("staff")
+    path = "/api/schedule/sessions?start=2026-10-01&end=2026-11-01"
+    own = client.get(path)
+    expanded = client.get(path + "&include_colleagues=true", headers={"if-none-match": own.headers["etag"]})
+    assert expanded.status_code == 200 and expanded.headers["etag"] != own.headers["etag"]
+    result = expanded.json()
+    assert [s["id"] for s in result["sources"]] == [pid, other_pub]
+    assert set(result["people"]) == {a, b}
+    assert [{p["person_id"] for p in shift["participants"]} for shift in result["shifts"]] == [{a}, {a, b}, {b}]
+    assert result["shifts"][-1]["id"] == other["shift_id"]
+    assert result["coverage"] == result["findings"] == []
+    for shift in result["shifts"]:
+        for participant in shift["participants"]:
+            assert {"fixed", "override_reason", "source_actor_id", "private_reason"}.isdisjoint(participant)
+
+    path = "/api/schedule/days?start=2026-10-01&end=2026-11-01&include_colleagues=true"
+    expanded_days = h.get("staff", path)
+    assert set(expanded_days["days"]) == {"2026-10-04", "2026-10-09", "2026-10-19"}
+    assert all(entry["open"] == entry["errors"] == entry["warnings"] == 0 and entry["issue"] is None
+               for entries in expanded_days["days"].values() for entry in entries)
+    identity(h, "unlinked_schedule_browser", ["staff"])
+    assert h.get("unlinked_schedule_browser", path)["sources"] == []
+    assert h.get("unlinked_schedule_browser", path.replace("/days?", "/sessions?"))["shifts"] == []
 
 
 def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleagues(h):
@@ -321,6 +345,10 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
         'id': colleague, 'display_name': person['display_name'], 'short_code': person['short_code'], 'pager': pager}
     card = h.get('staff', f'/api/people/{colleague}/card')
     assert {c['value'] for c in card['contacts']} == {pager}
+    expanded = h.get('staff', '/api/schedule/sessions?start=2026-10-01&end=2026-11-01&include_colleagues=true')
+    assert {row['id'] for row in expanded['shifts']} == {shared['shift_id'], solo['shift_id']}
+    assert all(not row.get('double_booking_conflicts') and not row['absence_reports'] for row in expanded['shifts'])
+    assert all(value not in json.dumps(expanded) for value in (email, reason, attributes['private_note']))
 
     planned = sessions(h)['shifts'][0]
     assert planned['attributes'] == attributes
@@ -472,6 +500,9 @@ def test_published_sessions_resolve_people_only_in_the_acting_department(h):
     window = sessions(h)
     assert set(window['people']) == {local}
     assert any(p['person_id'] == outside for row in window['shifts'] for p in row['participants'])
+    expanded = h.get('staff', '/api/schedule/sessions?start=2026-10-01&end=2026-11-01&include_colleagues=true')
+    assert set(expanded['people']) == {local}
+    assert {p['person_id'] for row in expanded['shifts'] for p in row['participants']} == {local}
 
 
 def _budget(seconds):
