@@ -1477,12 +1477,13 @@ export function enhanceTooltips(){
     if(!hoverNode?.contains(e.target as Node))dismiss();
   },true);
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
-    const modal=e.target instanceof Element?e.target.closest('dialog[open]'):null;
-    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard. Nor may help on
-    // a control behind that modal (shown while the modal was still loading; the next frame's hit test drops it).
-    const modalEscape=!!modal&&(!hoverTarget||!modal.contains(hoverTarget)
-      ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
-    if(!helpFromFocus&&!modalEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+    const surface=e.target instanceof Element?e.target.closest('dialog[open],.side-panel'):null;
+    const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+    const dockedOpen=!surface&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
+    // A passive label in a focused modal or side panel must not take an Escape from its close/unsaved-changes guard.
+    // Nor may help on a control outside that layer (behind a modal, or beside a docked panel at desktop widths).
+    const surfaceEscape=!!surface&&(!hoverTarget||!surface.contains(hoverTarget)||passiveHelp)||dockedOpen;
+    if(!helpFromFocus&&!surfaceEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{

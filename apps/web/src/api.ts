@@ -711,9 +711,9 @@ export const rotaWhole=(id:string,reader:(path:string)=>Promise<WorkspaceData>=g
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
 export function watchJob(id:string){
-  jobWatches.set(id,(jobWatches.get(id)||0)+1);window.dispatchEvent(new Event('job-subscriptions-changed'));
+  jobWatches.set(id,(jobWatches.get(id)||0)+1);if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('job-subscriptions-changed'));
   return ()=>{const count=jobWatches.get(id)||0;if(count<=1)jobWatches.delete(id);else jobWatches.set(id,count-1);
-    window.dispatchEvent(new Event('job-subscriptions-changed'));};
+    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('job-subscriptions-changed'));};
 }
 /** A worker job waited for (a rota check, a merge): its status read every `every` ms while queued or running, each read
  *  shown to `seen`. Resolves with its final status, or null once `stop()` says the wait no longer matters. */
@@ -735,12 +735,22 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
-  const release=watchJob(job.id);try{for(let n=0;['queued','running'].includes(job.status);n++){
-    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener('jobs-changed',wake);done();},
-      t=window.setTimeout(wake,Math.min(every*2**n,Math.max(every,10_000)));window.addEventListener('jobs-changed',wake);});
-    if(stop?.())return null;
-    job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;seen?.(job);}
-  return job;}finally{release();}
+  const generation=sessionGeneration,release=watchJob(job.id);
+  let wakeWait:(()=>void)|null=null;
+  const onReset=()=>{wakeWait?.();};
+  sessionResets.add(onReset);
+  try{for(let n=0;['queued','running'].includes(job.status);n++){
+    if(generation!==sessionGeneration||stop?.())return null;
+    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();},
+      t=window.setTimeout(()=>wake(),Math.min(every*2**n,Math.max(every,10_000)));
+      wakeWait=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();};
+      window.addEventListener?.('jobs-changed',wake);});
+    if(generation!==sessionGeneration||stop?.())return null;
+    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;}
+    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;throw e;}
+    if(generation!==sessionGeneration||stop?.())return null;
+    seen?.(job);}
+  return job;}finally{sessionResets.delete(onReset);release();}
 }
 /** A reload whose filters can change while it is on its way (search, filters, Show more): only the newest call's answer
  *  is used. An older answer that lands later resolves to undefined instead of drawing over the newer one. */
@@ -869,5 +879,5 @@ export async function download(path:string,filename=''){
 /** Module state that belongs to the signed-in person (staged Sheet cells, kept selections, cached limits): each module
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
-export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);};
-export function clearSessionState(){sessionGeneration++;clearFeedbackContext();pending.clear();storePending();kept.clear();keptChars=0;forgetKept();revisions.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}
+export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
+export function clearSessionState(){sessionGeneration++;pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();kept.clear();keptChars=0;forgetKept();revisions.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}

@@ -713,7 +713,14 @@ function wrongOrigin(err:unknown,card:HTMLElement){
 /** Everything this page holds for the signed-in account, forgotten (a sign-out, or a session ended for another account):
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
-function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob('');leaveCheck=null;
+function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
+  if(panelVisibility){document.removeEventListener('visibilitychange',panelVisibility);panelVisibility=null;}
+  window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
+  window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
+  window.clearTimeout(recheckTimer);recheckTimer=undefined;
+  autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;
+  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();jobWorkers.clear();workerReads.clear();
+  leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
@@ -2406,9 +2413,9 @@ const checkBusy=()=>!!document.querySelector('dialog[open],.popover,.dock-panel:
   ||!!document.querySelector('.wk-panel :is(.save-mark.saving,.wk-save-slot .spinner,form,.armed)');
 /** The bound passed with the job still queued (at once when no worker answers): the page takes the check over, once; a
  *  job it may not take over again stops saying it waits (drawn once nobody is mid-task). */
-const checkDue=(id:string)=>{const job=checkJob;if(job?.id!==id||!autoChecking)return;
+const checkDue=(id:string)=>{const job=checkJob;if(!me||job?.id!==id||!autoChecking)return;
   if(checkTakeover(job.status,Date.now()-job.since,checkTaken.has(id)||checkTaken.has(job.key),jobWorkers.get(id))){takeOver(job);return;}
-  if(!checkStalled())return;if(checkBusy())setTimeout(()=>checkDue(id),1500);else void redraw();};
+  if(!checkStalled())return;if(checkBusy()){window.clearTimeout(checkDueTimer);checkDueTimer=window.setTimeout(()=>checkDue(id),1500);}else void redraw();};
 /** The job's wait is told now (as the live stream tells it) that its job was set aside, not at its next status read. */
 const checkWake=(id:string)=>window.dispatchEvent(new CustomEvent('jobs-changed',{detail:[id]}));
 /** The take-over: the queued job is set aside exactly as Cancel does (job.cancel, audited; its fixed reason is what
@@ -2447,9 +2454,10 @@ const checkLine=()=>{const said=checkSaid(),line=elapsed(said,checkStarted,cance
 /** Every check line drawn shows its Cancel only while the check can be stopped (checkCancellable). */
 const sayCancel=()=>{for(const b of document.querySelectorAll<HTMLElement>('[data-check-cancel]'))b.hidden=!checkCancelShown();};
 /** The check is now a job the server can stop: every check line drawn before it shows its Cancel. */
+let checkDueTimer:number|undefined,checkSettleTimer:number|undefined,recheckTimer:number|undefined;
 const checkStoppable=(job:Row,key:string,w:Row)=>{const id=String(job.id),since=Date.parse(job.created_at)||Date.now();checkJob={id,key,status:String(job.status),since,w};
   sayCancel();sayCheck();
-  if(job.status==='queued')readWorkers(id,w,()=>setTimeout(()=>checkDue(id),Math.max(0,since+checkBoundMs(jobWorkers.get(id))-Date.now())));};
+  if(job.status==='queued')readWorkers(id,w,()=>{if(!me)return;window.clearTimeout(checkDueTimer);checkDueTimer=window.setTimeout(()=>checkDue(id),Math.max(0,since+checkBoundMs(jobWorkers.get(id))-Date.now()));});};
 /** The job workers as the rota's summary said them when a queued check job was first seen (by job id; null while the
  *  read is out or if it failed: no bound then, so no take-over, and the check says it waits). Bounded like checkRows. */
 const jobWorkers=new Map<string,CheckWorker|null>(),workerReads=new Map<string,Promise<void>>();
@@ -2510,7 +2518,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   autoCheckKey=key;autoChecking=true;checkStarted=existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now();checkStop=null;checkCancelled='';checkUnstarted='';
   checkSync=!existing&&!workersKnown()&&!serverChecking(w.validation);  // runCheck's own choice, known before the footer draws
   // Show the result without disturbing someone mid-task: wait while a dialog is open or a field has focus.
-  const settle=(job?:Row|null)=>{if(view!=='schedule'||workspaceId!==w.id)return;
+  const settle=(job?:Row|null)=>{if(!me||view!=='schedule'||workspaceId!==w.id)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
     // waits for someone mid-task.
     // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
@@ -2528,14 +2536,14 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     readAfresh();
     // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
     const landed=renderSerial;
-    const show=()=>{if(view!=='schedule'||workspaceId!==w.id||renderSerial!==landed&&!redrawOwed)return;
+    const show=()=>{if(!me||view!=='schedule'||workspaceId!==w.id||renderSerial!==landed&&!redrawOwed)return;
       // Working in a session panel counts too: a redraw would rebuild it under the person.
       // The rota's Workload targets dock is not busy: its refresh redraws only the targets. Nor is the Fix list panel: it is
       // drawn again in place with the checked counts, keeping the focus where it was (drawFixPanel), so the footer, the
       // grid and the panel never wait on it (QA cycle 3 maintenance).
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
-      if(checkBusy()){setTimeout(show,1500);return;}
+      if(checkBusy()){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
       void redraw();};
     show();void loadNavBadges(true,['workspace.validate']);};
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
@@ -2557,13 +2565,14 @@ function autoCheck(data:WorkspaceData,existing?:Row){
 // A double-booked session cancelled elsewhere (another draft, a recurring session) leaves the open draft's check out of
 // date: check it again by itself, once for cancels in quick succession. If that fails, the draft's "Check rota" stays.
 let recheckWait:Promise<void>|null=null;
-setClashRecheck(()=>recheckWait||=new Promise<void>(done=>window.setTimeout(async()=>{recheckWait=null;
+setClashRecheck(()=>recheckWait||=new Promise<void>(done=>{window.clearTimeout(recheckTimer);recheckTimer=window.setTimeout(async()=>{recheckTimer=undefined;recheckWait=null;
+  if(!me){done();return;}
   const id=new URLSearchParams(location.hash.split('?')[1]||'').get('draft')||workspaceId;
   try{if(id){const d=await rotaMeta(id),w=d.workspace;
     if(w.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)&&w.validation?.fingerprint!==d.current_fingerprint)
       await command('workspace.validate',{reason:'Check again after cancelling a double-booked session'},w.id,w.revision);}}
   catch(e){if(!sessionChanged(e))notify(`The rota could not be checked again: ${(e as Error).message} Use Check rota.`,'warning');}
-  finally{done();}},400)));
+  finally{done();}},400);}));
 /** Department rules are every rota's defaults; this shows the ones in force for one rota and lets a draft change them for this rota only. */
 /** Workload targets for this rota (a dock beside the Schedule): the latest check's targets, this rota's saved target
  *  adjustments and Adjust workload target. Its rules are the rules panel's (planner_rules.ts, the server's rule map:
@@ -3181,7 +3190,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       // breakpoint change briefly exposes only the loading skeleton and drops the step rail.
       const panelLoad=schedulingPanel(side,data,draft,!!memo,returnFromAuto);
       if(autoOpen)reloadScheduling=await panelLoad;
-      else void panelLoad.then(r=>{reloadScheduling=r;});
+      else void panelLoad.then(r=>{reloadScheduling=r;},e=>{if(!sessionChanged(e))reportError(e);});
     }
     // ME-26: the review strip says what an amendment changes and the coordinator's note, where the approver decides.
     if(w.review_snapshot&&['submitted','approved'].includes(w.status)){const strip=reviewPanel(ctx(),data);
@@ -6078,10 +6087,10 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
   const order=['Current','Upcoming','Ended','Revoked'];
   const span=(r:Row)=>dateUnits([formatDate(r.starts_on),'– '+(r.ends_on?formatDate(lastIncludedDate(r.ends_on)):'no end')]);
   /** One kind of dated record (rank, clinic, skill, programme): current first, then upcoming, then the history. */
-  const records=(p:Row,source:Catalogues,title:string,kind:string,key:string,target:string,can:boolean,add:HTMLElement|null,optional=false)=>{
+  const records=(p:Row,source:Catalogues,title:string,kind:string,key:string,target:string,can:boolean,add:HTMLElement|null)=>{
     const named=(id:string)=>labelOf(source[target]?.find(r=>r.id===id));
     const entries=(source[kind]||[]).filter(r=>r.person_id===p.id).sort((a,b)=>order.indexOf(stateOf(a))-order.indexOf(stateOf(b))||String(b.starts_on).localeCompare(String(a.starts_on)));
-    if(!entries.length&&optional&&!add)return null;
+    if(!entries.length&&!add)return null;
     // F14 (maintenance): which published duties a shorter clinic eligibility leaves without cover (read only, nothing saved);
     // Shared by End and Change dates. Rank end and withdrawal use the catalogue evaluator.
     // The server lists every duty left uncovered after the new dates, also ones this record never covered (after its old
@@ -6211,7 +6220,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       const clinical=[records(p,source,'Clinics','eligibilities','service_id','services',can(CAPABILITY.CREDENTIALER),add('Authorise',()=>relationshipForm(ctx(),'eligibility',p),can(CAPABILITY.CREDENTIALER),'Authorise eligibility')),
         records(p,source,'Skills','grants','capability_id','capabilities',can(CAPABILITY.CREDENTIALER),add('Grant',()=>relationshipForm(ctx(),'grant',p),can(CAPABILITY.CREDENTIALER),'Grant skill'))];
       const rank=[records(p,source,'Rank','memberships','category_id','categories',can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),add('Add rank',()=>relationshipForm(ctx(),'membership',p),can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))),
-        records(p,source,'Programmes','programme_memberships','programme_id','programmes',!readOnly&&catalogueEditable('programme_memberships'),null,true)];
+        records(p,source,'Programmes','programme_memberships','programme_id','programmes',!readOnly&&catalogueEditable('programme_memberships'),null)];
       // A credentialer's own work comes first for them.
       // Sign-ins and roles are on the Access tab.
       return (permits(CAPABILITY.CREDENTIALER)&&!permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?[...clinical,...rank]:[...rank,...clinical]).filter(Boolean) as Node[];
@@ -8367,7 +8376,7 @@ function liveHooks(data:WorkspaceData){
 }
 /** A count or duration with its words never split across lines ("took < 1 s", "630 changes ready"). */
 const unbroken=(text:string)=>text.replaceAll(' ',' ');
-let panelVisibility:(()=>void)|null=null;
+let panelVisibility:(()=>void)|null=null,stopPanelPoll:(()=>void)|null=null;
 /** Returns to the tab, counted whichever panel (if any) owned the listener then. Each job-list read carries the count
  *  from when it started (`woke`): one that started before a return may predate what changed, so no panel draws it. A read
  *  started after a return never joins one started before it (readAfresh). */
@@ -8716,12 +8725,14 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   let timer:number|undefined,rearmPoll:(()=>void)|undefined;
   let hidden=target.hidden;
   const closeWatch=new MutationObserver(()=>{
-    if(!alive(panel)){closeWatch.disconnect();return;}
+    if(!alive(panel)){window.clearTimeout(timer);timer=undefined;closeWatch.disconnect();return;}
     if(hidden===target.hidden)return;
     hidden=target.hidden;
     if(hidden)rearmPoll?.();
   });
   closeWatch.observe(target,{attributes:true,attributeFilter:['hidden']});
+  stopPanelPoll?.();
+  stopPanelPoll=()=>{window.clearTimeout(timer);timer=undefined;closeWatch.disconnect();};
   let jobsKey='',loads=0,wasRunning='',queuedPolls=0,polling=false,known=!!st().step;
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement}|undefined;
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
@@ -8739,7 +8750,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // One listener at a time: a redrawn panel replaces the previous one's, so an old panel (and the page around it) is not
   // kept alive by a tab that never changes visibility (perf SC-01).
   // A panel in the page still being built (alive) is the one that will show: it reads too, or the wake-up is lost.
-  const onVisible=()=>{if(!alive(panel))return;if(!document.hidden&&(polling||!target.hidden))void load().catch(failed);};
+  const onVisible=()=>{if(!me||!alive(panel))return;if(!document.hidden&&(polling||!target.hidden))void load().catch(failed);};
   if(panelVisibility)document.removeEventListener('visibilitychange',panelVisibility);
   panelVisibility=onVisible;document.addEventListener('visibilitychange',onVisible);
   // One polling chain: a newer load (panel opened, Retry, cancel) supersedes one still waiting for the server.
@@ -8760,7 +8771,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // follow the run through this read. A pulse naming no job wakes a closed panel only when the stream came back after
   // it dropped (streamResumed); the reconnect a new job subscription makes changes nothing for it.
   panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
-    if(alive(panel)&&polling&&st().live&&!document.hidden&&(ids?ids.includes(st().live):!target.hidden||streamResumed))void load().catch(failed);});
+    if(me&&alive(panel)&&polling&&st().live&&!document.hidden&&(ids?ids.includes(st().live):!target.hidden||streamResumed))void load().catch(failed);});
   const finishShown=liveFinisher(st(),finishLive);
   const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row,
     job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status;
@@ -8824,7 +8835,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const watched=(!target.hidden||searching)&&!document.hidden;
       const delay=!running?(watched?30000:0):!watched?30000:running.status==='queued'
         ?[3000,10000,30000][Math.min(queuedPolls,3)-1]:searching&&Date.now()-streamSeen>=45_000?1000:3000;
-      if(delay)timer=window.setTimeout(()=>{if(alive(panel))void load().catch(failed);},delay);
+      if(delay)timer=window.setTimeout(()=>{if(me&&alive(panel))void load().catch(failed);},delay);
     };
     rearmPoll();
     const compiler=response.generation_capability?.algorithm;
@@ -8832,7 +8843,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
     // (The live view's finish card says it instead, when the run was shown on this schedule.)
     if(wasRunning&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
-    if(liveRunning){st().live=liveRunning.id;const hooks=liveHooks(data);void ours(liveView()).then(m=>m.liveRun(liveRunning.id,hooks,true).update(liveRunning));}
+    if(liveRunning){st().live=liveRunning.id;const hooks=liveHooks(data);void ours(liveView()).then(m=>m.liveRun(liveRunning.id,hooks,true).update(liveRunning)).catch(e=>{if(!sessionChanged(e))reportError(e);});}
     // #1160: the run's own end ends its footer strip; a check beside it (or one a live read's kept list still shows
     // running) never holds it on its last step.
     else finishShown();
@@ -9054,7 +9065,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     known=true;drawStep();
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
   };
-  await load(initialJobs,firstWoke);  // the jobs just read above: no second request, unless back on the tab since
+  await load(initialJobs,firstWoke).catch(e=>{if(!sessionChanged(e))throw e;});  // the jobs just read above: no second request, unless back on the tab since
   // Opening the panel reads again; a failure says so in the panel (failed), not only in a toast over a skeleton.
   reload=()=>load().catch(failed);
   }finally{handover();}
@@ -9678,7 +9689,7 @@ function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.a
   if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
 // streamLost: the stream dropped (an error or offline); streamResumed: the pulse being handled is the first one after.
 let streamLost=false,streamResumed=false;
-let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0;
+let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
   const query=new URLSearchParams();for(const id of watchedJobs())query.append('job_id',id);
@@ -9702,7 +9713,7 @@ function listen(){
   // (1 s doubling to 60 s); the periodic check reads the pulse meanwhile. A connection the browser is retrying is left to it.
   source.addEventListener('error',e=>{if(stream===source)streamLost=true;if(stream!==source||!(e instanceof MessageEvent)&&source.readyState!==EventSource.CLOSED)return;
     source.close();stream=null;const wait=Math.min(60_000,1000*2**streamFailures++)*(0.5+Math.random()/2);streamResume=Date.now()+wait;
-    window.setTimeout(()=>{if(me&&!stream&&document.visibilityState!=='hidden')listen();},wait);});
+    window.clearTimeout(streamTimer);streamTimer=window.setTimeout(()=>{streamTimer=0;if(me&&!stream&&document.visibilityState!=='hidden')listen();},wait);});
   source.addEventListener('expired',()=>{source.close();if(stream!==source)return;stream=null;window.dispatchEvent(new CustomEvent('session-expired'));});
 }
 window.addEventListener('job-subscriptions-changed',()=>{if(me)listen();});
@@ -9779,7 +9790,7 @@ async function onPulse(given?:Row){
     // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
     if(reconnecting)redrawOwed=true;
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
-    noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread);const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
+    noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
     const moved=seenActivity!==null&&pulse.activity!==seenActivity;
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).

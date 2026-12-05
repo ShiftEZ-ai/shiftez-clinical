@@ -99,3 +99,74 @@ def test_the_time_limit_covers_a_renewal_that_never_answers(client_modules):
     got = run(client_modules, STALE + f"renew=0;const p=m.logout();answer({CSRF});await tick();timers.shift()();"
                               "return {r:await p,signingOut:m.signingOutNow()};")
     assert got == {'r': {'ended': False}, 'signingOut': False}
+
+
+def test_sign_out_stops_background_job_polling_and_aborts_in_flight_job_reads(client_modules):
+    """S-40: signing out clears awaitJob's poll timer and aborts in-flight status reads cleanly with no SESSION_CHANGED error."""
+    got = run(client_modules, """
+      const jobTimers = new Map();
+      let nextId = 1, aborted = 0, jobCalls = 0, jobAnswer = null;
+      const prevSet = globalThis.setTimeout, prevClear = globalThis.clearTimeout;
+      globalThis.setTimeout = (f, ms) => {
+        if (ms === 5000) { const id = nextId++; jobTimers.set(id, f); return id; }
+        return prevSet(f, ms);
+      };
+      globalThis.clearTimeout = (id) => {
+        if (jobTimers.has(id)) { jobTimers.delete(id); return; }
+        return prevClear(id);
+      };
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = (p, o) => {
+        if (p.startsWith('/api/jobs/')) {
+          jobCalls++;
+          return new Promise((ok, fail) => {
+            jobAnswer = ok;
+            o.signal?.addEventListener('abort', () => { aborted++; fail(new DOMException('aborted', 'AbortError')); });
+          });
+        }
+        return prevFetch(p, o);
+      };
+      // Case 1: sign out while awaitJob is waiting on its poll timer.
+      const wait1 = m.awaitJob({id: 'job-timer', status: 'running'}, {every: 5000});
+      await tick();
+      const pendingBeforeSignOut = jobTimers.size;
+      const out1 = m.logout();
+      const res1 = await wait1;
+      answer(new Response('{}', {status: 200}));
+      await out1;
+      const pendingAfterSignOut = jobTimers.size;
+      const watchedAfter1 = m.watchedJobs();
+      // Case 2: sign out while awaitJob's /api/jobs/.../status fetch is in flight.
+      const wait2 = m.awaitJob({id: 'job-inflight', status: 'running'}, {every: 5000});
+      await tick();
+      const fn = [...jobTimers.values()][0];
+      jobTimers.clear();
+      fn();
+      await tick();
+      const callsBeforeAbort = jobCalls;
+      const out2 = m.logout();
+      const res2 = await wait2;
+      answer(new Response('{}', {status: 200}));
+      await out2;
+      return {pendingBeforeSignOut, pendingAfterSignOut, res1, watchedAfter1, callsBeforeAbort, aborted, res2, watchedAfter2: m.watchedJobs()};
+    """)
+    assert got == {
+        'pendingBeforeSignOut': 1,
+        'pendingAfterSignOut': 0,
+        'res1': None,
+        'watchedAfter1': [],
+        'callsBeforeAbort': 1,
+        'aborted': 1,
+        'res2': None,
+        'watchedAfter2': [],
+    }
+
+
+def test_sign_out_tears_down_background_job_checks_in_app():
+    """S-40: forgetSession clears every background check and panel poll timer, and background loads ignore SESSION_CHANGED."""
+    src = APP.read_text(encoding='utf-8')
+    forget = re.search(r'function forgetSession\(\)\{(.*?)\n\}\n', src, re.S).group(1)
+    for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer'):
+        assert token in forget, f'{token} must be cleared in forgetSession()'
+    assert 'panelLoad.then(r=>{reloadScheduling=r;},e=>{if(!sessionChanged(e))reportError(e);})' in src
+    assert 'inboxPulse(pulse.unread).catch(e=>{if(!sessionChanged(e))reportError(e);})' in src

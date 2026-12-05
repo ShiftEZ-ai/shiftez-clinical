@@ -941,9 +941,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
     // The line's own number (its stored order), as the Rules list's rail and the check's messages number it.
     position={...(at||positionOf(next)),prefix:e.name+' › ',number:fresh?draft.lines.length+1:draft.lines.indexOf(line)+1};
     const w=clone(line),read:(()=>void)[]=[];
+    let stopRelate=()=>{};
     dockPanel({key:'rule-line',className:'rc-line-panel',title:title(line),sub:status(next),width:560,position,mark:rowMark(next),
       // A new line closed before it has a number holds nothing: it goes, without a question.
-      onClose:leaving=>{if(id===next){id=null;dock=null;reached=null;editing=null;checkedLine=null;s.point?.(null);}if(pendingLines.get(e.id)?.id===next)pendingLines.delete(e.id);
+      onClose:leaving=>{stopRelate();if(id===next){id=null;dock=null;reached=null;editing=null;checkedLine=null;s.point?.(null);}if(pendingLines.get(e.id)?.id===next)pendingLines.delete(e.id);
         // A line link (#rules/<rule>/<line>) ends with the panel: a reload or a shared link shows the rule, not a closed line.
         // Closed by navigating (leaving), the address is the destination's: a line link followed from here keeps its line.
         // A redraw (a live update) replaces the panel with the same line's: that is not an end, so the link stays.
@@ -990,8 +991,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const effectList=el('ul',{class:'rc-lp-list rc-effect'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectList);  // in the panel only once the check has an effect
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
         let relTimer=0,relAsked=0;
-        const relate=(again=false)=>{if(!s.editable||!canCheck)return;window.clearTimeout(relTimer);
-          relTimer=window.setTimeout(()=>{const n=++relAsked,key=JSON.stringify(w);
+        const relSession=sessionKey();
+        const offRelReset=onSessionReset(()=>{window.clearTimeout(relTimer);relTimer=0;});
+        stopRelate=()=>{window.clearTimeout(relTimer);relTimer=0;offRelReset();};
+        const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);
+          relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
             void (held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings},undefined,again)).then(async c=>{
@@ -1870,9 +1874,10 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
   // The drafts' effect checks this panel queues: at most CHECKS_AT_ONCE at a time (the server runs them one by one), and
   // none once it is closed; a coordinator's close also cancels the ones it queued (approvers may not cancel jobs).
   const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.OPERATOR);
+  let stopReviewPoll=()=>{};
   dockPanel({key:'rule-proposal',className:'rc-line-panel',title,width:560,
     sub:[p.created_by_name||(mine?'You':'Another person'),when].filter(Boolean).join(' · '),
-    onClose:()=>{life.closed=true;
+    onClose:()=>{life.closed=true;stopReviewPoll();
       if(mayStop&&life.jobs.size)void command('bulk.apply',{item_kind:'job.cancel',reason:'Closed the rule review before its checks finished',
         items:[...life.jobs].map(id=>({target_id:id}))}).catch(()=>undefined);},
     build:d=>{
@@ -1911,6 +1916,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // that never ends); Stop cancels a check that hangs (job.cancel: coordinators). Approving without a complete check
       // is offered once no check runs, with a reason, as the server requires (rule_effects can_decide).
       let startError='',pollError='',timer=0;
+      const reviewSession=sessionKey();
+      const offReviewReset=onSessionReset(()=>{window.clearTimeout(timer);timer=0;});
+      stopReviewPoll=()=>{window.clearTimeout(timer);timer=0;offReviewReset();};
       const failure=el('div',{'aria-live':'polite'});
       const start=async(xs:Effect[])=>{if(life.closed)return;startError='';const at=new Date().toISOString();for(const x of xs)started.set(x.workspace_id,at);if(xs.length)paint();
         // In the order the drafts are listed (what the person sees first), CHECKS_AT_ONCE at a time; none after close.
@@ -1959,11 +1967,11 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         disabledWhy(approve,needsReviewer?'Ask a different approver to activate this proposal':checking()?waitsWhy:!decidable?(blockedWhy||'A draft’s check failed; check it again')
           :ask&&!understood.input.checked?'Tick the box above first':(mine||ask)&&why.input.value.trim().length<3?'Give a reason (3 characters or more)':'',[],approveWhy);};
       // An effect not checked yet is checked now (each overlapping draft once), then read again until every one is known.
-      const load=async()=>{if(!d.body.isConnected)return;
+      const load=async()=>{if(!d.body.isConnected||reviewSession!==sessionKey()){offReviewReset();return;}
         if(canCheck)await start(rows.filter(needsFirstCheck));paint();
-        window.clearTimeout(timer);if(checking()||pollError)timer=window.setTimeout(()=>void poll(),3000);};
-      const poll=()=>proposalReview(String(p.id)).then(r=>{pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
-        err=>{if(sessionChanged(err)||!d.body.isConnected)return;pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
+        window.clearTimeout(timer);if(reviewSession===sessionKey()&&d.body.isConnected&&(checking()||pollError))timer=window.setTimeout(()=>void poll(),3000);};
+      const poll=()=>proposalReview(String(p.id)).then(r=>{if(reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
+        err=>{if(sessionChanged(err)||reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
       const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;
       // The review: the shared skeleton while it is read ("Still loading · 0:18" past 15 s), then the effect; a failed

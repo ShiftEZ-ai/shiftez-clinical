@@ -6,7 +6,7 @@ import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or a
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,lastDayIncluded} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
@@ -287,6 +287,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined}))];
       return decides?[{label:FOR_ME_LABEL,filters:forMe,count:page.counts.to_decide,warn:decide&&!mine?`${decide} waiting for you`:undefined,empty:['Nothing waiting for you','']},...stages]:stages;},
     onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position),
+    openLabel:r=>{const heading=title(r),who=many&&r.source!=='swap'?String(r.person_name||calendarOnly(r)||''):'';
+      const parts=[heading,who&&!heading.includes(who)?who:'',when(r,zone)].filter(Boolean);
+      return `Open ${parts.join(' · ')||'request'}`;},
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:r=>el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
@@ -392,14 +395,17 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
       const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=el('small',{class:'muted',id:'request-kind-swap-why'},'No upcoming published duty to offer');
       if(!input||input.checked)return;input.disabled=true;input.setAttribute('aria-describedby',why.id);input.closest('.request-kind')!.classList.add('disabled');input.closest('.request-kind')!.querySelector('.request-kind-text')!.append(why);},()=>{});
     const details=el('div',{class:'form-grid request-details'});
-    let save:(()=>Promise<void>)|null=null,serial=0,label='Send request',submitting=false;
+    let save:(()=>Promise<void>)|null=null,serial=0,label='Send request',submitting=false,why='Choose what you need first.';
     // While it sends, the form's busy button (loading.ts) owns the label and the spinner.
-    const relabel=()=>{const b=form.querySelector<HTMLButtonElement>('button[type=submit]');if(b){b.disabled=submitting||!save||b.hasAttribute('aria-busy')||b.hasAttribute('data-held');if(!b.hasAttribute('aria-busy'))b.textContent=label;}};
+    const relabel=()=>{const b=form.querySelector<HTMLButtonElement>('button[type=submit]');if(!b)return;
+      if(!b.hasAttribute('aria-busy'))b.textContent=label;
+      if(submitting||b.hasAttribute('aria-busy')||b.hasAttribute('data-held')){disabledWhy(b,'');b.disabled=true;return;}
+      disabledWhy(b,save?'':why);};
     const pick=async(k:Kind)=>{
       // The person chosen so far stays when the kind changes (LIVE-47): a single choice or the first of several.
       const held=details.querySelector<HTMLSelectElement>('select[name="Person"]')?.value||details.querySelector<HTMLSelectElement>('.pick select[multiple]')?.selectedOptions[0]?.value
         ||details.querySelector<HTMLInputElement>('fieldset[name="People"] input:checked')?.value||'';
-      const mine=++serial;label=labels[k];save=null;form.querySelector('button[type=submit]')?.removeAttribute('data-held');
+      const mine=++serial;label=labels[k];save=null;why='Waits until the request fields are ready.';form.querySelector('button[type=submit]')?.removeAttribute('data-held');
       relabel();queueMicrotask(relabel);  // the dialog adds its submit button after this first call
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});
@@ -417,8 +423,10 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
         markFields(box);
         details.replaceChildren(box);
         // A kind with nothing to fill in (no duty or colleague to swap with, wishes switched off) cannot be sent.
-        save=box.querySelector('input:not([type=hidden]),select,textarea')?build:null;relabel();
+        save=box.querySelector('input:not([type=hidden]),select,textarea')?build:null;
+        why=save?'':'Nothing to send for this request.';relabel();
       }catch(e){if(mine===serial&&!sessionChanged(e)){  // SW3-C-20: tried again in place; the sheet and its kind stay
+        why='Retry above to open this request.';
         details.replaceChildren(readFailed(k==='swap'?'the swap options':'the request form',e,()=>void pick(k)));relabel();}}
     };
     group.addEventListener('change',e=>{const k=(e.target as HTMLInputElement).value as Kind;group.classList.remove('choosing');void pick(k);});
