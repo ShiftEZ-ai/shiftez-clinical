@@ -10,6 +10,7 @@ from apps.api.errors import Problem
 from apps.api.services import rule_catalogue
 from apps.api.settings import Settings
 from tests.governance_support import identity
+from .clock_support import freeze_clock
 
 
 def _clear_catalogue_list_cache(app):
@@ -31,7 +32,8 @@ def _conditional_catalogue_queries(h, tag):
     return response, statements
 
 
-def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h):
+def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h, monkeypatch):
+    freeze_clock(monkeypatch)
     client = h.client('coordinator')
     first = client.get('/api/catalogues')
     tag = first.headers['etag']
@@ -39,7 +41,9 @@ def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h
     _clear_catalogue_list_cache(h.app)
     cold, cold_sql = _conditional_catalogue_queries(h, tag)
     assert warm.status_code == cold.status_code == 304
-    assert len(warm_sql) == len(cold_sql) == 9
+    assert len(warm_sql) == len(cold_sql) == 6
+    assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in warm_sql) == 1
+    assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in cold_sql) == 1
 
 
 def test_non_rotation_catalogues_keep_the_2000_row_bound(h):

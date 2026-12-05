@@ -664,9 +664,14 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    // Move focus immediately. Only an open can reclaim it on the next frame from a menu closing after its action.
-    else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
-      into();if(focus)requestAnimationFrame(into);}
+    // Focus now. If the panel is still being mounted, finish the move only while focus stays at its starting point.
+    else if(focus||had){
+      const from=document.activeElement;
+      const into=()=>{const active=document.activeElement;if(aside.isConnected&&!aside.contains(active)&&(active===from||active===document.body))
+        (aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
+      into();
+      if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
+    }
   }
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.

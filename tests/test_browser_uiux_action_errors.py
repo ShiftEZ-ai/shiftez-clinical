@@ -128,6 +128,7 @@ def test_async_row_action_discards_reply_after_signing_in_as_another_role(browse
         page.locator(".dt-more").first.click()
         with page.expect_request(pattern):
             page.get_by_role("menuitem", name="History", exact=True).click()
+        wait_held(page, held)
         # The shared history (SW3-D-07) opens at once, its read still on the way: closed, the account changes behind it.
         page.get_by_role("dialog", name="Definition history").get_by_role("button", name="Close dialog").click()
         switch_account(page, "staff")
@@ -176,6 +177,7 @@ def test_which_rule_lookup_explains_failure_and_ignores_a_previous_person_reply(
         page.route(pattern, delay_previous_person)
         with page.expect_request(lambda request: f"person_id={a}&" in request.url):
             who.select_option(a)
+        wait_held(page, held)
         with page.expect_response(lambda reply: f"person_id={b}&" in reply.url) as current:
             who.select_option(b)
         current.value.finished()
