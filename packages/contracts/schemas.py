@@ -160,6 +160,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'request.decide', 'request.decide_many',
     ), ('approver', 'coordinator', 'programme_lead')),
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
+    'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
     ), ROLE_NAMES),
@@ -406,8 +407,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):
@@ -553,6 +557,14 @@ class SystemStatusFiles(Schema):
     model_config = ConfigDict(str_strip_whitespace=False)
     health: str | None
     alerts: list[str]
+
+
+class WorkerSlotUsage(Schema):
+    department_interactive_in_use: int
+    department_long_solve_in_use: int
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]
@@ -2194,8 +2206,11 @@ class GenerationOptions(Schema):
         return value
 
 
+BULK_MAX_ITEMS = 5000
+
+
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=5000, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
     bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
@@ -3071,9 +3086,22 @@ def quota_target_amount(metric, amount):
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
-QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+
+
+def _ordered_unique_weekdays(days):
+    if len(days) != len(set(days)):
+        raise ValueError('Proration weekdays must be unique')
+    return sorted(days)
+
+
+QuotaProrationWeekdays = Annotated[
+    list[Annotated[int, Field(ge=0, le=6, strict=True)]],
+    Field(min_length=1, max_length=7, json_schema_extra={'uniqueItems': True}),
+    AfterValidator(_ordered_unique_weekdays),
+]
 
 
 class BlockQuota(Schema):
@@ -3102,6 +3130,7 @@ class BlockQuota(Schema):
     prorate_department_days: bool = False
     proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
+    proration_weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
     weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
@@ -4356,6 +4385,11 @@ class AvailabilityInput(InstantInterval):
     private_reason: str = Field(min_length=3, max_length=1000)
 
 
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
+
+
 class AvailabilityUpdate(Schema):
     kind: Literal["recorded_leave", "approved_leave", "actual_absence", "external_commitment", "protected_time", "off_duty"] | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
     start: datetime | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
@@ -4525,12 +4559,13 @@ class QuotaProration(Schema):
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)
-    full_working_days: int = Field(gt=0)
+    full_working_days: int = Field(ge=0)
     starts_on: date
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
@@ -10982,17 +11017,19 @@ class BulkItem(Schema):
 class BulkApply(SeriesOverlapAcknowledgement):
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
-    items: list[BulkItem] = Field(default_factory=list, max_length=5000)
+    items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
     changes: list[BulkChange] = Field(default_factory=list, max_length=100)
     selection: BulkSelection | None = None
     source_selection: BulkSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Original unresolved selection retained when staging exact revision-bound items.')
-    resolutions: dict[str, str] = Field(default_factory=dict, max_length=5000)
+    resolutions: dict[str, str] = Field(default_factory=dict, max_length=BULK_MAX_ITEMS)
     reason: Reason
-    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=5000)
+    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
+        description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 
     @model_validator(mode='after')
     def selected_items(self):
