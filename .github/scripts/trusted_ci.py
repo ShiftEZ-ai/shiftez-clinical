@@ -206,7 +206,7 @@ def pr_required_files(changed, files, *, exact_base=False):
     return required
 
 
-def affected_files(changed, files, *, exact_base=False):
+def affected_files(changed, files, *, exact_base=False, release_base=None):
     if not changed:
         return None
     required = pr_required_files(changed, files, exact_base=exact_base)
@@ -214,8 +214,21 @@ def affected_files(changed, files, *, exact_base=False):
         print("PR test selection: FULL (the candidate inventory is missing a required test)")
         return None
     try:
-        selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-        owners = selector["direct_test_owners"](sorted(changed), files, direct_only=exact_base)
+        read_owners = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))["direct_test_owners"]
+        paths = sorted(changed)
+        if release_base is None:
+            owners = read_owners(paths, files, direct_only=exact_base)
+        else:
+            # Use a separate index and worktree so the verified base is read only as data.
+            with tempfile.TemporaryDirectory(prefix="ci-ownership-") as scratch:
+                root = Path(scratch) / "tree"
+                root.mkdir()
+                env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+                git = ["git", "--work-tree", str(root)]
+                subprocess.run([*git, "read-tree", "--no-sparse-checkout", release_base], env=env, check=True)
+                subprocess.run([*git, "checkout-index", "--all", "--prefix", str(root) + os.sep],
+                               env=env, check=True)
+                owners = read_owners(paths, files, root=root)
     except Exception as error:
         print(f"::warning::PR test selection: FULL (selector error: {type(error).__name__})")
         return None
@@ -325,7 +338,8 @@ def plan(base, measurement, *, pr_unit_only=False):
         event = policy.event()
         merge_base = policy.pr_test_base(event, candidate)
         branch = event["pull_request"]["base"]["ref"]
-        if branch == policy.default_branch(event) or policy.release_branch(branch):
+        default = policy.default_branch(event)
+        if branch == default or policy.release_branch(branch):
             base = merge_base
     if measurement:
         root = pinned_root()
@@ -360,7 +374,9 @@ def plan(base, measurement, *, pr_unit_only=False):
             print(f"::warning::PR test selection: FULL (scope reader error: {type(error).__name__})")
             changed = None
         if changed is not None:
-            selected_files = affected_files(changed, set(files), exact_base=branch == policy.default_branch(event))
+            release_base = base if branch != default else None
+            selected_files = affected_files(changed, set(files), exact_base=branch == default,
+                                            release_base=release_base)
         if selected_files is not None:
             print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
