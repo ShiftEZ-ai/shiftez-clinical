@@ -180,6 +180,16 @@ def test_week_and_month_draw_each_team_and_problem_quietly(browser, live_server,
         # The box says the supervision problem; no session pill repeats it, and no SUP/TR tag repeats a role.
         expect(grid.locator('.role-gap')).to_have_count(0)
         expect(grid.locator('.wk-tag.sup, .wk-tag.tr')).to_have_count(0)
+        # The key draws the team as the view does (#2270): the view's pills, the supervisor in bold, no SUP or TR badge.
+        swatch = page.locator('.view-legend .team-box.lg-mark')
+        expect(swatch.first).to_be_attached()
+        assert swatch.evaluate_all(r"""ns=>ns.every(n=>!/\b(SUP|TR)\b/.test(n.textContent)&&n.querySelector('.tm-sup .pchip.sup .pchip-name')
+            &&n.querySelector('.tm-tr .pchip:not(.sup) .pchip-name'))""")
+        # A "+N" is a solid quiet chip: dashed means only an open place (#2270).
+        expect(team.locator('.tm-more')).to_have_count(1)
+        assert grid.locator('.pchip.more').evaluate_all("ns=>ns.every(n=>getComputedStyle(n).borderTopStyle==='solid')")
+        # A placeholder that fits; the accessible name says what the search finds (#2270).
+        expect(page.get_by_label('Search sessions', exact=True)).to_have_attribute('placeholder', 'Search')
         team.locator('.tm-more').click()
         expect(page.locator('.wk-panel .wk-session')).to_be_visible()
         page.keyboard.press('Escape')

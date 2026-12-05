@@ -1,7 +1,7 @@
 {
   "id": "I-DRAFT-CONTEXT-01",
   "check": "check_draft_context",
-  "revision": 1,
+  "revision": 2,
   "title": "Adjacent draft context",
   "intent": "Rest and minimum duty quotas use the earlier planning draft.",
   "pressure": "The preferred clinician worked late in the earlier draft and needs rest. That earlier duty meets the minimum for the shared week.",
@@ -10,7 +10,8 @@
       "rest"
     ],
     "kind.block_quota": [
-      "quota"
+      "quota",
+      "published_credit"
     ]
   },
   "commands": [
@@ -50,6 +51,10 @@
     "quota": {
       "actual": 1,
       "without_context": 0
+    },
+    "published_credit": {
+      "result": [1, 1, "met"],
+      "display": "1 of 1 (prorated: 4 of 5 days)"
     },
     "staleness": {
       "edit": "cancel",

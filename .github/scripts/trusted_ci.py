@@ -21,11 +21,12 @@ import canary_evidence as canaries
 import hardening
 import impact_coverage
 import make_known_failures as maker
-from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_today
+from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, SAFE_NODE, canonical_node, decode_registry, utc_today
 
 TRUSTED = Path(__file__).resolve().parents[2]
 PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
-PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE}
+PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
+            "tests/test_legacy_prefix_guard.py"}
 PR_HARD_LIMIT_TESTS = (
     ("clinical safety",
      ("packages/domain/", "packages/contracts/rule_catalogue.py", "packages/contracts/schemas.py",
@@ -106,6 +107,31 @@ def quarantine_revision(branch, default, base, candidate):
     return base if branch == "main" and default != "main" else candidate
 
 
+def direct_ownership_unchanged(git, base, trusted_sha):
+    if base == trusted_sha:
+        return True
+    try:
+        git("merge-base", "--is-ancestor", base, trusted_sha)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return False
+    delta = policy.paths(git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z",
+                             base, trusted_sha, "--"))
+    for status, path in zip(delta[::2], delta[1::2], strict=True):
+        name = path.rsplit(b"/", 1)[-1]
+        if (status not in {b"A", b"D", b"M", b"T"}
+                or policy.protected(path)
+                or path.startswith((b"tests/", b"test_support/", b"scripts/", b"tools/", b"requirements/"))
+                or name in {b".gitattributes", b"conftest.py", b"package.json", b"pyproject.toml",
+                            b"setup.cfg", b"tox.ini", b"pytest.ini", b"pytest.toml"}
+                or name.endswith((b".lock", b"-lock.json", b".pth"))
+                or (status != b"M" and name.endswith(b".py"))):
+            return False
+    # Direct ownership reads test contents and resolves imports against Python module paths.
+    return True
+
+
 def pr_scope(data, git, trusted_sha, base, candidate):
     pr = data["pull_request"]
     branch = pr["base"]["ref"]
@@ -114,7 +140,7 @@ def pr_scope(data, git, trusted_sha, base, candidate):
             or any(label["name"] == "full-ci" for label in pr["labels"])):
         print("PR test selection: FULL (event target or explicit full selection)")
         return None
-    if branch == default and trusted_sha != base:
+    if branch == default and not direct_ownership_unchanged(git, base, trusted_sha):
         print("PR test selection: FULL (protected ownership differs from the verified PR base)")
         return None
     changed = pr_changed_files(base, candidate, git)
@@ -129,7 +155,7 @@ def pr_scope(data, git, trusted_sha, base, candidate):
     if branch != default and any(path.startswith(("migrations/", "packages/contracts/")) for path in changed):
         print("PR test selection: FULL (release ownership for migration or contract inputs is unresolved)")
         return None
-    inventory = policy.control_inventory(base if policy.release_branch(branch) else trusted_sha)
+    inventory = policy.control_inventory(base)
     for path in sorted(changed):
         before, after = policy.read_file(base, path), policy.read_file(candidate, path)
         tier, reason = policy.tier(path, before, after, inventory)
@@ -201,6 +227,31 @@ def test_inventory():
     return files
 
 
+def nightly_selection():
+    rows = policy.decode((TRUSTED / "ci/nightly-selection.json").read_bytes())
+    if not isinstance(rows, dict):
+        raise ValueError("Nightly selection must map test files to node lists and durations")
+    for path, row in rows.items():
+        if not isinstance(row, dict) or set(row) != {"queue_seconds", "nodes"}:
+            raise ValueError("Invalid nightly selection for " + path)
+        weight = row["queue_seconds"]
+        if type(weight) not in {int, float} or not 0 <= weight < float("inf"):
+            raise ValueError("Invalid nightly duration for " + path)
+        if (not isinstance(row["nodes"], list) or not row["nodes"]
+                or any(not isinstance(node, str) or not SAFE_NODE.fullmatch(node)
+                       or node.partition("::")[0] != path or node == hosted.TIMING_NODE for node in row["nodes"])
+                or row["nodes"] != sorted(set(row["nodes"]))):
+            raise ValueError("Invalid nightly selection for " + path)
+    return rows
+
+
+def verify_nightly_selection(plan, *, merge_group):
+    expected = sorted(node for row in nightly_selection().values() for node in row["nodes"]) if merge_group else []
+    if plan.get("nightly_nodes", []) != expected:
+        raise ValueError("Plan nightly selection differs from protected policy")
+    return set(expected)
+
+
 def plan(base, measurement):
     candidate = hosted.git("rev-parse", "HEAD")
     candidate_tree = hosted.git("rev-parse", "HEAD^{tree}")
@@ -238,17 +289,25 @@ def plan(base, measurement):
             print(f"::warning::PR test selection: FULL (scope reader error: {type(error).__name__})")
             changed = None
         if changed is not None:
-            selected_files = affected_files(changed, set(files), exact_base=trusted_sha == base)
+            selected_files = affected_files(changed, set(files), exact_base=branch == policy.default_branch(event))
         if selected_files is not None:
             print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
         result["selection"] = {"reason": "affected"}
         files = sorted(selected_files)
+    nightly = nightly_selection() if os.getenv("GITHUB_EVENT_NAME") == "merge_group" and not measurement else {}
+    if nightly:
+        if nightly.keys() - set(files):
+            raise ValueError("Nightly selection references files outside the candidate inventory. "
+                             "Remove the selection entries from main before renaming or removing the tests.")
+        result["nightly_nodes"] = sorted(node for row in nightly.values() for node in row["nodes"])
     config = settings(plan=None if measurement else result)
     pr_defaults = settings() if selected_files is not None else config
     for suite in ("unit", "browser"):
         selected = [p for p in files if Path(p).name.startswith("test_browser") == (suite == "browser")]
         seconds = data["suites"][suite]["files"]
+        if nightly:
+            seconds = seconds | {p: nightly[p]["queue_seconds"] for p in selected if p in nightly}
         count = config[suite + "_shards"]
         if selected_files is not None:
             median = statistics.median(seconds.values())
@@ -306,7 +365,18 @@ def census_files(plan, files):
     return set(files)
 
 
-def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False):
+def nightly_deselections(collected, nodes, sentinels):
+    product = [node for node in collected if not any(token in node for token in sentinels)]
+    deferred = {node for node in product if canonical_node(node) in nodes}
+    if {canonical_node(node) for node in deferred} != nodes:
+        raise ValueError("Nightly selection references nodes absent from the candidate collection. "
+                         "Remove the selection entries from main before renaming or removing the tests.")
+    if not set(product) - deferred:
+        raise ValueError("Nightly selection emptied a merge-group shard")
+    return deferred
+
+
+def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False, nightly_nodes=()):
     """Keep raw deliberate FAIL/ERROR; normalization removes only verified random sentinels."""
     flags=hardening.load()
     config_file = Path.cwd() / "pyproject.toml"
@@ -372,6 +442,10 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             if not collection_ok(collection_code,collection_cases):
                 raise ValueError("HEAD COLLECTION ERROR: incomplete node census; baseline-error covers setup/runtime errors only")
             collected = json.loads(census.read_text(encoding="utf-8"))
+        if nightly_nodes:
+            deferred = nightly_deselections(collected, set(nightly_nodes), manifest.values())
+            command.extend("--deselect=" + node for node in sorted(deferred))
+            collected = [node for node in collected if node not in deferred]
         # The parent retains the collection snapshot; the test process cannot change this in-memory copy.
         env.pop("TRUSTED_COLLECTION_OUTPUT")
         env["PW_TRACE_MODE"] = "off"
@@ -430,8 +504,8 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         return int(any(canaries.outcome(c) in {"failed", "error"} for c in parsed.getroot().iter("testcase")))
 
 
-def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False):
-    code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial)
+def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=()):
+    code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial, nightly_nodes=nightly_nodes)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
     impact = report.with_suffix(".impact.json")
     if os.getenv("CI_RECORD_TEST_IMPACT") == "true" and impact.is_file():
@@ -536,6 +610,7 @@ def main():
     if not policy.re.fullmatch(r"[1-8]", workers):
         workers = "4"
     selected = shards[args.shard - 1]["files"]
+    nightly_nodes = [node for node in candidate.get("nightly_nodes", []) if node.partition("::")[0] in selected]
     commands = [("junit.xml", selected, [])]
     if args.suite == "unit" and hosted.TIMING_NODE.split("::")[0] in selected:
         commands[0][2].append("--deselect=" + hosted.TIMING_NODE)
@@ -556,7 +631,8 @@ def main():
             base_targets=[p for index,p in enumerate(files) if index%count==args.shard-1]
         receipt["reports"].append(invocation_receipt(
             targets, args.suite, report, extra, "0" if name == "junit-timing.xml" else workers,
-            base_targets, partial="selection" in candidate))
+            base_targets, partial="selection" in candidate,
+            nightly_nodes=nightly_nodes if name == "junit.xml" else ()))
     if hardening.load()['node_census']:receipt["base_census_sha256"]=canaries.sha(reports/"base-census.json")
     (reports / "shard-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 

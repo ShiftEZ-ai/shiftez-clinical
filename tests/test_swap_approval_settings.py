@@ -492,12 +492,13 @@ def test_late_scoped_neighbor_rule_blocks_swap_validation(request, database, mon
         revalidate = planning.revalidate
         publication_findings = []
         def capture_publication(db, workspace, *args, **kwargs):
-            if workspace.status == "approved":
+            publishing = workspace.status == "approved" and kwargs.get('current_mandatory')
+            if publishing:
                 # Inject after the fingerprint gate, isolating final validation from stale-approval refusal.
                 policy = db.get(m.Policy, rule["id"])
                 policy.status, policy.approved_by = "active", h.seed['identities']['approver']
             result = revalidate(db, workspace, *args, **kwargs)
-            if workspace.status == "approved":
+            if publishing:
                 publication_findings.extend(result["findings"])
             return result
         monkeypatch.setattr(planning, "revalidate", capture_publication)
@@ -541,7 +542,7 @@ def test_swap_quota_report_is_explicitly_scoped_and_personal_reports_stay_privat
     revalidate, captured = planning.revalidate, {}
     def capture_checked_wishes(db, workspace, *args, **kwargs):
         result = revalidate(db, workspace, *args, **kwargs)
-        if workspace.status == "draft" and kwargs.get("data_out"):
+        if workspace.status == "draft" and kwargs.get('current_mandatory'):
             captured[workspace.id] = (result.get("scope"), kwargs["data_out"][0]["wishes"])
         return result
     monkeypatch.setattr(planning, "revalidate", capture_checked_wishes)

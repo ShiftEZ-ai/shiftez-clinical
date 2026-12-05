@@ -301,3 +301,16 @@ def test_reader_strictest_team_lead_lines():
     [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
     numbers = merged["definition"]["rule"]["lines"][0]["numbers"]
     assert numbers["min"]["value"] == 2 and numbers["max"]["value"] == 3
+
+    old_line = frozen["definition"]["rule"]["lines"][0]
+    live_line = live["definition"]["rule"]["lines"][0]
+    first = {"conditions": [{"field": "person_ids", "values": [str(uuid4())]}]}
+    second = {"conditions": [{"field": "person_ids", "values": [str(uuid4())]}]}
+    old_line["settings"] = {"team_lead_requirement": {"selection_order": [first, second]}}
+    live_line["settings"] = {"team_lead_requirement": {"selection_order": [second, first]}}
+    [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
+    [merged_line] = merged["definition"]["rule"]["lines"]
+    assert merged_line["numbers"] == {"min": {"value": 2}, "max": {"value": 3}}
+    assert merged_line["settings"] == live_line["settings"]
+    assert old_line["settings"]["team_lead_requirement"]["selection_order"] == [first, second]
+    assert live_line["numbers"]["min"]["value"] == 1

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from textwrap import indent
 import pytest
 pytest_plugins = ["tests.quarantine"]
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
@@ -68,9 +69,9 @@ def public_oidc_dns(monkeypatch):
 @pytest.fixture(scope="session")
 def client_modules(tmp_path_factory):
     """CI shares a source-bound build; consumers only read it in fresh Node processes."""
-    from scripts.compiled_client import prepare, shared_modules
+    from scripts.compiled_client import CLIENT_MODULES_ENV, prepare, shared_modules
     root = Path(__file__).resolve().parents[1]
-    if os.environ.get('FMUC_CLIENT_MODULES'):
+    if os.environ.get(CLIENT_MODULES_ENV):
         return shared_modules(root)
     return prepare(tmp_path_factory.mktemp('compiled-client'), root)
 
@@ -350,8 +351,11 @@ def pytest_generate_tests(metafunc):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
-    """Mark PostgreSQL dependencies before pytest applies either marker spelling."""
+    """Mark browser files and PostgreSQL dependencies before pytest applies marker filters."""
     for item in items:
+        # Hosted CI assigns browser files by this prefix.
+        if item.path.name.startswith('test_browser') and item.get_closest_marker('browser') is None:
+            item.add_marker(pytest.mark.browser)
         callspec = getattr(item, 'callspec', None)
         parameters = getattr(callspec, 'params', {})
         if (any(item.get_closest_marker(name) is not None for name in ('postgres', 'postgresql'))
@@ -486,8 +490,24 @@ def scale_harness(tmp_path_factory, database_template, request):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Keep each phase's report on the test item for failure diagnostics."""
+    """Keep phase reports on the item and retain captured subprocess output in JUnit."""
     report = yield
+    error = call.excinfo.value if report.failed and call.excinfo is not None else None
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)) and (error.stderr or error.stdout):
+        status = (f"Timed out after {error.timeout} seconds" if isinstance(error, subprocess.TimeoutExpired)
+                  else f"Exit code: {error.returncode}")
+        lines = [status]
+        for stream, output in (("stderr", error.stderr), ("stdout", error.stdout)):
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            # CI uses unindented pytest exception lines for failure classification.
+            tail = indent((output or "")[-4000:] or "(empty)", "  ")
+            lines.append(f"{stream} tail:\n{tail}")
+        details = "\n".join(lines)
+        if hasattr(report.longrepr, "addsection"):
+            report.longrepr.addsection("Subprocess output", details)
+        else:
+            report.longrepr = f"{report.longreprtext}\n\nSubprocess output\n{details}"
     setattr(item, "rep_" + report.when, report)
     return report
 

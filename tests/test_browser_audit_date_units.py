@@ -244,7 +244,7 @@ def test_resolve_dates_keep_session_leave_and_finding_fallback_whole(browser, li
             contained_date_fragments(unavailable.locator('td[data-col="session"]'), ['Sun 4 Oct 2026', '08:00–12:00'])
         # Plain session wording is still indexed, including the no-session finding's dates: since  (F5) a
         # period issue names the whole days it counts over, 4 to 10 Oct (its end is the exclusive 11 Oct midnight).
-        search = main.get_by_role('searchbox', name='Search issues', exact=True)
+        search = main.get_by_role('searchbox', name='Search checks', exact=True)
         search.fill('4 Oct 2026')
         expect(records.filter(has_text='Annual')).to_have_count(1)
         key = '|'.join(str(fallback.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))

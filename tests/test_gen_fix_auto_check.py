@@ -127,5 +127,10 @@ def test_amendment_check_expires_when_issued_window_changes(pg):
     assert pg.detail(w)['workspace']['validation_current']
     with transaction(pg.app.state.engine, write=True) as db:
         db.get(m.Publication, published['publication_id']).effective_until = aware('2026-10-06T00:00:00+02:00')
-    assert not pg.detail(w)['workspace']['validation_current']
+    detail = pg.detail(w)
+    assert not detail['workspace']['validation_current']
+    assert detail['health']['fresh']
+    compact = pg.get('coordinator', f"/api/workspaces/{w['id']}?view=compact")
+    assert not compact['workspace']['validation_current']
+    assert compact['health']['fresh']
     assert automatic(pg, w)['job']['status'] == 'queued'

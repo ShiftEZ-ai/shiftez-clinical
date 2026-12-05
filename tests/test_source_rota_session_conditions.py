@@ -128,10 +128,11 @@ def test_usual_people_rule_scope_has_review_undo_audit_and_reference_permissions
             'rule': {'kind': 'min_rest', 'hours': 11},
             'scope': {'conditions': tree(line('usual_assignee_ids', reference))}}})
         assert response.status_code == 404, response.text
-    response = h.client('coordinator').post('/api/policies/check', json={'definition': {
-        'rule': {'kind': 'minimum_cover', 'minimum': 1,
-                 'selection_order': [tree(line('person_ids', str(uuid.uuid4())))]}}})
-    assert response.status_code == 404, response.text
+    for kind in ('minimum_cover', 'team_lead_requirement'):
+        response = h.client('coordinator').post('/api/policies/check', json={'definition': {
+            'rule': {'kind': kind, 'minimum': 1,
+                     'selection_order': [tree(line('person_ids', str(uuid.uuid4())))]}}})
+        assert response.status_code == 404, response.text
 
 
 def condition_snapshot(h):

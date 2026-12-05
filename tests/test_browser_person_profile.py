@@ -223,6 +223,63 @@ def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser,
         context.close()
 
 
+@pytest.mark.parametrize('credential', ['eligibility', 'skill'])
+def test_published_credential_impact_is_a_warning_with_undo(browser, live_server, h, credential):
+    from .test_published_operational import _role_amendment, two_person_duty_amendment
+
+    catalogue = h.get('credentialer', '/api/catalogues')
+    if credential == 'eligibility':
+        two_person_duty_amendment(h)
+        label, verb = 'Clinics', 'End'
+        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
+    else:
+        _role_amendment(h, 'supervisor')
+        label, verb = 'Skills', 'Revoke'
+        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        panel = open_person(page, person(h))
+        section(panel, label).get_by_role('button', name=f'{verb} {name}', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'{verb} {name}')
+        dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
+        dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
+        dialog.get_by_role('button', name=verb, exact=True).click()
+        warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_server, h):
+    from .test_published_operational import _role_amendment
+
+    _role_amendment(h, 'supervisor')
+    p = person(h)
+    skill = next(row for row in h.get('credentialer', '/api/catalogues')['capabilities']
+                 if row['id'] == h.seed['supervisor_capability'])
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        panel = open_person(page, p)
+        section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
+        confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
+        confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
+        confirm.get_by_role('button', name='Revoke', exact=True).click()
+        expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        page.get_by_role('button', name='View affected duties').click()
+        impact = page.get_by_role('region', name='Affected published duties')
+        duties = impact.locator('.impact-list li')
+        expect(duties).to_have_count(1)
+        expect(duties.first).to_contain_text('Dated cover qualification')
+        expect(duties.first).to_contain_text('6 Oct 2026')
+        assert impact.evaluate('n => n.contains(document.activeElement)')
+        page.keyboard.press('Escape')
+        expect(impact).to_have_count(0)
+        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
+                             " || a?.textContent?.trim() === 'View affected duties'; }")
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,width,theme', [('approver', 1440, 'dark'), ('auditor', 390, 'light')])
 def test_person_rules_show_only_their_exceptions_and_preserve_approval_authority(browser, live_server, h, role, width, theme):
     p, other = person(h), person(h, 1)
