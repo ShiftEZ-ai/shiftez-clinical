@@ -501,6 +501,33 @@ def pytest_runtest_makereport(item, call):
 
 # --disable-dev-shm-usage: container runners give /dev/shm Docker's 64 MiB default, too small for Chromium's shared memory.
 CHROMIUM_ARGS=["--no-sandbox","--disable-dev-shm-usage"]
+BROWSER_CLEANUP_SECONDS = 5
+
+
+def browser_cleanup_call(method, /, *args, **kwargs):
+    """Bound a Playwright command on its own dispatcher, including commands with no API timeout."""
+    import asyncio
+    from playwright._impl._sync_base import SyncBase
+
+    owner = getattr(method, "__self__", None)
+    if not isinstance(owner, SyncBase):
+        return method(*args, **kwargs)
+
+    async def bounded():
+        # shortcut: the public sync API exposes no enclosing deadline; re-check this bridge on a Playwright upgrade.
+        if "full_page" in kwargs:
+            kwargs["fullPage"] = kwargs.pop("full_page")
+        command = getattr(owner._impl_obj, method.__name__)(*args, **kwargs)
+        task = asyncio.create_task(command)
+        done, _ = await asyncio.wait({task}, timeout=BROWSER_CLEANUP_SECONDS)
+        if not done:
+            # The driver's cancellation acknowledgement can hang too. Let context/browser close interrupt it.
+            task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+            task.cancel()
+            raise TimeoutError(f"Browser cleanup timed out in {method.__name__} after {BROWSER_CLEANUP_SECONDS}s")
+        return task.result()
+
+    return owner._sync(bounded())
 
 
 class BrowserSession:
@@ -532,10 +559,28 @@ class BrowserSession:
 
     def close(self):
         browser,playwright,self.browser,self.playwright=self.browser,self.playwright,None,None
-        for stop in (browser and browser.close,playwright and playwright.stop):
-            if stop is None:continue
-            try:stop()
-            except Exception:pass  # already dead; stopping the driver closes its Chromium too
+        if browser is not None:
+            try:
+                browser_cleanup_call(browser.close)
+            except Exception as exc:
+                print(f"Browser close failed, stopping its Playwright driver ({type(exc).__name__})")
+        if playwright is not None:
+            # The driver normally closes Chromium on pipe EOF. Bound its own shutdown too.
+            process = playwright._impl_obj._connection._transport._proc
+            def stop_driver():
+                try:
+                    process.kill()
+                    print("Browser cleanup deadline expired, killed the Playwright driver")
+                except ProcessLookupError:
+                    pass
+            deadline = playwright._loop.call_later(BROWSER_CLEANUP_SECONDS, stop_driver)
+            try:
+                playwright.stop()
+            except Exception as exc:
+                print(f"Playwright driver stop failed ({type(exc).__name__})")
+                stop_driver()
+            finally:
+                deadline.cancel()
 
 
 @pytest.fixture(scope="session")

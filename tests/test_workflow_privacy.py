@@ -33,9 +33,13 @@ class WorkflowPrivacyTests(unittest.TestCase):
         guard=yaml.load((root/'working-policy.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(guard['on']),{'pull_request','merge_group'})
         self.assertEqual(guard['permissions'],{'contents':'read'})
-        checkout=next(step['with'] for step in guard['jobs']['policy']['steps'] if step.get('uses','').startswith('actions/checkout@'))
-        self.assertEqual(checkout['ref'],'refs/heads/${{ github.event.repository.default_branch }}')
-        self.assertEqual(checkout['persist-credentials'],'false')
+        steps = guard['jobs']['policy']['steps']
+        bootstrap = next(index for index, step in enumerate(steps) if step.get('id') == 'bootstrap')
+        checkout, = [step for step in steps[:bootstrap] if step.get('uses', '').startswith('actions/checkout@')
+                     and not step['with'].get('path')]
+        self.assertNotIn('if', checkout)
+        self.assertEqual(checkout['with']['ref'],'refs/heads/${{ github.event.repository.default_branch }}')
+        self.assertEqual(checkout['with']['persist-credentials'],'false')
 
     def test_all_workflows_match_privacy_policy(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
