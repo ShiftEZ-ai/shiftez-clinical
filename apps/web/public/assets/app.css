@@ -1354,6 +1354,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip-more{display:none;flex:none;place-items:center;width:16px;height:16px;margin-left:auto;border-radius:var(--r-sm);color:var(--duty-ink)}
 .pchip-more .icon{width:12px;height:12px}
 .pchip:hover .pchip-more,.pchip:focus-visible .pchip-more{display:inline-grid}
+@media (hover:none){.pchip:hover .pchip-more{display:none}}  /* touch has no hover: sticky :hover must not slide the pill's issue marker away under a tap */
 .pchip>.iss-mark~.pchip-more{margin-left:0}  /* the issue marker already takes the pill's end */
 .pchip-more:hover{background:color-mix(in srgb,var(--duty) 22%,transparent)}
 @media print{.pchip-more{display:none!important}}
@@ -6381,6 +6382,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])){position:relative}  /* an absolute mark already holds its ::after */
   :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
+  :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
+  :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
+  :root .wk-cell:has(>.wk-cell-mark)>.wk-first:not(.team-box),:root .wk-cell:has(>.wk-cell-mark)>.team-box.wk-first>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - 4px)}  /* clear the 44 px tap area's bottom edge before line 2 */
   :root .health-pills:has(>button){row-gap:calc(var(--target) - 28px)}  /* wrapped pills' targets never overlap */
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}
