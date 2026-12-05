@@ -132,6 +132,70 @@ def test_golden_fixed_usual_assignee_can_be_promoted_in_place(golden_harness):
         assert applied['participants'] == [{**original, 'team_lead': True, 'revision': original['revision'] + 1}]
 
 
+def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness):
+    from apps.worker.main import process_one
+    from packages.domain.proposal_reconciliation import participant, reconcile
+    from scripts.golden_scenarios import compile_scenario
+
+    spec = next(spec for spec in load_pack() if spec['id'] == 'A-LEAD-01')
+    case = spec['expect']['existing_non_usual']
+    series = next(row['payload']['value'] for row in spec['commands'] if row['key'] == 'lead_series')
+    series['definition']['default_person_ids'] = ['$' + case['usual_assignee']]
+    with golden_harness() as h:
+        compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
+            work=lambda: process_one(h.app.state.engine, solver_workers=1))
+        ids = compiled['ids']
+        existing, newcomer = ids[case['existing_participant']], ids[case['new_candidate']]
+        workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
+        [duty] = [row for row in h.detail(workspace)['shifts'] if row.get('series_id') == ids['lead_series']]
+        [usual] = duty['participants']
+        assert usual['fixed'] and usual['person_id'] == ids[case['usual_assignee']]
+        fields = {key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+        workspace = h.command('coordinator', 'shift.update', {
+            **fields, 'workspace_id': workspace['id'], 'shift_id': duty['id'],
+            'participants': [participant(usual), {'person_id': existing, 'start': duty['start'], 'end': duty['end']}],
+        }, revision=workspace['revision'])['workspace']
+        current = h.snapshot(workspace)
+        [original] = [p for row in current['shifts'] if row['id'] == duty['id']
+                      for p in row['participants'] if p['person_id'] == existing]
+
+        job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': workspace['id'],
+            'generation_options': {'mode': compiled['generation_options']['mode']}, 'session_ids': [duty['id']]},
+            revision=workspace['revision'])['job']
+        while process_one(h.app.state.engine, solver_workers=1):
+            pass
+        proposal = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+        assert proposal['status'] == 'candidate_feasible'
+        [addition] = proposal['additions']
+        [removal] = proposal['removals']
+        assert (addition['shift_id'], addition['participant']['person_id'], addition['participant']['team_lead']) == (
+            duty['id'], existing, True)
+        assert removal['assignment_id'] == original['id']
+
+        new_placement = {**proposal, 'additions': [
+            {**addition, 'participant': {**addition['participant'], 'person_id': newcomer}}]}
+        rejected = reconcile(current, current, new_placement, [0], [0])
+        assert rejected['addition_indexes'] == rejected['removal_indexes'] == []
+        assert [row['code'] for row in rejected['conflicting_placements']] == [case['refusal_code']]
+
+        gap_start, gap_end = spec['expect']['continuity']['gaps'][0]
+        partial_lead = {**proposal, 'additions': [{**addition, 'participant': {**addition['participant'],
+            'segments': [{'start': duty['start'], 'end': gap_start}, {'start': gap_end, 'end': duty['end']}],
+        }}]}
+        unsafe = reconcile(current, current, partial_lead, [0], [0])
+        assert unsafe['addition_indexes'] == unsafe['removal_indexes'] == []
+        assert spec['expect']['continuity']['whole_duty_code'] in {
+            finding['code'] for row in unsafe['conflicting_placements'] for finding in row['findings']}
+
+        applied = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'],
+            'job_id': job['id'], 'reason': 'Apply reviewed team lead'}, revision=workspace['revision'])
+        assert applied['reconciliation']['status'] == 'applied', applied['reconciliation']
+        [saved] = [row for row in h.detail(applied['workspace'])['shifts'] if row['id'] == duty['id']]
+        assert {p['person_id']: (p['team_lead'], p['fixed']) for p in saved['participants']} == {
+            existing: (True, False), usual['person_id']: (False, True)}
+        assert next(p['id'] for p in saved['participants'] if p['person_id'] == usual['person_id']) == usual['id']
+
+
 def test_golden_configuration_reaches_api_generation_snapshots(golden_harness):
     import copy
     from scripts.golden_scenarios import compile_scenario

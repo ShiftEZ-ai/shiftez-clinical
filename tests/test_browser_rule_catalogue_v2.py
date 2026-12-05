@@ -301,6 +301,8 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
         navigate(page, f'rules/workload_limit/{first}')
         panel = page.locator('.rc-line-panel')
         expect(panel.locator('.rc-says')).to_contain_text('at most 5 duties per calendar week')
+        expect(panel.get_by_label('Apply deficit limit', exact=True)).to_have_accessible_description(
+            re.compile('Only for advisory quota numbers'))
         choose(page, panel, 'Measure', 'Scheduled hours')
         choose(page, panel, 'Period', 'Rolling')
         panel.get_by_label('Period days', exact=True).fill('14')
@@ -309,6 +311,9 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
         shot(page, 'workload-line', width, theme)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
+        # The rule's About sits in the page's crumb: a phone's line panel is a full-screen sheet over it, so it is read
+        # once the panel closes (desktop and phone alike).
+        expect(page.get_by_role('button', name=re.compile(r'^About Workload limit:.*worst deficit on each'))).to_have_count(1)
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
         reason(page, 'Two-week hour cap', 'Propose')
         expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')

@@ -284,7 +284,7 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
     monkeypatch.setattr(SolverControl, 'solve', solve)
     result = cp_sat.generate(data, search_seconds, progress=progress)
 
-    allowance = min(search_seconds, 1)
+    allowance = search_seconds
     expected = [('shortlist', True, allowance / 2), ('all', True, allowance / 4), ('all', False, allowance / 4)]
     assert attempts == expected
     assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
@@ -331,6 +331,284 @@ def _check_shortlist_infeasibility(h, monkeypatch, *, stop):
     assert attempts[0] == 'shortlist' and 'all' in attempts
     assert result['status'] == 'candidate_feasible' and result['validation']['valid']
     assert result['additions']
+
+
+@pytest.mark.parametrize('outcome', ['candidate', 'exhausted', 'cancelled'])
+def test_first_strict_candidate_uses_search_allowance(h, clock, monkeypatch, outcome):
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['generation_options'] = {'shortlist_width': 0, 'diagnostic_seconds': 1}
+    original = SolverControl.solve
+    search_seconds = 6
+    required = search_seconds + 1 if outcome == 'exhausted' else 2
+    found = cancelled = False
+
+    def solve(control, solver, model, tier):
+        nonlocal found, cancelled
+        if isinstance(tier, int) and not found:
+            elapsed = min(required, solver.parameters.max_time_in_seconds)
+            clock[0] += elapsed
+            control.search_spent += elapsed
+            if elapsed < required:
+                return cp_model.UNKNOWN
+            cancelled = outcome == 'cancelled'
+            control.check()
+            found = True
+        return original(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat.generate(data, search_seconds, cancelled=lambda: cancelled)
+
+    if outcome == 'candidate':
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
+        assert result['phase_timings']['first_solution_seconds'] == required
+        assert result['search_elapsed_seconds'] == required
+    else:
+        assert result['status'] == ('cancelled' if outcome == 'cancelled' else 'needs_more_time')
+        assert result['solver_status'] == 'UNKNOWN'
+        assert result['search_stop']['reason'] == ('cancelled' if outcome == 'cancelled' else 'time_limit')
+        assert result['search_elapsed_seconds'] == (required if cancelled else search_seconds)
+        assert result['additions'] == result['removals'] == []
+
+
+@pytest.mark.parametrize('stop', [False, True])
+def test_confirmed_shortlist_infeasibility_never_proves_a_rota_conflict(h, clock, monkeypatch, stop):
+    data, _ = department(h, 7, people=10, days=7, rules='full', leave_rate=.05)
+    data['generation_options'] = {'shortlist_width': 1, 'on_conflict': 'report'}
+    original, attempts, update = SolverControl._solve_once, [], {}
+
+    def solve_once(control, solver, model, tier, *, extend_slice=True):
+        if isinstance(tier, int):
+            candidates = control.context['candidates']
+            attempts.append((candidates, solver.parameters.cp_model_presolve))
+            if candidates == 'shortlist':
+                clock[0] += 1
+                control.search_spent += 1
+                if stop and not extend_slice:
+                    update['stop'] = True
+                control.check()  # Observe Stop as confirmation returns, within the grace allowance.
+                return cp_model.INFEASIBLE
+        return original(control, solver, model, tier, extend_slice=extend_slice)
+
+    monkeypatch.setattr(SolverControl, '_solve_once', solve_once)
+    result = cp_sat.generate(data, 45, search_control=lambda: update)
+    assert attempts[:2] == [('shortlist', True), ('shortlist', False)]
+    assert result['phase_timings']['strict_probe_attempts'][0] == {
+        'candidates': 'shortlist', 'core': True, 'seconds': 2, 'status': 'INFEASIBLE',
+        **({'stop_reason': 'operator_stop'} if stop else {}),
+    }
+    assert result['generation_outcome']['strict_status'] is None and 'conflict' not in result
+    if stop:
+        assert len(attempts) == 2
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        assert result['search_stop']['reason'] == 'operator_stop'
+        assert result['search_elapsed_seconds'] == 2 and not result['optimality_proven']
+        assert result['additions'] == result['removals'] == []
+    else:
+        assert attempts[2] == ('all', True)
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['additions']
+
+
+def _required_cover_search_snapshot(h):
+    duty = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    data = h.snapshot(h.shift(h.workspace(), typ=duty, people=[])['workspace'])
+    data['generation_options'] = {'shortlist_width': 0, 'on_conflict': 'report', 'diagnostic_seconds': 1}
+    return data
+
+
+@pytest.mark.parametrize('on_conflict', ['report', 'continue_flagged'])
+@pytest.mark.parametrize('extension_phase, confirmation_limit, fallback_limit', [
+    (None, 25, 30),
+    ('confirmation', 25, 90),
+    ('primary', 85, 30),
+])
+def test_strict_fallback_uses_the_unspent_live_allowance(
+        h, clock, monkeypatch, extension_phase, confirmation_limit, fallback_limit, on_conflict):
+    data = _required_cover_search_snapshot(h)
+    data['generation_options']['on_conflict'] = on_conflict
+    original, attempts, update = SolverControl._solve_once, [], {'minutes': 1}
+    candidate_after = 35
+
+    def solve_once(control, solver, model, tier, *, extend_slice=True):
+        if isinstance(tier, int) and len(attempts) < 3:
+            assert control.context['candidates'] == 'all'
+            assert control.context['objective_names'][tier] == 'coverage'
+            limit = solver.parameters.max_time_in_seconds
+            core = 'core' in solver.parameters.subsolvers
+            attempts.append((core, solver.parameters.cp_model_presolve, extend_slice, limit))
+            if not extend_slice:
+                phase, elapsed = 'confirmation', limit
+            elif core:
+                phase, elapsed = 'primary', min(limit, 5)
+            else:
+                phase, elapsed = 'fallback', min(limit, candidate_after)
+            clock[0] += elapsed
+            control.search_spent += elapsed
+            if phase == extension_phase:
+                update['minutes'] = 2
+            control.check()
+            if phase == 'primary':
+                return cp_model.INFEASIBLE
+            if phase == 'confirmation' or elapsed < candidate_after:
+                return cp_model.UNKNOWN
+        return original(control, solver, model, tier, extend_slice=extend_slice)
+
+    monkeypatch.setattr(SolverControl, '_solve_once', solve_once)
+    result = cp_sat.generate(data, 60, search_control=lambda: update)
+    assert attempts == [(True, True, True, 30), (True, False, False, confirmation_limit),
+                        (False, True, True, fallback_limit)]
+    assert result['time_limit_seconds'] == (120 if extension_phase else 60)
+    assert result['generation_outcome']['strict_status'] is None and 'conflict' not in result
+    assert not result.get('diagnostic_continued')
+    assert result['search_elapsed_seconds'] == 5 + confirmation_limit + min(fallback_limit, candidate_after)
+    if extension_phase == 'confirmation':
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'} and result['additions']
+    else:
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        assert result['search_stop']['reason'] == 'time_limit'
+        assert result['additions'] == result['removals'] == []
+
+
+def test_fallback_admission_uses_extension_during_setup(h, clock, monkeypatch):
+    data = _required_cover_search_snapshot(h)
+    native = cp_model.CpSolver.solve
+    calls, interrupted, update = [], [], {'minutes': 1}
+    confirmation_stopped = threading.Event()
+    watcher_checked = threading.Event()
+
+    def progress(event):
+        if event['stage'] != 'finding':
+            return
+        if len(calls) == 2 and 'shared_validation_passed' not in event:
+            assert event['search_elapsed_seconds'] == 30
+            update['minutes'] = 2
+        elif len(calls) == 3 and event['search_elapsed_seconds'] == 65:
+            watcher_checked.set()
+
+    def solve(solver, model, callback):
+        if len(calls) < 3:
+            calls.append(('core' in solver.parameters.subsolvers, solver.parameters.cp_model_presolve))
+            if len(calls) <= 2:
+                native(solver, cp_model.CpModel(), None)  # Supply a response proto for the scripted status.
+                clock[0] += 5 if len(calls) == 1 else 25
+                if len(calls) == 2:
+                    assert confirmation_stopped.wait(5), 'The watcher must stop confirmation at its cutoff'
+                    assert solver in interrupted
+                return cp_model.INFEASIBLE if len(calls) == 1 else cp_model.UNKNOWN
+            clock[0] += 35
+            assert watcher_checked.wait(2), 'The live watcher must check the fallback at 35 seconds'
+            assert solver not in interrupted, 'The fallback must still be running after its original 30 seconds'
+        return native(solver, model, callback)
+
+    def stop(solver):
+        interrupted.append(solver)
+        if len(calls) == 2:
+            confirmation_stopped.set()
+
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', stop)
+    result = cp_sat.generate(data, 60, progress=progress, search_control=lambda: update)
+
+    assert calls == [(True, True), (True, False), (False, True)]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['additions'] and 'conflict' not in result
+    assert result['search_elapsed_seconds'] == 65 and result['time_limit_seconds'] == 120
+
+
+@pytest.mark.parametrize('outcome', [
+    'extended', 'unchanged', 'unchanged_early', 'stopped',
+    'clock_during_setup', 'clock_after_candidate', 'clock_before_confirmation',
+])
+def test_last_unrestricted_confirmation_leaves_any_extension_for_search(h, clock, monkeypatch, outcome):
+    data = _required_cover_search_snapshot(h)
+    original, native = SolverControl._solve_once, cp_model.CpSolver.solve
+    attempts, calls, update = [], [], {'minutes': 1}
+    first_slice_stopped = threading.Event()
+    extension = outcome in {'extended', 'stopped', 'clock_during_setup', 'clock_after_candidate'}
+    confirmation_spend = 10 if outcome == 'unchanged_early' else 25
+    cutoff = aware('2026-01-01T12:00:00+00:00')
+    department_now = [aware('2026-01-01T11:59:00+00:00')]
+    if outcome.startswith('clock_'):
+        data['organisation']['timezone'] = 'UTC'
+        data['generation_options']['stop_by'] = '12:00'
+        monkeypatch.setattr(solver_control, 'utc_now', lambda: department_now[0])
+
+    def solve_once(control, solver, model, tier, *, extend_slice=True):
+        if isinstance(tier, int) and len(calls) < 4:
+            assert control.context['candidates'] == 'all'
+            assert control.context['objective_names'][tier] == 'coverage'
+            limit = solver.parameters.max_time_in_seconds
+            attempts.append(('core' in solver.parameters.subsolvers, solver.parameters.cp_model_presolve, limit))
+        return original(control, solver, model, tier, extend_slice=extend_slice)
+
+    def solve(solver, model, callback):
+        if len(calls) == len(attempts):
+            return native(solver, model, callback)
+        calls.append(attempts[-1])
+        call = len(calls)
+        limit = calls[-1][-1]
+        if call <= 3:
+            native(solver, cp_model.CpModel(), None)
+            clock[0] += min(limit, (30, 5, confirmation_spend)[call - 1])
+        if call == 1:
+            assert first_slice_stopped.wait(5), 'The watcher must record the first slice cutoff'
+            return cp_model.UNKNOWN
+        if call == 2:
+            if outcome == 'clock_before_confirmation':
+                department_now[0] = cutoff
+            return cp_model.INFEASIBLE
+        if call == 3:
+            if extension:
+                update['minutes'] = 2
+            if outcome == 'stopped':
+                update['stop'] = True
+            return cp_model.UNKNOWN
+        assert limit >= 35
+        status = native(solver, model, callback)
+        # Charge time after the first incumbent so the remaining 25 seconds can reach the weighted tier.
+        clock[0] += 35
+        if outcome == 'clock_after_candidate':
+            department_now[0] = cutoff
+        return status
+
+    def progress(event):
+        if (outcome == 'clock_during_setup' and len(calls) == 3 and event['stage'] == 'finding'
+                and 'shared_validation_passed' not in event):
+            department_now[0] = cutoff
+
+    def stop(solver):
+        if len(calls) == 1:
+            first_slice_stopped.set()
+
+    monkeypatch.setattr(SolverControl, '_solve_once', solve_once)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', stop)
+    result = cp_sat.generate(data, 60, search_control=lambda: update, progress=progress)
+
+    initial_attempts = [(True, True, 30), (False, True, 30), (False, False, 25)]
+    assert result['phase_timings']['strict_probe_attempts'][0]['stop_reason'] == 'slice_limit'
+    assert result['time_limit_seconds'] == (120 if extension else 60)
+    assert result['generation_outcome']['strict_status'] is None and 'conflict' not in result
+    if outcome in {'extended', 'clock_after_candidate'}:
+        assert calls == [*initial_attempts, (False, True, 60)]
+        assert result['search_elapsed_seconds'] == 95
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+        assert result['additions']
+        if outcome == 'extended':
+            assert result['solver_status'] == 'OPTIMAL'
+            assert result['search_stop']['reason'] == 'optimal'
+            assert result['phase_timings']['strict_probe_attempts'][-1]['status'] == 'OPTIMAL'
+    else:
+        before_confirmation = outcome == 'clock_before_confirmation'
+        assert calls == (initial_attempts[:2] if before_confirmation else initial_attempts)
+        assert result['search_elapsed_seconds'] == (35 if before_confirmation else 35 + confirmation_spend)
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+        assert result['search_stop']['reason'] == (
+            'clock' if outcome.startswith('clock_') else 'operator_stop' if outcome == 'stopped' else 'time_limit')
+        assert result['additions'] == result['removals'] == []
 
 
 def test_arithmetic_completion_keeps_public_search_progress_and_plateau_state(clock):
