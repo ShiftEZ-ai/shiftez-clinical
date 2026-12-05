@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
-from .test_browser import browser, holding, live_server, sign_in, navigate, wait_held
+from .test_browser import browser, holding, live_server, sign_in, navigate, wait_held, wait_until
 from .test_be18_command_latency import edit, worker_up
 from .browser_acceptance_support import shot
 
@@ -232,6 +232,45 @@ def test_a_take_over_that_fails_too_says_the_check_has_not_started(h, browser, l
             page.unroute(COMMANDS)
             again.click()
             expect(page.locator('.toast').filter(has_text='Checked')).to_be_visible()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, browser, live_server):
+    """The page's own check landing patches the rota it holds and forgets the replies kept from before it (an opening
+    answers from a kept reply, api.ts keptReply): All checks opened at once draws the checked rota, never a reply read
+    while the check was queued with "needs checking". Live updates stay pending, so no other change forgets them first."""
+    w, job = unserved_check(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.route('**/api/pulse', lambda route: None)
+        page.route(re.compile(r'/api/events(\?|$)'), lambda route: None)
+        page.evaluate("dispatchEvent(new Event('job-subscriptions-changed'))")  # the open stream reconnects into the hold
+        status = []
+        page.on('request', lambda r: status.append(r) if r.url.endswith('/api/jobs/' + job['id'] + '/status') else None)
+        navigate(page, 'schedule/list/2026-10-04?edit=' + w['id'])  # a view that reads the whole rota
+        progress = page.locator('.app-footer').get_by_role('status').filter(has_text=CHECK_WORDS)
+        expect(progress).to_contain_text('Waiting to check')
+        wait_until(page, lambda: status, 'the page never joined the queued rota check')
+        # Another view reads the whole rota again while the check is still queued: the reply an opening may answer from.
+        navigate(page, 'schedule/people/2026-10-04?edit=' + w['id'])
+        assert process_one(h.app.state.engine)
+        page.evaluate("dispatchEvent(new CustomEvent('jobs-changed', {detail: null}))")  # the held stream's wake
+        expect(progress).to_have_count(0)
+        # Every count All checks draws, its first draw included (a kept reply is drawn before any read again).
+        page.evaluate("""() => {window.__counts = [];
+            new MutationObserver(() => {const c = document.querySelector('.issues-counts');
+                if (c && c.textContent) window.__counts.push(c.textContent);})
+            .observe(document.body, {subtree: true, childList: true, characterData: true});}""")
+        navigate(page, f"schedule/issues?draft={w['id']}&view=checks")
+        expect(page.locator('.issues-head')).to_be_visible()
+        expect(page.locator('.issues-counts')).not_to_contain_text('needs checking')
+        expect(page.get_by_role('button', name='Check rota', exact=True)).to_be_hidden()
+        drawn = page.evaluate('window.__counts')
+        assert drawn and not any('needs checking' in text for text in drawn), drawn
+        current = h.detail(w)
+        assert current['workspace']['validation']['fingerprint'] == current['current_fingerprint']
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
