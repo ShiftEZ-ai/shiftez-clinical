@@ -141,7 +141,7 @@ def test_shared_picker_in_a_line_grid_summary_search_clear_keyboard_and_scale(br
         who.focus()
         page.keyboard.press('ArrowDown')
         expect(picker.get_by_role('listbox')).to_be_visible()
-        expect(picker.get_by_role('option')).to_have_count(len(h.get('coordinator', '/api/catalogues')['people']) + 1)
+        expect(picker.get_by_role('option')).to_have_count(len(h.get('coordinator', '/api/catalogues?people_scope=department')['people']) + 1)
         page.keyboard.type('Scale person 149')
         expect(picker.get_by_role('option')).to_have_count(1)
         page.keyboard.press('Enter')
