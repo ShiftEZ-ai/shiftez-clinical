@@ -25,7 +25,7 @@ from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
-from .supervision_levelling import levelled_finding, session_spread_policies, spread_gap, spread_policy_key
+from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
@@ -35,7 +35,8 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
-ENGINE_VERSION = "manual-core-55"
+# 56: invalidate warning-only checks for mandatory session supervision spread.
+ENGINE_VERSION = "manual-core-56"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2612,55 +2613,35 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             elif count > rule['maximum']:
                                 add('CAPACITY_OVERFLOW', 'Named supervision uses explicitly permitted extra places',
                                     sid, supervisor_id, a, b, severity='warning', rule=policy, extra=detail)
-                spread_lines = {}
-                for trainee in trainees:
-                    for spread in session_spread_policies(
-                            counted_policies,
-                            lambda candidate, member, duty, lo, hi: policy_applies(data, candidate, member, duty, lo, hi),
-                            trainee['person_id'], shift, a, b):
-                        spread_lines.setdefault(spread_policy_key(spread), spread)
-                for spread in spread_lines.values():
-                    members = [trainee for trainee in trainees if spread in session_spread_policies(
-                        counted_policies,
-                        lambda candidate, member, duty, lo, hi: policy_applies(data, candidate, member, duty, lo, hi),
-                        trainee['person_id'], shift, a, b)]
-                    if not members:
-                        continue
-                    eligible = {trainee['person_id']: set(supervisor_ids) for trainee in members}
-                    capacities = dict.fromkeys(supervisor_ids, cap)
-                    for supervisor_id in supervisor_ids:
-                        all_limits = [policy for policy in counted_policies
-                                      if policy['definition']['rule']['kind'] == 'supervision_limit'
-                                      and policy_applies(data, policy, supervisor_id, shift, a, b)]
-                        capacity_limits = [policy['definition']['rule'] for policy in all_limits
-                                           if policy['definition']['rule'].get('mode') == 'capacity']
-                        if capacity_limits:
-                            capacities[supervisor_id] = min(
-                                [capacities[supervisor_id]] + [rule['maximum'] for rule in capacity_limits
-                                                               if rule.get('maximum') is not None
-                                                               and (not rule.get('trainee_category_ids')
-                                                                    or all(set(rule['trainee_category_ids']).intersection(
-                                                                        categories_for(data, trainee['person_id'], a, b))
-                                                                        for trainee in members))])
-                        for trainee in members:
-                            if any(rule['mode'] == 'allowed_ranks'
-                                   and not set(rule['trainee_category_ids']).intersection(
-                                       categories_for(data, trainee['person_id'], a, b))
-                                   for policy in all_limits
-                                   for rule in [policy['definition']['rule']]):
-                                eligible[trainee['person_id']].discard(supervisor_id)
-                    assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in members}
-                    detail = levelled_finding([p['person_id'] for p in members], sorted(supervisor_ids), assignments,
-                                              eligible=eligible, capacities=capacities, maximum_gap=spread_gap(spread))
+                assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in trainees}
+                for spread, members in session_spread_groups(
+                        counted_policies, lambda policy, member, duty, lo, hi:
+                        policy_applies(data, policy, member, duty, lo, hi), assignments, shift, a, b):
+                    mandatory = spread['definition']['severity'] == 'mandatory'
+                    gap = spread_gap(spread)
+                    if mandatory:
+                        detail = levelled_finding(members, supervisor_ids, assignments, maximum_gap=gap, mandatory=True)
+                    else:
+                        eligible = {pid: set(supervisor_ids) for pid in members}
+                        capacities = dict.fromkeys(supervisor_ids, cap)
+                        for supervisor_id in supervisor_ids:
+                            limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
+                            for policy in limits:
+                                rule = policy['definition']['rule']
+                                ranks = set(rule['trainee_category_ids'])
+                                if rule['mode'] == 'allowed_ranks':
+                                    for pid in members:
+                                        if not ranks.intersection(categories_for(data, pid, a, b)):
+                                            eligible[pid].discard(supervisor_id)
+                                elif rule.get('maximum') is not None and (
+                                        not ranks or all(ranks.intersection(categories_for(data, pid, a, b)) for pid in members)):
+                                    capacities[supervisor_id] = min(capacities[supervisor_id], rule['maximum'])
+                        detail = levelled_finding(members, supervisor_ids, assignments, eligible=eligible,
+                                                  capacities=capacities, maximum_gap=gap)
                     if detail:
-                        requested_severity = 'error' if spread['definition']['severity'] == 'mandatory' else 'warning'
-                        # A heterogeneous rank pool or cap can make a perfect level
-                        # impossible. Keep that diagnosis advisory; the supervision
-                        # safety limits still decide whether the rota is admissible.
-                        severity = ('warning' if detail['reason'] in {'eligibility', 'capacity', 'no_eligible_supervisor', 'unavoidable_gap'}
-                                    else requested_severity)
                         add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
-                            sid, a=a, b=b, severity=severity, rule=spread, extra={**detail, 'maximum_gap': spread_gap(spread)})
+                            sid, a=a, b=b, severity='error' if mandatory else 'warning', rule=spread,
+                            extra={**detail, 'maximum_gap': gap})
                 supervision_cover = {'required': ceil(len(trainees) / cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:
@@ -2988,6 +2969,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     from .resources import evaluate_resources
     evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates)
+    from .fill_priority import trainee_place_report
+    trainee_places = trainee_place_report(data, {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}, add)
 
     findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
     check()
@@ -3009,4 +2992,5 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                if session_parts else {}),
             **({"quota_report": quota_report} if quota_report is not None else {}),
             **({"goals": goals} if goals else {}),
+            **({"trainee_places": trainee_places} if trainee_places else {}),
             **({"planning_population": population} if population is not None else {})}
