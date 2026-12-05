@@ -7,10 +7,14 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import contacts
 from packages.contracts.schemas import ROLE_LABELS
-from .governance_support import second_department
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .governance_support import identity, second_department
+from .test_browser import browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
+from .test_browser_people_merged import row as person_row
 from .test_browser_w3_setup_today import finish_required_steps, empty_department, waiting_rule
 from .test_resources_calendars import update
 
@@ -116,5 +120,139 @@ def test_empty_recurring_sessions_offer_the_missing_step_not_create(browser, liv
         expect(state.get_by_role('button', name='New recurring session')).to_have_count(0)
         state.get_by_role('button', name='Add a duty type', exact=True).click()
         expect(page).to_have_url(re.compile(r'#configuration/assignment_types$'))
+    finally:
+        context.close()
+
+
+def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(browser, live_server, h):
+    """Issue 2738: a new department guides Location types -> Locations -> Services -> Duty types -> Ranks -> People
+    without unguided dead ends, and shows missing-prerequisite links only while the prerequisite is missing."""
+    with transaction(h.app.state.engine, write=True) as db:
+        dept = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic fresh setup department')
+        db.add(dept)
+        db.flush()
+        contacts.seed(db, dept.id)
+        dept_id = dept.id
+    identity(h, 'fresh-setup-admin', ['admin', 'coordinator', 'credentialer'], department=dept_id)
+    context, page = sign_in(browser, live_server, 'fresh-setup-admin')
+    try:
+        navigate(page, 'configuration/setup')
+        titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
+        assert titles.index('Location types') == 0
+        assert (titles.index('Location types') < titles.index('Locations') < titles.index('Services')
+                < titles.index('Opening hours') < titles.index('Duty types')
+                < titles.index('Ranks & skills') < titles.index('People & eligibility')), titles
+        expect(page.locator('.setup-step.current')).to_contain_text('Location types')
+        expect(page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))).to_contain_text('current rank')
+
+        # 1. Locations before Location types: empty state guides straight to Location types instead of an unsaveable form.
+        navigate(page, 'configuration/locations')
+        loc_empty = page.locator('.config-pane[data-kind=locations] .empty-state')
+        expect(loc_empty).to_contain_text('No location types yet.')
+        expect(loc_empty.get_by_role('button', name='New location', exact=True)).to_have_count(0)
+        loc_empty.get_by_role('button', name='Add location types', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#configuration/location_types$'))
+
+        page.locator('.config-pane[data-kind=location_types]').get_by_role('button', name='New location type', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New location type', exact=True)
+        dialog.get_by_label('Name', exact=True).fill('Clinic room')
+        save_dialog(dialog)
+
+        # Once a location type exists, Locations offers New location with zero missing-setup helper text.
+        navigate(page, 'configuration/locations')
+        page.locator('.config-pane[data-kind=locations]').get_by_role('button', name='New location', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New location', exact=True)
+        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        dialog.get_by_label('Name', exact=True).fill('Room 1')
+        dialog.get_by_label('Location type', exact=True).select_option(label='Clinic room')
+        save_dialog(dialog)
+
+        # 2. Duty type and Add session before Services: staffed duty surfaces the service prerequisite and links directly to Services.
+        navigate(page, 'configuration/assignment_types')
+        page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New duty type', exact=True)
+        expect(dialog.locator('.missing-setup')).to_contain_text('Staffed duties need a service')
+        expect(dialog.locator('.missing-setup').get_by_role('button', name='Add services', exact=True)).to_be_visible()
+        dialog.get_by_label('Purpose', exact=True).select_option('protected')
+        expect(dialog.locator('.missing-setup')).to_be_hidden()
+        dialog.get_by_label('Purpose', exact=True).select_option('staffed')
+        expect(dialog.locator('.missing-setup')).to_be_visible()
+        dialog.get_by_label('Name', exact=True).fill('Morning clinic')
+        save_dialog(dialog)
+
+        # Home reports the missing service instead of offering New rota prematurely.
+        navigate(page, 'home')
+        expect(page.locator('.home-missing')).to_contain_text('No services yet')
+
+        # Opening Add session without any service stops with guidance and links directly to Services.
+        navigate(page, 'schedule')
+        new_draft(page)
+        draft_dialog = page.get_by_role('dialog', name='New rota', exact=True)
+        draft_dialog.get_by_label('Rota name', exact=True).fill('First setup rota')
+        save_dialog(draft_dialog)
+        page.locator('.planner-toolbar').get_by_role('button', name='Add session', exact=True).click()
+        session_panel = page.locator('.dock-panel')
+        session_panel.get_by_label('Duty type', exact=True).select_option(label='Morning clinic')
+        session_panel.get_by_label('Location', exact=True).select_option(label='Room 1')
+        expect(session_panel.locator('.missing-setup')).to_contain_text('Staffed duties need a service.')
+        expect(session_panel.locator('.missing-setup')).to_contain_text('No services yet.')
+        session_panel.get_by_role('button', name='Save draft session', exact=True).click()
+        expect(session_panel).to_contain_text('A staffed duty needs at least one service.')
+        session_panel.locator('.missing-setup').get_by_role('button', name='Add services', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#configuration/services$'))
+        expect(session_panel).to_have_count(0)
+
+        page.locator('.config-pane[data-kind=services]').get_by_role('button', name='New service', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New service', exact=True)
+        dialog.get_by_label('Name', exact=True).fill('General clinic')
+        save_dialog(dialog)
+
+        # Once a service exists, New duty type shows no missing-service helper text.
+        navigate(page, 'configuration/assignment_types')
+        page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New duty type', exact=True)
+        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        # 3. Clinic eligibility before Ranks / assigning a rank names the rank (department membership) prerequisite.
+        navigate(page, 'people')
+        page.get_by_role('button', name='New person', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New person', exact=True)
+        dialog.get_by_label('Display name', exact=True).fill('Fictional Clinician')
+        save_dialog(dialog)
+        person_panel = page.locator('.dock-panel.person-panel')
+        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
+        expect(dialog.locator('.missing-setup')).to_contain_text('current rank (department membership)')
+        dialog.locator('.missing-setup').get_by_role('button', name='Add ranks', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#configuration/categories$'))
+
+        page.locator('.config-pane[data-kind=categories]').get_by_role('button', name='New rank', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New rank', exact=True)
+        dialog.get_by_label('Name', exact=True).fill('Consultant')
+        save_dialog(dialog)
+
+        # Rank exists in the department, but the person does not have one yet: Authorise clinics links directly to Add rank.
+        navigate(page, 'people')
+        person_row(page, 'Fictional Clinician').get_by_role('button', name=re.compile('^Open ')).click()
+        person_panel = page.locator('.dock-panel.person-panel')
+        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
+        expect(dialog.locator('.missing-setup')).to_contain_text('no current rank (department membership)')
+        dialog.locator('.missing-setup').get_by_role('button', name='Add rank', exact=True).click()
+
+        rank_dialog = page.get_by_role('dialog', name='Add rank', exact=True)
+        rank_dialog.get_by_label('Rank', exact=True).select_option(label='Consultant')
+        rank_dialog.get_by_role('button', name='Add rank', exact=True).click()
+        expect(rank_dialog).to_have_count(0)
+
+        # Once the person has a current rank, Authorise clinics shows zero missing-setup helper text and saves cleanly.
+        person_panel.get_by_role('button', name='Authorise eligibility', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Authorise clinics', exact=True)
+        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        dialog.get_by_label('General clinic', exact=True).check()
+        dialog.get_by_role('button', name='Authorise clinics', exact=True).click()
+        expect(dialog).to_have_count(0)
     finally:
         context.close()
