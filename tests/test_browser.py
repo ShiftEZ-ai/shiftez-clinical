@@ -10,12 +10,14 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 import httpx
 import pytest
-from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
-from .conftest import TEST_PASSWORD
+from playwright._impl._sync_base import SyncBase
+from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
+from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
 from .governance_support import identity
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import now as clock_now
@@ -75,38 +77,30 @@ def _wait_for_live_server(origin,alive,log_path,*,process=None):
         time.sleep(.05)
 
 
-def _observe_keep_alive_pool(original, keep_alive, logger):
-    """Diagnostic only: scalar boundaries around the existing session-activity handoff."""
-    serial = 0
-    async def observed(function, *args, **kwargs):
-        nonlocal serial
-        if function is not keep_alive:
-            return await original(function, *args, **kwargs)
-        serial += 1
-        span = serial
+def _observe_session_activity(original, logger):
+    """Diagnostic only: scalar timing around session activity admission."""
+    from itertools import count
+    spans = count(1)
+
+    def observed(*args, **kwargs):
+        span = next(spans)
+
         def emit(stage, completed=None):
             try:
-                logger.info("keep_alive_boundary", extra={"span": span, "stage": stage,
+                logger.info("session_activity_boundary", extra={"span": span, "stage": stage,
                     "monotonic_ns": time.monotonic_ns(), "completed": completed})
             except Exception:
                 pass  # Observation must not replace the original outcome.
-        def invoke():
-            emit("worker_enter")
-            completed = False
-            try:
-                result = function(*args, **kwargs)
-                completed = True
-                return result
-            finally:
-                emit("worker_exit", completed)
-        emit("queued")
+
+        emit("admission_enter")
         completed = False
         try:
-            result = await original(invoke)
+            result = original(*args, **kwargs)
             completed = True
             return result
         finally:
-            emit("await_exit", completed)
+            emit("admission_exit", completed)
+
     return observed
 
 
@@ -126,6 +120,7 @@ def live_server(h,monkeypatch,tmp_path,request):
     import logging
     import threading
     import uvicorn
+    from starlette.responses import JSONResponse
     from apps.api.main import create_app
     from apps.api.logging_setup import JsonFormatter
     from apps.api.settings import Settings
@@ -155,11 +150,19 @@ def live_server(h,monkeypatch,tmp_path,request):
     def server():
         _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
         app=create_app(Settings.from_env())
+        def without_job_worker(app):
+            async def serve(scope, receive, send):
+                # An individual job pass can leave a heartbeat, but there's no worker polling for the next job.
+                if scope["type"] == "http" and scope["path"] == "/health/service":
+                    await JSONResponse({"status": "unavailable"}, status_code=503)(scope, receive, send)
+                else:
+                    await app(scope, receive, send)
+            return serve
+        app.add_middleware(without_job_worker)
         if forked:
-            from apps.api import main as api_module
+            from apps.api import auth
             diagnostic_log = logging.getLogger("rota.test_server")
-            api_module.run_in_threadpool = _observe_keep_alive_pool(
-                api_module.run_in_threadpool, api_module.keep_alive, diagnostic_log)
+            auth._admit_activity = _observe_session_activity(auth._admit_activity, diagnostic_log)
             diagnostic_log.info("browser_diagnostic_binding", extra={"database_backend": app.state.engine.dialect.name})
         _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
         if delay_ms:=os.getenv("PW_API_DELAY_MS"):
@@ -229,13 +232,19 @@ def browser(chromium,request):
     gc.disable()
     request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
     clocked=Clocked(raw)
-    traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node)
+    traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
+                  close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
     yield traced
-    failed=any(getattr(request.node,"rep_"+when,None) and getattr(request.node,"rep_"+when).failed for when in ("setup","call"))
-    for context in list(traced.open):traced.finish(context,keep=failed)
-    if chromium.alive():  # a dead connection cannot close; the next test's relaunch stops it with its contexts
-        for context in raw.contexts:context.close()
+    for context in list(traced.open):
+        if chromium.alive():
+            context.close()
+        else:
+            traced.finish(context, keep=traced.failed(), artifacts=False)
+    if chromium.alive():
+        for context in raw.contexts:
+            if chromium.alive():
+                traced.close_context(context, context.close)
     if traced.assets:
         folder = Path(os.environ["CI_IMPACT_ASSET_DIR"])
         try:
@@ -269,9 +278,6 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
-        # No worker serves jobs beside the test server: a heartbeat a test's own process_one wrote is not one, so the
-        # app's rota checks stay synchronous. A test of the job-backed check routes /health/service itself (page routes win).
-        context.route("**/health/service",lambda route:route.fulfill(status=503,json={"status":"unavailable"}))
         return context
 
 
@@ -295,8 +301,9 @@ class Traced:
     """The worker's Browser with pending-request evidence and optional traces. Evidence is saved before context.close
     aborts requests, when an exception is propagating (a test's `finally: context.close()`) or a test's setup/call failed;
     otherwise discarded unwritten. Focused retry traces are also saved when the test passes."""
-    def __init__(self,browser,folder,test,node):
+    def __init__(self,browser,folder,test,node,*,close_browser=None):
         self._browser,self.test,self.node,self.open=browser,test,node,{}
+        self.close_browser = close_browser
         self.assets = set() if os.getenv("CI_IMPACT_ASSET_DIR") else None
         trace_mode = os.getenv("PW_TRACE_MODE")
         self.trace_folder = folder if trace_mode != "off" else None
@@ -319,34 +326,69 @@ class Traced:
         context.on("request",started)
         for event in ("requestfinished","requestfailed"):
             context.on(event,lambda request:pending.pop(request,None))
-        context.on("close",lambda _:(_browser_boundary("context_closed"),self.finish(context,keep=False)))
+        context.on("close",lambda _:(_browser_boundary("context_closed"),self.open.pop(context,None)))
         if self.trace_folder:
             context.tracing.start(snapshots=True,sources=False)
         close=context.close
-        def close_keeping_trace(*args,**kwargs):
-            failed=any(getattr(self.node,"rep_"+when,None) and getattr(self.node,"rep_"+when).failed for when in ("setup","call"))
-            self.finish(context,keep=sys.exc_info()[0] is not None or failed)
-            _browser_boundary("context_close_requested")
-            # A route callback still running when the context closes (a route_fetch whose request the close aborts)
-            # raises "Request context disposed", which Playwright reports at this worker's NEXT call: the next test's
-            # sign-in. Every test's routes are dropped first, their in-flight errors ignored (Playwright's remedy).
-            for owner in (*getattr(context,"pages",()),context):
-                try:getattr(owner,"unroute_all",lambda **_:None)(behavior="ignoreErrors")
-                except PlaywrightError:pass  # the page or context is already gone
-            completed = False
-            try:
-                result = close(*args,**kwargs)
-                completed = True
-                return result
-            finally:
-                _browser_boundary("context_close_returned", completed)
+        def close_keeping_trace(**kwargs):
+            self.close_context(context, close, **kwargs)
         context.close=close_keeping_trace
         self.open[context]=pending
         return context
 
-    def finish(self,context,keep):
-        if context not in self.open:return
-        pending=self.open.pop(context)
+    def failed(self):
+        return any(getattr(self.node, "rep_"+phase, None) and getattr(self.node, "rep_"+phase).failed
+                   for phase in ("setup", "call"))
+
+    def close_context(self, context, close, **kwargs):
+        error = sys.exception()
+        failed = error is not None or self.failed()
+        if error is not None:
+            self.node.add_report_section("call", "original browser test error", "".join(traceback.format_exception(error)))
+        try:
+            self.finish(context, keep=failed)
+        except (TimeoutError, PlaywrightTimeoutError) as exc:
+            detail = str(exc) if isinstance(exc, TimeoutError) else "Browser screenshot timed out"
+            message = f"{detail}. Closing the browser context."
+            self.node.user_properties.append(("browser_cleanup", message))
+            print(message)
+        # Runs even after an artifact timeout: closing aborts in-flight route.fetch calls, so ignore those handlers'
+        # errors first or Playwright forwards "Request context disposed" to the next test's first command.
+        for owner in (*getattr(context, "pages", ()), context):
+            if isinstance(owner, SyncBase) and (owner._impl_obj._routes or owner._impl_obj._har_routers):
+                try:
+                    browser_cleanup_call(owner.unroute_all, behavior="ignoreErrors")
+                except (PlaywrightError, TimeoutError) as exc:
+                    if isinstance(exc, TimeoutError):  # Playwright sets the ignore flag before its driver call.
+                        message = f"{exc}. Closing the browser context."
+                        self.node.user_properties.append(("browser_cleanup", message))
+                        print(message)
+                    # Otherwise the page or context is already gone.
+
+        _browser_boundary("context_close_requested")
+        completed = False
+        try:
+            browser_cleanup_call(close, **kwargs)
+            completed = True
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, TimeoutError) else type(exc).__name__
+            message = f"Context close failed ({detail}). Closing the worker's browser."
+            self.node.user_properties.append(("browser_cleanup", message))
+            print(message)
+            if self.close_browser is not None:
+                try:
+                    self.close_browser()
+                except Exception as shutdown_error:
+                    print(f"Browser shutdown failed ({type(shutdown_error).__name__})")
+            if not failed:
+                raise
+        finally:
+            _browser_boundary("context_close_returned", completed)
+
+    def finish(self,context,keep,*,artifacts=True):
+        if not self.open:return
+        try:pending=self.open.pop(context)
+        except (KeyError,TypeError):return
         try:
             if keep:
                 captured=time.monotonic()
@@ -360,7 +402,7 @@ class Traced:
         except Exception as exc:  # diagnostics must not hide the test failure or prevent trace capture
             print(f"Pending requests not saved: {exc!r}")
         pending.clear()
-        if not self.trace_folder and not (keep and self.screenshot_folder):
+        if not artifacts or not (self.trace_folder or (keep and self.screenshot_folder)):
             return
         name = f"{self.test}-{uuid.uuid4().hex[:6]}"
         if self.trace_folder:
@@ -368,9 +410,11 @@ class Traced:
                 # Save the trace first so a stuck screenshot cannot hold it up.
                 if keep or self.keep_traces:
                     self.trace_folder.mkdir(parents=True, exist_ok=True)
-                    context.tracing.stop(path=str(self.trace_folder / f"{name}.zip"))
+                    browser_cleanup_call(context.tracing.stop, path=str(self.trace_folder / f"{name}.zip"))
                 else:
-                    context.tracing.stop()
+                    browser_cleanup_call(context.tracing.stop)
+            except TimeoutError:
+                raise
             except Exception as exc:  # a crashed browser must not hide the test's own failure
                 print(f"Trace not saved: {type(exc).__name__}")
         if not (keep and self.screenshot_folder):
@@ -381,7 +425,11 @@ class Traced:
             print(f"Screenshot directory not created: {type(exc).__name__}")
             return
         for n,page in enumerate(context.pages):
-            try:page.screenshot(path=str(self.screenshot_folder/f"{name}-page{n+1}.png"),full_page=True,timeout=5000)
+            try:
+                browser_cleanup_call(page.screenshot, path=str(self.screenshot_folder/f"{name}-page{n+1}.png"),
+                                     full_page=True, timeout=BROWSER_CLEANUP_SECONDS * 1000)
+            except (TimeoutError, PlaywrightTimeoutError):
+                raise
             except Exception as exc:print(f"Screenshot not saved: {type(exc).__name__}")
 
 
@@ -403,10 +451,12 @@ class Held:
     def __getitem__(self,pattern):
         return self.routes.get(pattern,[])
 
-    def release(self,pattern):
+    def release(self,pattern,*,cleanup=False):
         # Removing the last interceptor also resumes held routes in Playwright 1.63/1.64.
-        for route in self.routes.pop(pattern,[]):route.continue_()
-        self.page.unroute(pattern)
+        call = browser_cleanup_call if cleanup else lambda method, *args: method(*args)
+        for route in self.routes.pop(pattern,[]):
+            call(route.continue_)
+        call(self.page.unroute, pattern)
 
 
 @contextmanager
@@ -417,9 +467,18 @@ def holding(page):
     try:
         yield held
     finally:
-        for pattern in list(held.routes):
-            try:held.release(pattern)
-            except PlaywrightError:pass  # the page or context is already gone
+        failed = sys.exception() is not None
+        try:
+            for pattern in list(held.routes):
+                try:
+                    held.release(pattern, cleanup=True)
+                except PlaywrightError:
+                    pass  # The page or context is already gone.
+        except TimeoutError as exc:
+            print(f"{exc}. Closing the browser context.")
+            page.context.close()
+            if not failed:
+                raise
 
 
 def route_fetch(route,**options):
@@ -646,6 +705,18 @@ def open_rota(page,workspace_id):
     """Put a rota on the schedule (an old planner link: it becomes the editable draft and its days come into view;
     a published one shows as the published layer)."""
     navigate(page,"planner/"+workspace_id)
+
+
+def retained_grid_scroll_listeners(page):
+    """Count listeners on this grid, including after the page has discarded it."""
+    cdp = page.context.new_cdp_session(page)
+    node = cdp.send('Runtime.evaluate', {'expression': "document.querySelector('.planner-main .wk-scroller')"})['result']['objectId']
+
+    def count():
+        listeners = cdp.send('DOMDebugger.getEventListeners', {'objectId': node})['listeners']
+        return sum(listener['type'] == 'scroll' for listener in listeners)
+
+    return count
 
 
 def new_draft(page):
