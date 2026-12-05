@@ -1,4 +1,4 @@
-"""Overtime admission preserves permissions without doing unrelated allocation scoring."""
+"""Model preparation avoids eligibility work that the duty does not require."""
 from collections import Counter
 import copy
 import time
@@ -130,3 +130,35 @@ def test_candidate_preparation_does_not_rebuild_department_supervision_per_candi
 def test_candidate_preparation_cpu_budget(preparation_work):
     cpu = preparation_work[3]
     assert cpu < python_budget(3), cpu
+
+
+@pytest.mark.parametrize('skill_floor', [False, True])
+def test_coverage_build_reads_grants_only_for_skill_floors(h, monkeypatch, skill_floor):
+    capabilities = [{'capability_id': h.seed[key], 'minimum': 1}
+                    for key in ('capability', 'supervisor_capability')] if skill_floor else []
+    typ = h.configure('assignment_types', {'name': 'Synthetic coverage preparation', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3, 'capabilities': capabilities}]}})['record']
+    data = h.snapshot(h.shift(h.workspace(), typ=typ['id'], people=[])['workspace'])
+    sid = data['shifts'][0]['id']
+    checked = []
+    original = cp_sat.capabilities_for
+
+    def resolve(data, pid, shift, start, end):
+        checked.append(pid)
+        return original(data, pid, shift, start, end)
+
+    monkeypatch.setattr(cp_sat, 'capabilities_for', resolve)
+    models = []
+    result = cp_sat.generate(data, 5, feasibility_only=True, _on_model=models.append)
+    assert result['status'] == 'model_ready', result
+    [model] = models
+    candidates = {index: var.name.removeprefix(f'{sid}:') for index, var in enumerate(model.proto.variables)
+                  if var.name.startswith(f'{sid}:')}
+    assert candidates
+    assert checked == (list(candidates.values()) if skill_floor else [])
+
+    # The synthetic candidates hold both grants, so the headcount and each skill use these same terms.
+    minimum_rows = [constraint for constraint in model.proto.constraints
+                    if constraint.name == f'duty:{sid}' and constraint.has_linear()
+                    and constraint.linear.domain[0] == 1 and set(constraint.linear.vars) == candidates.keys()]
+    assert len(minimum_rows) == 1 + len(capabilities)

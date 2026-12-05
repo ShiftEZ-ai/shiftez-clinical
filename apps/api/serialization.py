@@ -23,6 +23,21 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
                     '_deferred_generation')
 
 
+def json_strings(value):
+    """Exact strings in JSON-shaped evidence, including keys used as record IDs."""
+    todo, found = [value], set()
+    while todo:
+        part = todo.pop()
+        if isinstance(part, dict):
+            todo.extend(part.keys())
+            todo.extend(part.values())
+        elif isinstance(part, (list, tuple)):
+            todo.extend(part)
+        elif isinstance(part, str):
+            found.add(part)
+    return found
+
+
 def projection_json_value(value):
     """Keep FastAPI's JSON representation while fast-pathing plain projected rows."""
     if type(value) is dict:
@@ -314,7 +329,7 @@ def job_result_metadata(result, *, include_error_detail=False):
     value = {'status': result.get('status')}
     if include_error_detail and (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
-    for key in ('solver_status', 'search_stop', 'score_completed'):
+    for key in ('solver_status', 'search_stop', 'score_completed', 'allocation_quality'):
         if key in result:
             value[key] = deepcopy(result[key])
     if 'solver_status' in result and 'score' in result:
@@ -337,7 +352,7 @@ def job_result_metadata(result, *, include_error_detail=False):
         value['reconciliation'] = {key: receipt[key] for key in ('id', 'status', 'changed_fact_count',
             'conflicting_placement_count', 'retention_optimal', 'validation', 'prepared_fingerprint',
             'current_fingerprint', 'validation_current', 'solver_status', 'reconciliation_allowance_exhausted',
-            'population_recorded', 'population_people', 'applied_content_revision') if key in receipt}
+            'population_recorded', 'population_people', 'applied_content_revision', 'allocation_quality') if key in receipt}
     # applied_content_revision: Recent runs offers Undo on an applied run that is not the latest job (a check after it).
     for key in ('algorithm_version', 'applied_content_revision', 'generation_scope', 'generation_scope_source',
                 'planning_group_version_id', 'planning_context', 'lookahead', 'proof_scope', 'completion',
@@ -480,19 +495,22 @@ def job_run_context(snapshot):
 
 
 def schedule_projection(data):
-    session, participant, coverage, check = (SCHEDULE_DETAIL_FIELDS[key]
-                                            for key in ('session', 'participant', 'coverage', 'check'))
+    session, participant = SCHEDULE_DETAIL_FIELDS['session'], SCHEDULE_DETAIL_FIELDS['participant']
     shifts = [{**{key: value for key, value in row.items() if key not in session},
                'participants': [{key: value for key, value in p.items() if key not in participant}
                                 for p in row['participants']]} for row in data['shifts']]
     workspace = data['workspace']
     if isinstance(workspace.get('validation'), dict):
-        validation = {key: value for key, value in workspace['validation'].items() if key not in check}
-        if isinstance(validation.get('coverage'), list):
-            validation['coverage'] = [{key: value for key, value in row.items() if key not in coverage}
-                                      for row in validation['coverage']]
-        workspace = {**workspace, 'validation': validation}
+        workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
     return {**data, 'workspace': workspace, 'shifts': shifts}
+
+
+def schedule_check(validation):
+    check = {k: v for k, v in validation.items() if k not in SCHEDULE_DETAIL_FIELDS['check']}
+    if isinstance(check.get('coverage'), list):
+        check['coverage'] = [{k: v for k, v in row.items() if k not in SCHEDULE_DETAIL_FIELDS['coverage']}
+                             for row in check['coverage']]
+    return check
 
 
 def job_detail_result(kind, result):
