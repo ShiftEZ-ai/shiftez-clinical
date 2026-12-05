@@ -507,10 +507,11 @@ def test_the_legend_lists_the_marks_drawn_and_hides_from_view_settings(browser, 
         people, asked = serve(page, h)
         navigate(page, "people")
         board = where_is_everyone(page)
-        key = page.locator(".tl-host > .view-legend.tl-legend")
+        selector = ".tl-host > .view-legend.tl-legend"
+        key = page.locator(selector)
         expect(key).to_be_visible()
         assert board.evaluate("n=>n.getBoundingClientRect().bottom") <= key.evaluate("n=>n.getBoundingClientRect().top") + 1
-        with legend_entries(page, key) as items:
+        with legend_entries(page, selector) as items:
             words = items.all_inner_texts()
             for mark in ("Worked in", "Rotation", "Rotation elsewhere", "Leave", "Academic or protected", "Not in the department", "Not published yet"):
                 assert mark in words, words
@@ -534,7 +535,7 @@ def test_the_legend_lists_the_marks_drawn_and_hides_from_view_settings(browser, 
         show = panel.get_by_role("group", name="Show", exact=True)
         show.get_by_role("checkbox", name="Leave", exact=True).uncheck()
         close_popover(page)
-        with legend_entries(page, key) as items:
+        with legend_entries(page, selector) as items:
             expect(items.filter(has_text="Leave")).to_have_count(0)
             expect(items.filter(has=page.locator(".code-chip", has_text="AL"))).to_have_count(0)
         panel = toolbar(page, "View settings")
@@ -550,7 +551,7 @@ def test_the_legend_lists_the_marks_drawn_and_hides_from_view_settings(browser, 
         page.reload()
         expect_loaded(page, "people")
         expect(page.get_by_role("region", name="People timeline")).to_be_visible()
-        with legend_entries(page, key) as items:
+        with legend_entries(page, selector) as items:
             expect(items.filter(has_text="Leave")).to_have_count(0)
             expect(items.filter(has=page.locator(".code-chip", has_text="AL"))).to_have_count(0)
         show = toolbar(page, "View settings").get_by_role("group", name="Show", exact=True)
@@ -567,9 +568,10 @@ def test_a_phone_shows_the_same_compact_legend(browser, live_server, h):
         people, _ = serve(page, h)
         navigate(page, "people")
         board = page.get_by_role("region", name="People timeline")
-        key = page.locator(".tl-host > .view-legend.tl-legend")
+        selector = ".tl-host > .view-legend.tl-legend"
+        key = page.locator(selector)
         expect(key).to_be_visible()
-        with legend_entries(page, key) as items:
+        with legend_entries(page, selector) as items:
             expect(items.filter(has_text="Worked in")).to_have_count(1)
         # A phone keeps the same single row; all remaining entries are usable in its overflow popover.
         assert key.evaluate("n=>n.scrollHeight<=n.clientHeight+1&&n.scrollWidth<=n.clientWidth+1")

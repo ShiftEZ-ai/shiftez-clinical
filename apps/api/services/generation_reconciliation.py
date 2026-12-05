@@ -8,6 +8,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from packages.contracts import schemas as s
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.generation_scope import selected_session_ids
+from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import (context_draft_hint, currency_hint, currency_match, domain_snapshot,
@@ -121,13 +122,14 @@ def prepare(db, actor, command):
             addition = additions[index]
             additions[index] = {**addition, 'participant': {**addition['participant'], 'id': ident}}
         normalized = {**result, 'additions': additions}
-    from .planning import background_checks_available, complete_check
+    from . import planning
     defaults = current['department'].get('generation_defaults')
     baseline = workspace.validation if (not workspace.base_publication_id
-        and not population_changed and complete_check(workspace.validation, current, defaults)) else None
+        and not population_changed and planning.complete_check(workspace.validation, current, defaults)) else None
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     subset_search_percent = settings.proposal_subset_search_percent
-    if not population_changed and not workspace.base_publication_id and background_checks_available(db):
+    quality_limits = allocation_quality_limits(current)
+    if not quality_limits and not population_changed and not workspace.base_publication_id and planning.background_checks_available(db):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -138,7 +140,6 @@ def prepare(db, actor, command):
         plan = reconcile(current, frozen, normalized, ai, ri,
                          subset_search_percent=subset_search_percent, evaluator=lambda data: evaluate_assignments(data, scope))
     else:
-        from . import planning
         plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
                          baseline=baseline, evaluator=planning.evaluate)
     from packages.domain.score import schedule_score, score_dependencies
@@ -153,9 +154,20 @@ def prepare(db, actor, command):
                           job.input_snapshot.get('audit_watermark', 0))
     receipt = {key: plan[key] for key in ('status', 'addition_indexes', 'removal_indexes', 'conflicting_placements',
                                          'retention_optimal', 'solver_status', 'reconciliation_allowance_exhausted')}
-    rule_hold = rules_changed(facts) and bool(receipt['addition_indexes'] or receipt['removal_indexes'])
+    has_changes = bool(receipt['addition_indexes'] or receipt['removal_indexes'])
+    rule_hold = has_changes and (rules_changed(facts) or quality_limits != allocation_quality_limits(frozen))
     if rule_hold:
         receipt.update(status='revalidation_required', addition_indexes=[], removal_indexes=[])
+    elif has_changes and quality_limits:
+        quota_report = plan['validation'].get('quota_report')
+        quality = allocation_quality_receipt(quality_limits, quota_report)
+        if any(row['decision'] == 'over_limit' for row in quality):
+            # Compare saved assignments over the same audience as the proposal.
+            baseline_report = planning.evaluate(current).get('quota_report') or {}
+            quality = allocation_quality_receipt(quality_limits, quota_report, baseline_report=baseline_report)
+        receipt['allocation_quality'] = quality
+        if any(row['decision'] != 'passed' for row in quality):
+            receipt.update(status='allocation_quality_held', addition_indexes=[], removal_indexes=[])
     receipt.update(format=1, job_id=job.id, source_fingerprint=job.input_fingerprint,
                    current_fingerprint=current_fingerprint, prepared_fingerprint=current_fingerprint,
                    validation_current=not rule_hold, content_revision=workspace.content_revision,
@@ -201,7 +213,11 @@ def prepare_continuation(db, actor, value):
     earlier, later = continuation_drafts(db, actor, value)
     plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
                                        payload=value.proposal.model_dump(mode='json')))
-    require(plan['receipt']['status'] == 'ready', 'RECONCILIATION_REQUIRED',
+    receipt = plan['receipt']
+    require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
+            'The selected changes could not pass an advisory quota limit on the earlier draft', 409,
+            receipt.get('allocation_quality'))
+    require(receipt['status'] == 'ready', 'RECONCILIATION_REQUIRED',
             'Review the current proposal selection before checking continuation', 409)
     after = plan['data']
     focus = set(after['focus_ids'])
