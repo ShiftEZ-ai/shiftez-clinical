@@ -74,6 +74,7 @@ CORE = ("migrations/", "requirements/", "pyproject.toml", "alembic.ini", "packag
         "scripts/generate_contracts.py", "scripts/preflight.py", "scripts/preload_web.py")
 SMOKE = {"unit": ["tests/test_api_lifecycle.py", "tests/test_security.py", "tests/test_domain.py",
                   "tests/test_timing_guard.py", "tests/test_cpu_budget.py", "tests/test_clock_guard.py",
+                  "tests/test_legacy_prefix_guard.py",
                   "tests/test_postgres_markers.py",
                   "tests/test_quarantine_validity.py",
                   "tests/test_governance_guards.py", "tests/test_migration_ids.py", "tests/test_side_panel_kinds.py",
@@ -392,7 +393,7 @@ def fixture_suites(path, reverse, texts, files):
     return {suite(test) for test in closure(reverse, fixtures) & files.keys()} or {"unit", "browser"}
 
 
-def direct_test_owners(changed, candidate_tests, *, direct_only=False):
+def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=()):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
     reverse, texts, _ = graph(ROOT, test_readers_only=direct_only)
     files = {test: texts[test] for test in test_files()}
@@ -417,7 +418,7 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False):
                     owners |= {test for test in candidate_tests if suite(test) in suites}
             if path in candidate_tests:
                 owners.add(path)
-            if not owners:
+            if not owners and path not in optional_unowned:
                 return None
             selected.update(owners)
             continue
@@ -434,7 +435,7 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False):
             readers = {source for source, text in texts.items()
                        if mentions(path, source, text, names=False) or literal.search(text)}
             owners |= (closure(reverse, {path} | readers) & files.keys()) | {path}
-        if not owners:
+        if not owners and path not in optional_unowned:
             return None
         selected.update(owners)
     return selected
@@ -1075,6 +1076,10 @@ def include_failures(picked, reports):
     import importlib.util
     import xml.etree.ElementTree as ET
     if reports:
+        from scripts.system_command import LEGACY_PREFIX
+
+        budget_names = ("rota_budget", f"{LEGACY_PREFIX}_budget")
+        no_retry_names = ("rota_no_retry", f"{LEGACY_PREFIX}_no_retry")
         spec = importlib.util.spec_from_file_location("pytest_ci", ROOT / ".github/scripts/pytest_ci.py")
         pytest_ci = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pytest_ci)
@@ -1087,8 +1092,8 @@ def include_failures(picked, reports):
             budget_nodes = {pytest_ci.case_node(case)
                             for case in ET.parse(report).getroot().iter("testcase")
                             for prop in case.findall("properties/property")
-                            if (prop.get("name") == "fmuc_budget" and prop.get("value"))
-                            or (prop.get("name") == "fmuc_no_retry"
+                            if (prop.get("name") in budget_names and prop.get("value"))
+                            or (prop.get("name") in no_retry_names
                                 and prop.get("value") in ("cpu_budget", "wall_benchmark"))}
         except (OSError, ValueError, ET.ParseError) as exc:
             raise ValueError("Unreadable or malformed failure report") from exc

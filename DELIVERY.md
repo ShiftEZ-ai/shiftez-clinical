@@ -68,26 +68,35 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Finish v0.1.1 on its existing release branch (see § Deviations).
 
 ## Checks
-- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
-  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
-  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
-  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
-  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
-  skips browser setup for an empty browser suite.
-- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
-  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
-  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
-  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
-  selection. Merge groups and release-branch pushes run the full unit and browser suites.
+- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and the
+  protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
+  changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
+  unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
+  committed durations, up to the protected shard cap.
+  The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
+  generated contracts, the migration head and the protected pipeline tests.
+- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
+  available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
+  retain their protected target plans.
+- During the transition, merge groups and main pushes retain both suites until the main fast guard and scheduled
+  full suite are verified. Merge groups collect both suites and defer the measured extended cases in
+  [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
+  run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
+  per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming
+  or removing that test.
   A queue push to `main` reuses the successful merge-group reports only after verifying the exact commit, tree, base,
-  full test coverage and protected CI controls. Checks seals one UTC allowance date into the shard plan. Reuse
-  requires the merge-group gate to have started on that date and its plan to carry the same date. A push without
-  that proof runs both suites using the date from Checks. Consumers accept only today or yesterday in UTC,
-  including when a rerun retains the original Checks output.
+  committed test inventory, reviewed nightly selection and protected CI controls. Checks seals one UTC allowance
+  date into the shard plan. Reuse requires the merge-group gate to have started on that date and its plan to carry
+  the same date. A push without that proof runs both suites using the date from Checks. Consumers accept only
+  today or yesterday in UTC, including when a rerun retains the original Checks output.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  defers the suites, the gate records the deferral.
+  denies the run or cannot read capacity, the gate fails and reports the reason.
+- Default-branch merge groups check that their queue ref still points to the expected commit before producer work
+  and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
+  to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
@@ -98,6 +107,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   guard fails any workflow whose `runs-on` is not a GitHub-hosted label.
 - Checks prepares the trusted plan and build inputs before static checks and the selected suites fan out.
   Suite shards follow measured times. Caches hold dependencies keyed by lock hash.
+  Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
+  The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
+  completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
+  Default-branch PR shards receive the sealed Checks plan through a bounded job output and build their web assets
+  from the exact candidate and installed locks. These shards fetch only the browser bundle when they need it.
+  The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
+- The CI toolchain build runs on runtime or dependency lock changes. It verifies the locked Python, Node and
+  Chromium image before publishing an attested digest from the default branch. The published digest is the input
+  to wiring Checks and selected test jobs to that image.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
@@ -121,7 +139,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   dependencies. The artifact records unattributed source and incomplete test observations.
   Pull requests still use the existing protected selector. Main pushes that reuse merge-group proof use its retained reports.
 - Migrations are checked append-only against the target branch (`migrations/safety.py`, `tests/test_data_safety.py`).
-- `python scripts/generate_contracts.py` must leave no diff.
+- The Static checks job typechecks the web project, including `generated.ts`, with the locked TypeScript compiler.
+  `python scripts/generate_contracts.py` must leave no diff.
 - The standard-client agent check runs on every pull request whose diff can affect it and in the full merge-group
   suite under the existing `ci-gate`. A pre-registered test client signs in as a test role, approves access through
   the consent API, lists tools and reads a schedule. With the deployment switch off (the default), check that
@@ -205,6 +224,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   containing that data out of public text. Only production holds identifiable data. Before granting access beyond
   the owner and agents, shift the dates in that data as well.
 
+### Worker job capacity
+
+Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WORKER_CPU_CAP` consistently on the API
+and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
+these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
+long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
+A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
+Operations reports current-department live leases and the shared limits. The limits govern job admission.
+
 ### Bootstrap a new installation
 
 1. On the POSIX host, create an output directory accessible only to its owner.
@@ -213,12 +241,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 3. Open the file privately and give the one-time setup link to the first administrator. The command prints the
    file path. If the transaction cannot be confirmed, keep the file private and check whether the installation
    was initialized before retrying with a new file.
+4. Once the account has accepted its invitation, run `python scripts/manage.py grant-operator --username <name> --reason <text> --output <file>` on the host with direct database access to grant operator access in its department.
 
 ## Releases
 - Start release-candidate preparation as soon as the milestone's work and candidate criteria are met.
   Track any blocker and its resolution on the affected milestone item.
 - Use annotated `vX.Y.Z` release tags or `vX.Y.Z-rc.N` candidate tags. Both build, scan and publish an image for
   the exact commit.
+- Candidate tags require full-suite CI at the exact commit. Use a protected branch push or dispatch CI there before tagging.
 - Before every candidate or final tag, qualify the exact tree with the full checks and require zero failed or
   skipped tests. The release tag tool runs `python scripts/check_release_version.py TAG COMMIT` from the target
   commit before creating the tag. Any authorized manual tag creation must pass the same check first.
@@ -391,6 +421,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
   `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in

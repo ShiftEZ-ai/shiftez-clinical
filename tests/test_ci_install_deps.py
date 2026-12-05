@@ -1,3 +1,5 @@
+from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +11,31 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL = "timeout --kill-after=30 600 python -m playwright install-deps chromium"
 STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
+
+
+def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    locks = workflow["on"]["pull_request"]["paths"]
+    assert locks == workflow["on"]["push"]["paths"]
+    assert "requirements/ci-toolchain.lock.json" in locks and "package-lock.json" in locks
+    assert all(path.endswith((".lock", "-lock.json", ".lock.json")) or path == "requirements/ci-runtimes.json"
+               for path in locks)
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    copied = next(line.removeprefix("locks=(").removesuffix(")").split()
+                  for line in script.splitlines() if line.startswith("locks=("))
+    assert set(locks) == {"package-lock.json", *(f"requirements/{name}" for name in copied)}
+    for name in copied:
+        if name.endswith(".lock"):
+            for line in (ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines():
+                if line.startswith(("-r ", "-c ")):
+                    assert line[3:] in copied, f"{name} includes {line[3:]}"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in workflow["jobs"]["validate"]
+    assert workflow["jobs"]["validate"]["if"] == "github.event_name == 'pull_request'"
+    assert workflow["jobs"]["publish"]["if"].startswith("github.event_name == 'push' && ")
+    manifest = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
+    recipe = (ROOT / "infra/ci-toolchain.Dockerfile").read_bytes().replace(b"\r\n", b"\n")
+    assert manifest["recipe_sha256"] == sha256(recipe).hexdigest()
 
 
 def install_script():
@@ -280,8 +307,9 @@ def test_the_shard_evidence_upload_is_retried_once():
     first = steps[names.index("Retain first-attempt reports and failure evidence")]
     retry = steps[names.index("Retry the evidence upload once")]
     assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == "always()"
-    assert retry["if"] == "always() && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
+    evidence = "always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true')"
+    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
+    assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
     assert retry["uses"] == first["uses"]
     assert {**first["with"], "overwrite": "true"} == retry["with"]
 

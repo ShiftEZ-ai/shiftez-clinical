@@ -110,3 +110,95 @@ def test_due_renewal_waits_for_the_tab_that_has_it(client_modules, result):
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {'requests': [True, True, False], 'sent': [['/auth/refresh', 'POST']],
                                      'stamped': result == "success"}
+
+
+@pytest.mark.parametrize("case", ["adopt-new", "adopt-same", "reject-different", "still-expired"])
+def test_recovery_probe_rebinds_only_after_adoption(client_modules, case):
+    script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
+      const scenario=process.argv[1], sent=[], expired=[];
+      globalThis.document={cookie:'rota_csrf=old'};
+      globalThis.window=new EventTarget();
+      window.addEventListener('session-expired',e=>expired.push(e.detail.code));
+      const storage=new Map([[api.ROTATED,'1']]);
+      globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+      const fail=()=>new Response(JSON.stringify({error:{code:'SESSION_EXPIRED',message:'Sign in again'}}),{status:401});
+      let meCalls=0, finishPending;
+      globalThis.fetch=async(path,options)=>{
+        const headers=new Headers(options.headers);
+        sent.push([path,options.method||'GET',headers.get('X-Session-Id')]);
+        if(path==='/api/me'){
+          meCalls++;
+          if(meCalls===1)return new Response('{"identity_id":"same"}',{headers:{'X-Session-Id':'old-session'}});
+          if(scenario==='still-expired')return fail();
+          const id=scenario==='adopt-same'?'old-session':scenario==='reject-different'?'other-session':'new-session';
+          const who=scenario==='reject-different'?'other':'same';
+          return new Response(JSON.stringify({identity_id:who}),{headers:{'X-Session-Id':id}});
+        }
+        if(path==='/auth/session')return fail();
+        if(path==='/api/pending')return new Promise(resolve=>{finishPending=resolve;});
+        return new Response('{"ok":true}');
+      };
+      await api.request('/api/me');
+      const beforeKey=api.sessionKey();
+      const pending=api.request('/api/pending').catch(e=>e.code);
+      if(scenario==='still-expired')document.cookie='';
+      else if(scenario==='adopt-same')document.cookie='rota_csrf=rotated';
+      else if(scenario==='reject-different')document.cookie='rota_csrf=other';
+      else document.cookie='rota_csrf=new';
+      let probeError=null, preAdoptKey=null, preAdoptStamped=null, account=null;
+      try{
+        const probed=await api.probeSession();
+        account=probed.account.identity_id;
+        preAdoptKey=api.sessionKey();
+        preAdoptStamped=Number(storage.get(api.ROTATED))>1;
+        await api.request('/api/before');
+        if(scenario.startsWith('adopt-'))probed.adopt();
+      }catch(e){probeError=e.code;}
+      finishPending(fail());
+      const pendingResult=await pending;
+      await api.request('/api/after');
+      console.log(JSON.stringify({
+        sent, expired, probeError, account,
+        preAdoptKeyChanged:preAdoptKey!==null&&preAdoptKey!==beforeKey,
+        preAdoptStamped,
+        keyChanged:api.sessionKey()!==beforeKey,
+        stamped:Number(storage.get(api.ROTATED))>1,
+        pendingResult,
+      }));
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script, case],
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    opened = ['/api/me', 'GET', None]
+    pending = ['/api/pending', 'GET', 'old-session']
+    before = ['/api/before', 'GET', 'old-session']
+    if case == "adopt-new":
+        assert got == {
+            'sent': [opened, pending, opened, before, ['/api/after', 'GET', 'new-session']],
+            'expired': [], 'probeError': None, 'account': 'same',
+            'preAdoptKeyChanged': False, 'preAdoptStamped': False,
+            'keyChanged': True, 'stamped': True, 'pendingResult': 'SESSION_CHANGED',
+        }
+    elif case == "adopt-same":
+        assert got == {
+            'sent': [opened, pending, opened, before, ['/api/after', 'GET', 'old-session']],
+            'expired': [], 'probeError': None, 'account': 'same',
+            'preAdoptKeyChanged': False, 'preAdoptStamped': False,
+            'keyChanged': True, 'stamped': False, 'pendingResult': 'SESSION_CHANGED',
+        }
+    elif case == "reject-different":
+        assert got == {
+            'sent': [opened, pending, opened, before, ['/auth/session', 'HEAD', 'old-session'],
+                     ['/api/after', 'GET', 'old-session']],
+            'expired': ['SESSION_EXPIRED'], 'probeError': None, 'account': 'other',
+            'preAdoptKeyChanged': False, 'preAdoptStamped': False,
+            'keyChanged': False, 'stamped': False, 'pendingResult': 'SESSION_EXPIRED',
+        }
+    else:
+        assert got == {
+            'sent': [opened, pending, opened, ['/api/after', 'GET', 'old-session']],
+            'expired': ['SESSION_EXPIRED', 'SESSION_EXPIRED'], 'probeError': 'SESSION_EXPIRED',
+            'account': None, 'preAdoptKeyChanged': False, 'preAdoptStamped': None,
+            'keyChanged': False, 'stamped': False, 'pendingResult': 'SESSION_EXPIRED',
+        }

@@ -1,11 +1,11 @@
 """person.anonymise: a leaver's personal details are removed; rotas, publications and the audit log stay intact."""
 import json
 import re
-from datetime import date, timedelta
+from datetime import timedelta
 import pytest
 from sqlalchemy import select
 from apps.api import models as m
-from apps.api.auth import CATALOGUE_READ_ROLES
+from apps.api.auth import CATALOGUE_READ_ROLES, _local_today
 from apps.api.db import transaction
 from apps.api.services import leavers
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, INSTALLATION_ADMIN_ROLE, PersonInput, ROLE_NAMES
@@ -37,13 +37,14 @@ CONTACT_VALUES = {
     "pager": "4321",
 }
 UUID_TOKEN = re.compile(r"(?<![0-9a-f-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f-])")
+ISO_TIMESTAMP = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?(?!\d)")
 
 
 def assert_details_absent(payload, original, *, former_label=None):
     text = json.dumps(payload)
     assert all(value not in text for value in original.values())
-    # A short contact number may be digits inside a UUID or the allowed anonymised label.
-    contact_text = UUID_TOKEN.sub("", text)
+    # A short contact number may be digits inside a UUID, an ISO timestamp, or the allowed anonymised label.
+    contact_text = ISO_TIMESTAMP.sub("", UUID_TOKEN.sub("", text))
     if former_label is not None:
         contact_text = contact_text.replace(json.dumps(former_label), '""')
     for field, value in CONTACT_VALUES.items():
@@ -53,7 +54,12 @@ def assert_details_absent(payload, original, *, former_label=None):
 def test_leaver_contact_check_distinguishes_identifier_digits_from_values():
     pid = "43210000-1234-4000-8000-000000000000"
     label = f"Former staff member {pid[:8]}"
-    row = {"id": pid, "display_name": label}
+    row = {
+        "id": pid,
+        "display_name": label,
+        "created_at": "2026-10-03T06:03:40.612346+00:00",
+        "updated_at": "2026-10-03T06:03:40.432100Z",
+    }
     assert_details_absent(row, {}, former_label=label)
     for field in ("work_extension", "pager"):
         with pytest.raises(AssertionError, match=field):
@@ -118,8 +124,10 @@ def test_anonymising_a_leaver_preserves_the_last_installation_admin(h):
     assert refused["error"]["code"] == "FORBIDDEN"
 
     h.command("operator", "role.revoke", {"reason": "End synthetic access"}, other["id"], other["revision"])
+    with transaction(h.app.state.engine) as db:
+        ends_on = _local_today(db, h.seed["department_id"]) + timedelta(days=30)
     h.command("operator", "role.grant", {**grant, "identity_id": h.seed["identities"]["admin"],
-        "ends_on": (date.today() + timedelta(days=30)).isoformat()})
+        "ends_on": ends_on.isoformat()})
     refused = h.command("admin", "person.anonymise", reason, person_id, person["revision"], status=409)
     assert refused["error"]["code"] == "LAST_INSTALLATION_ADMIN"
     assert h.get("staff", "/api/admin/branding")["can_edit"]

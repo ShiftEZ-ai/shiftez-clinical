@@ -48,20 +48,24 @@ let serverDown=false,health='ok';
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
 type RequestOptions=RequestInit & {question?:true};
+type SessionProbe=(binding:SessionBinding|null)=>void;
 const readMethod=(method?:string)=>!method||method==='GET'||method==='HEAD';
-export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
+function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:SessionProbe):Promise<T> {
   // DL-045: every read ends. One with no answer by READ_TIMEOUT is aborted (the server stops sending) and rejects
   // READ_TIMEOUT, which readFailed shows as "Didn’t load in 1:00." with Retry. Slow is not down: no health change.
   // A 202 "updating" is an answer: maintenance's own wait (projectionReady) pauses the clock; each re-read gets a full limit.
   const stop=new AbortController(),own=options.signal,limit=readTimeout(path);let late=false,timer:ReturnType<typeof setTimeout>|undefined;
   const arm=(on:boolean)=>{clearTimeout(timer);timer=on?setTimeout(()=>{late=true;stop.abort();},limit):undefined;};
   const health=(down:boolean|null,waiting?:boolean)=>{if(down!==null){serverDown=down;sayHealth();}if(waiting!==undefined)arm(!waiting);};
-  if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health);
+  if(!options.question&&!readMethod(options.method))return sent<T>(path,options,health,0,false,onSession);
   arm(true);
   if(own){if(own.aborted)stop.abort();else own.addEventListener('abort',()=>stop.abort(),{once:true});}
-  return sent<T>(path,{...options,signal:stop.signal},health)
+  return sent<T>(path,{...options,signal:stop.signal},health,0,false,onSession)
     .catch(e=>{if(late&&!own?.aborted&&e instanceof ApiError&&e.code==='PAGE_LEFT')throw new ApiError('READ_TIMEOUT',timedOutWords(limit),0);throw e;})
     .finally(()=>clearTimeout(timer));
+}
+export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
+  return sendRequest<T>(path,options);
 }
 /** How long a read waits for a rebuilding projection (projectionReady): the server's Retry-After, with bounded backoff. */
 const catalogueRetryDelay=(header:string|null,attempt:number)=>{
@@ -88,10 +92,10 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
     const t=window.setTimeout(end,catalogueRetryDelay(header??String(busy.retry_after_seconds),attempt));
     window.addEventListener('catalogue-changed',end);signal?.addEventListener('abort',end);});
 }
-async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false):Promise<T> {
+async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
   const {question,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
-  const binding=path.startsWith('/api/')?sessionBinding:null;
+  const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=new Headers(options.headers);headers.set('Accept','application/json');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
@@ -100,7 +104,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
   // Big reads (catalogues, a rota's detail) revalidate with their ETag: unchanged data is not sent again.
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
-  const cached=!options.method&&kept.get(path),epoch=keptEpoch;if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'});}
@@ -123,7 +127,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Only ordinary reads wait for a rebuilt projection. Decisions and questions return control to their caller.
     if(busy&&(!reading||question)){answered(false);requireSession(generation);throw new ApiError('RULES_UPDATING',RULES_UPDATING,202,busy);}
     if(busy){answered(false,true);requireSession(generation);left();await projectionReady(path,busy,response.headers.get('Retry-After'),catalogueAttempt,options.signal);
-      requireSession(generation);left();answered(null,false);return sent<T>(path,options,answered,catalogueAttempt+1,replayed);}
+      requireSession(generation);left();answered(null,false);return sent<T>(path,options,answered,catalogueAttempt+1,replayed,onSession);}
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
   const read=(!options.method||options.method==='GET')&&response.ok||response.status===304;if(read&&path!=='/api/pulse')readsOk++;
@@ -165,9 +169,11 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     if(!signingOut&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
   }
-  if(path==='/api/me'&&parsed&&!sessionBinding){
+  if(path==='/api/me'&&parsed){
     const id=response.headers.get(SESSION_HEADER),token=id?csrf():'';
-    if(id&&token)sessionBinding={id,csrf:token};
+    const current=id&&token?{id,csrf:token}:null;
+    if(onSession)onSession(current);
+    else if(!sessionBinding&&current)sessionBinding=current;
   }
   const tag=response.headers.get('ETag')||undefined;
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
@@ -175,7 +181,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const digest=tag?undefined:textDigest(text);
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
-  if(!options.method&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:Date.now(),epoch});
+  if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:Date.now(),epoch});
   noteRevision(result);
   return result as T;
 }
@@ -229,9 +235,10 @@ export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).
 /** C3-F5: a read that failed changed nothing: its words never suggest a save may be lost (the server's
- *  DATABASE_UNAVAILABLE is worded for a write; a gateway's HTML page parses as UNEXPECTED_RESPONSE). Callers say what
- *  could not load and offer Retry. */
+ *  DATABASE_UNAVAILABLE and COMMAND_WRITE_TIMEOUT are worded for a write; a gateway's HTML page parses as
+ *  UNEXPECTED_RESPONSE). Callers say what could not load and offer Retry. */
 const READ_PLAIN:Record<string,string>={DATABASE_UNAVAILABLE:'The system is unavailable right now. Try again in a moment.',
+  COMMAND_WRITE_TIMEOUT:'The system is busy; try again in a moment.',
   UNEXPECTED_RESPONSE:'The server is not answering properly right now. Try again in a moment.'};
 const PLAIN:Record<string,string>={
   WITHDRAWAL_ALREADY_STARTED:'This record has started; end it instead.',
@@ -567,7 +574,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'review_delegation.create':(_,x)=>({said:'Delegation recorded',done:'Delegation revoked.',undo:back('review_delegation.revoke',{reason:'Undo'},x?.delegation)}),
   'review_delegation.revoke':(_,x)=>({said:'Delegation revoked',done:'Delegation restored.',
     undo:x?.delegation&&Date.parse(x.delegation.expires_at)>Date.now()?back('review_delegation.restore',{reason:'Undo'},x.delegation):[]}),
-  'role.revoke':(_,x)=>({said:'Role revoked',undo:x?.record?[{kind:'role.grant',payload:{identity_id:x.record.identity_id,role:x.record.role,starts_on:x.record.starts_on,ends_on:x.record.ends_on,reason:'Undo'}}]:[]}),
+  'role.revoke':(_,x)=>({said:'Role revoked',undo:back('role.restore',{reason:'Undo'},x?.record)}),
   // Request and weekly-availability decisions: the server puts them back only while that is still valid (not once a rota
   // is linked to the request) and records the undo; a bulk decision is undone as one batch. A swap step is undone
   // forward: the swap closes and reopens as a new one at the earlier stage (the database keeps consent forward-only).
@@ -839,7 +846,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics: a sign-out that failed or timed out leaves the
  *  previous account's trace in the feedback context (its session did not end), so a sign-in clears it too. */
-const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;clearFeedbackContext();rotatedNow();return reply;};
+const signedIn=<T>(reply:T):T=>{sessionGeneration++;sessionBinding=null;inflight.clear();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
@@ -906,6 +913,21 @@ async function recoverRotation(before:SessionBinding,generation:number,owner?:Ab
 export function sessionRecovery(){
   const binding=sessionBinding,generation=sessionGeneration;
   return ()=>binding?recoverRotation(binding,generation):Promise.resolve(false);
+}
+/** Reads /api/me against the browser's current cookies without sending a stale session binding.
+ *  Call `adopt()` only after confirming the account may resume this page. */
+export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;adopt:()=>void}>{
+  const generation=sessionGeneration;
+  const probed:{binding:SessionBinding|null}={binding:null};
+  const account=await sendRequest<T>('/api/me',{signal},binding=>{probed.binding=binding;});
+  return {account,adopt:()=>{
+    if(generation!==sessionGeneration||signingOut)return;
+    const next=probed.binding;
+    const changed=!next||sessionBinding?.id!==next.id;
+    if(changed)signedIn(null);
+    else{sessionGeneration++;inflight.clear();}
+    if(next)sessionBinding=next;
+  }};
 }
 /** maintenance: how long a sign-out waits for the server before it says it could not (the session may still be valid). */
 export const SIGN_OUT_TIMEOUT_MS=20_000;
