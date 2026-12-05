@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
-from .test_browser_home import local_today
+from .test_browser_home import calendar_query, local_today
 
 pytestmark = pytest.mark.browser
 
@@ -24,7 +24,13 @@ def test_home_retains_calendar_answer_before_mount(browser, live_server, h, cale
         # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
         page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
         page.route("**/api/home", lambda route: home.append((route, route_fetch(route))))
-        page.route("**/api/calendar?**", lambda route: calendar.append((route, route_fetch(route))))
+        def hold_first_calendar(route):
+            if calendar_query(route.request.url).get("start") == [(day - timedelta(days=1)).isoformat()]:
+                calendar.append((route, route_fetch(route)))
+            else:
+                route.continue_()
+
+        page.route("**/api/calendar?**", hold_first_calendar)
         page.evaluate("location.hash='home'")
         wait_held(page, home)
         # Show the page skeleton; it must now remain visible for its minimum duration.
@@ -56,7 +62,7 @@ def test_home_retains_calendar_answer_before_mount(browser, live_server, h, cale
             route.fulfill(response=response)
         # The one duty is the hero; nothing else is coming up.
         expect(hero).to_contain_text("Next duty · tomorrow")
-        expect(panel).to_contain_text("Nothing else in the next two weeks.")
+        expect(panel).to_contain_text("No other duties found.")
         # A duty still to come can be offered to a colleague (when the department allows staff swaps).
         offer = hero.get_by_role("button", name="Offer swap", exact=True)
         expect(offer).to_have_count(1 if h.get("staff", "/api/me").get("staff_swap_access") and h.get("staff", "/api/swaps/options")["recipients"] else 0)

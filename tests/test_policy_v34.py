@@ -13,7 +13,7 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 import yaml
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 HELPERS=Path(__file__).resolve().parents[1]/'.github/scripts'
 if not HELPERS.is_dir():HELPERS=Path(__file__).resolve().parent
 sys.path.insert(0,str(HELPERS))
@@ -22,6 +22,7 @@ import cut_root_measurements as importer
 import affected_unit_pilot as pilot
 import working_policy as policy
 import nightly_budget
+import merge_group_liveness as liveness
 
 class ImporterV34Tests(unittest.TestCase):
     def setUp(self):
@@ -29,6 +30,119 @@ class ImporterV34Tests(unittest.TestCase):
         self.folder=Path(self.temp.name)
         self.plan={'schema':1,'sha':'a'*40,'tree':'b'*40,'replicas':[1,2],'smoke':False}
         self.raw=json.dumps(self.plan).encode()
+
+    def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
+        ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
+        sha = "b" * 40
+        live = subprocess.CompletedProcess([], 0, f"{sha}\t{ref}\n".encode())
+        moved = subprocess.CompletedProcess([], 0, f"{'c' * 40}\t{ref}\n".encode())
+        moved_again = subprocess.CompletedProcess([], 0, f"{'d' * 40}\t{ref}\n".encode())
+        missing = subprocess.CompletedProcess([], 2, b"")
+        failed = subprocess.CompletedProcess([], 128, b"")
+        malformed = subprocess.CompletedProcess([], 0, b"")
+        timed_out = subprocess.TimeoutExpired("git", 10)
+        cases = (
+            ("current", [live], None),
+            ("missing", [missing, missing], "no longer exists"),
+            ("moved", [moved, moved], "different commit"),
+            ("newly visible", [missing, live], None),
+            ("moved twice", [moved, moved_again], None),
+            ("missing then moved", [missing, moved], None),
+            ("moved then missing", [moved, missing], None),
+            ("lookup failed", [missing, failed], None),
+            ("malformed response", [missing, malformed], None),
+            ("lookup timed out", [missing, timed_out], None),
+            ("lookup could not start", [OSError()], None),
+        )
+        for name, responses, failure in cases:
+            with self.subTest(name=name), patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://example.test"}), \
+                    patch.object(liveness.subprocess, "run", side_effect=responses) as git, \
+                    patch.object(liveness.time, "sleep") as delay:
+                if failure:
+                    with self.assertRaisesRegex(liveness.SupersededGroup, failure):
+                        liveness.require_current("example/repo", ref, sha)
+                else:
+                    liveness.require_current("example/repo", ref, sha)
+                self.assertEqual(git.call_count, len(responses))
+                if len(responses) == 2:
+                    delay.assert_called_once_with(60)
+                else:
+                    delay.assert_not_called()
+                self.assertEqual(git.call_args.args[0][-2:], ["https://example.test/example/repo.git", ref])
+                self.assertEqual(git.call_args.kwargs["timeout"], 10)
+                self.assertEqual(git.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_merge_group_guard_checks_before_launch_and_stops_an_owned_child(self):
+        check = Mock(side_effect=liveness.SupersededGroup("superseded"))
+        with patch.object(liveness.subprocess, "Popen") as start:
+            with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
+                liveness.run_current(["test-command"], check)
+            start.assert_not_called()
+        check = Mock(side_effect=[None, liveness.SupersededGroup("superseded")])
+        process = Mock(pid=100)
+        process.wait.side_effect = [subprocess.TimeoutExpired("test-command", 60), 0, 0]
+        with patch.object(liveness.subprocess, "Popen", return_value=process) as start, \
+                patch.object(liveness.signal, "SIGKILL", getattr(liveness.signal, "SIGKILL", 9), create=True), \
+                patch.object(liveness.os, "killpg", create=True) as kill:
+            with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
+                liveness.run_current(["test-command"], check)
+            start.assert_called_once_with(["test-command"], cwd=None, start_new_session=True)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual([entry.args for entry in kill.call_args_list],
+                             [(process.pid, liveness.signal.SIGTERM), (process.pid, liveness.signal.SIGKILL)])
+        with patch.object(liveness.subprocess, "Popen", return_value=Mock(wait=Mock(return_value=7))), \
+                patch.object(liveness.os, "killpg", create=True) as kill:
+            self.assertEqual(liveness.run_current(["test-command"], Mock()), 7)
+            kill.assert_not_called()
+
+    def test_merge_group_entrypoint_marks_only_confirmed_supersession(self):
+        output = self.folder / "github-env"
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
+                patch.object(liveness.signal, "signal"), \
+                patch.object(liveness.sys, "argv", ["guard", str(self.folder), "/tmp/test-step.sh"]), \
+                patch.object(liveness, "run_current", return_value=7) as monitor:
+            self.assertEqual(liveness.main(), 7)
+            self.assertEqual(monitor.call_args.args[0], ["bash", "-e", "/tmp/test-step.sh"])
+            self.assertEqual(monitor.call_args.kwargs, {"cwd": str(self.folder)})
+            self.assertFalse(output.exists())
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
+                patch.object(liveness.signal, "signal"), \
+                patch.object(liveness.sys, "argv", ["guard"]), \
+                patch.object(liveness, "run_current", side_effect=liveness.SupersededGroup("superseded")):
+            with self.assertRaisesRegex(SystemExit, "superseded"):
+                liveness.main()
+        self.assertEqual(output.read_text().splitlines(), ["CI_MERGE_GROUP_SUPERSEDED=true"])
+
+    def test_only_main_merge_group_producers_use_the_liveness_guard(self):
+        workflows = HELPERS.parent / "workflows"
+        scope = ("${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == "
+                 "format('refs/heads/{0}', github.event.repository.default_branch) }}")
+        for name, job_id in (("ci.yml", "checks"), ("ci.yml", "static"), ("ci-tests.yml", "tests"),
+                             ("working-policy.yml", "policy")):
+            with self.subTest(workflow=name, job=job_id):
+                doc = yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
+                job = doc["jobs"][job_id]
+                load, check = job["steps"][1:3]
+                self.assertEqual(load["if"], scope)
+                self.assertEqual(check["if"], scope)
+                self.assertEqual(load["with"]["ref"], "${{ github.workflow_sha }}")
+                self.assertEqual(load["with"]["sparse-checkout"], ".github/scripts/merge_group_liveness.py")
+                self.assertEqual(job.get("permissions", doc["permissions"])["contents"], "read")
+                self.assertNotIn("write", job.get("permissions", doc["permissions"]).values())
+                self.assertIn('$RUNNER_TEMP/merge-group-liveness', check["run"])
+                self.assertIn('printf \'CI_MERGE_GROUP_LIVENESS=%s\\n\'', check["run"])
+                scripts = [check["run"], *(step["run"].split("\nfi\n", 1)[0] for step in job["steps"][3:]
+                                           if 'exec env -u CI_MERGE_GROUP_LIVENESS' in step.get("run", ""))]
+                self.assertGreater(len(scripts), 1)
+                helper = ".github/scripts/merge_group_liveness.py"
+                for script in scripts:
+                    arguments = list(policy.script_arguments(script, name, {helper}))
+                    self.assertIn(helper, arguments)
+                    self.assertFalse(any("$" in arg and not isinstance(arg, policy.Unresolved) for arg in arguments))
+        ci_gate = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]
+        self.assertEqual(ci_gate["if"], "always()")
+        self.assertFalse(any(step.get("name") == "Require the current merge group" for step in ci_gate["steps"]))
+
     def layout(self,corrupt=None):
         artifacts=[]
         for index in range(87):
@@ -120,22 +234,36 @@ class ImporterV34Tests(unittest.TestCase):
             with self.subTest(error=name), \
                  patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
                                          "GITHUB_STEP_SUMMARY": str(summary)}), \
+                 patch.object(nightly_budget, "monotonic", return_value=100), \
                  patch.object(nightly_budget.subprocess, "check_output", side_effect=("1\n", error)):
                 with self.assertRaises(SystemExit) as failure:
                     nightly_budget.main()
                 self.assertEqual(failure.exception.code, 1)
-                self.assertEqual(output.read_text(), "admitted=false\n")
-                self.assertIn(reason, summary.read_text())
+                message = f"Nightly capacity check failed: {reason}. Census read took 0.0 seconds."
+                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + message])
+                self.assertEqual(summary.read_text().splitlines(), [message])
 
-    def test_nightly_defers_when_a_successful_census_finds_no_capacity(self):
-        output = self.folder / "output"
-        summary = self.folder / "summary"
-        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
-                                    "GITHUB_STEP_SUMMARY": str(summary)}), \
-             patch.object(nightly_budget, "running_jobs", return_value=nightly_budget.JOB_LIMIT):
-            nightly_budget.main()
-        self.assertEqual(output.read_text(), "admitted=false\n")
-        self.assertIn("Nightly skipped", summary.read_text())
+    def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
+        for options, reason in (
+            ({"return_value": 462}, "Nightly skipped: 462 running jobs, 19 free slots required."),
+            ({"side_effect": OSError}, "Nightly capacity check failed: could not read the current job budget."),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.folder) as directory:
+                output, summary = (Path(directory) / name for name in ("output", "summary"))
+                with patch.object(nightly_budget, "running_jobs", **options), \
+                     patch.object(nightly_budget, "monotonic", side_effect=(100, 104)), \
+                     patch.dict(os.environ, {
+                         "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                     }):
+                    if "side_effect" in options:
+                        with self.assertRaises(SystemExit) as failure:
+                            nightly_budget.main()
+                        self.assertEqual(failure.exception.code, 1)
+                    else:
+                        nightly_budget.main()
+                message = reason + " Census read took 4.0 seconds."
+                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + message])
+                self.assertEqual(summary.read_text().splitlines(), [message])
 
     def test_affected_unit_pilot_accepts_only_the_pinned_fixture_expression(self):
         source = (b"def test_rolling():\n"
@@ -194,6 +322,9 @@ class ImporterV34Tests(unittest.TestCase):
         cases = (
             ('queue landing', 'push', 'refs/heads/dev', True, {}, full - {'unit', 'browser'}),
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
+            ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
+             (full - {'unit', 'browser'}) | {'pr-unit'}),
+            ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
@@ -234,6 +365,7 @@ class ImporterV34Tests(unittest.TestCase):
                         results[job] = 'skipped'
                         return
 
+                    unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
                         "github.event_name != 'schedule'": event != 'schedule',
@@ -246,7 +378,12 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.checks.outputs.queue_run == ''": not queue_run,
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
-                        "needs.checks.outputs.browser_count != '0'": label != 'no affected browsers',
+                        "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
+                        "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
+                        "needs.checks.outputs.unit_count == '1'": label == 'single unit pull request',
+                        "needs.checks.outputs.unit_count != '1'": label != 'single unit pull request',
+                        "needs.checks.outputs.browser_count == '0'": unit_only,
+                        "needs.checks.outputs.browser_count != '0'": not unit_only and label != 'no affected browsers',
                         "needs.checks.outputs.unit_count != '0'": label != 'no affected units',
                     }
                     for expression, value in values.items():
@@ -264,13 +401,14 @@ class ImporterV34Tests(unittest.TestCase):
     def test_concurrency_cancels_only_superseded_pull_requests(self):
         workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
         pr_only = "${{ github.event_name == 'pull_request' }}"
+        pr_ref = "${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"
         expected = {
             'ci.yml': {
-                'group': "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'group': '${{ github.workflow }}-' + pr_ref,
                 'cancel-in-progress': pr_only,
             },
             'working-policy.yml': {
-                'group': 'working-policy-${{ github.head_ref || github.run_id }}', 'cancel-in-progress': pr_only,
+                'group': 'working-policy-' + pr_ref, 'cancel-in-progress': pr_only,
             },
             'image.yml': {'group': 'image-${{ github.ref }}-${{ github.sha }}', 'cancel-in-progress': 'false'},
             'dependency-graph.yml': {
@@ -288,6 +426,10 @@ class ImporterV34Tests(unittest.TestCase):
                 config = doc.get('concurrency')
                 if path.name in expected:
                     self.assertEqual(config, expected[path.name])
+                elif 'pull_request' in doc['on']:
+                    self.assertIsInstance(config, dict)
+                    self.assertEqual(config.get('cancel-in-progress'), pr_only)
+                    self.assertTrue(config.get('group', '').endswith('-' + pr_ref))
                 elif isinstance(config, dict):
                     self.assertEqual(config.get('cancel-in-progress', 'false'), 'false')
                 for job in doc['jobs'].values():
@@ -306,7 +448,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(gate['name'], 'ci-gate')
         self.assertEqual(gate['if'], 'always()')
         producers = ('checks', 'static', 'unit', 'browser')
-        self.assertCountEqual(gate['needs'], ('nightly-budget', *producers))
+        self.assertCountEqual(gate['needs'], ('nightly-budget', 'pr-unit', *producers))
         step = next(step for step in gate['steps'] if step.get('id') == 'producers')
         self.assertNotIn('if', step)
         self.assertEqual(step['shell'], 'python')
@@ -419,8 +561,11 @@ class ImporterV34Tests(unittest.TestCase):
                 if declared_scope:
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
-                budget_outputs = {} if admitted is None else {'admitted': admitted}
-                all_needs = dict(needs, **{'nightly-budget': {'result': budget, 'outputs': budget_outputs}})
+                budget_reason = 'Nightly skipped: 462 running jobs, 19 free slots required. Census read took 4.0 seconds.'
+                budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
+                all_needs = dict(needs, **{
+                    'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
+                })
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
@@ -429,7 +574,7 @@ class ImporterV34Tests(unittest.TestCase):
                          'GITHUB_ENV': str(env), 'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary)},
                     capture_output=True, text=True, timeout=10,
                 )
-                self.assertEqual(result.returncode == 0, verdict or deferred or pilot_runs, result.stderr)
+                self.assertEqual(result.returncode == 0, verdict or pilot_runs, result.stderr)
                 self.assertEqual(env.exists(), verdict)
                 self.assertEqual(output.exists(), verdict or pilot_runs)
                 self.assertEqual(summary.exists(), deferred)
@@ -439,7 +584,61 @@ class ImporterV34Tests(unittest.TestCase):
                 if pilot_runs:
                     self.assertEqual(output.read_text().splitlines(), ['run_affected_unit=true'])
                 if deferred:
-                    self.assertIn('Nightly suites deferred', summary.read_text())
+                    self.assertIn(budget_reason, summary.read_text())
+                    self.assertIn(budget_reason, result.stderr)
+
+    def test_unit_only_gate_requires_default_branch_and_exact_producers(self):
+        workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
+        gate = workflow['jobs']['ci-gate']
+        step = next(s for s in gate['steps'] if s.get('id') == 'producers')
+        valid = {
+            'nightly-budget': {'result': 'skipped'},
+            'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '1', 'browser_count': '0'}},
+            'static': {'result': 'success'},
+            'unit': {'result': 'skipped'},
+            'pr-unit': {'result': 'success'},
+            'browser': {'result': 'skipped'},
+        }
+        matrix = {
+            'checks': {'result': 'success', 'outputs': {'pr_unit_only': 'true', 'unit_count': '3', 'browser_count': '0'}},
+            'unit': {'result': 'success'},
+            'pr-unit': {'result': 'skipped'},
+        }
+        cases = (
+            ('pull_request', 'main', {}, True),
+            ('pull_request', 'main', matrix, True),
+            ('pull_request', 'main', matrix | {'pr-unit': {'result': 'success'}}, False),
+            ('pull_request', 'main', matrix | {'unit': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', {'checks': {'result': 'success'}}, False),
+            ('pull_request', 'release/v0.1.1', {}, False),
+            ('merge_group', 'main', {}, False),
+            ('push', 'main', {}, False),
+            ('pull_request', 'main', {'pr-unit': {'result': 'skipped'}}, False),
+            ('pull_request', 'main', {'pr-unit': {'result': 'cancelled'}}, False),
+            ('pull_request', 'main', {'browser': {'result': 'failure'}}, False),
+            ('pull_request', 'main', {'unit': {'result': 'success'}}, False),
+            ('pull_request', 'main', {'static': {'result': 'skipped'}}, False),
+        )
+        for event, target, override, passes in cases:
+            with self.subTest(event=event, target=target, override=override), \
+                 tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
+                environment, output = (Path(directory) / name for name in ('env', 'output'))
+                result = subprocess.run(
+                    [sys.executable, '-I', '-c', step['run']],
+                    env={**os.environ, 'GITHUB_EVENT_NAME': event, 'PR_TARGET': target, 'DEFAULT_BRANCH': 'main',
+                         'NEEDS_JSON': json.dumps(valid | override),
+                         'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+                if passes:
+                    evidence = json.loads(environment.read_text().removeprefix('NEEDS_JSON='))
+                    self.assertNotIn('pr-unit', evidence)
+                    self.assertEqual(evidence['unit'], {'result': 'success'})
+                else:
+                    self.assertFalse(output.exists())
+                    if override == {'checks': {'result': 'success'}}:
+                        self.assertIn('Single-unit producer ran outside its protected PR plan', result.stderr)
 
     def test_checks_allowance_date_reaches_the_plan_shards_and_verdict(self):
         workflows = HELPERS.parent / 'workflows'
@@ -454,13 +653,50 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(plan['env']['CI_ALLOWANCE_DATE'], source)
 
         decision = '${{ needs.checks.outputs.allowance_date }}'
-        for suite in ('unit', 'browser'):
+        for suite in ('unit', 'pr-unit', 'browser'):
             self.assertEqual(jobs[suite]['with']['allowance_date'], decision)
         shards = yaml.load((workflows / 'ci-tests.yml').read_text(), Loader=yaml.BaseLoader)
         shard, = [step for step in shards['jobs']['tests']['steps'] if step.get('name') == 'Run the exact planned shard once']
         self.assertEqual(shard['env']['CI_ALLOWANCE_DATE'], '${{ inputs.allowance_date }}')
         verdict, = [step for step in jobs['ci-gate']['steps'] if 'trusted_verdict.py --plan' in step.get('run', '')]
         self.assertEqual(verdict['env']['CI_ALLOWANCE_DATE'], decision)
+
+    def test_default_branch_pr_runner_jobs_wait_for_capacity(self):
+        expected_environment = (
+            "${{ github.event_name == 'pull_request' && "
+            "github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}"
+        )
+        workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
+        expected_jobs = {
+            'ci.yml': {'checks', 'static', 'ci-gate'},
+            'ci-tests.yml': {'tests'},
+            'working-policy.yml': {'policy'},
+        }
+        for name, protected in expected_jobs.items():
+            jobs = yaml.load((workflows / name).read_bytes(), Loader=yaml.BaseLoader)['jobs']
+            runner_jobs = {job_id for job_id, job in jobs.items() if 'runs-on' in job}
+            if name == 'ci.yml':
+                self.assertIn("github.event_name == 'schedule'", jobs['nightly-budget']['if'])
+                runner_jobs.remove('nightly-budget')
+                limits = {
+                    'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
+                }
+                for shard, limit in limits.items():
+                    self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
+            self.assertEqual(runner_jobs, protected)
+            for job_id, job in jobs.items():
+                with self.subTest(workflow=name, job=job_id):
+                    if job_id in protected:
+                        self.assertEqual(job['environment'], expected_environment)
+                    else:
+                        self.assertNotIn('environment', job)
+
+        for path in sorted(workflows.glob('*.yml')):
+            doc = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
+            events = doc['on']
+            if events == 'push' or set(events) == {'push'}:
+                self.assertTrue(all('environment' not in job for job in doc['jobs'].values()), path.name)
 
     def test_shard_workflow_keeps_browser_diagnostics_separate(self):
         workflow = HELPERS.parent / "workflows/ci-tests.yml"
@@ -475,7 +711,11 @@ class ImporterV34Tests(unittest.TestCase):
             for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
                 self.assertIn(f"candidate/{env[key]}/", paths)
         checkout = next(step for step in job["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
-        self.assertEqual(checkout["with"]["ref"], "${{ inputs.trusted_sha }}")
+        pin = next(step for step in job["steps"] if step.get("name") == "Pin the protected Checks controls")
+        self.assertEqual(checkout["with"]["ref"], "refs/heads/${{ github.event.repository.default_branch }}")
+        self.assertEqual(pin["env"]["CHECKS_CONTROLS"], "${{ inputs.trusted_sha }}")
+        self.assertIn('git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD', pin["run"])
+        self.assertLess(job["steps"].index(checkout), job["steps"].index(pin))
         run = next(step["run"] for step in job["steps"] if step.get("name") == "Run the exact planned shard once")
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
@@ -533,6 +773,13 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')
                 self.assertIn('.trusted-controls/.github/scripts/trusted_ci.py" plan', plan['run'])
+                unit = jobs['pr-unit']
+                self.assertEqual(unit['uses'], './.github/workflows/ci-tests.yml')
+                self.assertNotIn('strategy', unit)
+                self.assertEqual({key: unit['with'][key] for key in ('suite', 'shard', 'replica', 'pr_unit_only')},
+                                 {'suite': 'unit', 'shard': '1', 'replica': '1', 'pr_unit_only': 'true'})
+                self.assertEqual(jobs['unit']['with']['pr_unit_only'],
+                                 "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
@@ -540,8 +787,8 @@ class ImporterV34Tests(unittest.TestCase):
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
                     self.assertEqual(jobs[shard]['with']['suite'], shard)
-                    self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
                     self.assertNotIn('concurrency', jobs[shard])
+                    self.assertEqual(jobs[shard]['strategy']['max-parallel'], limit)
                     count = shard + '_count'
                     self.assertEqual(jobs['checks']['outputs'][count],
                                      '${{ steps.plan.outputs.' + count + ' || steps.select.outputs.' + count + ' }}')
@@ -554,7 +801,7 @@ class ImporterV34Tests(unittest.TestCase):
                                      '${{ fromJSON(needs.checks.outputs.replicas) }}')
             for job_id, job in jobs.items():
                 with self.subTest(workflow=name, job=job_id):
-                    if name == 'ci.yml' and job_id in ('unit', 'browser'):
+                    if name == 'ci.yml' and job_id in ('unit', 'pr-unit', 'browser'):
                         self.assertNotIn('timeout-minutes', job)
                     elif name == 'ci-tests.yml':
                         unit_limit, unit_max = job_limit('ci.yml', 'unit')

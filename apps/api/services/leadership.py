@@ -6,6 +6,7 @@ from packages.contracts import schemas as s
 from packages.domain import leadership
 from packages.domain.rule_catalogue_migration import plan_type_leads
 from packages.domain.time import aware
+from packages.domain.validation import coverage_boundary_inputs, prepare_assignment_trials
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
@@ -111,8 +112,10 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
     # Domain input preparation is batched; unknown/foreign people never become an eligibility oracle.
     ids = list(dict.fromkeys(value.person_ids))
     members = {row['person_id'] for row in data['memberships'] if row['department_id'] == actor.department_id}
-    require(set(ids) <= members, 'NOT_FOUND', 'Person not found in this department', 404)
+    participation = {p['person_id']: p for p in shift['participants']}
+    require(set(ids).union(participation) <= members, 'NOT_FOUND', 'Person not found in this department', 404)
     a, b = aware(shift['start']), aware(shift['end'])
+    data = prepare_assignment_trials(data)
     leadership.prepare(data)
     rows = leadership.segments(data, shift, a, b, people=members)
     segments = []
@@ -126,7 +129,9 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
             'empty_pool': bool(rules and not any(all(leadership.matches(data, pid, shift, rule, lo, hi)
                                                    for rule in rules) for pid in members))})
     people = []
-    participation = {p['person_id']: p for p in shift['participants']}
+    ordered = any(r.get('selection_order') for r in leadership.requirements(data, shift, a, b))
+    boundary_inputs = coverage_boundary_inputs(data) if ordered else None
+    order_failures = leadership.proposed_order_failures(data, shift, boundary_inputs=boundary_inputs) if ordered else {}
     for pid in ids:
         person = participation.get(pid)
         start, end = (aware(person['start']), aware(person['end'])) if person else (a, b)
@@ -142,6 +147,17 @@ def lead_context(db, actor, workspace_id, value: s.LeadContextInput) -> s.LeadCo
             failures.append({'start': a, 'end': b, 'code': 'LEAD_NOT_QUALIFIED',
                              'sources': [leadership.source(r) for r in leadership.requirements(data, shift, a, b)
                                          if r['continuity'] == 'whole_duty']})
+        if enabled and ordered:
+            rejected = order_failures.get(pid, ())
+            if person is None:
+                candidate = {'person_id': pid, 'start': shift['start'], 'end': shift['end']}
+                proposed = {**shift, 'participants': [*shift['participants'], candidate]}
+                rejected = leadership.proposed_order_failures(
+                    data, proposed, boundary_inputs=boundary_inputs).get(pid, ())
+            if rejected:
+                enabled = False
+                failures.extend({'start': lo, 'end': hi, 'code': 'LEAD_NOT_QUALIFIED',
+                                 'sources': [leadership.source(rule)]} for lo, hi, rule in rejected)
         if not enabled and not failures:
             failures.append({'start': start, 'end': end, 'code': 'LEAD_NOT_ENABLED', 'sources': []})
         people.append({'person_id': pid, 'can_lead': enabled, 'failures': failures})
