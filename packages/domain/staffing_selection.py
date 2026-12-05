@@ -31,6 +31,10 @@ def _opportunities(data, policy, shift, a, b):
     return found
 
 
+def first_tier(groups, matches):
+    return next((index for index, group in enumerate(groups) if matches(group)), -1)
+
+
 def selected_tier(data, policy, shift, a, b):
     """First nonempty configured tier, or -1. Assignments, rest and quotas never change this pool.
 
@@ -56,8 +60,7 @@ def selected_tier(data, policy, shift, a, b):
     opportunities = _opportunities(data, policy, shift, a, b)
     triggers = {} if paired else {peer['id']: cover_trigger_ids(data, rule, peer, data['people'])
                                   for peer, _, _ in opportunities}
-    selected = -1
-    for index, conditions in enumerate(order):
+    def has_candidate(conditions):
         for peer, start, end in opportunities:
             typ = data['types'][peer['assignment_type_id']]
             definition = effective_type_definition(data, peer)
@@ -79,14 +82,10 @@ def selected_tier(data, policy, shift, a, b):
                             and not any(overlaps(lo, hi, aware(row['start']), aware(row['end']))
                                         for row in person_rows(data, 'availability', pid))
                             and not restriction_blocks(data, pid, peer, lo, hi)):
-                        selected = index
-                        break
-                if selected >= 0:
-                    break
-            if selected >= 0:
-                break
-        if selected >= 0:
-            break
+                        return True
+        return False
+
+    selected = first_tier(order, has_candidate)
     if cache is not None:
         cache[key] = policy, selected
     return selected

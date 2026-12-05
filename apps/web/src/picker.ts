@@ -14,7 +14,7 @@
  * - Keyboard (WAI-ARIA combobox/listbox): arrows move the highlight only, Enter picks, Page keys jump 10, Esc clears
  *   the search then closes, Tab leaves; a key typed on the closed field starts the search. A polite status announces counts.
  * - At most 200 rows are drawn ("type to narrow" beyond that); phones get a bottom sheet with 16 px text.
- * - The panel lives inside its own field (so it works inside modal dialogs) and is shown in the top layer.
+ * - The panel lives in its field or a stable host within the same dialog, and is shown in the top layer.
  *
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
@@ -32,6 +32,8 @@ export type PickerConfig = {
   creatable?: boolean;
   onCreate?: (text: string) => void;
   query?: string;
+  /** A redraw can hand this open picker to a replacement anchor in the same host. */
+  key?: string;
   /** Remember recent picks under this name (defaults to the label); they are listed first next time. */
   recentKey?: string;
   /** false: no Recent section and nothing remembered (a list whose order means something, such as fullest load first). */
@@ -56,8 +58,13 @@ export type PickerConfig = {
 /** One threshold for every dropdown: a list longer than this gets recent picks, group chips and (in forms) a picker. */
 export const LONG_LIST = 7;
 const LIMIT = 200;
-let current: {close: () => void; anchor: HTMLElement} | null = null;
+let current: {close: () => void; anchor: HTMLElement; key?: string; adopt: (anchor: HTMLElement | null) => void} | null = null;
 let sequence = 0;
+
+/** A missing replacement closes the picker when its view is left. */
+export function adoptPicker(key: string, anchor: HTMLElement | null) {
+  if (current?.key === key) current.adopt(anchor);
+}
 
 // Recently used values per list, kept in this browser only (cleared at sign-out) and never sent anywhere.
 const RECENT = 'rota.recent.', RECENT_MAX = 5;
@@ -333,7 +340,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   let placer: {place: () => void; dispose: () => void} | null = null;
   const place = () => placer?.place();
   function close(refocus: boolean) {
-    if (current?.anchor !== anchor) return;
+    if (current !== state) return;
     current = null;
     window.removeEventListener('keydown', onEscape, true); document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('scroll', reposition, true);
@@ -345,6 +352,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   }
   // A page redraw that took the panel away closes it (the engine follows scrolling itself).
   const reposition = () => { if (!panel.isConnected) close(false); };
+  const state = {close: () => close(false), anchor, key: cfg.key, adopt(next: HTMLElement | null) {
+    if (!next || !host.contains(next) || !panel.isConnected) { close(false); return; }
+    if (next === anchor) return;
+    anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open');
+    state.anchor = anchor = next;
+    next.setAttribute('aria-expanded', 'true'); place();
+  }};
   // Tab moves through the search, the action buttons and out; leaving the panel closes it (no focus trap).
   const onLeave = (e: FocusEvent) => { const to = e.relatedTarget as Node | null; if (to && !panel.contains(to) && to !== anchor) close(false); };
 
@@ -371,12 +385,15 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   host.append(panel);
   if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
   if (cfg.query) lookUp();
-  placer = placeNear(panel, anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => current?.anchor === anchor); draw();
+  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => {
+    if (cfg.key && !panel.isConnected) close(false);
+    return current === state;
+  }); draw();
   anchor.setAttribute('aria-expanded', 'true');
   window.addEventListener('keydown', onEscape, true); document.addEventListener('pointerdown', onDown, true);
   window.addEventListener('scroll', reposition, true);
   dialog?.addEventListener('cancel', keepDialog);
-  current = {close: () => close(false), anchor};
+  current = state;
   search.focus();
   return () => close(false);
 }
