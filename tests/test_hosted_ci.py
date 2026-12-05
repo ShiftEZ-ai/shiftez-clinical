@@ -116,7 +116,6 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("path", "labels", "full"), [
     ("apps/api/services/test_owner.py", [], False),
-    ("apps/api/services/test_large_owner.py", [], False),
     (".github/workflows/ci.yml", [], True),
     ("ci/bootstrap-settings.json", [], True),
     ("requirements/test.lock", [], True),
@@ -139,6 +138,8 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     ("tests/shared_fixture.py", [], True),
     ("scripts/unowned.py", [], True),
     ("apps/api/services/test_owner.py", [{"name": "full-ci"}], True),
+    # Append cases to keep pytest's positional IDs for existing label lists.
+    ("apps/api/services/test_large_owner.py", [], False),
 ])
 def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, path, labels, full):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
