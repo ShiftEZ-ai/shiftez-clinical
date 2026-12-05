@@ -60,6 +60,10 @@ def _source_record(row, actor, db):
     if isinstance(row, m.StaffWish):
         from .wishes import wish_record
         return wish_record(row, actor)
+    if isinstance(row, m.Person):
+        from .contacts import LEGACY_FIELDS, legacy_values
+        contacts, _ = legacy_values(db, actor, {row.id: row})
+        return {**record(row, exclude=PRIVATE | LEGACY_FIELDS), **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
     return record(row, exclude=exclude)
 
@@ -576,6 +580,12 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
+            if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
+                try:
+                    people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
+                except ValidationError:
+                    continue  # Dispatch owns row diagnostics.
+                reference_ids[m.Person].update(item.id for item in people.items)
             if action in {'membership.create', 'eligibility.create', 'grant.create',
                           'membership.bulk_create', 'eligibility.bulk_create', 'grant.bulk_create'}:
                 for cls, field in ((m.Person, 'person_id'), (m.Service, 'service_id'),
@@ -780,7 +790,10 @@ def _expand(db, actor, item, value):
             catalogue = payload.get("catalogue")
             schema = s.CATALOGUE_SCHEMAS.get(catalogue)
             require(schema is not None, "UNKNOWN_CATALOGUE", "Unsupported catalogue")
-            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before})
+            from .contacts import LEGACY_FIELDS
+            # Only explicit contact edits write to the department's contact catalogue.
+            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before
+                                 and (catalogue != "people" or k not in LEGACY_FIELDS)})
             proposed.update(deepcopy(payload.get("value", {})))
             destination = proposed
         else:
