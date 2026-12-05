@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / ".github/scripts"), str(ROOT / "ci")]
 import quarantine_registry as registry
 import queue_reuse as reuse
+import trusted_ci
 
 BASE, HEAD, TREE, OTHER = (letter * 40 for letter in "abcd")
 REPO = "ShiftEZ-ai/shiftez-clinical"
@@ -63,6 +64,12 @@ def packet(tmp_path, monkeypatch):
     push_plan = tmp_path / "push-plan.json"
     push_plan.write_text(json.dumps(plan(1)), encoding="utf-8")
     queue_plan = plan(2)
+    nightly_config = tmp_path / "ci/nightly-selection.json"
+    nightly_config.parent.mkdir()
+    node = FILES[0] + "::test_nightly"
+    nightly_config.write_text(json.dumps({FILES[0]: {"queue_seconds": 1, "nodes": [node]}}), encoding="utf-8")
+    monkeypatch.setattr(trusted_ci, "TRUSTED", tmp_path)
+    queue_plan["nightly_nodes"] = [node]
     run = {"event": "merge_group", "conclusion": "success", "status": "completed", "path": reuse.evidence.WORKFLOW,
            "head_sha": HEAD, "head_branch": "gh-readonly-queue/main/pr-1", "repository": repo,
            "head_repository": repo, "id": 30, "run_attempt": 2, "workflow_id": 31}
@@ -222,6 +229,7 @@ def test_gate_log_with_terminal_escapes_can_still_bind_the_artifact(monkeypatch,
     ("queue_plan", "tree", OTHER, "Expected the full single-replica plan"),
     ("queue_plan", "base_sha", OTHER, "Expected the full single-replica plan"),
     ("queue_plan", "selection", {}, "Expected the full single-replica plan"),
+    ("queue_plan", "nightly_nodes", [], "Plan nightly selection differs from protected policy"),
     ("queue_plan", "inventory_sha256", "b" * 64, "Queue plan seal or planner inputs differ"),
     ("queue_plan", "suites", {"unit": {"shards": [{"files": [FILES[0]]}]},
                               "browser": {"shards": [{"files": FILES[2:]}]}}, "Candidate plan omits"),
@@ -240,6 +248,7 @@ def test_gate_log_with_terminal_escapes_can_still_bind_the_artifact(monkeypatch,
     "wrong-plan-tree",
     "wrong-plan-base",
     "partial-plan-selection",
+    "missing-nightly-selection",
     "wrong-inventory-seal",
     "missing-suite-files",
 ])

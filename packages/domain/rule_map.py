@@ -1364,7 +1364,7 @@ def _reach_leadership(data, policy, a, b):
             lead = leadership.counts(data, shift, lo, hi)
             for r in own:
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
-                    groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership._requirement_key(r)
+                    groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
                     if not groups or not leadership.is_group_anchor(data, shift, r, lo, hi):
                         continue
