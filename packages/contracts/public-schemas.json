@@ -6771,6 +6771,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -7650,6 +7663,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [
@@ -8147,6 +8168,151 @@
   },
   "JobResult": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -9418,10 +9584,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -10894,6 +11076,21 @@
           }
         ],
         "default": null
+      },
+      "allocation_quality": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/AllocationQualityReceipt"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Allocation Quality"
       },
       "conflict": {
         "anyOf": [
@@ -19961,6 +20158,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -20656,6 +20866,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [
@@ -31472,6 +31690,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -33768,6 +33999,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -57392,6 +57636,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -57830,6 +58087,19 @@
         "title": "Note",
         "type": "string"
       },
+      "apply_max_deficit": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Apply Max Deficit"
+      },
       "source_bindings": {
         "additionalProperties": {
           "$ref": "#/$defs/RuleSourceBinding"
@@ -58094,6 +58364,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -58653,6 +58936,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -69145,6 +69441,151 @@
   },
   "HomeRotaList": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -69605,10 +70046,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -79009,6 +79466,151 @@
   },
   "JobPlanningContext": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -79423,10 +80025,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -84797,6 +85415,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -85841,6 +86472,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -100658,6 +101302,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {

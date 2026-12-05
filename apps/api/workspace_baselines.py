@@ -403,9 +403,13 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
 
         def place_key(line):
-            # Leadership qualification subjects are deliberately excluded: the
-            # live line supplies WHO, while this key identifies the required place.
-            return line.get("where"), line.get("settings") or {}
+            # The live line supplies Who and group order. Neither changes the place of the safety bounds.
+            settings = dict(line.get("settings") or {})
+            lead_settings = {key: value for key, value in (settings.pop("team_lead_requirement", None) or {}).items()
+                             if key != "selection_order"}
+            if lead_settings:
+                settings["team_lead_requirement"] = lead_settings
+            return line.get("where"), settings
 
         sources = {}
         for index, line in enumerate(lines):
