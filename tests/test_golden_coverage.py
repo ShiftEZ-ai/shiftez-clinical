@@ -76,10 +76,15 @@ def enforce_gap_ratchet(report, known, baseline):
 def test_golden_coverage(record_property):
     from scripts.golden_scenarios import load_pack
 
-    report = coverage_report(load_pack())
-    known = json.loads((ROOT / GAPS_PATH).read_text(encoding='utf-8'))['gaps']
+    scenarios = load_pack()
+    report = coverage_report(scenarios)
+    gap_file = json.loads((ROOT / GAPS_PATH).read_text(encoding='utf-8'))
+    known = gap_file['gaps']
     baseline = baseline_known_gaps()
     enforce_gap_ratchet(report, known, baseline)
+    by_id = {spec['id']: spec for spec in scenarios}
+    for scenario, outcomes in gap_file.get('product_gaps', {}).items():
+        assert scenario in by_id and outcomes.keys() <= by_id[scenario]['expect'].keys(), (scenario, outcomes)
     record_property('golden_coverage_gaps', json.dumps(report['gaps']))
     print(f"Remaining known gaps ({len(report['gaps'])}, ratcheted against known-gaps.json):")
     for gap in report['gaps']:

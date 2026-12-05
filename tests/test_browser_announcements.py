@@ -100,6 +100,8 @@ def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_th
     context, page = sign_in(browser, live_server, 'colleague')
     try:
         navigate(page, 'inbox')
+        # Signing in opens Home, which may mark this notice read while acknowledgement is still due.
+        choose_view(page.locator('#main'), 'All notifications')
         ack = page.get_by_role('button', name='I acknowledge: Important: ' + title, exact=True)
         ack.click()
         expect(ack).to_have_count(0)

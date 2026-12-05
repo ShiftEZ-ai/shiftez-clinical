@@ -418,6 +418,8 @@ export function legend(label='Legend'){
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
   const fit=()=>{
     width=root.hidden||!root.isConnected?0:root.clientWidth;
+    // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
+    root.dataset.lgWidth=String(width);
     if(!width)return;
     root.querySelector(':scope>.lg-more')?.remove();
     const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
@@ -572,11 +574,13 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
+export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
+  const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
 export const note = (message: string, tone: NoticeTone = 'info', error?: unknown) => {
   // An error's message sits in its own span, so the message is still found on its own beside Report this problem.
   const n=el('div', {class: `notice ${tone}`, role: tone === 'error' ? 'alert' : 'note'}, tone==='error'?el('span',{},message):message);
-  if(tone==='error'){recordError(message,'notice');staleFault(error);const r=reporter(error);
-    if(r){const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));n.append(' ',b);}}
+  if(tone==='error'){recordError(message,'notice');staleFault(error);const b=reportButton(message,error);if(b)n.append(' ',b);}
   return n;
 };
 /** Whether the department's lists (the people catalogue among them) are held: only a /api/catalogues reply carries
@@ -1435,13 +1439,13 @@ export function notifyWaiting(replies:any[],me='',after?:()=>unknown){
  *  shortcut: matched by time (the next success message within 5 s); a command-scoped message id would be exact. */
 let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
   if (clause && tone === 'success' && Date.now() - clause.at < 5000) message = `${message} ${clause.text}`;
   if (tone === 'success') clause = null;
-  const undo = !action && tone === 'success' ? takeUndo() : null;
+  const undo = !action && (tone === 'success' || tone === 'warning' && options?.undoOnWarning) ? takeUndo() : null;
   // G-04: one outcome; a refusal that changed nothing and may be tried again (undoRefused) offers Try again.
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));
