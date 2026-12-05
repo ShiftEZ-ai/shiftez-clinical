@@ -456,6 +456,11 @@ class ImporterV34Tests(unittest.TestCase):
             if name == 'ci.yml':
                 self.assertIn("github.event_name == 'schedule'", jobs['nightly-budget']['if'])
                 runner_jobs.remove('nightly-budget')
+                coverage_if = jobs['browser-coverage']['if']
+                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", coverage_if)
+                self.assertIn("github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'", coverage_if)
+                self.assertNotIn("pull_request", coverage_if)
+                runner_jobs.remove('browser-coverage')
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
