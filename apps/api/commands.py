@@ -788,6 +788,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
     if db is not None:
         from .services.leave_disclosure import overlap_labels
         result = overlap_labels(db, actor, result)
+        if kind == 'workspace.approve':
+            from .services.workspace_detail import approval_reply
+            result = approval_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
@@ -1035,6 +1038,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                         # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
                         # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
                         # command budget, as PostgreSQL's REPEATABLE READ preparation does.
+                        db.info.pop('_restart_auth_read', None)
                         db.execute(text(f'PRAGMA busy_timeout={database._remaining(preparation_deadline)}'))
                         try:
                             db.execute(text('BEGIN IMMEDIATE'))
@@ -1084,6 +1088,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         nonlocal fresh_activation
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
+        if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
+            from .session_activity import lock_policy
+            # Reserve the activity file before authentication opens a snapshot of it.
+            lock_policy(db.connection(), command.target_id, changing=True)
+            db.info['_locked_session_policy'] = command.target_id
         changed_department.clear()
         db.info.pop("self_approved", None)  # a retried attempt starts clean
         db.info.pop("entered_on_behalf_by", None)
@@ -1163,7 +1172,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                for kind in [command.kind, *authorization_kinds]):
             from .services import mailboxes
             db.flush()
-            mailboxes.prune(db)
+            mailboxes.prune(db, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
@@ -1191,6 +1200,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         reason = (swaps.optional_swap_note(command.kind, command.payload.get("reason", ""))
                   if command.kind in swaps.OPTIONAL_NOTE_COMMANDS
                   else str(command.payload.get("reason", command.kind))[:500])
+        if command.kind == "bulk.apply":
+            reason = db.info.pop("bulk_audit_reason", "Bulk changes applied")
         if command.kind == 'request.create' and command.payload.get('kind') == 'absence_report':
             reason = 'Absence reported'
         if command.kind == 'workspace.approve':
@@ -1203,9 +1214,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind in request_decisions:
             decision = request_decisions[command.kind].model_validate(command.payload)
             reason = decision.reason
-            if (command.kind == 'request.decide' and decision.decision == 'withdraw'
-                    and result.get('record', {}).get('kind') == 'absence_report'):
-                reason = 'Absence withdrawn'
+            if command.kind == 'request.decide' and decision.decision == 'withdraw':
+                reason = result['record']['decision_reason']
         if command.kind in {'shift.create', 'shift.update'} and command.payload.get('override_reason'):
             reason = command.payload['override_reason'].strip()
         if command.kind == 'rotation.swap' or command.kind == 'timeline.rotation' and result.get('status') == 'submitted':
@@ -1295,6 +1305,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             result = {**result, 'authorization_url': authorization_url}
         from .services.leave_disclosure import overlap_labels
         result = overlap_labels(db, actor, result)
+        if command.kind == 'workspace.approve':
+            from .services.workspace_detail import approval_reply
+            current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
+            result = approval_reply(db, actor, result, current_fingerprint=current)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)

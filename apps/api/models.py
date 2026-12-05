@@ -7,8 +7,8 @@ from packages.domain.time import now as clock_now
 from datetime import date, datetime, timezone
 import uuid
 from typing import get_args
-from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, Enum, Float, ForeignKey, Index,
-                        Integer, JSON, LargeBinary, String, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
+from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
+                        Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
 
@@ -238,6 +238,13 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+
+
+SessionActivity = Table('session_activity', Base.metadata,
+    Column('session_id', String(36), primary_key=True),
+    Column('policy_revision', Integer, nullable=False),
+    Column('last_active_at', DateTime(timezone=True), nullable=False),
+    Column('expires_at', DateTime(timezone=True)))
 
 
 class AuthConfiguration(Record, Base):
@@ -1873,8 +1880,10 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
                 job.prepare_read_projections()
 
     def prepare_read_projections(job, *, result_projections=None):
-        from .serialization import (job_read_metadata, job_result_metadata, refresh_job_result_projection,
-                                    job_result_with_reconciliation)
+        from .serialization import (JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
+                                    refresh_job_result_projection, job_result_with_reconciliation)
+        from packages.domain.generation_outcome import unvalidated_checkpoint
+
         state = inspect(job)
         metadata = job.read_metadata
         frozen = None
@@ -1887,7 +1896,8 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             frozen = job.input_snapshot
             refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
             metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
-                        **({'result': refreshed['result']} if frozen.get('generation_manifest') else {})}
+                        **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
+                           if frozen.get('generation_manifest') else {})}
             if refreshed.get('_generation_authority_pending'):
                 metadata['_generation_authority_pending'] = True
             else:
@@ -1898,8 +1908,9 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             if result_projections is None:
                 result_metadata = job_result_metadata(job.result, include_error_detail=True)
                 job.result_summary = refresh_job_result_projection(job)
+                result_visible = not unvalidated_checkpoint(job.result)
             else:
-                result_metadata, job.result_summary = result_projections
+                result_metadata, job.result_summary, result_visible = result_projections
             stored_result = metadata.get('result') or {}
             if 'generation_manifest' in stored_result:
                 manifest = stored_result['generation_manifest']
@@ -1914,7 +1925,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
             if manifest:
                 result_metadata = {**(result_metadata or {}),
                                    'generation_manifest': manifest}
-            metadata = {**metadata, 'result': result_metadata}
+            metadata = {**metadata, 'result': result_metadata, JOB_RESULT_VISIBILITY: result_visible}
         if metadata != job.read_metadata:
             job.read_metadata = metadata
 

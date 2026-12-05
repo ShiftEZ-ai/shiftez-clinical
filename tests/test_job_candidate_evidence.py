@@ -555,16 +555,19 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
 
     original_generate, original_search, write = cp_sat.generate, cp_sat._search, worker.retry_write
     callbacks, staged = [], []
+    before_repair = None
 
     def interrupted_search(snapshot, budget, workers, control, *args, **kwargs):
+        nonlocal before_repair
         if '_minimum_repair_people' in snapshot:
             return original_search(snapshot, budget, workers, control, *args, **kwargs)
         control.search_spent = 2
         control.mark_stop('time_limit')
         checked = worker.evaluate(snapshot)
-        return {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
-                'validation': checked, 'additions': [], 'removals': [],
-                'unmet_requirements': generation.unmet_requirements(checked)}
+        before_repair = {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
+                         'validation': checked, 'additions': [], 'removals': [],
+                         'unmet_requirements': generation.unmet_requirements(checked)}
+        return dict(before_repair)
 
     def native(snapshot, *args, checkpoint=None, **kwargs):
         if checkpoint is None:
@@ -572,7 +575,11 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
 
         def receive(state):
             if state.get('result'):
-                callbacks.append(state['result'])
+                # The solver now emits the repaired result. Replay the older, validated candidate instead.
+                candidate = {key: value for key, value in state['result'].items() if key != 'minimum_repair'}
+                candidate.update(before_repair)
+                state = {**state, 'result': candidate}
+                callbacks.append(candidate)
             checkpoint(state)
 
         return original_generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
@@ -619,16 +626,23 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         assert job.resume_state is None and job.resume_checkpoint is None
 
 
-@pytest.mark.parametrize('change', ['cancel', 'revoke', 'archive', 'input'])
+@pytest.mark.parametrize('change', ['cancel', 'revoke', 'archive', 'input', 'role_binding'])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, change, backend):
+    from apps.api.snapshots import generation_role_bindings
+
     h = request.getfixturevalue(backend)
     job_id = generation_job(h)
     engine = h.app.state.engine
     prepare = worker.prepare_generation_finish
     preparations = []
-
     def change_after_prepare(*args, **kwargs):
+        if change == 'role_binding' and not preparations:
+            with transaction(engine, write=True) as db:
+                job = db.get(m.Job, job_id)
+                bindings = generation_role_bindings(db, db.get(m.Workspace, job.workspace_id))
+                assert bindings
+                job.input_snapshot = {**job.input_snapshot, 'generation_role_bindings': bindings}
         plan = prepare(*args, **kwargs)
         preparations.append(plan[2][0]['error_code'])
         if len(preparations) == 1:
@@ -640,6 +654,11 @@ def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, ch
                     db.get(m.Identity, job.requested_by).disabled = True
                 elif change == 'archive':
                     db.get(m.Workspace, job.workspace_id).archived_at = m.now()
+                elif change == 'role_binding':
+                    binding = db.scalar(select(m.RoleBinding).where(
+                        m.RoleBinding.department_id == job.department_id, m.RoleBinding.role == 'staff',
+                        m.RoleBinding.identity_id == h.seed['identities']['staff']))
+                    binding.revoked = True
                 else:
                     job.input_fingerprint = 'different'
         return plan
@@ -648,8 +667,7 @@ def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, ch
     assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'),
                               scheduler=lambda *_a, **_kw: {'status': 'requirements_conflict',
                                   'candidate_evidence': [{'shift_id': 'duty', 'exclusions': []}]})
-    expected = {'cancel': None, 'revoke': 'ACCESS_REVOKED', 'archive': 'STALE_INPUTS',
-                'input': 'STALE_INPUTS'}[change]
+    expected = {'cancel': None, 'revoke': 'ACCESS_REVOKED'}.get(change, 'STALE_INPUTS')
     assert preparations == ([None] if change == 'cancel' else [None, expected])
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
@@ -659,42 +677,31 @@ def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, ch
         assert not db.scalars(select(m.JobCandidateEvidence).where(m.JobCandidateEvidence.job_id == job_id)).all()
 
 
-def test_generation_finish_validates_recovered_checkpoint_before_the_writer(h, monkeypatch):
+def test_generation_finish_does_not_promote_a_bare_checkpoint(h, monkeypatch):
     job_id = generation_job(h)
     engine = h.app.state.engine
     evaluated = []
-    original_evaluate, original_transaction = worker.evaluate, database.transaction
-    held = local()
-
-    @contextmanager
-    def tracked(engine, write=False, **options):
-        with original_transaction(engine, write, **options) as db:
-            previous = getattr(held, 'writer', False)
-            held.writer = write
-            try:
-                yield db
-            finally:
-                held.writer = previous
+    original_evaluate = worker.evaluate
 
     def evaluate(data):
-        evaluated.append(getattr(held, 'writer', False))
+        evaluated.append(data)
         return original_evaluate(data)
 
     def solve(snapshot, **_):
-        # An incumbent survived without its final validation.
+        # A legacy incumbent lacks both validation and a binding to a saved model.
         with transaction(engine, write=True) as db:
             job = db.get(m.Job, job_id)
             job.result = {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
                           'checkpointed': True, 'additions': [], 'removals': []}
         return {'status': 'unknown_time_limit'}
 
-    monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'evaluate', evaluate)
     assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'), scheduler=solve)
-    assert evaluated == [False]
+    assert evaluated == []
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
-        assert job.status == 'succeeded' and isinstance(job.result['validation'], dict)
+        assert job.status == 'succeeded' and job.result['status'] == 'unknown_time_limit'
+        assert not {'validation', 'additions', 'removals', 'checkpointed'} & job.result.keys()
 
 
 def test_prepared_generation_finish_logs_a_baseline_refusal(h, monkeypatch, caplog):
