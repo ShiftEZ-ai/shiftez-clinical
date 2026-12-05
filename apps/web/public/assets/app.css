@@ -1209,6 +1209,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-nav strong{font-size:13.5px;white-space:nowrap;padding:0 2px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 @container (max-width:320px){.wk-nav .wk-wd{display:none}}
 .wk-nav .muted{font-size:12.5px;margin-left:auto}
+:where(planner-scroll-box:not([hidden])){display:block}
 .wk-layout{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .wk-content{flex:1;min-width:0;align-self:stretch}
 .wk-scroller{flex:1;min-width:0;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}  /* its sticky day header and corner stack inside the grid, never over the sticky toolbar a phone page scrolls under */
