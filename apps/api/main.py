@@ -2207,8 +2207,6 @@ def create_app(settings: Settings | None = None, engine=None):
             historical_ids = set(db.scalars(select(m.AuditEvent.target_id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
-            published_ids = set(db.scalars(select(m.Publication.workspace_id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.workspace_id.in_([r.id for r in rows])))) if rows else set()
             # Keep shared fingerprint rows alive across the list (the ORM identity map holds weak references).
             # Submitted or approved, but inputs changed since: it must be checked and resubmitted before review or publishing.
             from .snapshots import cheap_fingerprints
@@ -2244,7 +2242,7 @@ def create_app(settings: Settings | None = None, engine=None):
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
-                                                                        published=r.id in published_ids,
+                                                                        published=r.id in publications,
                                                                         delete_refused=r.id in delete_refused_ids),
                                     **({'fork_base': {'id': forks[r.id].id, 'source_workspace_id': forks[r.id].source_workspace_id,
                                                        'source_revision': forks[r.id].source_revision,
