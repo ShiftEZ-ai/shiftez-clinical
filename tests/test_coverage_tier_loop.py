@@ -609,85 +609,164 @@ def test_configured_fill_time_share_controls_the_total_budget(h, monkeypatch, sh
     fill_budget_check(h, monkeypatch, share)
 
 
-@pytest.mark.parametrize('share, cover_time, first_limit, second_limit, first_value', [
-    (None, 0, 4 / 14, None, 3),
-    (0.01, 0, 4 / 14, None, 3),
-    (0.25, 0, 1, 0.8125, 2),
-    (0.5, 0, 2, 1.625, 2),
-    (0.5, 7, 0.5, 0.25, 3),
-], ids=['even', 'below-even', 'quarter', 'half', 'cover-uses-most-time'])
-def test_first_round_search_share_keeps_best_values_ahead_of_repeats(
-        h, monkeypatch, share, cover_time, first_limit, second_limit, first_value):
+@pytest.mark.parametrize('share, fill_share, cover_time, first_limit, first_value, mode', [
+    (0, 0.5, 0, 4 / 14, 3, 'fixed'),
+    (0.25, 0.5, 0, 0.875, 2, 'fixed'),
+    (0.5, 0.5, 0, 1.5, 2, 'fixed'),
+    (0.5, 0.5, 0, 1.5, 2, 'resume'),
+    (0.5, 0.5, 0, 3.0, 2, 'extend'),
+    (0.5, 0.5, 6, 0.5, 3, 'fixed'),
+    (0.5, 0, 0, 0, 3, 'fixed'),
+], ids=['even', 'quarter', 'half', 'resumed', 'extend-wall-time', 'cover-uses-most-time', 'fill-disabled'])
+def test_first_round_search_reserves_time_before_earlier_fill_stages(
+        h, monkeypatch, share, fill_share, cover_time, first_limit, first_value, mode):
     data = tier_loop_data(h)
     data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
-    if share is not None:
-        data['generation_options']['first_round_fill_time_share'] = share
-    frozen = copy.deepcopy(data)
+    data['generation_options']['fill_tier_time_share'] = fill_share
     prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
     first_name, second_name = f'{prefix}20', f'{prefix}10'
-    repeat_count = 12
+    repeat_names = [f'fill:{stage}:{rank}' for stage in fill_priority.STAGE_ORDER for rank in range(4, 0, -1)]
     first = second = None
+    fill_objectives = FillPriority.objectives
+    now, update = [100.0], {}
+    deterministic = mode != 'extend'
+    if not deterministic:
+        monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
 
-    def staged_costs(rows, allocation_order, model, editable):
+    def earlier_fills(self):
+        repeat = self.model.new_int_var(0, 1, 'earlier_fill_cost')
+        self.model.add(repeat == 1)
+        for stage in fill_priority.STAGE_ORDER:
+            for rank in range(1, 5):
+                self.costs[stage, rank].append(repeat)
+        return fill_objectives(self)
+
+    def first_places(rows, allocation_order, model, editable):
         nonlocal first, second
         first = model.new_int_var(0, 3, 'first_round_high_rank')
-        second = model.new_int_var(0, 3, 'first_round_low_rank')
-        repeat = model.new_int_var(0, 7, 'repeat_pressure')
+        second = model.new_int_var(0, 4, 'first_round_low_rank')
         model.add(first >= 1)
-        model.add(second >= 1)
-        model.add(repeat == 7 - first - second)
-        return [(first_name, [first], 0), (second_name, [second], 0),
-                *((f'fill:desired:repeat-{index}', [repeat], 0) for index in range(repeat_count))]
+        model.add(first + second == 5)  # Without the bound, the second stage would give up first places.
+        return [(first_name, [first], 0), (second_name, [second], 0)]
 
-    original, slices, repeat_values = SolverControl.solve, {}, []
+    original, slices = SolverControl.solve, {}
+
+    def spend(control, work):
+        if deterministic:
+            control.last_solve_deterministic_time = work
+        else:
+            now[0] += work
+            control.search_spent += work
 
     def solve(self, solver, model, tier):
         name = self.context['objective_names'][tier] if tier is not None else None
-        budget = solver.parameters.max_deterministic_time
+        budget = (solver.parameters.max_deterministic_time if deterministic else solver.parameters.max_time_in_seconds)
         if name is not None:
             slices[name] = budget
-        if name == 'coverage' or tier is None:
+        if name == 'coverage' or tier is None or name in repeat_names:
             model = model.clone()
             model.add(first == 3)
-            model.add(second == 3)
         if name == first_name and budget < 0.75:
-            self.last_solve_deterministic_time = budget
+            spend(self, budget)
             return cp_model.UNKNOWN
         if name == first_name:
             model = model.clone()
             model.add(first >= 2)  # A time-limited search finds 2 while 1 is still possible.
         status = original(self, solver, model, tier)
         if name == 'coverage' or tier is None:
-            self.last_solve_deterministic_time = cover_time if name == 'coverage' else 0
-        if name == first_name:
-            assert status == cp_model.OPTIMAL and solver.value(first) == 2
-            self.last_solve_deterministic_time = 0.75
-            return cp_model.FEASIBLE
-        if name and name.startswith('fill:'):
+            spend(self, cover_time if name == 'coverage' else 0)
+        elif name in repeat_names or name == first_name:
             assert status == cp_model.OPTIMAL
-            self.last_solve_deterministic_time = min(0.05, budget)
-            if name.startswith('fill:desired:repeat-'):
-                repeat_values.append((solver.value(first), solver.value(second)))
+            if mode == 'extend' and name == repeat_names[0]:
+                update['minutes'] = 16 / 60
+            spend(self, budget)
+            return cp_model.FEASIBLE
+        elif name == second_name:
+            assert status == cp_model.OPTIMAL
+            assert solver.value(first) == first_value
         return status
 
-    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', staged_costs)
+    monkeypatch.setattr(FillPriority, 'objectives', earlier_fills)
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    checkpoint = None
+    if mode == 'resume':
+        checkpoint = {}
+        def no_incumbent(self, *args):
+            self.last_solve_deterministic_time = 0
+            return cp_model.UNKNOWN
+        with monkeypatch.context() as paused:
+            paused.setattr(SolverControl, 'solve', no_incumbent)
+            trial = generate(data, 8, deterministic=True, checkpoint=checkpoint.update)
+        assert trial['status'] == 'needs_more_time' and checkpoint['model']
+        monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Continuation rebuilt its prepared model'))
+    data['generation_options']['first_round_fill_time_share'] = share
+    frozen = copy.deepcopy(data)
     monkeypatch.setattr(SolverControl, 'solve', solve)
-    result = generate(data, 8, deterministic=True)
+    result = generate(data, 8, deterministic=deterministic, resume_state=checkpoint, search_control=lambda: update)
     rows = {row['name']: row for row in result['objectives']}
+    order = list(rows)
 
-    assert list(slices)[0] == 'coverage'
-    assert list(name for name in slices if name.startswith('fill:'))[:2] == [first_name, second_name]
+    assert order[0] == 'coverage'
+    assert [name for name in order if name.startswith('fill:')] == [*repeat_names, first_name, second_name]
     assert rows['coverage']['value'] == 0 and rows['coverage']['proven_optimal']
-    assert rows[first_name]['value'] == first_value
-    assert rows[first_name]['search_status'] == ('FEASIBLE' if first_value == 2 else 'UNKNOWN')
-    assert not rows[first_name]['proven_optimal']
-    assert rows[second_name]['value'] == 1 and rows[second_name]['proven_optimal']
-    assert rows[second_name]['search_status'] == 'OPTIMAL'
-    assert repeat_values == [(rows[first_name]['value'], 1)] * repeat_count
-    assert slices[first_name] == pytest.approx(first_limit)
-    if second_limit is not None:
-        assert slices[second_name] == pytest.approx(second_limit)
+    assert rows[first_name]['value'] == first_value and not rows[first_name]['proven_optimal']
+    assert rows[second_name]['value'] == 5 - first_value
+    if fill_share:
+        assert slices[first_name] == pytest.approx(first_limit)
+        assert rows[first_name]['search_status'] == ('FEASIBLE' if first_value == 2 else 'UNKNOWN')
+        assert rows[second_name]['search_status'] == 'OPTIMAL' and rows[second_name]['proven_optimal']
+    else:
+        assert not any(name.startswith('fill:') for name in slices)
+        assert all(rows[name]['search_status'] == 'NOT_RUN' for name in [*repeat_names, first_name, second_name])
+    assert result['preparation_reused'] == (mode == 'resume')
+    assert result['effective_options']['first_round_fill_time_share'] == share
     assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert result['validation']['valid'] and data == frozen
+
+
+@pytest.mark.parametrize('extend', [False, True], ids=['fixed-work', 'extend-wall-time'])
+def test_first_round_search_leaves_half_the_fill_budget_for_all_candidates(h, monkeypatch, extend):
+    data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+    data['generation_options'] = {'shortlist_width': 1, 'first_round_fill_time_share': 0.5}
+    frozen = copy.deepcopy(data)
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+
+    def first_places(rows, allocation_order, model, editable):
+        cost = model.new_int_var(0, 1, 'trainee_cost')
+        model.add(cost == 1)
+        return [(f'{prefix}{rank}', [cost], 0) for rank in (3, 2, 1)]
+
+    original, slices = SolverControl._solve_once, {'shortlist': [], 'all': []}
+    now, update = [100.0], {}
+    if extend:
+        monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+
+    def solve(self, solver, model, tier, *, extend_slice=True):
+        if tier is not None and self.context['objective_names'][tier].startswith(prefix):
+            candidates = self.context['candidates']
+            if extend:
+                assert not extend_slice
+                budget = solver.parameters.max_time_in_seconds
+                if candidates == 'shortlist' and not slices[candidates]:
+                    update['minutes'] = 16 / 60
+                    self.poll()
+                now[0] += budget
+                self.search_spent += budget
+            else:
+                budget = solver.parameters.max_deterministic_time
+                self.last_solve_deterministic_time = budget
+            slices[candidates].append(budget)
+            return cp_model.UNKNOWN
+        status = original(self, solver, model, tier, extend_slice=extend_slice)
+        self.last_solve_deterministic_time = 0
+        return status
+
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    monkeypatch.setattr(SolverControl, '_solve_once', solve)
+    result = generate(data, 8, deterministic=not extend, search_control=lambda: update)
+
+    assert slices['shortlist'] == pytest.approx([1, 1.5, 1.5] if extend else [1, 0.6, 0.4])
+    assert slices['all'] == pytest.approx([2, 1, 1] if extend else [1, 0.5, 0.5])
     assert result['validation']['valid'] and data == frozen
 
 

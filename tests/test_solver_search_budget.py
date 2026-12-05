@@ -178,6 +178,7 @@ def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, firs
     result = cp_sat.generate(data, 3, workers=2, resume_state=saved[0], checkpoint=store_checkpoints(saved))
     assert result['status'] == 'candidate_feasible', result
     assert result['preparation_reused'] and result['validation']['valid']
+    assert result['effective_options']['first_round_fill_time_share'] == (first_round_share or 0)
     assert result['solver_workers'] == 2
     assert saved[0]['result']['status'] == 'candidate_feasible'
 
