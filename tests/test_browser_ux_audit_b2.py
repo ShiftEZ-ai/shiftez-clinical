@@ -569,6 +569,9 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
 
     try:
         page.clock.set_fixed_time(page.evaluate('new Date().toISOString()'))
+        # The initial Home draw also requests this URL. Finish it before reloading so
+        # the response waiter cannot match a body that the reload will discard.
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(1)
         with page.expect_response(lambda r: calendar.search(r.url) and r.ok) as warm:
             pin_schedule_changes(page, h.get('staff', '/api/pulse'))
         old = warm.value.json()
@@ -628,8 +631,8 @@ def test_old_home_replace_checks_the_current_assignment_on_click(browser, live_s
     _, pub, (first, second) = issue(h, (6, 7))
     issued = {s['id']: s for s in h.get('coordinator', '/api/publications/'+pub)['snapshot']['shifts']}
     report = report_duty(h, pub, issued[first]['participants'][0]['id'])['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
-              report['id'], report['revision'])
+    approved_report = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover'},
+                                report['id'], report['revision'])['record']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP[0][0])
 
     try:
@@ -639,11 +642,17 @@ def test_old_home_replace_checks_the_current_assignment_on_click(browser, live_s
         expect(replace).to_be_visible()
         # The copy on the open Home page still names the original publication.
         if unchanged:
+            # Publish while the absence is awaiting approval. Then approve it against
+            # the issued successor, leaving the original Home row stale on purpose.
+            waiting = h.command('approver', 'request.undo', {'reason': 'Reconsider the approval'},
+                                report['id'], approved_report['revision'])['record']
             changed = change(h, pub, issued[second])
             sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review other duty'},
                              pub, changed['workspace']['revision'])['workspace']
             approved = h.lifecycle(sent, 'approve', 'approver')['workspace']
             new_pub = h.lifecycle(approved, 'publish')['publication_id']
+            h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Arrange cover on current rota'},
+                      report['id'], waiting['revision'])
             clone, = h.get('staff', '/api/publications/'+new_pub)['snapshot']['shifts']
             assert clone['id'] != first
         else:
