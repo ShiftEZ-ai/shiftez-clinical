@@ -243,8 +243,11 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
+    session_header = "X-Session-Id"
+
     def actor_for(request, db, write=False):
-        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write, settings=settings)
+        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
+                             settings=settings, expected_session_id=request.headers.get(session_header))
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -638,12 +641,22 @@ def create_app(settings: Settings | None = None, engine=None):
             auth_configuration.prepare_test(db, actor_for(request, db, write=True), data, settings)
         return result
 
+    @app.head("/auth/session", status_code=204, response_class=Response)
+    def check_session(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)  # checks the current cookie pair without mutating the session
+            return Response(status_code=204, headers={session_header: actor.session_id})
+
     @app.post("/auth/refresh", response_model=s.LoginResponse)
     def refresh_auth(request: Request):
         request.state.database.write_intent = True
-        values = liveness_write(engine, lambda db: rotate_session(db, actor_for(request, db, write=True), settings),
-                                context={"route": "auth.refresh"})
-        response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
+
+        def rotate(db):
+            actor = actor_for(request, db, write=True)
+            return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
+        values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
+        login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
+        response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
         install_cookies(response, values)
         return response
 
@@ -880,10 +893,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return response
 
     @app.get("/api/me")
-    def me(request: Request):
+    def me(request: Request, response: Response):
         from .services import bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,

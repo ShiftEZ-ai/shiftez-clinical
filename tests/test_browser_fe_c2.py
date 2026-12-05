@@ -1,7 +1,7 @@
 """Cycle-2 frontend fixes (journey root-cause audit, maintenance): the Fix list's rows and groups say one unit per number, its
 evidence names clinic, rule and why once per distinct row, the footer popover opens on the list the page holds, the
 Auto-schedule panel opens beside the Fix list and never offers a second run while one goes, the search clock is the
-footer's, a failed published change is said in its panel, a stale CSRF token renews once, and the shared toolbar says a
+footer's, a failed published change is said in its panel, a refused save waits for the reader, and the shared toolbar says a
 view's own filter. Fix list shapes come through page.route (the maintenance/maintenance contract); everything else is the real API."""
 import json
 import os
@@ -167,35 +167,42 @@ def test_a_refused_published_change_is_said_in_its_panel_with_try_again(browser,
         context.close()
 
 
-def test_a_stale_csrf_token_renews_once_then_asks_to_sign_in_again(browser, live_server, h):
-    """ME-16: a write refused for its CSRF token renews the session's tokens and is sent once more (same body); when
-    renewing is refused too, the person is asked to sign in again, the page kept."""
+def test_a_stale_csrf_token_never_replays_a_save(browser, live_server, h):
+    """A save racing a confirmed renewal can be tried again explicitly. A genuine refusal keeps the sign-in prompt."""
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         navigate(page, 'home')
         sent, renewed = [], []
-        refused = {'n': 1}
+        refusal = {'error': {'code': 'CSRF_FAILED', 'message': 'Refresh your session before saving'}}
 
         def commands(route):
-            sent.append(route.request.headers.get('idempotency-key'))
-            if refused['n']:
-                refused['n'] -= 1
-                return route.fulfill(status=403, json={'error': {'code': 'CSRF_FAILED', 'message': 'Refresh your session before saving'}})
-            route.fallback()
+            sent.append(route)
+            if len(sent) == 2:
+                route.fallback()
+            elif len(sent) > 2:
+                route.fulfill(status=403, json=refusal)
+
         page.route('**/api/commands', commands)
         page.on('request', lambda r: renewed.append(1) if r.url.endswith('/auth/refresh') else None)
-        payload = {'kind': 'workspace.create', 'payload': {'name': 'FE-C2 csrf', 'starts_on': '2027-03-01', 'ends_on': '2027-03-08'}}
-        done = page.evaluate("async p=>{const m=await window.importBundle('api.js');try{await m.command(p.kind,p.payload);return 'ok';}catch(e){return e.code;}}", payload)
-        assert done == 'ok' and len(sent) == 2 and sent[0] == sent[1] and len(renewed) == 1
-        # Renewing refused too: the sign-in prompt, in words a person can act on.
-        refused['n'] = 1
-        page.route('**/auth/refresh', lambda r: r.fulfill(status=403, json={'error': {'code': 'CSRF_FAILED', 'message': 'no'}}))
-        code = page.evaluate("async p=>{const m=await window.importBundle('api.js');try{await m.command(p.kind,p.payload);return 'ok';}catch(e){return e.code;}}",
-                             {**payload, 'payload': {**payload['payload'], 'name': 'FE-C2 csrf 2'}})
-        assert code == 'CSRF_FAILED'
-        # The sign-in prompt, the page kept behind it. Its words are the CSRF ones unless another expiry notice (the
-        # session's own token renewal, also refused here) reaches it first; either way the person signs in again.
+        start = """async p=>{const api=await window.importBundle('api.js');
+          window.pendingSave=api.command(p.kind,p.payload).then(()=>'ok',e=>[e.code,e.message]);}"""
+        payload = {'kind': 'workspace.create', 'payload': {'name': 'Renewed save', 'starts_on': '2027-03-01', 'ends_on': '2027-03-08'}}
+        with page.expect_request('**/api/commands'):
+            page.evaluate(start, payload)
+        csrf = next(c['value'] for c in context.cookies() if c['name'] == 'rota_csrf')
+        rotated = context.request.post(live_server+'/auth/refresh', headers={'origin': live_server, 'x-csrf-token': csrf})
+        assert rotated.ok
+        sent[0].fulfill(status=403, json=refusal)
+        assert page.evaluate("window.pendingSave") == ['CSRF_FAILED', 'Your sign-in was renewed. Try saving again.']
+        assert len(sent) == 1 and sent[0].request.headers.get('idempotency-key') and renewed == []
+        expect(page.get_by_role('dialog', name='Sign in')).to_have_count(0)
+        page.evaluate(start, payload)
+        assert page.evaluate("window.pendingSave") == 'ok'
+        assert len(sent) == 2 and sent[1].request.headers.get('idempotency-key') and renewed == []
+        page.evaluate(start, payload)
+        assert page.evaluate("window.pendingSave")[0] == 'CSRF_FAILED'
         expect(page.get_by_role('dialog', name='Sign in')).to_be_visible()
+        assert len(sent) == 3 and renewed == []
     finally:
         context.close()
 

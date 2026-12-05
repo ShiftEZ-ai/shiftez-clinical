@@ -70,6 +70,25 @@ def test_background_checks_do_not_count_as_activity(h):
     assert expiry(h, key) == before
 
 
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_session_proof_and_refused_bound_read_do_not_record_activity(request, database, monkeypatch):
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(h, idle_minutes=5, max_hours=1)
+    staff = h.client('staff')
+    binding = staff.get('/api/me').headers['x-session-id']
+
+    clock[0] = start + timedelta(minutes=4)
+    proof = staff.head('/auth/session', headers={'x-session-id': binding})
+    assert proof.status_code == 204 and proof.headers['x-session-id'] == binding
+    assert 'set-cookie' not in proof.headers
+    refused = staff.get('/api/me', headers={'x-session-id': 'previous-session'})
+    assert refused.status_code == 401 and refused.json()['error']['code'] == 'SESSION_EXPIRED'
+    clock[0] = start + timedelta(minutes=5)
+    assert staff.get('/api/pulse').status_code == 401
+
+
 @pytest.mark.parametrize('read_kind', ['properties', 'readiness'])
 def test_foreground_post_read_counts_without_csrf_but_a_refused_save_does_not(h, monkeypatch, read_kind):
     clock = [m.now()]
@@ -166,9 +185,17 @@ def test_foreground_activity_at_idle_expiry_during_session_change(request, datab
         assert new_key != old_key
         with transaction(observer_engine) as db:
             session = db.scalar(select(m.Session).where(m.Session.token_hash == new_key))
+            assert aware(session.expires_at) == start + timedelta(minutes=5)
+            session_id = session.id
             state = session_activity_state(db, session)
             assert aware(state.last_active_at) == arrived
             assert session_deadline(state) == arrived + timedelta(minutes=5)
+        # A second refresh at the stored deadline must use the pending activity mark.
+        renewed = staff.post('/auth/refresh', headers={'x-csrf-token': staff.cookies['rota_csrf'],
+                                                     'x-session-id': session_id})
+        assert renewed.status_code == 200 and renewed.headers['x-session-id'] == session_id
+        assert aware(renewed.json()['expires_at']) == arrived + timedelta(minutes=5)
+        new_key = digest(staff.cookies['rota_session'])
         observer.cookies.update(staff.cookies)
         assert observer.get('/api/pulse').status_code == 200
         clock[0] = arrived + timedelta(minutes=5)

@@ -291,11 +291,15 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
         return None
 
 
-def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None,
+                 expected_session_id: str | None = None) -> Actor:
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
     actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
+    # A stale tab must not record activity for the session that replaced its own.
+    require(expected_session_id is None or expected_session_id == actor.session_id,
+            "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
     request_db = request_database.get()
     if request_db is not None and request_db.activity_at is not None and db.info.get('_restart_auth_read'):
         arrived = request_db.activity_at
@@ -1001,10 +1005,12 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings):
+def rotate_session(db, actor, settings, *, presented_token):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update()
-                        .execution_options(populate_existing=True))
+    # The presented token must still be current after waiting for a competing rotation.
+    session = db.scalar(select(Session).where(Session.id == actor.session_id,
+                                             Session.token_hash == digest(presented_token))
+                        .with_for_update().execution_options(populate_existing=True))
     require(session is not None and session.identity_id == actor.identity_id,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     state, limits = require_live_session(db, session, settings)
