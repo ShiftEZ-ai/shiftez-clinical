@@ -42,7 +42,7 @@ from .generation_scope import pooled_anchor, population_allows, protects_existin
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_conflict
 from .cp_sat_score import ScorePrecisionError
 from .cp_sat_weekly_spread import add_weekly_spread
-from .recurrence import inactive, with_series_state, series_candidate_allowed, series_definition
+from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
 from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
@@ -723,7 +723,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             control.check()
             if generating and (not population_allows(data, shift, pid)
                     or pid not in fixed_people and (sid not in editable
-                        or pid not in original and not series_candidate_allowed(data, shift, pid))):
+                        or not series_placement_allowed(data, shift, pid, existing_people=original))):
                 continue
             report = reusable_evidence.get((sid, pid))
             if (report is None or report.get('fixed') or report.get('start') != shift['start']
@@ -743,7 +743,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             evidence.append(report)
         for pid in candidate_people if sid in editable else original:
             control.check()
-            if pid not in original and (not population_allows(data, shift, pid) or not series_candidate_allowed(data, shift, pid)):
+            if (pid not in original and not population_allows(data, shift, pid)
+                    or not series_placement_allowed(data, shift, pid, existing_people=original)):
                 continue
             fixed = pid in fixed_people
             if sid in editable and not fixed:
@@ -965,14 +966,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     @cache
     def present_people(sid, a, b, available):
         # Shared coverage revisits the same intervals; inputs stay fixed during model construction.
+        if not available:
+            return [pid for pid in by_shift[sid] if any(lo <= a and b <= hi
+                    for lo, hi in presence(sid, pid))]
         shift = shift_lookup[sid]
-        people = [pid for pid in by_shift[shift['id']] if any(lo <= a and b <= hi
-                  for lo, hi in presence(sid, pid))]
-        if available:
-            # New choices already passed canonical whole-duty evidence; only kept work needs another check.
-            people = [pid for pid in people if (sid, pid) in decisions or coverage_eligible(
-                data, shift, shift['type_snapshot']['definition'], pid, a, b)]
-        return people
+        # New choices already passed canonical whole-duty evidence; only kept work needs another check.
+        return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or coverage_eligible(
+            data, shift, shift['type_snapshot']['definition'], pid, a, b)]
 
     def distinct(terms):
         grouped = defaultdict(list)
@@ -1422,9 +1422,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
             available = present_at(shift, a, b, True)
-            caps = {pid: capabilities_for(data, pid, shift, a, b) for pid in present}
             total = sum(choices[sid, pid] for pid in present)
-            cover = sum(choices[sid, pid] for pid in available)
+            # Availability filters the ordered present list, so equal length means the same terms.
+            cover = total if len(available) == len(present) else sum(choices[sid, pid] for pid in available)
+            capability_by_person = None
             for policy in staffing:
                 rule, scope = policy['definition']['rule'], policy['definition']['scope']
                 selector = session_scope(scope)
@@ -1557,8 +1558,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         model.add(cover + deficit >= r['target'])
                         desired_coverage.append(minutes * deficit)
                 seats = defaultdict(list)
+                if r['capabilities'] and capability_by_person is None:
+                    capability_by_person = {pid: capabilities_for(data, pid, shift, a, b) for pid in available}
                 for clause in r['capabilities']:
-                    eligible = [pid for pid in available if clause['capability_id'] in caps[pid]]
+                    eligible = [pid for pid in available if clause['capability_id'] in capability_by_person[pid]]
                     coverage_floor(sum(choices[sid, pid] for pid in eligible), clause['minimum'], sid, minutes,
                                    staffed=staffed, code='CAPABILITY_GAP', start=a, end=b)
                     if r['distinct_capability_seats']:

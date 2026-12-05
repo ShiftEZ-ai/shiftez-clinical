@@ -37,15 +37,17 @@ def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(clien
     queued count and the delay it chooses) and both confirm handlers are the compiled app's own; time never passes."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     count = cut(source, r"\n\s*(queuedPolls = running\?\.status === 'queued' \? queuedPolls \+ 1 : 0;)")
-    delay = cut(source, r"\n\s*(const watched = \(!target\.hidden \|\| searching\) && !document\.hidden, delay = .*?;)\n")
+    poll = cut(source, r"\n\s*(rearmPoll = \(\) => \{.*?\n\s*\};\n\s*rearmPoll\(\);)\n")
     stop = cut(source, r"(async \(reason\) => \{ await command\('job\.stop_keep_best'.*?await load\(\); \})")
     add = cut(source, r"(async \(reason\) => \{ await command\('job\.add_time'.*?await load\(\); \})")
     got = node(r"""
-let queuedPolls=0;const target={hidden:false},document={hidden:false},searching=false,streamSeen=0,more={value:()=>15};
-const running={id:'run-1',status:'queued'},sent=[],delays=[];
+let queuedPolls=0,timer,rearmPoll;
+const target={hidden:false},document={hidden:false},editable=true,searching=false,streamSeen=0,more={value:()=>15};
+const running={id:'run-1',kind:'generation',status:'queued'},response={jobs:[running]},sent=[],delays=[];
+const window={clearTimeout:()=>{},setTimeout:(_,delay)=>delays.push(delay)};
 const command=async kind=>{sent.push(kind);};
 // One poll of the open panel, as schedulingPanel's load: count the queued reads, then choose when to read next.
-async function load(){""" + count + delay + r"""delays.push(delay);}
+async function load(){""" + count + poll + r"""}
 const stop=""" + stop + ",addTime=" + add + r""";
 await load();await load();await load();       // queued for three reads: backed off to 30 s
 await stop('Fictional reason');              // your own Stop and keep best

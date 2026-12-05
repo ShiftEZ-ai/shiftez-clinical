@@ -526,7 +526,11 @@ def queue_generation_outcome(db, job):
     from apps.api.serialization import job_outcome
     outcome = job_outcome(job.status, job.result)
     if outcome != 'cancelled':
-        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=f'generation-finished:{job.id}',
+        prior_attempts = (job.search_control or {}).get('attempts_before_requeue')
+        event_key = f'generation-finished:{job.id}'
+        if prior_attempts is not None:
+            event_key += f':{prior_attempts}'
+        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
 
 
@@ -576,13 +580,24 @@ def coerce_diagnostic_candidate(snapshot, result):
     return result
 
 
+def review_allocation_quality(snapshot, result):
+    from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
+
+    if (not result or result.get('status') not in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'}
+            or 'allocation_quality' in result):
+        return result
+    limits = allocation_quality_limits(snapshot)
+    quality = allocation_quality_receipt(limits, (result.get('validation') or {}).get('quota_report'))
+    return {**result, 'allocation_quality': quality} if quality else result
+
+
 def recover_checkpoint_candidate(snapshot, result):
     """Rebuild visible validation for a checkpoint before exposing it for review."""
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or (result or {}).get('diagnostic_proposal'))
     if not result:
         return result
     if not result.get('checkpointed') or isinstance(result.get('validation'), dict):
-        return coerce_diagnostic_candidate(snapshot, result)
+        return review_allocation_quality(snapshot, coerce_diagnostic_candidate(snapshot, result))
     from packages.domain.proposal_reconciliation import overlay
 
     additions = list(range(len(result.get('additions') or [])))
@@ -592,10 +607,10 @@ def recover_checkpoint_candidate(snapshot, result):
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
-    return {**result, 'status': status, 'validation': validation,
-            'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
-            'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
-                        if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')}
+    return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
+        'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
+        'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
+                    if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
 
 
 def persist_generation_candidate(engine, claim, result, *, deadline=None):
@@ -675,7 +690,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.progress = job_progress_record(old.progress)
                 old.revision += 1
                 continue
-        old.status = "queued" if old.attempts < 3 else "failed"
+        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0)
+        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
         if native_cp_sat and stale_generation_compiler(old.input_snapshot):
@@ -1750,6 +1766,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                result = review_allocation_quality(claim['input'], result)
                 if deferred_generation:
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
