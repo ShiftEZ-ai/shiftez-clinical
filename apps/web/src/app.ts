@@ -9882,7 +9882,8 @@ startWorker(target=>void (async()=>{const url=new URL(target,location.origin);if
 enhanceSelects();
 enhanceTooltips();
 // One-time invitation and password-reset links open their own page, without signing in.
-const accountLink=/^\/(?:invite|reset)\/([A-Za-z0-9_-]{20,100})$/.exec(location.pathname);
+// Match any non-empty token segment so short or malformed links reach "This link cannot be used" instead of sign-in.
+const accountLink=/^\/(?:invite|reset)\/(.+)$/.exec(location.pathname);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
 installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});

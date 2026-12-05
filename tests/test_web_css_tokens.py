@@ -156,3 +156,23 @@ def test_month_days_outside_the_range_read_at_4_5_to_1_in_both_themes():
             if ratio < 4.5:
                 low[f'{theme} {token} on --sub'] = round(ratio, 2)
     assert not low, low
+
+
+def test_more_icon_button_meets_3_to_1_and_dots_stroke_is_legible():
+    """S-13 (WCAG 2.2 SC 1.4.11): More (⋯) icon buttons use a >= 3:1 foreground token in light and both dark blocks,
+    and the dots glyph uses a stroke width thick enough to render solidly at 16 px."""
+    icon_btn = re.search(r'\.icon-button\{[^}]*color:var\((--[\w-]+)\)', CSS).group(1)
+    dt_more = re.search(r'\.dt-more\{[^}]*color:var\((--[\w-]+)\)', CSS).group(1)
+    dots_stroke = float(re.search(r'\.icon\[data-icon=dots\]\{[^}]*stroke-width:([\d.]+)', CSS).group(1))
+    assert dots_stroke >= 3.0, dots_stroke
+    blocks = {'light': block(':root,.export-sheet'), 'dark': block(':root[data-theme=dark]'),
+              'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])')}
+    low = {}
+    for theme, text in blocks.items():
+        values = dict(re.findall(r'(--[\w-]+):(#[0-9A-Fa-f]{6})\b', text))
+        for token in {icon_btn, dt_more}:
+            for bg in ('--surface', '--subtle', '--sub'):
+                ratio = _contrast(values[token], values[bg])
+                if ratio < 3:
+                    low[f'{theme} {token} on {bg}'] = round(ratio, 2)
+    assert not low, low
