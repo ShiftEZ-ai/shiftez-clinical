@@ -590,9 +590,22 @@ def pytest_runtest_makereport(item, call):
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
-        self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        standalone_guard = next(step for step in standalone_steps if step.get("name") == "Enforce target policy without executing PR code")
-        self.assertEqual(standalone_guard["env"], {**guard_env, "POLICY_CHECK_PR_BODY": "true"})
+        standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(
+            standalone_guard,
+            {
+                "name": "Enforce target policy without executing PR code",
+                "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
+                "run": (
+                    'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
+                    '  workdir="$PWD"\n'
+                    '  cd "$CI_MERGE_GROUP_LIVENESS"\n'
+                    '  exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"\n'
+                    'fi\n'
+                    'python -I .github/scripts/working_policy.py guard\n'
+                ),
+            },
+        )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])
         self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
