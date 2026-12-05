@@ -88,9 +88,9 @@ def test_all_named_configuration_sources_use_their_canonical_form_and_exact_id(b
                ("assignment_types", duty_type, "duty type")]
     for kind, title, extra in (
         ("recurring_series", "recurring session", {"assignment_type_id": duty_type["id"], "location_id": location["id"],
-            "ends_on": "2027-01-01", "definition": {"anchor": "2026-01-04", "service_ids": [h.seed["services"][0]],
+            "ends_on": "2027-01-01", "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-01-04", "service_ids": [h.seed["services"][0]],
             "days": [{"weekday": 0, "start_time": "08:00", "end_time": "12:00"}]}}),
-        ("operating_calendars", "opening hours", {"definition": {"timezone": "Asia/Riyadh"}}),
+        ("operating_calendars", "opening hours", {"definition": {"timezone": "Etc/GMT-2"}}),
         ("resource_pools", "resource pool", {"capacity": 2}),
         ("categories", "rank", {}),
         ("capabilities", "skill", {}),

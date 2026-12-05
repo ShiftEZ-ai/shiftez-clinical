@@ -17,7 +17,7 @@ pytestmark = pytest.mark.browser
 
 
 def week(n):
-    return f'{day(n)}T08:00:00+03:00', f'{day(n)}T12:00:00+03:00'
+    return f'{day(n)}T08:00:00+02:00', f'{day(n)}T12:00:00+02:00'
 
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])

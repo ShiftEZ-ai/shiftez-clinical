@@ -246,7 +246,7 @@ def test_approver_home_shows_decided_requests_only(browser, live_server, h):
     for request, decision in ((made[2], 'approve'), (made[0], 'approve'), (made[1], 'reject')):
         h.command('approver', 'request.decide', {'decision': decision, 'reason': 'Decided for the test'}, request['id'], request['revision'])
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-              'start': f'{day(9)}T00:00:00+03:00', 'end': f'{day(10)}T00:00:00+03:00', 'private_reason': 'Recorded directly'})
+              'start': f'{day(9)}T00:00:00+02:00', 'end': f'{day(10)}T00:00:00+02:00', 'private_reason': 'Recorded directly'})
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'home')

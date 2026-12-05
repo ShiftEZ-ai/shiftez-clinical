@@ -306,7 +306,7 @@ def test_programme_lead_creates_programme_without_person_or_clinical_authority(b
 
 def test_approver_decides_request_without_automatic_cover_or_publication(browser, live_server, h):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Fictional role-coverage meeting'})['record']
     context, page = sign_in(browser, live_server, 'approver')
     try:

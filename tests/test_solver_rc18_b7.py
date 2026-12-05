@@ -52,8 +52,8 @@ def b7_department(request, scale_harness):
         for day in range(6):
             on = date(2026, 10, 4) + timedelta(days=week + day)
             shift = copy.deepcopy(template)
-            shift.update(id=str(uuid.uuid4()), start=f'{on}T08:00:00+03:00',
-                         end=f'{on}T12:00:00+03:00', locked=False, participants=[])
+            shift.update(id=str(uuid.uuid4()), start=f'{on}T08:00:00+02:00',
+                         end=f'{on}T12:00:00+02:00', locked=False, participants=[])
             if day < 2:
                 shift['participants'] = [{'id': str(uuid.uuid4()), 'person_id': intern,
                     'start': shift['start'], 'end': shift['end'], 'fixed': True,
@@ -62,8 +62,8 @@ def b7_department(request, scale_harness):
             selected.append(shift['id'])
     for day in (5, 6, 7, 8, 12, 13, 14):
         shift = copy.deepcopy(template)
-        shift.update(id=str(uuid.uuid4()), start=f'2026-10-{day:02}T13:00:00+03:00',
-                     end=f'2026-10-{day:02}T16:00:00+03:00', locked=False, participants=[],
+        shift.update(id=str(uuid.uuid4()), start=f'2026-10-{day:02}T13:00:00+02:00',
+                     end=f'2026-10-{day:02}T16:00:00+02:00', locked=False, participants=[],
                      service_ids=[h.seed['services'][1]])
         data['shifts'].append(shift)
         selected.append(shift['id'])
@@ -153,8 +153,8 @@ def test_september_job_payload_explains_the_rule_and_keeps_apply_guard(b7_api, d
     quota = h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'metric': 'duties', 'comparison': 'minimum', 'amount': 1,
         'assignment_type_ids': [typ['id']]}, {'person_id': person})
-    booked = {'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-              'end': '2026-10-04T12:00:00+03:00', 'fixed': True}
+    booked = {'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+              'end': '2026-10-04T12:00:00+02:00', 'fixed': True}
     workspace = h.shift(h.workspace(), people=[booked])['workspace']
     workspace = h.shift(workspace, location=1, people=[booked])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'],
@@ -186,10 +186,10 @@ def test_october_job_result_applies_reachable_quota_and_fellow_targets_after_rel
     h.cover_target(2, {'person_ids': fellows, 'service_id': h.seed['services'][1]})
     workspace = h.workspace()
     for day in range(4, 10):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-            end=f'2026-10-{day:02}T12:00:00+03:00', typ=typ['id'],
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+            end=f'2026-10-{day:02}T12:00:00+02:00', typ=typ['id'],
             people=[intern] if day < 6 else [])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T13:00:00+03:00', end='2026-10-05T16:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-05T13:00:00+02:00', end='2026-10-05T16:00:00+02:00',
                         service=1, typ=typ['id'], people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'],
         'kind': 'generation'}, revision=workspace['revision'])['job']

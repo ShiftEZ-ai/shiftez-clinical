@@ -214,7 +214,7 @@ def test_the_validator_and_the_scheduler_apply_the_line_the_check_says_wins(h):
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     days = ('05', '06', '07', '08', '09')
     for day, people in zip(days, ([a], [a], [a], [b], [b])):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=people)['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=people)['workspace']
     data = h.snapshot(w)
     flagged = {f.get('person_id') for f in evaluate(data)['findings'] if f.get('rule_id') == live['id']}
     assert flagged == {b}  # a's own line (3) holds for a; b works 2 against the line for everyone (1)
@@ -240,7 +240,7 @@ def test_needs_attention_reads_the_rules_in_force_and_the_drafts_they_block(h):
     # b works twice in a week against the line for everyone (1): the draft is blocked by that mandatory line.
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in ('05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[b])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[b])['workspace']
     blocks = [x for x in h.get('coordinator', '/api/rules/catalogue')['attention'] if x['kind'] == 'blocks']
     assert [(x['facts']['workspace_ids'], x['fixes'][0]) for x in blocks] == [
         ([w['id']], {'kind': 'resolve', 'recommended': True, 'ops': [], 'workspace_id': w['id'], 'workspace': w['name']})]
@@ -251,7 +251,7 @@ def test_needs_attention_reads_the_rules_in_force_and_the_drafts_they_block(h):
     def blocked(start, end, days):
         other = h.workspace(name=f'Rota from {start}', start=start, end=end)
         for day in days:
-            other = h.shift(other, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[b])['workspace']
+            other = h.shift(other, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[b])['workspace']
         return other
     blocked('2026-09-20', '2026-09-27', ('2026-09-21', '2026-09-22'))
     second = blocked('2026-10-11', '2026-10-18', ('2026-10-12', '2026-10-13'))

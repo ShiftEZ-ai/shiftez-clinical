@@ -457,7 +457,7 @@ def redo_after_undone_batch(h, sessions, person):
     from tests.test_generation_apply_scale import completed_proposal
     workspace = h.workspace()
     for day in range(sessions):
-        workspace = h.shift(workspace, f'2026-10-0{4 + day}T08:00:00+03:00', f'2026-10-0{4 + day}T12:00:00+03:00',
+        workspace = h.shift(workspace, f'2026-10-0{4 + day}T08:00:00+02:00', f'2026-10-0{4 + day}T12:00:00+02:00',
                             people=[])['workspace']
     additions = [{'shift_id': shift['id'], 'participant': {'person_id': person, 'start': shift['start'], 'end': shift['end']}}
                  for shift in h.detail(workspace)['shifts']]

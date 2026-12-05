@@ -29,7 +29,7 @@ def themed(browser, origin, role, viewport, theme):
 def two_sessions(h, name='Lock rota'):
     w = h.workspace(name)
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 
@@ -234,8 +234,8 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
     department = h.get('staff', '/api/me')['department']['id']
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=department, role='approver', starts_on=date(2020, 1, 1)))
-    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+03:00',
-                                                 'end': '2026-10-21T00:00:00+03:00', 'private_reason': 'Own leave'})['record']
+    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+02:00',
+                                                 'end': '2026-10-21T00:00:00+02:00', 'private_reason': 'Own leave'})['record']
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
         navigate(page, f"requests?open={made['id']}")
@@ -248,10 +248,10 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, theme):
-    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     h.publish(w)
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Approved leave'})
     context, page = themed(browser, live_server, 'staff', PHONE, theme)
     try:
         navigate(page, 'schedule/week/2026-10-05')

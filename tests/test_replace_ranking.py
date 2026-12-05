@@ -250,7 +250,7 @@ def test_replace_equal_loads_use_per_session_shuffle(h, names):
 
 def test_weekend_run_identity_keeps_the_window_and_count_when_its_cited_session_changes():
     old = {'code': 'CONSECUTIVE_WEEKENDS', 'rule_id': 'weekends', 'person_id': 'person', 'shift_id': 'old-duty',
-           'severity': 'error', 'start': '2026-10-09T00:00:00+03:00', 'end': '2026-10-18T00:00:00+03:00',
+           'severity': 'error', 'start': '2026-10-09T00:00:00+02:00', 'end': '2026-10-18T00:00:00+02:00',
            'detail': {'weekends': 2, 'maximum': 1}}
     recited = {**old, 'shift_id': 'new-duty'}
     assert staffing._new_candidate_findings({'findings': [old]}, {'findings': [recited]}) == []
@@ -336,8 +336,8 @@ def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, n
     candidate = h.seed['people'][2]
     published = h.workspace(start='2026-10-03', end='2026-10-04')
     for start, end in [('08', '12'), ('16', '20')]:
-        published = h.shift(published, start=f'2026-10-03T{start}:00:00+03:00',
-                            end=f'2026-10-03T{end}:00:00+03:00', people=[candidate])['workspace']
+        published = h.shift(published, start=f'2026-10-03T{start}:00:00+02:00',
+                            end=f'2026-10-03T{end}:00:00+02:00', people=[candidate])['workspace']
     h.publish(published)
     w, _, _, trainee, _, _ = world(h)
     h.policy({'kind': 'min_rest', 'hours': 12})
@@ -350,7 +350,7 @@ def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, n
     seat = {**supervisor, 'id': 'replaced-seat', 'person_id': old}
     shift['participants'].append(seat)
     if new_breach:
-        shift['start'], shift['end'] = '2026-10-04T04:00:00+03:00', '2026-10-04T08:00:00+03:00'
+        shift['start'], shift['end'] = '2026-10-04T04:00:00+02:00', '2026-10-04T08:00:00+02:00'
         for participant in shift['participants']:
             participant.update(start=shift['start'], end=shift['end'])
     external = [row for row in source['shifts'] if row['id'] not in source['focus_ids']]
@@ -397,8 +397,8 @@ def test_replace_quota_baseline_follows_each_pairs_eligible_subjects(h):
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
     w = h.shift(h.workspace(), service=0, people=[second])['workspace']
     for day in (5, 6):
-        w = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])['workspace']
+        w = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['person_id'] == second
                for f in finding_observations(evaluate(source)))
@@ -417,8 +417,8 @@ def test_move_seat_invalidates_quota_baseline_before_a_breach_is_reintroduced(h)
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
     w = h.shift(h.workspace(), service=0, people=[candidate])['workspace']
     for day, service in ((5, 1), (6, 0)):
-        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])['workspace']
+        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     original, warm, target = sorted(source['shifts'], key=lambda row: row['start'])
     index = staffing.people_index(source)
@@ -439,15 +439,15 @@ def test_best_replacement_ignores_old_other_session_findings_but_blocks_new_brea
         h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
     w = h.shift(h.workspace(), people=[candidate])['workspace']
     if new_breach == 'min_rest':
-        w = h.shift(w, start='2026-10-05T22:00:00+03:00', end='2026-10-06T04:00:00+03:00',
+        w = h.shift(w, start='2026-10-05T22:00:00+02:00', end='2026-10-06T04:00:00+02:00',
                     people=[candidate])['workspace']
     if new_breach == 'worse_max_duties':
-        w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
+        w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[candidate])['workspace']
     day = '05' if new_breach == 'worse_max_duties' else '06'
-    created = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00', people=[old])
+    created = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     source['availability'].append({'id': 'existing-other-session-leave', 'person_id': candidate,
-        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'})
+        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
     shift = next(row for row in source['shifts'] if row['id'] == created['shift_id'])
     before = evaluate(source)
     assert any(f['code'] == 'UNAVAILABLE' and f['shift_id'] != shift['id'] for f in finding_observations(before))
@@ -469,11 +469,11 @@ def test_existing_window_or_duty_pair_survives_a_changed_focused_citation(h, cod
     w = h.workspace()
     periods = [(6, '08', '10'), (6, '10', '12'), (6, '12', '14')] if code == 'MAX_DUTIES' else [(6, '08', '12'), (6, '16', '20')]
     for day, start, end in periods:
-        w = h.shift(w, service=0, start=f'2026-10-{day:02}T{start}:00:00+03:00',
-                    end=f'2026-10-{day:02}T{end}:00:00+03:00', people=[candidate])['workspace']
+        w = h.shift(w, service=0, start=f'2026-10-{day:02}T{start}:00:00+02:00',
+                    end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[candidate])['workspace']
     day = 7 if code == 'MAX_DUTIES' else 4
-    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+03:00',
-                      end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])
+    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     if code == 'MIN_REST':
         h.policy({'kind': 'min_rest', 'hours': 12})
     source = h.snapshot(created['workspace'])
@@ -493,10 +493,10 @@ def test_best_weekend_precheck_ignores_existing_windows_but_blocks_a_new_one(h, 
     h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 2})
     w = h.workspace(end='2026-11-01')
     for existing in (9, 16):
-        w = h.shift(w, start=f'2026-10-{existing:02}T08:00:00+03:00',
-                    end=f'2026-10-{existing:02}T12:00:00+03:00', people=[candidate])['workspace']
-    created = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                      end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])
+        w = h.shift(w, start=f'2026-10-{existing:02}T08:00:00+02:00',
+                    end=f'2026-10-{existing:02}T12:00:00+02:00', people=[candidate])['workspace']
+    created = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     shift = next(row for row in source['shifts'] if row['id'] == created['shift_id'])
     before = evaluate(source)
@@ -564,7 +564,7 @@ def test_peer_restrictions_still_determine_fair_share_audience_in_reduced_checks
     h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'},
              {'person_id': alex})
     w = h.shift(h.workspace(), people=[alex], seed_restricted=True)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[jordan])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[jordan])['workspace']
     data = h.snapshot(w)
     shift = next(s for s in data['shifts'] if s['start'].startswith('2026-10-04'))
     targets = {(shift['id'], alex): ['leave']}

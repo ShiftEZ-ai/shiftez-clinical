@@ -12,7 +12,7 @@ def fractional_data(working_data):
     data['workspace'].update(starts_on='2026-09-28', ends_on='2026-10-11')
     type_definition(data, requirements=[], session_units=2.5)
     shift = data['shifts'][0]
-    shift.update(start='2026-10-01T08:00:00+03:00', end='2026-10-01T10:30:00+03:00')
+    shift.update(start='2026-10-01T08:00:00+02:00', end='2026-10-01T10:30:00+02:00')
     shift['participants'] = [{'id': uid('fractional-proration-assignment'), 'person_id': pid,
         'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
         'participation': 'staff', 'overtime': False, 'team_lead': False, 'revision': 1}]

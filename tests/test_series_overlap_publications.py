@@ -119,12 +119,12 @@ def test_publication_flags_both_sessions_match_schedule_and_leave_issued_data_un
 
 def test_publication_link_includes_neighbouring_published_overnight_clash(h):
     previous = h.shift(h.workspace(start='2026-10-04', end='2026-10-06'),
-        '2026-10-04T22:00:00+03:00', '2026-10-05T02:00:00+03:00')['workspace']
+        '2026-10-04T22:00:00+02:00', '2026-10-05T02:00:00+02:00')['workspace']
     first = h.publish(previous)['publication_id']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Publication, first).effective_until = date(2026, 10, 5)
     following = h.shift(h.workspace(start='2026-10-05', end='2026-10-06'),
-        '2026-10-05T01:00:00+03:00', '2026-10-05T05:00:00+03:00')['workspace']
+        '2026-10-05T01:00:00+02:00', '2026-10-05T05:00:00+02:00')['workspace']
     second = imported_publication(h, following)
     window = '/api/schedule/sessions?start=2026-10-04&end=2026-10-06'
     for role in ('coordinator', 'staff'):
@@ -137,7 +137,7 @@ def test_publication_link_includes_neighbouring_published_overnight_clash(h):
 @pytest.mark.parametrize('role', ['coordinator', 'staff'])
 def test_maximum_duration_peer_survives_a_publication_replaced_two_dates_before_read(h, role):
     created = h.shift(h.workspace(start='2026-10-04', end='2026-10-07'),
-        '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00')
+        '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00')
     with transaction(h.app.state.engine, write=True) as db:
         duty = db.get(m.Shift, created['shift_id'])
         duty.end = aware(duty.start) + timedelta(minutes=MAX_DUTY_DURATION_MINUTES)
@@ -147,7 +147,7 @@ def test_maximum_duration_peer_survives_a_publication_replaced_two_dates_before_
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Publication, first).effective_until = date(2026, 10, 5)
     following = h.shift(h.workspace(start='2026-10-05', end='2026-10-07'),
-        '2026-10-06T02:00:00+03:00', '2026-10-06T05:00:00+03:00')
+        '2026-10-06T02:00:00+02:00', '2026-10-06T05:00:00+02:00')
     second = imported_publication(h, following['workspace'])
     expected = flags(h.get(role, '/api/schedule/sessions?start=2026-10-06&end=2026-10-07')['shifts'])
     assert set(expected) == {following['shift_id']}

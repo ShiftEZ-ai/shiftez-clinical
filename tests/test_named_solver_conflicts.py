@@ -23,10 +23,10 @@ def capacity_fixture(sessions=2, people=3, caps=(2, 1, 0)):
     model = cp_model.CpModel()
     floor = policy('minimum_cover', 7, slot='min', minimum=2)
     variables = {(s, p): model.new_bool_var(f'person-{p}-session-{s}') for s in range(sessions) for p in range(people)}
-    data = {'fingerprint': 'frozen', 'organisation': {'timezone': 'Asia/Riyadh'}, 'policies': [floor],
+    data = {'fingerprint': 'frozen', 'organisation': {'timezone': 'Etc/GMT-2'}, 'policies': [floor],
             'people': {str(p): {'display_name': f'Person {p}'} for p in range(people)}, 'shifts': []}
     for s in range(sessions):
-        start, end = f'2026-12-{4 + s:02}T08:00:00+03:00', f'2026-12-{4 + s:02}T12:00:00+03:00'
+        start, end = f'2026-12-{4 + s:02}T08:00:00+02:00', f'2026-12-{4 + s:02}T12:00:00+02:00'
         model.add(-sum(variables[s, p] for p in range(people)) <= -2).with_name(policy_name(
             floor, data=data, person_ids=map(str, range(people)), session_ids=[str(s)], start=start, end=end))
         data['shifts'].append({'id': str(s), 'type_snapshot': {'name': 'Clinic'}, 'start': start, 'end': end})
@@ -142,8 +142,8 @@ def test_catalogue_compiler_preserves_line_ids_indexes_slots_and_quota_windows(p
     floor = rule('people_per_session', minimum, department_id=workspace['department_id'])
     cap = rule('duties_per_period', maximum, department_id=workspace['department_id'])
     data['policies'] = [floor, cap]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                             'end': '2026-10-11T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                             'end': '2026-10-11T00:00:00+02:00'}
     result = generate(data, 3, deterministic=True, feasibility_only=True)
     assert result['status'] == 'requirements_conflict', result.get('issues')
     proof = result['conflict']

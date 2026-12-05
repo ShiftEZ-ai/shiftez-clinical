@@ -115,7 +115,7 @@ def test_async_fill_options_fails_closed_when_revision_changes(h):
     workspace = h.shift(h.workspace('Async fill options stale'), people=[])['workspace']
     shift = h.detail(workspace)['shifts'][0]
     queued = enqueue(h, workspace, shift['id'])
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     assert process_one(h.app.state.engine)
     detail = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
     assert detail['status'] == 'failed' and detail['error_code'] == 'STALE_INPUTS'

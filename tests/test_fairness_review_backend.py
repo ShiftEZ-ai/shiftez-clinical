@@ -337,13 +337,13 @@ def test_calendar_month_contract_survives_catalogue_save_and_publication_history
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     activate(h, proposal(h, [lead_line(typ['id'], [person])]))
     w = h.workspace()
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     w = h.shift(w, typ=typ['id'], start=start, end=end, people=[{'person_id': person,
         'start': start, 'end': end, 'participation': 'supervisor', 'team_lead': True}])['workspace']
     h.publish(w)
     nxt = h.workspace(start='2026-12-17', end='2027-01-17')
-    nxt = h.shift(nxt, typ=typ['id'], start='2026-12-18T08:00:00+03:00',
-        end='2026-12-18T12:00:00+03:00', people=[])['workspace']
+    nxt = h.shift(nxt, typ=typ['id'], start='2026-12-18T08:00:00+02:00',
+        end='2026-12-18T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(nxt)
     [report] = [r for r in evaluate(data)['goals'] if r['policy_id'] == saved['id']]
     assert report['period_start'] == '2026-01-17' and report['period_end'] == '2027-01-17'
@@ -360,13 +360,13 @@ def test_each_calendar_period_reads_its_own_publication_history(h, monkeypatch):
         settings={'balance_goal': {'metric': 'duties', 'period': 'month'}})
     saved = approve(h, propose(h, 'fair_share', [row])['record'])
     w = h.workspace(start='2026-12-01', end='2026-12-08')
-    w = h.shift(w, start='2026-12-05T08:00:00+03:00', end='2026-12-05T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-12-05T08:00:00+02:00', end='2026-12-05T12:00:00+02:00', people=[person])['workspace']
     h.publish(w)
     nxt = h.workspace(start='2026-12-29', end='2027-01-26')
     for month, day in ((12, 30), (1, 5)):
         year = 2026 if month == 12 else 2027
-        nxt = h.shift(nxt, start=f'{year}-{month:02}-{day:02}T08:00:00+03:00',
-            end=f'{year}-{month:02}-{day:02}T12:00:00+03:00', people=[person])['workspace']
+        nxt = h.shift(nxt, start=f'{year}-{month:02}-{day:02}T08:00:00+02:00',
+            end=f'{year}-{month:02}-{day:02}T12:00:00+02:00', people=[person])['workspace']
     reports = [r for r in evaluate(h.snapshot(nxt))['goals'] if r['policy_id'] == saved['id']]
     assert [(r['period_start'], r['people'][0]['prior'], r['people'][0]['planned']) for r in reports] == [
         ('2026-12-01', 1, 1), ('2027-01-01', 0, 1)]

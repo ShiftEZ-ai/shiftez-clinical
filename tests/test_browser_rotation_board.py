@@ -248,8 +248,8 @@ def test_coordinator_lead_approves_only_their_trainees_requests(browser, live_se
     identity(h, "coordinator_lead", ["coordinator", "programme_lead"], person=director)
     names = {p["id"]: p["display_name"] for p in h.get("admin", "/api/catalogues")["people"]}
     for pid, on in ((trainee, "2026-10-04"), (outsider, "2026-10-05")):
-        h.command("coordinator", "request.create", {"person_id": pid, "kind": "leave", "start": on + "T09:00:00+03:00",
-                                                    "end": on + "T10:00:00+03:00", "private_reason": "Fictional confidential request"})
+        h.command("coordinator", "request.create", {"person_id": pid, "kind": "leave", "start": on + "T09:00:00+02:00",
+                                                    "end": on + "T10:00:00+02:00", "private_reason": "Fictional confidential request"})
     context, page = sign_in(browser, live_server, "coordinator_lead", {"width": 1440, "height": 900})
     try:
         navigate(page, "requests")

@@ -9,8 +9,8 @@ def test_rota_can_switch_off_or_change_a_department_rule(h):
     rest = h.policy({'kind': 'max_hours', 'hours': 12, 'window_days': 7})
     person = h.seed['people'][0]
     w = h.workspace('Adjusted rota', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[person])['workspace']
-    w = h.shift(w, '2026-10-05T04:00:00+03:00', '2026-10-05T10:00:00+03:00', people=[person], location=1)['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[person])['workspace']
+    w = h.shift(w, '2026-10-05T04:00:00+02:00', '2026-10-05T10:00:00+02:00', people=[person], location=1)['workspace']
     assert findings(h, w, rest['id']), '18 h work breaks the 12 h workload default'
     w = h.detail(w)['workspace']
     w = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': rest['id'], 'mode': 'set', 'amount': 20, 'reason': 'Workload agreed for this rota'}, w['id'], w['revision'])['workspace']

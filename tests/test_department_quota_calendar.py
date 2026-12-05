@@ -115,7 +115,7 @@ def test_publication_freezes_selected_calendar_and_definition(h):
     assert issued['department'] == {'id': h.seed['department_id'], 'operating_calendar_id': chosen['id'],
                                     'weekend_days': h.get('admin', '/api/me')['department']['weekend_days']}
     assert issued['operating_calendars'][chosen['id']]['definition'] == chosen['definition']
-    update(h, 'operating_calendars', chosen, definition={'timezone': 'Asia/Riyadh', 'week': []})
+    update(h, 'operating_calendars', chosen, definition={'timezone': 'Etc/GMT-2', 'week': []})
     settings(h, operating_calendar_id=replacement['id'])
     frozen = h.snapshot(workspace)
     assert frozen['department']['operating_calendar_id'] == chosen['id']

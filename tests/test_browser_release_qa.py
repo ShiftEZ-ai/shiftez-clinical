@@ -57,7 +57,7 @@ def _published_week(h, me):
     w = h.workspace("Agenda rota", "2026-10-04", "2026-10-11")
     for day in range(4, 11):
         who = [me] if day in (5, 7) else [people[day % len(people)]]
-        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+03:00", f"2026-10-{day:02d}T12:00:00+03:00", people=who)["workspace"]
+        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+02:00", f"2026-10-{day:02d}T12:00:00+02:00", people=who)["workspace"]
     h.publish(w)
 
 
@@ -98,7 +98,7 @@ def test_phone_planner_bar_is_two_compact_rows(browser, live_server, h):
     people = h.seed["people"]
     w = h.workspace("Compact bar rota", "2026-10-11", "2026-10-18")
     for day in range(11, 15):
-        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+03:00", f"2026-10-{day:02d}T12:00:00+03:00", people=[] if day % 2 else [people[0]])["workspace"]
+        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+02:00", f"2026-10-{day:02d}T12:00:00+02:00", people=[] if day % 2 else [people[0]])["workspace"]
     w = h.lifecycle(w, "validate")["workspace"]
     context, page = sign_in(browser, live_server, "coordinator", viewport=PHONE)
     try:

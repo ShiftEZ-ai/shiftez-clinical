@@ -163,10 +163,10 @@ def test_request_dates_keep_all_day_timed_and_weekly_wording(browser, live_serve
     person = h.seed['people'][0]
     cases = []
     for start, end, parts in [
-        ('2026-12-05T00:00:00+03:00', '2026-12-06T00:00:00+03:00', ['5 Dec 2026', '· all day']),
-        ('2026-12-07T00:00:00+03:00', '2026-12-19T00:00:00+03:00', ['7 Dec 2026', '– 18 Dec 2026', '· all day']),
-        ('2026-12-20T08:00:00+03:00', '2026-12-20T12:00:00+03:00', ['20 Dec 2026', '· 08:00–12:00']),
-        ('2026-12-21T22:00:00+03:00', '2026-12-22T02:00:00+03:00', ['21 Dec 2026', '22:00', '– 22 Dec 2026', '02:00']),
+        ('2026-12-05T00:00:00+02:00', '2026-12-06T00:00:00+02:00', ['5 Dec 2026', '· all day']),
+        ('2026-12-07T00:00:00+02:00', '2026-12-19T00:00:00+02:00', ['7 Dec 2026', '– 18 Dec 2026', '· all day']),
+        ('2026-12-20T08:00:00+02:00', '2026-12-20T12:00:00+02:00', ['20 Dec 2026', '· 08:00–12:00']),
+        ('2026-12-21T22:00:00+02:00', '2026-12-22T02:00:00+02:00', ['21 Dec 2026', '22:00', '– 22 Dec 2026', '02:00']),
     ]:
         request = h.command('staff', 'request.create', {'person_id': person, 'start': start, 'end': end,
                             'private_reason': 'Date formatting fixture', 'kind': 'leave'})['record']
@@ -215,8 +215,8 @@ def test_resolve_dates_keep_session_leave_and_finding_fallback_whole(browser, li
     workspace = h.shift(h.workspace('Resolve whole dates'))['workspace']
     note = 'Family medicine congress with a long recorded explanation that remains readable and wraps between words'
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-              'leave_type': 'Annual leave', 'start': '2026-09-28T00:00:00+03:00',
-              'end': '2026-10-07T00:00:00+03:00', 'private_reason': note})
+              'leave_type': 'Annual leave', 'start': '2026-09-28T00:00:00+02:00',
+              'end': '2026-10-07T00:00:00+02:00', 'private_reason': note})
     setting(h, 'details')
     workspace = h.lifecycle(h.detail(workspace)['workspace'], 'validate')['workspace']
     findings = h.detail(workspace)['workspace']['validation']['findings']

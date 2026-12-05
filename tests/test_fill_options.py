@@ -49,9 +49,9 @@ def test_fill_options_rank_and_explain_and_match_the_full_check(h, extra):
         h.policy({'kind': 'max_hours', 'hours': 16, 'window': 'week', 'include_overtime': True})
     busy = h.seed['people'][0]
     w = h.workspace('Fill options', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[busy])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T16:00:00+03:00', people=h.seed['people'][:2], location=1)['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[], location=1)['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[busy])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T16:00:00+02:00', people=h.seed['people'][:2], location=1)['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[], location=1)['workspace']
     target = next(s for s in h.detail(w)['shifts'] if not s['participants'])
     result = options(h, w, target['id'])
     rows = {r['person_id']: r for r in result['candidates']}
@@ -83,9 +83,9 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
     person = h.seed['people'][0]
     rest = h.policy({'kind': 'min_rest', 'hours': 12})
     workspace = h.shift(h.workspace('Safety exclusion details'),
-                        start='2026-10-04T08:00:00+03:00', end='2026-10-04T20:00:00+03:00',
+                        start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
                         people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T22:00:00+03:00', end='2026-10-05T06:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T22:00:00+02:00', end='2026-10-05T06:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     target = next(shift for shift in source['shifts'] if not shift['participants'])
     [row], _ = staffing.check_people(source, target, None, {person})
@@ -98,9 +98,9 @@ def test_shared_safety_exclusions_keep_finding_detail(h):
     transition = h.policy({'kind': 'forbidden_transition', 'from_type_ids': [h.seed['type']],
                            'to_type_ids': [h.seed['type']]})
     workspace = h.shift(h.workspace('Transition exclusion details'),
-                        start='2026-10-04T08:00:00+03:00', end='2026-10-04T20:00:00+03:00',
+                        start='2026-10-04T08:00:00+02:00', end='2026-10-04T20:00:00+02:00',
                         people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     target = next(shift for shift in source['shifts'] if not shift['participants'])
     [row], _ = staffing.check_people(source, target, None, {person})
@@ -124,7 +124,7 @@ def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
 
     retained, candidate = h.seed['people'][:2]
     draft = h.shift(h.workspace(), people=[retained])['workspace']
-    draft = h.shift(draft, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     cap = h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'week', 'include_overtime': True},
                    workspace_id=draft['id'])
     draft = h.lifecycle(draft, 'validate')['workspace']
@@ -197,7 +197,7 @@ def test_fill_options_diffs_session_global_lead_gap(h):
     typ = lead_type(h, lead={'minimum': 2, 'maximum': 2, 'capability_ids': [], 'category_ids': [],
                              'conditions': {'match': 'all', 'conditions': [
                                  {'field': 'person_ids', 'op': 'any', 'values': [old, other]}]}})
-    attendance = {'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}
+    attendance = {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
     w = h.shift(h.workspace('Fill lead proof'), typ=typ,
                 people=[{'person_id': old, 'team_lead': True, **attendance},
                         {'person_id': other, 'team_lead': True, **attendance}])['workspace']
@@ -217,9 +217,9 @@ def test_fill_options_demotes_replacement_that_introduces_a_session_lead_gap(h):
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}],
                        'lead': {'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': []}}})['id']
     w = h.shift(h.workspace('QA-079 lead'), typ=typ,
-                start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00',
-                people=[{'person_id': original, 'start': '2026-10-04T08:00:00+03:00',
-                         'end': '2026-10-04T12:00:00+03:00', 'team_lead': True}])['workspace']
+                start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                people=[{'person_id': original, 'start': '2026-10-04T08:00:00+02:00',
+                         'end': '2026-10-04T12:00:00+02:00', 'team_lead': True}])['workspace']
     shift = h.detail(w)['shifts'][0]
     result = options(h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
     row = next(row for row in result['candidates'] if row['person_id'] == candidate)
@@ -258,7 +258,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
     from sqlalchemy import event
     w, shift, finding = companion_case(h)
     # This distant duty belongs to someone already on the target: candidate trials should omit it.
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     original = h.detail(w)
     source = h.snapshot(w)
     real, calls, queries = staffing.evaluate, [], []
@@ -321,7 +321,7 @@ def test_fill_options_reuses_trial_cache_across_candidates(h, monkeypatch):
 
 def test_target_cannot_belong_to_another_session_or_stale_check(h):
     w, shift, finding = companion_case(h)
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     other = next(t for t in h.detail(w)['shifts'] if t['id'] != shift['id'])
     assert options(h, w, other['id'], status=409, finding_key=issue_key(finding))['error']['code'] == 'ISSUE_GONE'
     # A same-session issue from another draft is also foreign.
@@ -341,7 +341,7 @@ def test_remaining_cover_on_a_later_subinterval_is_not_a_resolution(h):
     _, candidate, existing = h.seed['people']
     shift['participants'].append({**shift['participants'][0], 'id': 'existing', 'person_id': existing})
     data['availability'].append({'id': 'synthetic-late-absence', 'person_id': existing, 'kind': 'recorded_leave',
-                                'start': '2026-10-04T10:00:00+03:00', 'end': shift['end']})
+                                'start': '2026-10-04T10:00:00+02:00', 'end': shift['end']})
     before = evaluate(data)
     finding = next(f for f in before['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP')
     [row], slot = staffing.check_people(data, shift, None, {candidate}, finding=finding)

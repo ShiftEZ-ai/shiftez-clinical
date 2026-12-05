@@ -444,8 +444,8 @@ def test_a_long_table_is_copied_row_by_row_only_where_it_is_in_view(browser, liv
     alex, kind = h.seed['people'][0], h.get('admin', '/api/catalogues')['leave_types'][0]['id']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Long list'},
-              'items': [{'payload': {'start': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T08:00:00+03:00',
-                                     'end': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T09:00:00+03:00'}} for n in range(200)]})
+              'items': [{'payload': {'start': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T08:00:00+02:00',
+                                     'end': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T09:00:00+02:00'}} for n in range(200)]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, 'people')

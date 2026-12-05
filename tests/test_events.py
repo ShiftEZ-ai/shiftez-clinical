@@ -21,7 +21,7 @@ def event_type(h, **changes):
 
 def value(typ, **changes):
     return {'event_type_id': typ['id'], 'heading': 'Synthetic meeting', 'description': 'Synthetic agenda',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'format': 'in_person', 'place': 'Synthetic meeting room', **changes}
 
 
@@ -43,7 +43,7 @@ def input_of(row, **changes):
 
 
 def repeat(**changes):
-    return {'timezone': 'Asia/Riyadh', 'anchor': '2026-10-04',
+    return {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 6, 'start_time': '09:00', 'end_time': '10:00'}], **changes}
 
 
@@ -166,7 +166,7 @@ def test_optional_duty_protection_is_rejected_on_type_create_and_update(h):
 
 
 @pytest.mark.parametrize('changes', [
-    {'start': '2026-10-04T09:00:00'}, {'end': '2026-10-04T09:00:00+03:00'},
+    {'start': '2026-10-04T09:00:00'}, {'end': '2026-10-04T09:00:00+02:00'},
     {'format': 'in_person', 'place': '', 'location_id': None},
     {'format': 'online', ('url'): ''}, {'format': 'hybrid', ('url'): ''},
     {'format': 'hybrid', 'place': '', ('url'): 'https://example.org/join'},
@@ -191,8 +191,8 @@ def test_event_formats_and_timezone_normalization(h, format, place, url):
         presenter_ids=[h.seed['people'][1]])
     shown = next(item for item in occurrences(h, 'staff') if item['event_id'] == row['id'])
     assert shown['data']['format'] == format and shown['data']['place'] == place and shown['data'][('url')] == url
-    assert shown['start'].startswith('2026-10-04T06:00:00')
-    assert shown['end'].startswith('2026-10-04T07:00:00')
+    assert shown['start'].startswith('2026-10-04T07:00:00')
+    assert shown['end'].startswith('2026-10-04T08:00:00')
     assert shown['data']['organiser_ids'] == [h.seed['people'][0]]
     assert shown['data']['presenter_ids'] == [h.seed['people'][1]]
 
@@ -351,7 +351,7 @@ def test_personal_occurrences_load_only_the_viewer_profile_once_per_date(h, monk
 
 
 def test_occurrence_range_is_local_half_open_and_bounded(h):
-    row = event(h, start='2026-10-04T23:00:00+03:00', end='2026-10-05T01:00:00+03:00')
+    row = event(h, start='2026-10-04T23:00:00+02:00', end='2026-10-05T01:00:00+02:00')
     assert [item['event_id'] for item in occurrences(h, start='2026-10-05', end='2026-10-06')] == [row['id']]
     assert occurrences(h, start='2026-10-06', end='2026-10-07') == []
     h.get('staff', '/api/events/occurrences?starts_on=2026-10-04&ends_on=2026-10-04', status=422)
@@ -427,7 +427,7 @@ def test_series_cancellation_and_undo_restore_active_overrides_and_keep_individu
     row = event(h, repeat=repeat(), repeat_until='2026-10-19')
     first, moved, cancelled = occurrences(h)
     edited = h.command('coordinator', 'event.occurrence.update', {'value': input_of(moved['data'],
-        heading='Individually moved', start='2026-10-11T11:00:00+03:00', end='2026-10-11T12:00:00+03:00'),
+        heading='Individually moved', start='2026-10-11T11:00:00+02:00', end='2026-10-11T12:00:00+02:00'),
         'reason': 'Synthetic individual edit'}, moved['id'], moved['revision'])['occurrence']
     individual_cancel = h.command('coordinator', 'event.occurrence.update', {'value': input_of(cancelled['data'],
         cancelled=True), 'reason': 'Synthetic individual cancellation'}, cancelled['id'], cancelled['revision'])['occurrence']
@@ -451,14 +451,14 @@ def test_future_occurrence_cannot_be_moved_into_the_past(h):
     event(h)
     before = occurrences(h)[0]
     h.command('coordinator', 'event.occurrence.update', {'value': input_of(before['data'],
-        start='2026-10-01T09:00:00+03:00', end='2026-10-01T10:00:00+03:00'),
+        start='2026-10-01T09:00:00+02:00', end='2026-10-01T10:00:00+02:00'),
         'reason': 'Synthetic attempt to invent history'}, before['id'], before['revision'], status=409)
     after = occurrences(h)[0]
     assert after['start'] == before['start'] and after['revision'] == before['revision']
 
 
 def test_past_occurrences_cannot_be_rewritten_by_occurrence_or_series_edit(h):
-    row = event(h, start='2026-10-01T09:00:00+03:00', end='2026-10-01T10:00:00+03:00')
+    row = event(h, start='2026-10-01T09:00:00+02:00', end='2026-10-01T10:00:00+02:00')
     before = occurrences(h)[0]
     h.command('coordinator', 'event.occurrence.update', {'value': input_of(before['data'], heading='Rewritten'),
         'reason': 'Synthetic attempted history edit'}, before['id'], before['revision'], status=409)
@@ -498,7 +498,7 @@ def test_rsvp_capacity_response_changes_and_own_receipt_only(h):
 
 def test_rsvp_is_closed_when_disabled_cancelled_or_ended(h):
     for typ, changes in [(event_type(h, rsvp=False), {}), (event_type(h, rsvp=True), {'cancelled': True}),
-        (event_type(h, rsvp=True), {'start': '2026-10-01T09:00:00+03:00', 'end': '2026-10-01T10:00:00+03:00'})]:
+        (event_type(h, rsvp=True), {'start': '2026-10-01T09:00:00+02:00', 'end': '2026-10-01T10:00:00+02:00'})]:
         row = event(h, typ, **changes)
         occurrence = next(item for item in occurrences(h, 'staff') if item['event_id'] == row['id'])
         h.command('staff', 'event.rsvp', {'response': 'going', 'reason': 'Synthetic RSVP'},
@@ -538,7 +538,7 @@ def test_event_settings_validate_preserve_omitted_values_and_support_undo(h):
 def test_far_future_one_off_is_listed_and_delivered_beyond_series_horizon(h, horizon):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).event_horizon_days = horizon
-    row = event(h, start='2028-04-03T09:00:00+03:00', end='2028-04-03T10:00:00+03:00')
+    row = event(h, start='2028-04-03T09:00:00+02:00', end='2028-04-03T10:00:00+02:00')
     for role in ('coordinator', 'staff'):
         shown = occurrences(h, role, start='2028-04-01', end='2028-05-01')
         assert len(shown) == 1 and shown[0]['event_id'] == row['id']
@@ -560,7 +560,7 @@ def test_far_future_one_off_is_listed_and_delivered_beyond_series_horizon(h, hor
 @pytest.mark.parametrize('repeat_until', [None, '2050-01-01'])
 def test_daily_worker_extends_bounded_series_and_edit_rematerialises(h, monkeypatch, repeat_until):
     engine = h.app.state.engine
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     with transaction(engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
         department.event_horizon_days, department.event_receipt_window_days = 7, 1
@@ -573,7 +573,7 @@ def test_daily_worker_extends_bounded_series_and_edit_rematerialises(h, monkeypa
     with transaction(engine) as db:
         assert db.scalar(select(func.count()).select_from(m.AnnouncementReceipt).where(
             m.AnnouncementReceipt.event_occurrence_id.in_([item['id'] for item in first]))) == 0
-    freeze_clock(monkeypatch, lambda: aware('2026-10-04T05:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-04T06:00:00+00:00'))
     h.clients.pop('coordinator').close()
     process_one(engine)
     extended = occurrences(h)
@@ -597,12 +597,12 @@ def test_daily_worker_extends_bounded_series_and_edit_rematerialises(h, monkeypa
 @pytest.mark.parametrize('legacy_snapshot', [False, True])
 def test_daily_extension_keeps_overnight_occurrences_inside_event_type_dates(h, monkeypatch, legacy_snapshot):
     engine = h.app.state.engine
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     with transaction(engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).event_horizon_days = 7
     overnight = repeat(days=[{'weekday': day, 'start_time': '23:00', 'end_time': '01:00'} for day in range(7)])
     row = event(h, event_type(h, ends_on='2026-10-14', notify_inbox=False),
-        start='2026-10-04T23:00:00+03:00', end='2026-10-05T01:00:00+03:00', repeat=overnight)
+        start='2026-10-04T23:00:00+02:00', end='2026-10-05T01:00:00+02:00', repeat=overnight)
     if legacy_snapshot:
         with transaction(engine, write=True) as db:
             stored = db.get(m.Event, row['id'])
@@ -611,19 +611,19 @@ def test_daily_extension_keeps_overnight_occurrences_inside_event_type_dates(h, 
     first = occurrences(h)
     assert [item['start'][:10] for item in first] == [f'2026-10-{day:02}' for day in range(4, 10)]
     process_one(engine)
-    freeze_clock(monkeypatch, lambda: aware('2026-10-08T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-08T07:00:00+00:00'))
     h.clients.pop('coordinator').close()
     process_one(engine)
     extended = occurrences(h)
     assert [item['start'][:10] for item in extended] == [f'2026-10-{day:02}' for day in range(4, 13)]
     assert {item['id'] for item in first} <= {item['id'] for item in extended}
-    assert all(aware(item['end']) <= local_midnight(date(2026, 10, 14), 'Asia/Riyadh') for item in extended)
+    assert all(aware(item['end']) <= local_midnight(date(2026, 10, 14), 'Etc/GMT-2') for item in extended)
     assert definition(h, row)['repeat_until'] is None
 
 
 def test_repeated_same_day_horizon_changes_extend_each_window(h, monkeypatch):
     engine = h.app.state.engine
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     daily = repeat(days=[{'weekday': day, 'start_time': '09:00', 'end_time': '10:00'} for day in range(7)])
     typ, row, existing_ids = event_type(h), None, set()
     for horizon in (7, 14, 21):
@@ -652,7 +652,7 @@ def test_repeated_same_day_horizon_changes_extend_each_window(h, monkeypatch):
 
 def test_shortened_window_keeps_matching_occurrences_overrides_and_receipts(h, monkeypatch):
     engine = h.app.state.engine
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     with transaction(engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).event_horizon_days = 21
     typ = event_type(h, rsvp=True, notify_inbox=False, blocks_duties=False)
@@ -675,7 +675,7 @@ def test_shortened_window_keeps_matching_occurrences_overrides_and_receipts(h, m
     assert shortened[override['id']]['cancelled']
     h.configure('event_types', {key: typ[key] for key in s.EventTypeInput.model_fields} |
         {'name': 'Changed live type', 'blocks_duties': True}, typ['id'], typ['revision'])
-    freeze_clock(monkeypatch, lambda: aware('2026-10-12T05:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-12T06:00:00+00:00'))
     process_one(engine)
     h.clients.pop('staff').close()
     restored = {item['id']: item for item in occurrences(h, 'staff')}
@@ -688,7 +688,7 @@ def test_shortened_window_keeps_matching_occurrences_overrides_and_receipts(h, m
 
 @pytest.mark.parametrize('horizon', [400, s.EVENT_HORIZON_MAX_DAYS])
 def test_open_series_materialises_horizons_beyond_one_recurrence_preview(h, monkeypatch, horizon):
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).event_horizon_days = horizon
     daily = repeat(days=[{'weekday': day, 'start_time': '09:00', 'end_time': '10:00'} for day in range(7)])
@@ -698,8 +698,8 @@ def test_open_series_materialises_horizons_beyond_one_recurrence_preview(h, monk
         count, last = db.execute(select(func.count(m.EventOccurrence.id), func.max(m.EventOccurrence.start))
             .where(m.EventOccurrence.event_id == row['id'])).one()
         assert count == horizon - 1
-        assert aware(last) < local_midnight(end, 'Asia/Riyadh')
-        assert aware(last) == local_midnight(end - timedelta(days=1), 'Asia/Riyadh') + timedelta(hours=9)
+        assert aware(last) < local_midnight(end, 'Etc/GMT-2')
+        assert aware(last) == local_midnight(end - timedelta(days=1), 'Etc/GMT-2') + timedelta(hours=9)
 
 
 def test_event_gets_do_not_materialise_receipts_and_read_creates_only_own(h):
@@ -803,11 +803,11 @@ def test_changing_between_blocking_and_nonblocking_types_invalidates_availabilit
 
 
 def test_past_blocking_occurrences_do_not_invalidate_later_nonblocking_series_edits(h, monkeypatch):
-    freeze_clock(monkeypatch, lambda: aware('2026-10-03T06:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-03T07:00:00+00:00'))
     blocking, nonblocking = event_type(h, blocks_duties=True), event_type(h, blocks_duties=False)
     daily = repeat(days=[{'weekday': day, 'start_time': '09:00', 'end_time': '10:00'} for day in range(7)])
     row = event(h, blocking, repeat=daily, repeat_until='2026-10-07')
-    freeze_clock(monkeypatch, lambda: aware('2026-10-05T05:00:00+00:00'))
+    freeze_clock(monkeypatch, lambda: aware('2026-10-05T06:00:00+00:00'))
     h.clients.pop('coordinator').close()
     h.configure('events', input_of(definition(h, row), event_type_id=nonblocking['id']),
         row['id'], row['revision'], role='coordinator')
@@ -815,7 +815,7 @@ def test_past_blocking_occurrences_do_not_invalidate_later_nonblocking_series_ed
     assert recorded[0]['data']['type']['blocks_duties'] is True
     assert all(item['data']['type']['blocks_duties'] is False for item in recorded[1:])
     workspace = h.shift(h.workspace(start='2026-10-06'),
-        start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+        start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     semantic = semantic_fingerprints(h, workspace)
     before = input_revisions(h)
     master = definition(h, row)
@@ -849,8 +849,8 @@ def test_weekday_series_for_150_people_creates_no_receipts_on_create_or_edit(pg)
             'role': 'staff', 'starts_on': date(2020, 1, 1)} for item in identities])
     weekday_repeat = repeat(anchor='2026-10-05', days=[{'weekday': day, 'start_time': '09:00', 'end_time': '10:00'}
         for day in range(5)])
-    row = event(h, event_type(h, notify_inbox=False), start='2026-10-05T09:00:00+03:00',
-        end='2026-10-05T10:00:00+03:00', repeat=weekday_repeat,
+    row = event(h, event_type(h, notify_inbox=False), start='2026-10-05T09:00:00+02:00',
+        end='2026-10-05T10:00:00+02:00', repeat=weekday_repeat,
         audience={'person_ids': [person['id'] for person in people]})
     assert occurrences(h)[0]['counts']['audience'] == 150
 

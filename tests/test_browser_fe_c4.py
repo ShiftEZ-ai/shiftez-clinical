@@ -47,7 +47,7 @@ def my_duties(h):
     w = h.workspace('FE-C4 my duties', day.isoformat(), (day + timedelta(days=10)).isoformat())
     days = [day + timedelta(days=n) for n in (1, 2, 3)]
     for d in days:
-        w = h.shift(w, start=f'{d}T13:00:00+03:00', end=f'{d}T16:00:00+03:00', people=[me])['workspace']
+        w = h.shift(w, start=f'{d}T13:00:00+02:00', end=f'{d}T16:00:00+02:00', people=[me])['workspace']
     pub = h.publish(w)['publication_id']
     shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
     ids = {s['start'][:10]: next(p['id'] for p in s['participants'] if p['person_id'] == me) for s in shifts}
@@ -374,7 +374,7 @@ def test_one_reported_absence_is_one_home_row(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         rows = page.evaluate("""async()=>{const H=await window.importBundle('home.js');
-          const ctx={me:{organisation:{timezone:'Asia/Riyadh'},person_id:'me'},catalogues:{people:[{id:'p1',display_name:'Hugo Young'}]},navigate(){},setWorkspace(){}};
+          const ctx={me:{organisation:{timezone:'Etc/GMT-2'},person_id:'me'},catalogues:{people:[{id:'p1',display_name:'Hugo Young'}]},navigate(){},setWorkspace(){}};
           const x={person_id:'p1',person:'Hugo Young',start:'2026-11-06T10:00:00Z',end:'2026-11-06T13:00:00Z',shift_id:'s',publication_id:'pub'};
           const one=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[x],action:{key:'amend_publication'}},
             {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});

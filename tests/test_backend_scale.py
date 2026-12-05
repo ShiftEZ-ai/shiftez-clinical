@@ -62,7 +62,7 @@ def scale_department(h, assigned=True):
         people = list(data['people'])
         series_ids, shifts, links, additions = [], [], [], []
         for n in range(30):
-            definition = SeriesDefinition(anchor=START, service_ids=[h.seed['services'][0]],
+            definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=START, service_ids=[h.seed['services'][0]],
                 days=[{'weekday': day, 'start_time': '08:00', 'end_time': '12:00'}
                       for day in (range(7) if n < 27 else [6])], default_person_ids=people[n * 3:n * 3 + 3])
             series = m.RecurringSeries(id=m.uid(), department_id=h.seed['department_id'], name=f'Scale template {n}',
@@ -510,7 +510,7 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
     with transaction(h.app.state.engine, write=True) as db:
         series = m.RecurringSeries(department_id=h.seed['department_id'], name='Synthetic shared-input template',
             assignment_type_id=h.seed['type'], location_id=h.seed['locations'][0], starts_on=date(2026, 10, 4),
-            definition=SeriesDefinition(anchor=date(2026, 10, 4), service_ids=[h.seed['services'][0]],
+            definition=SeriesDefinition(timezone='Etc/GMT-2', anchor=date(2026, 10, 4), service_ids=[h.seed['services'][0]],
                 days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
                 default_person_ids=[h.seed['people'][0]]).model_dump(mode='json'))
         db.add(series)

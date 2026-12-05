@@ -52,9 +52,10 @@ def server_clock(monkeypatch, tmp_path):
 
 
 def freeze(page, day):
-    """The server's day and the browser's: 09:00 in Riyadh."""
-    _CLOCK['path'].write_text(f'{day.isoformat()}T06:00:00+00:00')
-    page.clock.set_fixed_time(f'{day.isoformat()}T09:00:00+03:00')
+    """Pin the server and browser to the same instant on this day."""
+    stamp = f'{day.isoformat()}T09:00:00+02:00'
+    _CLOCK['path'].write_text(stamp)
+    page.clock.set_fixed_time(stamp)
 
 
 def only_relative(picker):
@@ -68,7 +69,7 @@ def record(h, person, first, last=None):
     """Leave recorded by the coordinator from `first` to `last` (both included, all day)."""
     last = last or first
     return h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': f'{first}T00:00:00+03:00', 'end': f'{last + timedelta(days=1)}T00:00:00+03:00', 'private_reason': 'Relative filter fixture'})
+        'start': f'{first}T00:00:00+02:00', 'end': f'{last + timedelta(days=1)}T00:00:00+02:00', 'private_reason': 'Relative filter fixture'})
 
 
 def rows(page):

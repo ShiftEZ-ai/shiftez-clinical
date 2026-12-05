@@ -68,9 +68,9 @@ def test_catalogue_migration_api_confirms_advisory_move_without_changing_the_rot
         scopes = [{'assignment_type_id': typ} for typ in (early, late)]
     policies = [h.stored_advisory_safety(body, scope) for body, scope in zip(bodies, scopes)]
     w = h.workspace('Advisory catalogue proof')
-    for start, end, typ in (('2026-10-04T20:00:00+03:00', '2026-10-05T08:00:00+03:00', late),
-                            ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', early),
-                            ('2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00', late)):
+    for start, end, typ in (('2026-10-04T20:00:00+02:00', '2026-10-05T08:00:00+02:00', late),
+                            ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', early),
+                            ('2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', late)):
         w = h.shift(w, start, end, people=[], typ=typ)['workspace']
     before = h.detail(w)
     preview = h.get('coordinator', '/api/rules/catalogue/migration?proof=true')

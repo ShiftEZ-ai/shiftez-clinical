@@ -37,7 +37,7 @@ def shot(page, name):
 
 def submitted(h, name='FE-C5 review', start='2026-10-04', end='2026-10-11'):
     w = h.workspace(name, start, end)
-    w = h.shift(w, start=f'{start}T08:00:00+03:00', end=f'{start}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{start}T08:00:00+02:00', end=f'{start}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'submit')['workspace']
 
 
@@ -162,7 +162,7 @@ def test_someone_away_is_replaced_first_and_the_recorded_reason_is_not_asked_aga
     _, later = published(h)
     taylor = h.seed['people'][2]
     h.command('coordinator', 'availability.record', {'person_id': taylor, 'kind': 'actual_absence',
-              'start': f'{later.isoformat()}T13:00:00+03:00', 'end': f'{later.isoformat()}T16:00:00+03:00', 'private_reason': 'Fictional absence'})
+              'start': f'{later.isoformat()}T13:00:00+02:00', 'end': f'{later.isoformat()}T16:00:00+02:00', 'private_reason': 'Fictional absence'})
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         panel = open_session(page, h, later, person=2)

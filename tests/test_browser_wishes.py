@@ -268,7 +268,7 @@ def test_withdraw_has_undo_settled_wishes_are_read_only_and_approvers_only_read(
     settled = h.command('staff', 'wish.create', {'person_id': person, 'first_day': day(5), 'last_day': day(5), 'kind': 'prefer_off', 'points': 2})['wish']
     h.command('staff', 'wish.create', {'person_id': person, 'first_day': day(19), 'last_day': day(19), 'kind': 'prefer_on', 'points': 1, 'note': 'Swap day'})
     w = h.workspace(start=day(3), end=day(10))
-    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+03:00', end=day(4) + 'T12:00:00+03:00')['workspace'], 'submit')
+    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+02:00', end=day(4) + 'T12:00:00+02:00')['workspace'], 'submit')
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page,'requests')
@@ -356,13 +356,13 @@ def test_a_late_answer_for_the_old_month_does_not_replace_the_new_month(browser,
 
 
 def test_wish_calendar_opens_on_the_department_month_not_the_utc_month(browser, live_server, h):
-    """Regression: just after midnight in the department (UTC+3) it is still the previous month in UTC; the
+    """Regression: just after midnight in the department it is still the previous month in UTC; the
     calendar must open on the department's month, and mark the department's today."""
-    assert h.get('staff', '/api/me')['organisation']['timezone'] == 'Asia/Riyadh'
+    assert h.get('staff', '/api/me')['organisation']['timezone'] == 'Etc/GMT-2'
     context, page = sign_in(browser, live_server, 'staff')
     try:
-        # 1 Nov 2026 00:30 in department-local is 31 Oct 21:30 UTC.
-        page.clock.set_fixed_time('2026-10-31T21:30:00Z')
+        # 1 Nov 2026 00:30 in department-local is 31 Oct 22:30 UTC.
+        page.clock.set_fixed_time('2026-10-31T22:30:00Z')
         navigate(page,'requests')
         page.get_by_role('button', name='Wish calendar', exact=True).click()
         expect(page.locator('.wish-month')).to_have_text('November 2026')

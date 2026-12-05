@@ -27,7 +27,7 @@ def _fixture(h, version, service=1):
     workspace = h.workspace()
     for start, end in (('08:00', '10:00'), ('13:00', '15:00')):
         workspace = h.shift(workspace, typ=typ, service=service, people=[],
-            start=f'2026-10-04T{start}:00+03:00', end=f'2026-10-04T{end}:00+03:00')['workspace']
+            start=f'2026-10-04T{start}:00+02:00', end=f'2026-10-04T{end}:00+02:00')['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
     for grant in data['grants']:

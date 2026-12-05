@@ -182,7 +182,7 @@ def test_requests_primary_action_per_role(browser, live_server, h):
     finally:
         context.close()
     h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'W3 fictional reason'})
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'W3 fictional reason'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page,'requests')

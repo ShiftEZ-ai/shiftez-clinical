@@ -19,7 +19,7 @@ from .test_series_reconciliation import template, materialise
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_selected_same_session_subset_saves_once_and_undoes_atomically(h):
-    recurring = template(h, days=(0,), definition={'anchor': '2026-10-04',
+    recurring = template(h, days=(0,), definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [h.seed['people'][0]],
         'usual_assignees_fixed': True})
@@ -49,7 +49,7 @@ def test_selected_same_session_subset_saves_once_and_undoes_atomically(h):
 
 def test_unknown_retention_does_not_claim_unproved_mandatory_conflicts(h, monkeypatch):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     _, data, result = proposal(h, w)
     current = copy.deepcopy(data)
     first = result['additions'][0]['participant']['person_id']
@@ -214,7 +214,7 @@ def test_compiled_cover_cap_clash_retains_arithmetic_in_result(pg):
         settings={'block_quota': {'starts_on': w['starts_on'], 'ends_on': w['ends_on']}})
     data['policies'] = [rule('people_per_session', minimum, department_id=w['department_id']),
                         rule('duties_per_period', maximum, department_id=w['department_id'])]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'}
     result = generate(data, 60, deterministic=True, feasibility_only=True)
     assert result['status'] == 'requirements_conflict' and result['conflict']['proven']
     cause, = result['conflict']['causes']

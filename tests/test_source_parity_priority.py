@@ -46,7 +46,7 @@ def test_fill_stage_uses_quota_demand_and_never_creates_unrequested_work(h, engi
     duty = h.configure('assignment_types', {'name': 'Optional demand pool', 'starts_on': '2020-01-01',
         'definition': {'requirements': []}})['record']
     workspace = h.shift(h.workspace(), people=[], typ=duty['id'])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
         people=[], typ=duty['id'], service=1)['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
@@ -59,7 +59,7 @@ def test_fill_stage_uses_quota_demand_and_never_creates_unrequested_work(h, engi
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'metric': metric, 'comparison': 'target', 'amount': amount}, {'person_id': person}, 'advisory')
     quota_workspace = h.shift(h.workspace(), people=[], typ=duty['id'])['workspace']
-    quota_workspace = h.shift(quota_workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    quota_workspace = h.shift(quota_workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                                people=[], typ=duty['id'], service=1)['workspace']
     data = h.snapshot(quota_workspace)
     data['people'] = {person: data['people'][person]}

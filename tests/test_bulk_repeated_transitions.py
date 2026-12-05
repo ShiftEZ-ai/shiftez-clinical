@@ -121,7 +121,7 @@ def test_bulk_availability_update_then_request_undo_restores_the_same_absence(h)
     from .governance_support import identity
     identity(h, 'mixed_decider', ['coordinator', 'approver'])
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'start': '2026-11-01T00:00:00+03:00', 'end': '2026-11-02T00:00:00+03:00',
+        'start': '2026-11-01T00:00:00+02:00', 'end': '2026-11-02T00:00:00+02:00',
         'private_reason': 'Synthetic private request'})['record']
     request = transition(h, 'mixed_decider', 'request.decide', request,
                          payload={**REASON, 'decision': 'approve'})['record']
@@ -129,7 +129,7 @@ def test_bulk_availability_update_then_request_undo_restores_the_same_absence(h)
         absence = record(db.scalar(select(m.Availability).where(m.Availability.request_id == request['id'])))
     applied = h.command('mixed_decider', 'bulk.apply', {'items': [
         {'item_kind': 'availability.update', 'target_id': absence['id'], 'expected_revision': absence['revision'],
-         'payload': {'start': '2026-11-01T01:00:00+03:00', **REASON}},
+         'payload': {'start': '2026-11-01T01:00:00+02:00', **REASON}},
         {'item_kind': 'request.undo', 'target_id': request['id'], 'expected_revision': request['revision'],
          'payload': REASON}], **REASON})
     h.command('mixed_decider', **applied['undo'])

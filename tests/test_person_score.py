@@ -28,7 +28,7 @@ def test_grouped_leave_cover_offers_safe_spare_without_weakening_the_maximum(h, 
                     'definition': {'requirements': [{'minimum': 1, 'maximum': maximum}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[absent])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic'})
     w = h.lifecycle(w, 'validate')['workspace']
     stored = h.detail(w)
     source = h.snapshot(w)
@@ -158,8 +158,8 @@ def test_score_reports_issued_penalties_and_legacy_completeness(h, monkeypatch):
     pid = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     workspace = h.shift(h.workspace(), people=[pid])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[pid])['workspace']
     body = h.get('coordinator', '/api/people/' + pid + '/score?open_limit=20')['draft']
     assert body['contributions_complete'] and body['fresh']
     assert body['contributions'] and body['findings'] and body['rule_weights']
@@ -181,8 +181,8 @@ def test_score_reports_issued_penalties_and_legacy_completeness(h, monkeypatch):
                 if key not in ('contributions', 'rule_weights')}
     monkeypatch.setattr(score, 'schedule_score', old_score)
     older = h.workspace(start='2026-10-11', end='2026-10-18')
-    h.publish(h.shift(older, start='2026-10-11T08:00:00+03:00',
-                      end='2026-10-11T12:00:00+03:00', people=[pid])['workspace'])
+    h.publish(h.shift(older, start='2026-10-11T08:00:00+02:00',
+                      end='2026-10-11T12:00:00+02:00', people=[pid])['workspace'])
     legacy = h.get('staff', '/api/people/' + pid + '/score')['published']
     assert not legacy['contributions_complete'] and legacy['rule_weights'] == []
 
@@ -337,7 +337,7 @@ def test_person_score_keeps_partial_pooled_supervision_improvement_at_the_score_
         'definition': {'requirements': [{'minimum': 2}], 'supervision': {
             'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
             'trainees_per_supervisor': 1, 'require_pairing': False}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee'}
                     for pid in (first, second)]
     workspace = retained_staffing(h, h.workspace(), typ=typ['id'], people=participants)['workspace']

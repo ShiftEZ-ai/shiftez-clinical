@@ -567,7 +567,7 @@ def test_calendar_unsure_subscribe_never_reaches_the_next_account(private_feed_b
 def test_live_53_coming_up_lists_more_duties_with_whole_names(browser, live_server, h):
     w = h.workspace('Coming up rota', day(), day(7))
     for n in range(6):
-        w = h.shift(w, f'{day(n)}T08:00:00+03:00', f'{day(n)}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, f'{day(n)}T08:00:00+02:00', f'{day(n)}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(w)
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1368, 'height': 900})
     try:

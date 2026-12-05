@@ -12,10 +12,10 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
     a = h.seed['people'][0]
     w = h.workspace('Published week', '2026-10-04', '2026-10-11')
     for day in (4, 5):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     h.publish(w)
     draft = h.workspace('Draft week', '2026-10-11', '2026-10-18')
-    h.shift(draft, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[a])
+    h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
@@ -69,7 +69,7 @@ def test_preference_balancing_converts_to_a_goal(browser, live_server, h):
 def test_a_target_each_takes_own_targets_from_the_per_person_table(browser, live_server, h):
     a = h.seed['people'][0]
     draft = h.workspace('Draft week', '2026-10-11', '2026-10-18')
-    h.shift(draft, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[a])
+    h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
