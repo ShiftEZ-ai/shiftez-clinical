@@ -219,7 +219,7 @@ def test_missing_acknowledgement_is_required_and_every_decision_can_be_undone(h)
 def test_unknown_person_add_match_exclude_and_undo_do_not_grant_clinical_authority(h):
     batch = mixed_upload(h)
     unknown = gap_for(batch, 'Unlisted Visitor')
-    before = h.get('admin', '/api/catalogues')['people']
+    before = h.get('admin', '/api/catalogues?people_scope=department')['people']
     batch = decide(h, batch, unknown, 'add', replacement={'display_name': 'Unlisted Visitor'})
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
     assert decision['action'] == 'add' and decision['can_undo']
@@ -236,7 +236,7 @@ def test_unknown_person_add_match_exclude_and_undo_do_not_grant_clinical_authori
         assert db.scalar(select(func.count()).select_from(m.Eligibility).where(m.Eligibility.person_id == added.id)) == 0
         assert db.scalar(select(func.count()).select_from(m.Identity).where(m.Identity.person_id == added.id)) == 0
     batch = change(h, batch, 'undo', decision_id=decision['id'])['batch']
-    assert h.get('admin', '/api/catalogues')['people'] == before
+    assert h.get('admin', '/api/catalogues?people_scope=department')['people'] == before
     batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'match', target_id=h.seed['people'][2])
     matched = gap_for(batch, 'Unlisted Visitor')['decision']
     assert matched['target_id'] == h.seed['people'][2]
@@ -261,7 +261,7 @@ def test_score_check_add_undo_refuses_an_edited_record(h):
     batch = decide(h, batch, gap_for(batch, 'Unlisted Visitor'), 'add',
                    replacement={'display_name': 'Unlisted Visitor'})
     decision = gap_for(batch, 'Unlisted Visitor')['decision']
-    person = next(row for row in h.get('coordinator', '/api/catalogues')['people'] if row['id'] == decision['target_id'])
+    person = next(row for row in h.get('coordinator', '/api/catalogues?people_scope=department')['people'] if row['id'] == decision['target_id'])
     h.configure('people', {'display_name': 'Edited visitor', 'active': person['active']}, person['id'], person['revision'],
                 role='coordinator')
     refused = change(h, batch, 'undo', decision_id=decision['id'], status=409)
