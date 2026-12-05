@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .legend_guard import assert_legend_matches
-from .test_browser import browser, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, planner_tool, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_resolve_issues import conflicted, issues_page
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 from .test_browser_rules_in_planner import open_planner, rota, synthetic_rules
@@ -59,8 +59,25 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
         expect(main.locator('li.rt-ln')).to_have_count(5)
         # Staff 01 is of the demo rank: the minimum (Everyone) and the target (the rank line) come from broader lines.
         expect(main.locator('li.rt-ln').filter(has_text='Staff 01(test)').locator('.rc-inh')).to_have_count(2)
-        expect(main.locator('.rt > .view-legend')).to_be_visible()  # after the table it explains
+        key = main.locator('.rt > .view-legend')
+        expect(key).to_be_visible()  # after the table it explains
         assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        assert key.evaluate("k => k.dataset.lgWidth === String(k.clientWidth)"), 'A fitted key names the width it fitted to'
+        # The key narrows inside the guard's own read, so the read starts before the key can refit: it must wait for the
+        # refit (the old guard measured the unfitted key, overflowing with no "+N") and then check the "+N" list.
+        page.evaluate("""() => {
+            const select = Document.prototype.querySelector;
+            document.querySelector = function (selector) {
+                if (selector === '#main') {
+                    delete document.querySelector;
+                    select.call(this, '.rt > .view-legend').style.setProperty('width', '240px');
+                }
+                return select.call(this, selector);
+            };
+        }""")
+        assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
+        expect(key.locator(':scope > .lg-more')).to_have_count(1)
+        key.evaluate("k => k.style.removeProperty('width')")
         no_footer_key(page)
         # Closed again, its lines' marks go and so do their entries.
         toggle.click()
@@ -132,13 +149,25 @@ def test_the_planner_rules_panel_keys_each_rule_state(browser, live_server, h):
         open_planner(page, w)
         page.locator('.wk-day[data-rk]').first.hover()  # the rule map loads on first use
         page.wait_for_function("() => document.querySelector('.planner-main')?.dataset.rkRules === '6'")
-        planner_tool(page, 'Rules in this rota')
         panel = page.get_by_role('dialog', name='Rules in this rota')
-        expect(panel.locator('.rk-row')).to_have_count(4)  # the met rest folds under "N more are met"
-        panel.locator('.rk-fold').click()
-        expect(panel.locator('.rk-row')).to_have_count(6)
-        expect(panel.locator('.view-legend')).to_contain_text('Must fix')
+        key = panel.locator('.view-legend')
+        explanations = '**/api/workspaces/*/rules-explained'
+        with holding(page) as held:
+            held.hold(explanations)
+            planner_tool(page, 'Rules in this rota')
+            wait_until(page, lambda: held[explanations], 'Rules panel did not request its explanations')
+            expect(panel).to_have_attribute('aria-busy', 'true')
+            expect(panel.locator('.rk-row')).to_have_count(4)  # the met rest folds under "N more are met"
+            panel.locator('.rk-fold').click()
+            expect(panel.locator('.rk-row')).to_have_count(6)
+            expect(key).to_contain_text('Must fix')
+            fallback = key.get_attribute('data-lg-key')
+            assert fallback
+            held.release(explanations)
         assert_legend_matches(page, root='.rk-panel', expect_marks=['issue:error', 'issue:warning', 'state:met'])
+        assert panel.get_attribute('aria-busy') is None
+        assert key.get_attribute('data-lg-key') == fallback
+        expect(key).to_contain_text('Must fix')
         # Folded again, only the rules with issues are drawn: the key follows.
         panel.locator('.rk-fold').click()
         expect(panel.locator('.rk-row')).to_have_count(4)
@@ -186,5 +215,41 @@ def test_the_planner_rules_panel_keeps_its_key_when_the_rule_sentences_arrive(br
         expect(panel.locator('.rk-row')).to_have_count(6)
         expect(panel.locator('.rk-fold')).to_be_focused()
         assert_legend_matches(page, root='.rk-panel', expect_marks=['issue:error', 'issue:warning', 'state:met'])
+    finally:
+        context.close()
+
+
+def test_legend_guard_reads_the_committed_view_after_replacement(browser):
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.set_content("""
+            <style>.view-legend { display: flex; list-style: none; margin: 0; padding: 0 }</style>
+            <main id="main" aria-busy="true">
+              <span data-lg="k1:provisional">Provisional mark</span>
+              <ul class="view-legend" data-lg-key="k1"><li data-lg-entry="k1:provisional">Provisional mark</li></ul>
+            </main>
+            <template>
+              <span data-lg="k2:committed">Committed mark</span>
+              <ul class="view-legend" data-lg-key="k2"><li data-lg-entry="k2:committed">Committed mark</li></ul>
+            </template>
+        """)
+        page.evaluate("""() => {
+            const select = document.querySelector.bind(document);
+            const view = select('#main'), next = select('template');
+            document.querySelector = selector => {
+                const found = select(selector);
+                if (found === view && view.getAttribute('aria-busy') === 'true') {
+                    // Commit after the initial lookup and before any subsequent browser call can inspect the key.
+                    queueMicrotask(() => {
+                        view.replaceChildren(next.content);
+                        view.removeAttribute('aria-busy');
+                        for (const key of view.querySelectorAll('.view-legend')) key.dataset.lgWidth = key.clientWidth;
+                    });
+                }
+                return found;
+            };
+        }""")
+        assert assert_legend_matches(page, expect_marks=['committed']) == {'committed'}
     finally:
         context.close()
