@@ -3,6 +3,7 @@ permissions:
   contents: read
 jobs:
   tests:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: ${{ inputs.suite }}
     if: vars.HOSTED_CI_ENABLED == 'true' && !github.event.repository.private
     permissions:
@@ -25,6 +26,7 @@ jobs:
       UNIT_COUNT: ${{ inputs.unit_count }}
       BROWSER_COUNT: ${{ inputs.browser_count }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
+      PR_LOCAL_INPUTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
       REPLICA: ${{ inputs.replica }}
       BASE_SHA: ${{ inputs.base_sha }}
       CENSUS_BASE_DIR: ${{ github.workspace }}/.base-census
@@ -77,12 +79,23 @@ jobs:
         esac
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ inputs.trusted_sha }}
+        ref: refs/heads/${{ github.event.repository.default_branch }}
         path: .trusted-controls
         fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Pin the protected Checks controls
+      if: inputs.bootstrap != 'true'
+      working-directory: .trusted-controls
+      env:
+        CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
+      run: |
+        if ! [[ "$CHECKS_CONTROLS" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD; then
+          echo 'Checks controls are outside the protected branch history'
+          exit 1
+        fi
+        git switch --detach "$CHECKS_CONTROLS"
     - name: Detect bootstrap controls
       id: bootstrap
       working-directory: .
@@ -107,18 +120,45 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Bind the candidate to the triggering event
+      id: event-candidate
+      working-directory: .
+      env:
+        CHECKS_CANDIDATE: ${{ inputs.candidate_sha }}
+        CHECKS_CONTROLS: ${{ inputs.trusted_sha }}
+      run: |
+        selection=$(mktemp)
+        GITHUB_OUTPUT="$selection" python3 -I .trusted-controls/.github/scripts/trusted_ci.py select
+        for field in "candidate_sha=$CHECKS_CANDIDATE" "trusted_sha=$CHECKS_CONTROLS" "measurement=$MEASUREMENT"; do
+          if ! grep -Fxq -- "$field" "$selection"; then
+            echo 'Checks revisions differ from the event and protected controls'
+            exit 1
+          fi
+        done
+        sed -n 's/^candidate_sha=/candidate=/p' "$selection" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
-        ref: ${{ inputs.candidate_sha }}
+        ref: ${{ steps.event-candidate.outputs.candidate }}
         path: candidate
         fetch-depth: 0
         persist-credentials: false
         submodules: false
         lfs: false
+    - name: Bind the census revision to the triggering event
+      id: event-census
+      run: |
+        context=$(mktemp)
+        GITHUB_OUTPUT="$context" python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" context --measurement "$MEASUREMENT"
+        census=$(sed -n 's/^census_base_sha=//p' "$context")
+        if [ "$census" != "$CENSUS_BASE_SHA" ] || { [ "$MEASUREMENT" != true ] && [ -z "$census" ]; }; then
+          echo 'Checks census base differs from the event census base'
+          exit 1
+        fi
+        printf 'census=%s\n' "$census" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       if: github.event_name != 'pull_request' || inputs.bootstrap == 'true' || inputs.census_base_sha != inputs.trusted_sha
       with:
-        ref: ${{ inputs.census_base_sha }}
+        ref: ${{ steps.event-census.outputs.census }}
         path: .base-census
         fetch-depth: 0
         persist-credentials: false
@@ -131,6 +171,7 @@ jobs:
         test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
         git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
     - name: Load artifact transport from the workflow commit
+      if: env.PR_LOCAL_INPUTS != 'true' || inputs.suite == 'browser'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.workflow_sha }}
@@ -146,18 +187,30 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT_ATTEMPT: ${{ inputs.artifact_attempt }}
+        SHARD_PLAN: ${{ inputs.shard_plan }}
         INCLUDE_PLAN: ${{ github.event_name == 'pull_request' && inputs.bootstrap != 'true' && (inputs.suite != 'unit' || inputs.shard != 1) }}
       run: |
-        inputs=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        set -o pipefail
+        inputs=()
+        if [ "$PR_LOCAL_INPUTS" != true ]; then
+          inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
+        fi
         if [ "$SUITE" = browser ]; then
           inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
-          inputs+=(--artifact "ci-plan-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/checks-plan")
-        fi
-        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
-        if [ "$INCLUDE_PLAN" = true ]; then
+          if [ "$PR_LOCAL_INPUTS" = true ]; then
+            test "${#SHARD_PLAN}" -gt 0
+            test "${#SHARD_PLAN}" -le 65536
+            mkdir -p "$RUNNER_TEMP/checks-plan"
+            printf '%s' "$SHARD_PLAN" | base64 -d | gzip -d > "$RUNNER_TEMP/checks-plan/shard-plan.json"
+          else
+            inputs+=(--artifact "ci-plan-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/checks-plan")
+          fi
           printf 'plan=%s/checks-plan/shard-plan.json\n' "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+        fi
+        if [ "${#inputs[@]}" -gt 0 ]; then
+          python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .trusted-controls "${inputs[@]}"
         fi
     - name: Install the committed runtime pins
       env:
@@ -184,6 +237,11 @@ jobs:
         "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
+    - name: Build web inputs for default-branch PR shards
+      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
+      run: |
+        python scripts/build_web.py
+        python scripts/compiled_client.py stamp
     - name: Restore the locked Chromium and install system dependencies
       if: inputs.suite == 'browser'
       run: |
@@ -269,6 +327,7 @@ jobs:
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
+        CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule')
@@ -324,6 +383,9 @@ jobs:
       suite:
         type: string
         required: true
+      pr_unit_only:
+        type: boolean
+        default: false
       shard:
         type: number
         required: true
@@ -336,6 +398,9 @@ jobs:
       plan_sha256:
         type: string
         required: true
+      shard_plan:
+        type: string
+        required: false
       allowance_date:
         type: string
         required: true

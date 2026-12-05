@@ -251,6 +251,17 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
+def apply_deficit_issue(entry, slots):
+    if entry['id'] == 'allocation_order':
+        return ('apply_max_deficit',), 'A maximum apply deficit for allocation order or trainee places requires the shared round count.'
+    if not slots or any(slot['kind'] != 'block_quota' for _, slot, _ in slots):
+        return ('apply_max_deficit',), 'A maximum apply deficit requires an advisory quota bound or target with a person and period count.'
+    for key, slot, level in slots:
+        if level not in ADVISORY and not (level is None and slot['advisory']):
+            return ('numbers', key, 'level'), 'This number must be advisory when an Apply deficit limit is set. Clear the limit to use this strength.'
+    return None
+
+
 def safety_slot_policy(entry, key, rule, line):
     """Resolve a catalogue number to its contract-declared safety merge policy."""
     from .schemas import safety_merge_policy
