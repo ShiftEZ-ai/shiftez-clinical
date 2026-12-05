@@ -1429,12 +1429,13 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
         with transaction(engine, write=True) as db:
             if populated:
                 seed = historical_seed(db)
-                later = m.Department(organisation_id=seed['organisation_id'], name='Later test department')
-                db.add(later)
-                db.flush()
+                departments = Table('departments', MetaData(), autoload_with=db.connection())
+                later_id = m.uid()
+                db.execute(departments.insert().values(id=later_id, revision=1, created_at=m.now(),
+                           organisation_id=seed['organisation_id'], name='Later test department', generation_defaults={}))
                 start = date(2026, 1, 1)
                 db.add_all([
-                    m.RoleBinding(department_id=later.id, identity_id=seed['identities']['operator'],
+                    m.RoleBinding(department_id=later_id, identity_id=seed['identities']['operator'],
                                   role='admin', starts_on=start),
                     m.RoleBinding(department_id=seed['department_id'], identity_id=seed['identities']['coordinator'],
                                   role='admin', starts_on=start, revoked=True, created_at=datetime(2025, 1, 1, tzinfo=timezone.utc)),
@@ -1472,6 +1473,29 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
             with pytest.raises(IntegrityError, match='(?i)check constraint'), engine.begin() as connection:
                 connection.execute(binding.insert().values(identity_id=seed['identities']['admin'],
                     department_id=seed['department_id'], role='unknown', starts_on=date(2026, 1, 1)))
+    finally:
+        engine.dispose()
+
+
+def test_agent_access_upgrade_preserves_department_data_and_defaults_off(session_limits_database):
+    from .migration_support import historical_seed
+
+    cfg = manage.alembic_config(session_limits_database)
+    command.upgrade(cfg, '0164_session_activity')
+    engine = make_engine(session_limits_database)
+    try:
+        with transaction(engine, write=True) as db:
+            historical_seed(db)
+            old = Table('departments', MetaData(), autoload_with=db.connection())
+            department = db.execute(old.select()).mappings().one()
+        command.upgrade(cfg, '0165_agent_access')
+        with engine.connect() as db:
+            departments = Table('departments', MetaData(), autoload_with=db)
+            updated = db.execute(departments.select()).mappings().one()
+            assert dict(updated) == {**department, 'agent_access_enabled': False,
+                                     'agent_idle_days': None, 'agent_max_days': None}
+            assert set(inspect(db).get_table_names()) >= {'agent_clients', 'agent_consents', 'agent_grants',
+                                                         'agent_tokens', 'agent_calls'}
     finally:
         engine.dispose()
 
@@ -2005,6 +2029,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'WishLedger',  # derived wish points per publication, rebuilt when an amendment supersedes it (wishes and outcomes stay)
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence
+                'AgentConsent',  # bounded pruning of expired single-use consent state; grant audit events are retained
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained

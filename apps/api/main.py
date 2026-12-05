@@ -53,6 +53,7 @@ from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, projection_json_value
+from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
@@ -271,9 +272,10 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
+        bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
-            after_response.add_task, has_session_cookie=bool(request.cookies.get(cookie_name)))
+            after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
@@ -289,7 +291,14 @@ def create_app(settings: Settings | None = None, engine=None):
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        if not safe_method and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
+        origin = request.headers.get("origin")
+        if bearer_endpoint:
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+        else:
+            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+        if bearer_endpoint and not app.state.settings.agent_access_enabled:
+            response = Response(status_code=404)
+        elif rejects_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
@@ -4135,6 +4144,20 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator")
             return {"batch": record(scoped(db, m.ImportBatch, batch_id, actor))}
 
+    @app.get("/api/agent-grants", response_model=s.AgentGrantList)
+    def department_agent_grants(request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings)
+
+    @app.get("/api/people/{person_id}/agent-grants", response_model=s.AgentGrantList)
+    def person_agent_grants(person_id: s.ID, request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings, person_id=person_id)
+
     @app.get("/api/access")
     def access_list(request: Request):
         with transaction(engine) as db:
@@ -4656,6 +4679,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def account_link_page(token: str):
         return await index()  # the app reads the token from the address and asks the API about it
 
+    agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 
 

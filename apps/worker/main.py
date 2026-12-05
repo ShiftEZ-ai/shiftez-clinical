@@ -1447,7 +1447,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
     """Hard-delete one bounded batch of expired sessions and of login attempts older than the sign-in rate-limit
     window (plus a day), at most every 10 minutes. Both are expired security state that authorises nothing, not
     operational records or evidence. Authentication events have separate reviewed retention; other audit
-    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions."""
+    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions.
+    Expired agent consent requests are pruned in the same bounded pass."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     retention_days = settings.password_login_audit_retention_days
     if not 30 <= retention_days <= 3650 or not 1 <= batch <= 500:
@@ -1457,7 +1458,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
     moment = m.now()
     with transaction(engine, write=True) as conn:
         from apps.api.auth import pending_activity_clause
-        from apps.api.services import mailboxes
+        from apps.api.services import agent_oauth, mailboxes
         mailboxes.prune(conn, settings)
         cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
         consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
@@ -1469,7 +1470,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
         removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount)
+                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
+                   + agent_oauth.prune_expired_consents(conn, moment, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:

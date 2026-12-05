@@ -111,6 +111,7 @@ COMMAND_SCOPES = {
     'table_view': ('settings',), 'planner_view': ('settings',), 'department': ('settings', 'access'),
     'branding': ('settings',), 'email': ('settings', 'inbox'), 'integration': ('settings',),
     'calendar_feed': ('settings',),
+    'agent_grant': (),  # Grant revocation does not announce account activity to department subscribers.
     'identity': ('access',), 'role': ('access',), 'account': ('access',), 'session': ('access',),
     'self_approval': ('access',), 'review_route': ('access', 'workspace'),
     'review_delegation': ('access', 'workspace'), 'absence_report': ('settings', 'requests'),
