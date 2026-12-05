@@ -981,6 +981,7 @@ jobs:
     - opened
     - synchronize
     - reopened
+    - edited
   merge_group:
     types:
     - checks_requested
