@@ -655,6 +655,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     by_person, by_shift = defaultdict(list), defaultdict(list)
     # Coverage stays first; advisory instances feed the same normalized components as the score.
     coverage, desired_coverage, coverage_score_rows = [], [], []
+    repair_shortfalls = defaultdict(list)
     diagnostic_minima, diagnostic_minimum_depth = [], []
     staffing_targets = [] if relative_fair_share else None
     staffing_choices = []
@@ -1034,6 +1035,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if not kept_gap:
                 diagnostic_domains[deficit.index] = max(0, capacity)
             if subject in selected:
+                if kept_gap and capacity > 0:
+                    repair_shortfalls[deficit.index].append(expression - bound)
                 pooled_anchors = {sid for sid in sessions if sid in selected} or {subject}
                 coverage_weight = len(pooled_anchors)
                 coverage_floor_rows.append({'shift_id': subject, 'code': 'SCOPED_COVERAGE_GAP',
@@ -1080,6 +1083,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if staffed is not None:
             floor.only_enforce_if(staffed)
         if not isinstance(deficit, int) and sid in selected:
+            if minimum and (open_extra or sid in retained_gap_sessions):
+                demand = minimum if staffed is None else minimum * staffed
+                repair_shortfalls[deficit.index].append(demand - expression)
             coverage.append(minutes * deficit)
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
                                         'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
@@ -1116,6 +1122,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 model.add_hint(var, int(was_lead))
             else:
                 lead_terms[sid, pid] = 0
+                p['team_lead'] = False  # No lead variable will overwrite this flag in the proposal.
 
     for shift in shifts:
         lead = leadership.summary(data, shift)
@@ -1553,9 +1560,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 repair_targets[i] = model.new_int_var(0, r['target'], 'dropped_desired_cover')
                                 desired_coverage.append(repair_targets[i])
                             model.add(cover + repair_targets[i] >= kept_target)
+                            repair_shortfalls[repair_targets[i].index].append(kept_target - cover)
                     else:
                         deficit = model.new_int_var(0, r['target'], 'desired_cover')
                         model.add(cover + deficit >= r['target'])
+                        repair_shortfalls[deficit.index].append(r['target'] - cover)
                         desired_coverage.append(minutes * deficit)
                 seats = defaultdict(list)
                 for clause in r['capabilities']:
@@ -2011,6 +2020,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'diagnostic_domains': diagnostic_domains,
         'diagnostic_objectives': diagnostic_objectives,
         'coverage_floor_rows': coverage_floor_rows,
+        'repair_shortfalls': repair_shortfalls,
     }
 
 
@@ -2064,12 +2074,9 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         if checkpoint is not None:
             control.phase('checkpoint_preparation')
         state = prepared_state(key, prepared) if checkpoint is not None else {'key': key, 'hint': []}
-        # A changed rule/input fingerprint invalidates the serialized model, but
-        # the compact assignment-id checkpoint is still useful.  It is repaired
-        # against the freshly prepared model below instead of being discarded.
+        # The prepared model no longer matches, but its saved staffing can seed the new search.
         if saved_checkpoint.get('checkpoint_assignments'):
             state['checkpoint_assignments'] = saved_checkpoint['checkpoint_assignments']
-            state['has_solution'] = True
         state['search_elapsed_seconds'] = control.search_spent
         if checkpoint is not None:
             checkpoint(state)
@@ -2103,26 +2110,11 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     prepared['data']['_check_budget'] = control.check
     prepared['before_data']['_check_budget'] = control.check
 
-    hint_repaired = False
-    if not reused and state.get('checkpoint_assignments'):
-        selected_pairs = {tuple(pair) for pair in state['checkpoint_assignments']
-                          if isinstance(pair, (list, tuple)) and len(pair) == 2}
-        repaired = [0] * prepared['score_variable_start']
-        # Preserve the preparation's safe defaults (lead/supervision and
-        # existing assignments), then overlay only assignment ids that still
-        # exist in the new model.  Ineligible/stale checkpoint pairs are left
-        # out and the normal search can repair them.
-        original_hint = prepared['model'].proto.solution_hint
-        for index, value in zip(original_hint.vars, original_hint.values):
-            if index < len(repaired):
-                repaired[index] = value
-        for pair, variable in prepared['choices'].items():
-            if variable.index < len(repaired):
-                repaired[variable.index] = int(pair in selected_pairs)
-        if repaired:
-            state['hint'] = repaired
-            state['has_solution'] = True
-            hint_repaired = True
+    hint = state.get('hint') or []
+    has_solution = state.get('has_solution', bool(hint)) and (bool(hint) or prepared['score_variable_start'] == 0)
+    saved_staffing = ({tuple(pair) for pair in (state.get('checkpoint_assignments') or ())
+                       if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(v, str) for v in pair)}
+                      if not has_solution and not feasibility_only and not diagnostic_proposal else set())
 
     last_checkpoint = [None]
 
@@ -2159,9 +2151,8 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
     control.checkpoint_solution = keep_hint
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
-                     diagnostic_proposal, deterministic, hint=state.get('hint', []),
-                     has_solution=state.get('has_solution', bool(state.get('hint'))),
-                     hint_repaired=hint_repaired,
+                     diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
+                     saved_staffing=saved_staffing,
                      record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
                                              and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     if result['status'] == 'requirements_conflict' and checkpoint is not None and not _diagnostic_continuation:
@@ -2196,12 +2187,13 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
 
 
 def _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
-            deterministic, *, hint, has_solution, hint_repaired=False, result, data, selected, editable, tolerated, gap_before, choices, pairings,
+            deterministic, *, hint, has_solution, result, data, selected, editable, tolerated, gap_before, choices, pairings,
             overtime_choices, lead_vars, participants, by_shift, decisions, counted_shifts, objectives, objective_order,
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, record_strict_attempts=False, score_program=None):
+            coverage_floor_rows, repair_shortfalls, record_strict_attempts=False, score_program=None,
+            saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
     if not deterministic:
@@ -2250,6 +2242,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             # 5-10x sooner than the LP worker (it rarely proves a best above 0; the plateau stop ends those).
             solver.parameters.subsolvers.append('core')
         return solver
+
+    def set_solve_budget(solver, budget):
+        if deterministic:
+            # Work units decide; the wall-clock limit only guards against a runaway.
+            solver.parameters.max_deterministic_time = budget
+            budget = 60 + 20 * budget
+        solver.parameters.max_time_in_seconds = budget
+
     solver = new_solver()
     deadline = clock() + time_budget_seconds if deterministic else None
     remaining_search = (lambda: deadline - clock()) if deterministic else control.remaining
@@ -2329,9 +2329,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         budget = options.diagnostic_seconds
         evaluator = new_solver()
         evaluator.parameters.num_workers = 1
-        evaluator.parameters.max_time_in_seconds = budget if not deterministic else 60 + 20 * budget
-        if deterministic:
-            evaluator.parameters.max_deterministic_time = budget
+        set_solve_budget(evaluator, budget)
         # Completion has its own finite allowance; every accepted candidate still passes canonical validation.
         control.phase('validation')
         try:
@@ -2370,19 +2368,49 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             values, pairs, overtime_values, lead_values = keep_incumbent(hint)
             compiled_score_complete = False
         elif status == cp_model.INFEASIBLE:
-            if hint_repaired:
-                # Rules or eligibility may have changed since the checkpoint.
-                # A repaired hint is advisory; discard it and solve the new
-                # model rather than turning a stale hint into a translation
-                # failure.
-                has_solution = False
-                hint = []
-                model.clear_hints()
-            else:
-                return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
+            return {**result, 'status': 'translation_error', 'message': 'The saved solution no longer satisfies its prepared model.'}
         else:
             return {**result, 'status': 'model_invalid' if status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'candidate_evidence': evidence}
+
+    if saved_staffing and not saved_staffing.isdisjoint(choices) and available_search() > 0 and not control.clock_stop_due():
+        repair = model.clone()
+        repair.clear_objective()
+        repair.clear_hints()
+        # The seed must carry the actual shortfall even if the next optimization times out.
+        for index, gaps in repair_shortfalls.items():
+            control.check()
+            repair.add_max_equality(repair.get_int_var_from_proto_index(index), [0, *gaps])
+        variables = repair.proto.variables
+        saved_duties = {sid for sid, _ in saved_staffing}
+        for shift in shifts:
+            control.check()
+            sid = shift['id']
+            if sid not in saved_duties:
+                continue
+            for pid in by_shift[sid]:
+                pair = sid, pid
+                if pair in decisions and not trainee_intervals(data, shift, participants[pair]):
+                    domain = variables[choices[pair].index].domain
+                    assigned = int(pair in saved_staffing)
+                    domain.clear()
+                    domain.extend([assigned, assigned])
+        # Keep a share of the existing allowance for unrestricted search even if repair times out.
+        budget = min(options.diagnostic_seconds, available_search() / 2)
+        if budget > 0:
+            repair_solver = new_solver()
+            set_solve_budget(repair_solver, budget)
+            control.stage('finding')
+            repair_status = control.solve(repair_solver, repair, 'repair')
+            if deterministic:
+                spent[0] += control.last_solve_deterministic_time
+            if repair_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                # The restricted solve gives a full-model incumbent, never a global objective proof.
+                solver, status = repair_solver, repair_status
+                if control.first_solution_seconds is None:
+                    control.first_solution_seconds = time.monotonic() - control.started
+                values, pairs, overtime_values, lead_values = keep_incumbent()
+        del repair, variables
 
     # Two passes over the priorities. The first searches a shortlist of candidates per duty (a few times its places,
     # spread so everyone gets a similar number of chances, always with whoever is there now and enough people with
@@ -2392,13 +2420,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     # Every rule is in the model in both passes; the shortlist only narrows who the first pass may choose.
     control.phase('preparation')
     shortlist_started = time.monotonic()
-    width = options.shortlist_width
+    width = options.shortlist_width if values is None else 0
     chances, shortlisted = defaultdict(int), set(snapshot.get('_greedy_placements', ()))
-    for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])):
+    for shift in sorted(shifts, key=lambda s: (aware(s['start']), s['id'])) if width else ():
         control.check()
         sid = shift['id']
         people = [pid for pid in by_shift[sid] if (sid, pid) in decisions]
-        if not people or not width:
+        if not people:
             continue
         definition, start, end = effective_type_definition(data, shift), aware(shift['start']), aware(shift['end'])
         lead = leadership.summary(data, shift) or {}
@@ -2617,12 +2645,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     budget = available_search() - protected - (limit / 2 if split_core else 0)
                     if budget <= 0:
                         break
-                if deterministic:
-                    # Work units decide; the wall-clock cap only guards against a runaway (never reached in practice).
-                    trial_solver.parameters.max_deterministic_time = budget
-                    trial_solver.parameters.max_time_in_seconds = 60 + 20 * budget
-                else:
-                    trial_solver.parameters.max_time_in_seconds = budget
+                set_solve_budget(trial_solver, budget)
                 # Native initialization/termination can exceed its requested time limit. Once a full-model
                 # incumbent exists, do not spend the final-check reserve on an improvement slice shorter than
                 # the largest observed time to a first incumbent. This estimate includes initial search.
