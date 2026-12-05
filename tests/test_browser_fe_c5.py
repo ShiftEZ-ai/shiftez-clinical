@@ -91,6 +91,20 @@ def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, al
     check_approval_step(browser, live_server, all_roles, 'week')
 
 
+def test_schedule_opens_a_new_review_with_an_earlier_home_reply(browser, live_server, h):
+    draft = h.shift(h.workspace('New review on Schedule'))['workspace']
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        prior = page.evaluate("async () => (await window.importBundle('api.js')).background('/api/home')")
+        assert all(item['key'] != 'reviews' for item in prior['attention'])
+        rota = h.lifecycle(draft, 'submit')['workspace']
+        navigate(page, 'planner')
+        expect(page).to_have_url(re.compile(rf'edit={rota["id"]}'))
+        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_year_view_shows_approve_only_to_whoever_decides_the_step(browser, live_server, all_roles):
     check_approval_step(browser, live_server, all_roles, 'year')
 

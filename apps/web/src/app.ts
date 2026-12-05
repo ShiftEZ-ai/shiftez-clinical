@@ -2719,8 +2719,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     const publishedToday=!planDayFromRoute&&work.some(w=>w.status==='published'&&w.starts_on<=today&&today<w.ends_on);
     const pool=planDayFromRoute||publishedToday||covering.length?covering:drafts;
     const first=defaultRota(pool,me!.roles,new Set());
+    // A kept Home reply can predate a submission or decision in another tab.
     const review=first?.status!=='approved'&&pool.some(w=>w.status==='submitted')
-      ?await get<HomeData>('/api/home',{quiet:true}).then(reviewAttention,()=>undefined):undefined;
+      ?await get<HomeData>('/api/home',{quiet:true,fresh:true}).then(reviewAttention,()=>undefined):undefined;
     if(mySerial!==renderSerial)return;
     workspaceId=(review?defaultRota(pool,me!.roles,new Set(review.rota_ids||[])):first)?.id||'';
     if(workspaceId)jumpToDraft=true;else if(planDayFromRoute||drafts.length)draftNone=true;
