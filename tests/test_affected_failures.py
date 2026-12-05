@@ -2,7 +2,10 @@ import json
 import subprocess
 from unittest.mock import Mock
 
+import pytest
+
 from scripts import affected_tests as selector
+from scripts.system_command import LEGACY_PREFIX
 
 
 def test_selection_without_failure_reports_is_unchanged():
@@ -21,6 +24,22 @@ def test_failed_node_from_a_report_joins_the_selection(tmp_path):
     picked = selector.include_failures({"unit": set(), "browser": set()}, [report])
     assert picked == {"unit": {"tests/test_affected_failures.py::test_selection_without_failure_reports_is_unchanged"},
                       "browser": set()}
+
+
+@pytest.mark.parametrize("name,value", [
+    pytest.param("rota_budget", "cpu_budget", id="neutral-budget"),
+    pytest.param(f"{LEGACY_PREFIX}_budget", "cpu_budget", id="legacy-budget"),
+    pytest.param("rota_no_retry", "wall_benchmark", id="neutral-no-retry"),
+    pytest.param(f"{LEGACY_PREFIX}_no_retry", "wall_benchmark", id="legacy-no-retry"),
+])
+def test_failed_budget_report_is_not_selected_for_an_ordinary_run(tmp_path, name, value):
+    report = tmp_path / "junit.xml"
+    report.write_text(
+        '<testsuite><testcase classname="tests.test_affected_failures" name="test_selection_without_failure_reports_is_unchanged">'
+        f'<properties><property name="{name}" value="{value}"/></properties>'
+        '<failure/></testcase></testsuite>', encoding="utf-8")
+    with pytest.raises(ValueError, match="need a repaired candidate and separate qualification"):
+        selector.include_failures({"unit": set(), "browser": set()}, [report])
 
 
 def _repo(path, *branches):
