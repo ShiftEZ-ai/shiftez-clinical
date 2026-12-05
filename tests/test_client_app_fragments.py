@@ -70,7 +70,7 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,ownSavePulse}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
   deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,ownSaves={activity:NaN,n:0},plannerMemo=null;

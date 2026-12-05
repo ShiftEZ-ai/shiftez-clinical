@@ -753,7 +753,8 @@ def apply_generation(db, actor, command):
     unchanged = (workspace.content_revision == receipt['content_revision'] and current == receipt['current_fingerprint']
                  and currency_match(plan['currency_hint'], currency_hint(db, workspace))
                  and proposal_guard_matches(job.result or {}, version, plan['result_guard']))
-    if not unchanged or not (receipt['addition_indexes'] or receipt['removal_indexes']):
+    if not unchanged or receipt['status'] == 'allocation_quality_held' or not (
+            receipt['addition_indexes'] or receipt['removal_indexes']):
         if not unchanged:
             from apps.api.input_changes import changed_facts
             facts = changed_facts(db, job.input_snapshot, current_data, actor.department_id,
@@ -762,6 +763,7 @@ def apply_generation(db, actor, command):
                        'current_fingerprint': current, 'validation_current': False,
                        'addition_indexes': [], 'removal_indexes': [],
                        'changed_facts': facts, 'changed_fact_count': len(facts)}
+            receipt.pop('allocation_quality', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1
@@ -787,9 +789,11 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
-    from packages.domain.recurrence import inactive, series_candidate_allowed
+    from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
+    existing_people = {sid: {p['person_id'] for p in original_shifts[sid]['participants']}
+                       for sid in shift_ids if sid in original_shifts}
     shifts = {row.id: row for chunk in chunks(sorted(shift_ids)) for row in db.scalars(
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
@@ -818,7 +822,8 @@ def apply_generation(db, actor, command):
                 'This proposal has no complete frozen inputs; run auto-schedule again', 409)
         p = addition["participant"]
         require(not inactive(proposed_shifts[shift.id])
-                and series_candidate_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id']),
+                and series_placement_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id'],
+                                             existing_people=existing_people[shift.id]),
                 'STALE_INPUTS', 'This recurring session does not permit the proposed replacement', 409)
         if p.get('id') in promoted:
             continue

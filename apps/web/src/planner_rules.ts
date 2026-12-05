@@ -121,7 +121,7 @@ let openRules=new Set<string>(),openFor='';  // openFor: whose session panel the
 let opener:WeakRef<HTMLElement>|null=null;
 /** Phones: the panel that stepped aside for a highlight, reopened from the highlight bar. */
 let lastPinned:Pinned|null=null;
-let lock:{workspace:string;rule:string}|null=null,preview='';
+let lock:{workspace:string;rule:string}|null=null,preview='',previewRow:Element|null=null;
 /** "Show on the schedule" from the Rules page: locked once the planner has its map. */
 let pending='';
 // Read when used, not at load: record_text pulls this module into Node-run logic tests, which have no matchMedia.
@@ -528,6 +528,7 @@ function drawPanel(focus=false){
   // nothing holding the panel (focus, a screen reader, a test) loses it.
   const keep=old&&pinned&&panelOf.get(old)===pinned?old:null;
   if(!keep)old?.remove();
+  endStalePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
   if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){old?.remove();return;}
   const t=pinned.target,state=pinned;
@@ -552,7 +553,7 @@ function drawPanel(focus=false){
     // Its title holds the keyboard while the rules load, so Esc closes the panel rather than reaching the page behind.
     const h=aside.querySelector<HTMLElement>('h2');
     if((focus||had)&&h&&!aside.contains(document.activeElement)){h.tabIndex=-1;h.focus({preventScroll:true});}
-    drawWhenReady(state,focus);
+    drawWhenReady(state);
     return;
   }
   loadSentences();
@@ -647,6 +648,7 @@ function drawPanel(focus=false){
       if(!shown.length)out.push(el('p',{class:'rk-none muted'},q?'No rule matches that search.':t.kind==='rota'?'No department rules apply to this rota. Basic staffing and overlap checks still apply.':'No rule applies to '+targetWords(t)+'.'));
     }
     list.replaceChildren(...out);
+    endStalePreview();
   }
   renderList();
   markSelection();
@@ -658,10 +660,9 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    // Now, so a key pressed before the next frame (Esc) reaches the panel, not the page behind it; again on that frame
-    // when what opened it took the focus back meanwhile (a menu closing after its action).
+    // Move focus immediately. Only an open can reclaim it on the next frame from a menu closing after its action.
     else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
-      into();requestAnimationFrame(into);}
+      into();if(focus)requestAnimationFrame(into);}
   }
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
@@ -733,14 +734,14 @@ function dutiesOf(personId:string):HTMLElement{
 /** A pinned panel waiting for the rule map draws again once it arrives. Kept out of drawPanel on purpose: a callback
  *  waiting on the network there would share its scope (the panel, and through it the whole view) until the answer came,
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
-function drawWhenReady(state:object,focus:boolean){
+function drawWhenReady(state:object){
   if(!dataNow)return;
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
   const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
-  // Opening it still moves focus in once its rules arrive, unless the person has gone elsewhere meanwhile.
-  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel(focus&&(document.activeElement===document.body||document.activeElement===opener?.deref()||!!shown()?.contains(document.activeElement)));})
+  // The loading panel already took focus on open. A reply only restores focus that is still inside it.
+  loadRuleMap(dataNow).then(()=>{if(mine())drawPanel();})
     .catch(e=>{if(mine())shown()?.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is
@@ -749,10 +750,16 @@ export const answerApplies=(pinnedNow:object|null,state:object,data:WorkspaceDat
 /** Hovering (or focusing) a rule previews its highlight; leaving restores the locked one. */
 function previewOn(node:HTMLElement,r:MapRule){
   if(touch.matches)return;
-  const on=()=>{if(preview!==r.id){preview=r.id;applyHighlight();}},off=()=>{if(preview===r.id){preview='';applyHighlight();}};
+  const on=()=>{previewRow=node;if(preview!==r.id){preview=r.id;applyHighlight();}},off=()=>{if(preview===r.id){preview='';previewRow=null;applyHighlight();}};
   node.addEventListener('mouseenter',on);node.addEventListener('mouseleave',off);
   node.addEventListener('focusin',on);node.addEventListener('focusout',off);
 }
+/** A preview ends with the row that started it, or it would hide the locked highlight until another hover: a row
+ *  drawn again or taken off the page never gets its mouseleave or focusout, and its replacement was never entered.
+ *  Each redraw of rule rows calls this, and the planner calls it once more after it swaps a new page in (it builds
+ *  that page off screen, so a session panel drawn there leaves its old row on screen until the swap). */
+export function endStalePreview(){
+  if(preview&&!previewRow?.isConnected){preview='';previewRow=null;applyHighlight();}}
 /** A row's words (CONTRACT §10): one sentence for the rule here, then its status in words; nothing else when folded (no
  *  rule name, number chip or pill: those are the opened row's and the rule's own page). `changed`: a rota change, an
  *  exception here or a proposal waiting, which keeps the row above the fold. */
@@ -1026,9 +1033,11 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
   const adopt=!keep&&pinned&&!ready()?awaitAdoption(RULE_MORE):()=>{};
-  // Moving the panel drops its focus: it comes back now (an Esc before the next frame closes the panel, not the
-  // selection behind it) and again on that frame, after the rest of the render.
-  if(keep){host.append(keep);if(focused){const back=()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});};back();requestAnimationFrame(back);}}
+  // This runs while the new page is built off screen: the moved rows are out of the document here, so every preview
+  // from them ends (a moved row would also lose the pointer's hover, and no mouseleave would come). Moving the panel
+  // drops its focus: it comes back now (an Esc before the next frame closes the panel, not the selection behind it)
+  // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
+  if(keep){host.append(keep);endStalePreview();if(focused){const back=()=>{if(keep.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});};back();requestAnimationFrame(back);}}
   else drawPanel();
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
