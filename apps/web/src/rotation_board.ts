@@ -1,4 +1,5 @@
 import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
 import {get,command,instant,request,sessionChanged} from './api.js';
@@ -375,8 +376,9 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       if(own&&!change)acts.push(button('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
         acts.push(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',async()=>{const x=await command<{message:string;removed:number}>('rotation.remove',{items:[{id:r.id,revision:r.revision}],reason:'Removed from the rotation board'});
-          notify(x.message,x.removed?'success':'warning');close();await ctx.refresh();},'ghost danger');
+        const remove=button('Remove',()=>coverConfirmation('Remove rotation','The earlier record stays in the history.','Remove',
+          reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
+          async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);
       }
       if(acts.length)body.append(el('div',{class:'actions rb-panel-foot'},...acts));
