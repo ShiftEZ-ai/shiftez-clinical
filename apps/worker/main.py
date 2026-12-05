@@ -526,7 +526,11 @@ def queue_generation_outcome(db, job):
     from apps.api.serialization import job_outcome
     outcome = job_outcome(job.status, job.result)
     if outcome != 'cancelled':
-        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=f'generation-finished:{job.id}',
+        prior_attempts = (job.search_control or {}).get('attempts_before_requeue')
+        event_key = f'generation-finished:{job.id}'
+        if prior_attempts is not None:
+            event_key += f':{prior_attempts}'
+        db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
 
 
@@ -686,7 +690,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.progress = job_progress_record(old.progress)
                 old.revision += 1
                 continue
-        old.status = "queued" if old.attempts < 3 else "failed"
+        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0)
+        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
         old.error_code = "WORKER_LEASE_EXPIRED"
         native_cp_sat = old.kind == "generation" and old.input_snapshot.get('generation_engine') == 'cp_sat'
         if native_cp_sat and stale_generation_compiler(old.input_snapshot):

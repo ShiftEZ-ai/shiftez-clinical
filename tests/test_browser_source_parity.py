@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, live_server, navigate  # noqa: F401
+from .test_browser import add_filter, browser, live_server, navigate, restart_app  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
 from .test_browser_rule_filter_builder import pick
@@ -353,6 +353,8 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
             navigate(page, f'rules/workload_limit/{line_id}')
         expect(page.locator('.rc-waiting')).to_have_count(0)
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
+        restart_app(page)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
     finally:
         context.close()
 
@@ -377,6 +379,7 @@ def test_weekend_workload_measure_saves_an_anchored_block(browser, live_server, 
         assert (quota['metric'], quota['window_days'], quota['window_anchor_on']) == ('weekends', 28, '2026-09-03')
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{line_id}')
+        restart_app(page)
         expect(panel.get_by_label('Measure', exact=True)).to_have_value('weekends')
     finally:
         context.close()
