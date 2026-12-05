@@ -2,7 +2,7 @@ import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,mult
 import type {Catalogues} from './types.js';
 import {lastDayIncluded} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
+import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
@@ -461,7 +461,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
   async function load(){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
-    try{await ctx.ready();const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    // A remembered named view's day first (a reload): the list then draws once, for it.
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read)return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
     catch(e){if(n!==read||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));}
   }
   function draw(){
@@ -481,7 +482,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key)},
-      asOf:day=>{asOf=day;void load();},afterChange:load,
+      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.

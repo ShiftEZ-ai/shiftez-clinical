@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -65,6 +65,31 @@ def cell(grid, column, *texts):
 
 def stage_bar(main):
     return main.locator('.stage-bar')
+
+
+def test_the_bulk_editor_waiting_for_its_saved_views_says_so(browser, live_server, h):
+    """Issue 2414 (the Design Lead's words): reloaded on a saved view it remembers, the Bulk editor waits for the views
+    under its own skeleton, and the one polite status says "Loading saved views…", not "Loading clinic permissions…"."""
+    context, page = sign_in(browser, live_server, CRED)
+    try:
+        main, _ = open_sheet(page)
+        toolbar(main, 'Saved views').get_by_role('menuitem', name='New view…').click()
+        dialog = page.get_by_role('dialog', name='New view', exact=True)
+        dialog.get_by_label('View name', exact=True).fill('Permissions as saved')
+        dialog.get_by_role('button', name='Save view', exact=True).click()
+        expect(dialog).not_to_be_visible()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Permissions as saved'))).to_be_visible()
+        views = re.compile(r'/api/table-views\?table=bulk-editor-eligibilities')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            wait_held(page, held[views])
+            expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
+            held.release(views)
+        expect(main.get_by_role('grid', name='Clinic permissions sheet')).to_be_visible()
+        expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
+    finally:
+        context.close()
 
 
 def test_sheet_date_filters_use_relative_last_days_and_empty_ends(browser, live_server, h):
