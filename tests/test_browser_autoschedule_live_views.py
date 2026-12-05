@@ -275,13 +275,19 @@ def test_one_better_schedule_plays_as_a_stream_not_a_jump(browser, cp_server, h)
     a, b, c = h.seed['people'][:3]
     context, page, stream, w, (s4, s5, s6, s7) = start_run(browser, cp_server, h, [(4, 8, []), (5, 8, []), (6, 8, []), (7, 8, [])])
     try:
+        # The browser fixture already installed the clock for requestAnimationFrame and performance.now().
+        page.clock.pause_at(page.evaluate('Date.now()') + 1_000)
         page.evaluate(CADENCE)
         stream.progress = IMPROVING
         stream.event(adds=[(s4, a), (s5, b), (s6, c), (s7, a)])
+        page.clock.run_for(3_000)  # Let the active run poll for the batch.
+        status = page.locator('.asl-strip').get_by_role('status')
+        expect(status).to_have_text('Step 3 of 5: Searching')  # A network reply can arrive after the clock advance.
+        page.clock.run_for(400)  # Play the batch through the default update interval and its final frame.
         for s, p in ((s4, a), (s5, b), (s6, c), (s7, a)):
             expect(page.locator(f'#schedule-view .pg-chip[data-session="{s}"][data-person="{p}"]')).to_be_visible()
-        page.wait_for_function('() => window.__starts.length >= 4')
         starts = sorted(page.evaluate('window.__starts'))
+        assert len(starts) >= 4, starts
         assert starts[-1] - starts[0] >= 150, starts  # spread out (one frame would be under 20 ms)
         assert len({round(t / 16) for t in starts}) >= 3, starts  # in several frames
     finally:

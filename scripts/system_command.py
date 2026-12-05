@@ -2,7 +2,7 @@
 
 Same path as the HTTP command bus: `commands.dispatch` validates and applies each command, then a command
 receipt and an audit event are written in the same transaction, so definition history and audit stay consistent.
-The actor is a disabled, non-user identity (issuer urn:fmuc:maintenance) holding exactly the roles each command
+The actor is a disabled, non-user identity holding exactly the roles each command
 requires for this one call; it has no role binding and can never sign in.
 
     docker cp scripts/system_command.py <api>:/tmp/
@@ -17,6 +17,7 @@ import uuid
 
 MAINTENANCE_ISSUER = "urn:fmuc:maintenance"
 MAINTENANCE_SUBJECT = "system-maintenance"
+LEGACY_PREFIX = MAINTENANCE_ISSUER.removeprefix("urn:").removesuffix(":maintenance")
 
 
 def maintenance_identity(db, m, select):

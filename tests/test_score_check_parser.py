@@ -45,8 +45,10 @@ def workbook(sheets, *, shared=(), date1904=False, target=None):
         parts[f'xl/worksheets/sheet{index}.xml'] = ET.tostring(sheet)
     parts['xl/workbook.xml'] = ET.tostring(book)
     parts['xl/_rels/workbook.xml.rels'] = ET.tostring(relationships)
-    parts['xl/styles.xml'] = (f'<styleSheet xmlns="{ns}"><cellXfs>'
-        '<xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/></cellXfs></styleSheet>').encode()
+    parts['xl/styles.xml'] = (f'<styleSheet xmlns="{ns}"><fills><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><cellXfs>'
+        '<xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="20"/><xf numFmtId="0" fillId="1"/>'
+        '</cellXfs></styleSheet>').encode()
     if shared:
         root = ET.Element('sst', xmlns=ns)
         for value in shared:

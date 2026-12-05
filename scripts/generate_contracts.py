@@ -30,7 +30,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.DateSetEntryDeleteInput, s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
            s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
            s.MonitorTokenInput, s.MonitorIntegrationStatus, s.MonitorTokenResult, s.MonitorEvent, s.MonitorIncident,
-           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles,
+           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
@@ -219,6 +219,7 @@ def render():
     content += "export const MAX_WISH_POINTS = " + str(s.MAX_WISH_POINTS) + ";\n"
     content += "export const MAX_SCORE_INPUT = " + str(s.MAX_SCORE_INPUT) + ";\n"
     content += "export const SCORE_CHECK_LIMITS = " + json.dumps(s.SCORE_CHECK_LIMITS) + " as const;\n"
+    content += "export const TIME_RESOLVE_BATCH_MAX = " + str(s.TIME_RESOLVE_BATCH_MAX) + ";\n"
     content += "export const WEB_KEPT_READS = " + json.dumps(s.WEB_KEPT_READS) + " as const;\n"
     content += "export const AI_PROVIDER_KINDS = " + json.dumps(s.AI_PROVIDER_KINDS) + " as const;\n"
     content += "export const AI_REASONING_VALUES = " + json.dumps(s.AI_REASONING_VALUES) + " as const;\n"

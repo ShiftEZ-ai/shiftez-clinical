@@ -37,15 +37,17 @@ def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(clien
     queued count and the delay it chooses) and both confirm handlers are the compiled app's own; time never passes."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     count = cut(source, r"\n\s*(queuedPolls = running\?\.status === 'queued' \? queuedPolls \+ 1 : 0;)")
-    delay = cut(source, r"\n\s*(const watched = \(!target\.hidden \|\| searching\) && !document\.hidden, delay = .*?;)\n")
+    poll = cut(source, r"\n\s*(rearmPoll = \(\) => \{.*?\n\s*\};\n\s*rearmPoll\(\);)\n")
     stop = cut(source, r"(async \(reason\) => \{ await command\('job\.stop_keep_best'.*?await load\(\); \})")
     add = cut(source, r"(async \(reason\) => \{ await command\('job\.add_time'.*?await load\(\); \})")
     got = node(r"""
-let queuedPolls=0;const target={hidden:false},document={hidden:false},searching=false,streamSeen=0,more={value:()=>15};
-const running={id:'run-1',status:'queued'},sent=[],delays=[];
+let queuedPolls=0,timer,rearmPoll;
+const target={hidden:false},document={hidden:false},editable=true,searching=false,streamSeen=0,more={value:()=>15};
+const running={id:'run-1',kind:'generation',status:'queued'},response={jobs:[running]},sent=[],delays=[];
+const window={clearTimeout:()=>{},setTimeout:(_,delay)=>delays.push(delay)};
 const command=async kind=>{sent.push(kind);};
 // One poll of the open panel, as schedulingPanel's load: count the queued reads, then choose when to read next.
-async function load(){""" + count + delay + r"""delays.push(delay);}
+async function load(){""" + count + poll + r"""}
 const stop=""" + stop + ",addTime=" + add + r""";
 await load();await load();await load();       // queued for three reads: backed off to 30 s
 await stop('Fictional reason');              // your own Stop and keep best
@@ -67,7 +69,7 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,ownSavePulse}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
   deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,ownSaves={activity:NaN,n:0},plannerMemo=null;
@@ -214,3 +216,67 @@ console.log(JSON.stringify(runs));""")
         [[], {'name': 'People', 'message': 'Connection lost.', 'retry': 'function'}, True],
         [[['start-up screen', True]], None, False],
     ]
+
+
+def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
+    """Unlinked staff accounts have no personal requests or swaps, so loadNavBadges must not query
+    /api/requests/all for them; linked staff and unlinked coordinators/approvers still fetch the badge."""
+    from apps.api.auth import effective_roles
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits_fn = cut(source, r'\n(const permits = .*?;)\n')
+    badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    cases = [
+        ('unlinked_staff', ['staff'], None, False),
+        ('linked_staff', ['staff'], 'person-1', True),
+        ('unlinked_coordinator', ['coordinator'], None, True),
+        ('unlinked_approver', ['approver'], None, True),
+        ('unlinked_staff_coordinator', ['staff', 'coordinator'], None, True),
+        ('unlinked_staff_approver', ['staff', 'approver'], None, True),
+        ('unlinked_staff_credentialer', ['staff', 'credentialer'], None, False),
+        ('unlinked_admin', sorted(effective_roles({'admin'})), None, True),
+        ('linked_programme_lead', ['programme_lead'], 'person-1', False),
+        ('linked_auditor', ['auditor'], 'person-1', False),
+        ('linked_credentialer', ['credentialer'], 'person-1', False),
+    ]
+    got = node(
+        f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
+        + r"""
+let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0;
+const view='people',seenUnread=null,urls=[];
+const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,
+  unreadCount=n=>({text:String(n),label:`${n} unread`}),
+  setupCounts=async()=>null,ctx=()=>({}),requiredSteps=()=>[],stepDone=()=>true,
+  applyNavBadges=()=>{applied+=1;};
+const background=async path=>{
+  urls.push(path);
+  if(path.startsWith('/api/requests/all'))return {counts:{to_decide:2}};
+  if(path.startsWith('/api/notifications'))return {unread_total:1};
+  if(path.startsWith('/api/workspaces'))return {total:0,workspaces:[]};
+  return {};
+};
+""" + permits_fn + "\n" + badge_sources + "\n" + load_badges + r"""
+const results={};
+for(const [name,roles,person_id] of cases){
+  me={roles,person_id};navBadges={};badgesLoaded=0;badgesLoading=false;badgesOwed=null;applied=0;urls.length=0;
+  await loadNavBadges(true);
+  const full=urls.slice(),fullBadge=navBadges.requests??null;
+  urls.length=0;
+  await loadNavBadges(true,[],new Set(['requests']));
+  results[name]={full,scoped:urls.slice(),badge:fullBadge,applied};
+}
+console.log(JSON.stringify(results));""")
+    for name, _, _, wants_requests in cases:
+        entry = got[name]
+        assert '/api/notifications?limit=1' in entry['full'], (name, entry)
+        assert entry['applied'] == 2, (name, entry)
+        fetched_full = '/api/requests/all?status=waiting&limit=1' in entry['full']
+        fetched_scoped = '/api/requests/all?status=waiting&limit=1' in entry['scoped']
+        assert fetched_full is wants_requests, (name, entry)
+        assert fetched_scoped is wants_requests, (name, entry)
+        if wants_requests:
+            assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
+        else:
+            assert entry['badge'] is None, (name, entry)
