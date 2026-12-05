@@ -160,7 +160,7 @@ def check_allocation_quality_continuation(data, ids, spec):
     assert own_shifts(later) == later_shifts
 
     # A third duty would take the person further from the target, which the saved draft now meets.
-    start, end = '2027-01-04T20:00:00+03:00', '2027-01-04T23:00:00+03:00'
+    start, end = '2027-01-04T20:00:00+02:00', '2027-01-04T23:00:00+02:00'
     added = h.command('coordinator', 'shift.create', {'workspace_id': earlier['id'],
         'assignment_type_id': ids['night_type'], 'location_id': ids['location'], 'service_ids': [ids['earlier_service']],
         'start': start, 'end': end, 'participants': []}, revision=reply['workspace']['revision'])

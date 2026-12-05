@@ -96,7 +96,7 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     [duty] = h.detail(amendment)['shifts']
     url = f"/api/workspaces/{amendment['id']}"
     before = frozen(h, pub)
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
 
     role = 'approver' if submitted else 'coordinator'
     view = h.get(role, url + ('/review' if submitted else ''))
@@ -147,13 +147,13 @@ def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
     typ = extra_type(h)['id']
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     rota = h.shift(h.workspace())['workspace']
-    rota = h.shift(rota, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', typ=typ)['workspace']
+    rota = h.shift(rota, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', typ=typ)['workspace']
     pub = h.publish(rota)['publication_id']
     issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
     assert any(f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == person for f in issued['findings'])
 
     amendment = h.workspace(base=pub)
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     detail = h.detail(amendment)
     other = next(s for s in detail['shifts'] if s['assignment_type_id'] == typ)
     assert detail['change_diff']['sessions'] == []
@@ -286,7 +286,7 @@ def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
 
 def _role_amendment(h, role):
     person, colleague = h.seed['people'][:2]
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     skill = h.seed['capability' if role == 'seat' else 'supervisor_capability']
     people = [person]
     if role == 'lead':
@@ -337,7 +337,7 @@ def _person_cover_amendment(h):
                   numbers={'min': {'value': 1, 'level': 'mandatory'}})
     live = approve(h, propose(h, rule, [scoped])['record'])
     draft = h.shift(h.workspace())['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     pub = h.publish(draft)['publication_id']
     stronger = {**scoped, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
     return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [stronger],
@@ -454,7 +454,7 @@ def cover_rule_amendment(h):
 
     def amendment(case):
         a, b = h.seed['people'][:2]
-        start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
         draft = h.shift(h.workspace())['workspace']
         people, typ = [a], None
         if case == 'condition_trigger':
@@ -510,7 +510,7 @@ def qualification_fact_amendment(h):
             _, draft, _ = _role_amendment(h, 'seat')
             return draft, lambda: retire('capabilities', h.seed['capability']), 'CAPABILITY_GAP'
 
-        start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
         person, colleague = h.seed['people'][:2]
         lead = {'person_id': person, 'start': start, 'end': end, 'team_lead': True}
         typ = None
@@ -640,7 +640,7 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
 
     _, amendment = two_person_duty_amendment(h)
     rota = h.workspace(start='2026-10-11', end='2026-10-18')
-    rota = h.shift(rota, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+    rota = h.shift(rota, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     h.lifecycle(rota, 'validate')
     h.lifecycle(amendment, 'validate')
     with transaction(h.app.state.engine) as db:
@@ -1110,7 +1110,7 @@ def test_published_cover_line_compares_json_and_typed_instants_identically():
     from apps.api.services.published_changes import _changed_cover_lines
     from packages.domain.serialization import json_value
 
-    stamp = aware('2026-10-04T08:00:00+03:00')
+    stamp = aware('2026-10-04T08:00:00+02:00')
     policy = {'department_id': 'department', '_protected_interval': {'start': stamp},
               'definition': {'scope': {'conditions': [{'instant': stamp}]},
                              'severity': 'mandatory', 'rule': {'kind': 'restriction'}}}

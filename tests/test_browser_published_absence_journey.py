@@ -228,7 +228,7 @@ def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(bro
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
     person = h.seed['people'][0]
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
@@ -246,7 +246,7 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
     person = h.seed['people'][0]
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")

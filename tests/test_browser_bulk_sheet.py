@@ -1610,7 +1610,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
 
     def record_leave(person_id, start, end):
         return h.command('coordinator', 'availability.record', {'person_id': person_id, 'kind': 'recorded_leave',
-            'leave_type_id': annual['id'], 'start': start + 'T00:00:00+03:00', 'end': end + 'T00:00:00+03:00',
+            'leave_type_id': annual['id'], 'start': start + 'T00:00:00+02:00', 'end': end + 'T00:00:00+02:00',
             'private_reason': 'Synthetic workbook setup'})['record']
 
     existing = record_leave(third, '2027-04-01', '2027-04-02')
@@ -1674,10 +1674,10 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         apply_rows(3)
         assert len(active_leave(h, (third,))) == 2
         rows = {row['person_id']: row for row in active_leave(h, (first, second))}
-        assert rows[first]['start'].startswith('2027-04-03T21:00')
-        assert rows[first]['end'].startswith('2027-04-05T21:00')
-        assert rows[second]['start'].startswith('2027-04-05T21:00')
-        assert rows[second]['end'].startswith('2027-04-06T21:00')
+        assert rows[first]['start'].startswith('2027-04-03T22:00')
+        assert rows[first]['end'].startswith('2027-04-05T22:00')
+        assert rows[second]['start'].startswith('2027-04-05T22:00')
+        assert rows[second]['end'].startswith('2027-04-06T22:00')
         panel.get_by_role('button', name='Undo the whole change').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert not active_leave(h, (first, second))
@@ -1707,8 +1707,8 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         again.check()
         apply_rows(3)
         spans = {(r['start'][:16], r['end'][:16]) for r in active_leave(h, (first,))}
-        assert spans == {('2027-01-30T21:00', '2027-02-01T21:00'),
-                         ('2027-02-02T21:00', '2027-02-03T21:00'), ('2027-02-03T21:00', '2027-02-04T21:00')}
+        assert spans == {('2027-01-30T22:00', '2027-02-01T22:00'),
+                         ('2027-02-02T22:00', '2027-02-03T22:00'), ('2027-02-03T22:00', '2027-02-04T22:00')}
         assert [row['id'] for row in active_leave(h, (third,))] == [existing['id']]
 
         choose_workbook()

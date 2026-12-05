@@ -156,7 +156,7 @@ def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(bac
         assert value == expected
         # Measured scratch baseline: 57–365 queries, plus repeated full scheduling acquisition.
         # A generous fixed query budget is independent of CPU speed/CI tracing.
-        assert work['sql'].get('SELECT', 0) <= paths[path], work
+        assert work['sql'].get('SELECT', 0) <= paths[path], (path, work)
 
 
 def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeypatch):
@@ -173,6 +173,7 @@ def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeyp
 
 def test_home_and_requests_use_durable_department_reads_after_process_cache_reset(h, monkeypatch):
     """Department reads remain shared when another API worker has no local cache."""
+    h.workspace()  # Durable department projections use a workspace as their storage anchor.
     home_client = h.client('coordinator')
     first_home = home_client.get('/api/home')
     assert first_home.status_code == 200

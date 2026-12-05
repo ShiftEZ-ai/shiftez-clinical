@@ -516,14 +516,14 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
         db.add(series)
         db.flush()
         series_id = series.id
-    calls, original = [], snapshots.snapshot_inputs
+    calls, original = [], snapshots._snapshot_inputs
 
     def counted(*args):
         data = original(*args)
         calls.append((data, deepcopy(data)))
         return data
 
-    monkeypatch.setattr(snapshots, 'snapshot_inputs', counted)
+    monkeypatch.setattr(snapshots, '_snapshot_inputs', counted)
     # Harness.command also GETs the full check; measure only the recurring-creation request.
     response = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
         json={'kind': 'workspace.create', 'payload': {'name': 'Synthetic shared-input creation',

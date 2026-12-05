@@ -131,7 +131,7 @@ def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, mon
              'baseline_solver_status': 'INFEASIBLE', 'proposed_solver_status': candidate['solver_status']}
     assert result['repair_evidence'] == proof
     if scenario == 'stale':
-        h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+        h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
         refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
                             policy['id'], policy['revision'], status=409)
         assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
