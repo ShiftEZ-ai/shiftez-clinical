@@ -67,7 +67,8 @@ def test_role_restore_reuses_binding_and_grant_validation_and_history(h):
     restored = transition(h, "admin", "role.restore", revoked)["record"]
     assert all(restored[key] == row[key] for key in ("id", "identity_id", "role", "starts_on", "ends_on"))
     assert not restored["revoked"] and restored["revision"] == revoked["revision"] + 1
-    transition(h, "admin", "role.restore", revoked, status=409)
+    assert transition(h, "admin", "role.restore", revoked, status=409)["error"]["code"] == "STALE_REVISION"
+    assert transition(h, "admin", "role.restore", restored, status=409)["error"]["code"] == "WORKFLOW_STATE"
     revoked = transition(h, "admin", "role.revoke", restored)["record"]
     role_binding(h)
     assert transition(h, "admin", "role.restore", revoked, status=409)["error"]["code"] == "DUPLICATE_ROLE"

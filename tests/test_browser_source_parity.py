@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import add_filter, browser, live_server, navigate  # noqa: F401
+from .test_browser import add_filter, browser, live_server, navigate, restart_app  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
 from .test_browser_rule_filter_builder import pick
@@ -92,6 +92,52 @@ def test_staffing_settings_conditional_credit_and_selection_order_save_and_reloa
         expect(pop.get_by_role('group', name='Most preferred first')).to_contain_text(senior)
         expect(pop.get_by_label('Choose the group for', exact=True)).to_have_value('week')
         expect(pop.get_by_label('Others needed on the duty', exact=True)).to_have_value('1')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 390])
+def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, width):
+    flag(h, legacy=False)
+    rule = v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
+    line_id = rule['definition']['rule']['lines'][0]['id']
+    ranks = [h.seed['category'], h.seed['trainee_category']]
+    names = [category(h, rank) for rank in ranks]
+    label = 'Eligible groups in order'
+    context, page = themed(browser, live_server, 'coordinator', width)
+    panel = page.locator('.rc-line-panel')
+
+    def edit():
+        navigate(page, f'rules/team_leads/{line_id}')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        return page.locator('.rc-settings')
+
+    try:
+        pop = edit()
+        pop.get_by_role('radiogroup', name=label, exact=True).get_by_role(
+            'radio', name='Own value', exact=True).click()
+        order = pop.get_by_role('group', name=label, exact=True)
+        for index, name in enumerate(names):
+            order.get_by_role('button', name='+ Add next choice').click()
+            expect(order.locator('.rc-tree-item')).to_have_count(index + 1)
+            # Each choice has its own builder: pick in the new choice, not the nth condition across all of them.
+            pick(page, order.locator('.rc-tree-item').nth(index).locator('.cond-line').first, 'Rank', [name])
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        # A refused Keep keeps the popover open with the check's message beside the setting: show that message.
+        expect(pop.locator('.rc-setting-error')).to_have_text([])
+        expect(pop).to_have_count(0)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text(names[0])
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        propose(page, 'Set the order in which qualified ranks can lead')
+        saved = entry(h, 'team_leads')['proposed']['definition']['rule']['lines'][0]
+        groups = saved['settings']['team_lead_requirement']['selection_order']
+        assert [group['conditions'][0]['values'] for group in groups] == [[rank] for rank in ranks]
+        activate(h, 'team_leads')
+        page.reload()
+        order = edit().get_by_role('group', name=label, exact=True)
+        for index, name in enumerate(names):
+            expect(order.locator('.rc-tree-item').nth(index)).to_contain_text(name)
     finally:
         context.close()
 
@@ -303,6 +349,7 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
         assert saved['settings']['block_quota']['proration_basis'] == 'rotation_weekdays'
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{line_id}')
+        restart_app(page)
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
     finally:
         context.close()
@@ -328,6 +375,7 @@ def test_weekend_workload_measure_saves_an_anchored_block(browser, live_server, 
         assert (quota['metric'], quota['window_days'], quota['window_anchor_on']) == ('weekends', 28, '2026-09-03')
         activate(h, 'workload_limit')
         navigate(page, f'rules/workload_limit/{line_id}')
+        restart_app(page)
         expect(panel.get_by_label('Measure', exact=True)).to_have_value('weekends')
     finally:
         context.close()

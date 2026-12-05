@@ -22,7 +22,7 @@ import type {Row} from './types.js';
  *    {requirements, evidence {required_places, maximum_possible, complete, message}, decisions[] {kind:
  *    open_rule|propose_cap_change|review_eligibility, rule_id, line, person_ids, session_ids, starts_on, ends_on}}).
  *  - maintenance: `job.currency` (current | revalidation_required | unknown) and `job.reconciliation` (status ready | partial |
- *    content_conflict | unresolved | applied | revalidation_required, addition_indexes, removal_indexes,
+ *    content_conflict | unresolved | applied | revalidation_required | allocation_quality_held, addition_indexes, removal_indexes,
  *    conflicting_placements, changed_facts, current_fingerprint). NOT YET AVAILABLE: a receipt before Apply (maintenance WIP
  *    stores it when Apply runs), a fact's time and wording field, and the count of unrelated changes. */
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
@@ -63,17 +63,17 @@ export function solverReceipt(job:Row):HTMLElement|null{
   // D-126: refused before the solver ran (cp_sat.py invalid_inputs): say so in words; no solver status, error or score.
   if(r.status==='invalid_inputs'){const n=Array.isArray(r.issues)?r.issues.length:0;
     return el('p',{class:'solver-receipt',role:'status'},`Not run: the draft has ${n?plural(n,'conflict'):'conflicts'} the run must keep`);}
-  const code=String(r.search_stop?.reason||job.search_stop?.reason||r.stop_reason||job.stop_reason||'unknown');
+  const code=String(r.search_stop?.reason||job.search_stop?.reason||r.stop_reason||job.stop_reason||'');
   // An unproven 'optimal' has no contract word, so its clause is left out; an untyped code is said as stored.
   const stop=stopWords(r,code)||(code==='optimal'?'':code);
   // A stopped run's saved summary holds a capped score, never its final one.
   const saved=r.score??job.score??(r.score_completed===false?null:r.summary?.score_saved??r.summary?.score);
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
-  const score=value==null
-    ?(r.score_completed===false&&String(r.status).startsWith('candidate_')?'score unfinished':'no score: nothing placed')
-    :`score: ${value}`;
+  // A missing score or stop reason drops its clause: only what the run row says is said (#2270).
+  const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
+  const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score unfinished':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
-    el('p',{},el('span',{},`${statusLabel}: `),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,` · ${score}`].filter(Boolean).join('')),
+    el('p',{},el('span',{},`${statusLabel}: `),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
       ...(model&&model!==status?[el('span',{},' '),helpButton('About Solver status',`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`)]:[])),
     stageReceipt(r)||'');
 }
@@ -180,6 +180,10 @@ export const nothingApplied=(reply:Row|null|undefined)=>['content_conflict','unr
 /** A successful Apply is the writer's durable receipt, not merely a 200 response (api.ts applyWrote).
  * Revalidation keeps the proposal, so the review must stay visible until a later Apply says `applied`. */
 export const applyNeedsReview=(reply:Row|null|undefined)=>!applyWrote(reply);
+export const allocationQualityHeld=(receipt:Row|null|undefined)=>receipt?.status==='allocation_quality_held';
+export const allocationQualityWords=(quality:unknown)=>!Array.isArray(quality)||!quality.length||quality.some(row=>row?.decision==='missing_measurement')
+  ?'The advisory quota limit could not be checked. Check the quota rules and run auto-schedule again.'
+  :'These changes would take the rota further from an advisory quota and leave it past its Apply deficit limit. Choose other changes or run auto-schedule again.';
 export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
 export const NOTHING_APPLIED=['Nothing was applied','None of its changes fit the rota as it is now. Run auto-schedule again for the current rota.'] as const;
 /** The safe-subset check reached its time allowance (`reconciliation_allowance_exhausted`): it never showed that none fit. */
@@ -248,7 +252,7 @@ export function searchEnded(r:Row|null|undefined):string{
 }
 /** A run continued past a rule conflict (on_conflict continue_flagged): its breaks are must-fixes, said where the result is. */
 export const breaksNote=(r:Row|null|undefined)=>{const n=r?.on_conflict==='continue_flagged'?((r.breaks||[]) as Row[]).length:0;
-  return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued with ${n} must fix · each blocks publishing until fixed`):'';};
+  return n?el('p',{class:'auto-stale auto-breaks',role:'status'},icon('alert'),`Continued past ${plural(n,'rule conflict')} · each blocks publishing until fixed`):'';};
 /** A score change as the other tiles say a change: "+3.2", "−1", and "±0" when nothing moved. */
 const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}${Math.abs(r)}`:'±0';};
 /** The run in Fix-list terms (A3): one outcome sentence and three numbers. Null when the result has no Fix list yet.
@@ -319,6 +323,8 @@ export interface ClashHooks{
 }
 const day=(d:string)=>formatDay(d+'T12:00:00Z','UTC',true);
 const span=(a?:string|null,b?:string|null)=>a&&b?(a===b?day(a):`${day(a)} – ${day(b)}`):'';
+/** A clash card's dates: each date kept whole, the line wrapping only between them (WCAG 2.2 SC 1.4.10). */
+const dates=(a?:string|null,b?:string|null)=>a&&b?el('span',{class:'rule-num muted clash-dates'},el('span',{},day(a)),...(a===b?[]:[' – ',el('span',{},day(b))]),' '):'';
 /** Where and when a cause is: its clinics and dates ("ED, Clinic 2 · 4 – 9 Oct"). */
 const where=(c:Row,h:ClashHooks)=>{const ids=(c.service_ids||[]) as string[];
   return [ids.length>3?plural(ids.length,'clinic'):ids.map(h.clinic).filter(Boolean).join(', '),span(c.starts_on,c.ends_on)].filter(Boolean).join(' · ');};
@@ -392,7 +398,7 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   const card=(r:Row)=>{const title=String(r.name||h.ruleName(r.rule_id)),over=[h.ruleName(r.rule_id)||r.name,r.line!=null&&r.line>=0?`line ${r.line+1}`:''].filter(x=>x&&x!==title).join(' · ');
     return el('div',{class:'clash-rule'},over?el('small',{},over):'',
     el('strong',{},title),
-    el('span',{},...[span(r.starts_on,r.ends_on)?el('span',{class:'rule-num muted'},span(r.starts_on,r.ends_on)+' '):'',badge('Mandatory','ok'),r.safety?badge('Safety','neutral'):''].filter(Boolean)));};
+    el('span',{},...[dates(r.starts_on,r.ends_on),badge('Mandatory','ok'),r.safety?badge('Safety','neutral'):''].filter(Boolean)));};
   const pair=rules.length===2?el('div',{class:'clash'},card(rules[0]),el('span',{class:'clash-vs'},'and'),card(rules[1])):el('div',{class:'clash clash-many'},...rules.map(card));
   const ev:Row=cause.evidence||{};
   // An established total says its sessions and caps; otherwise the cause's own sentence names the requirements that

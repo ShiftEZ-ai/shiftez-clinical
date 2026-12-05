@@ -124,6 +124,8 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
+            elif path == "/api/bulk/leave-file":
+                maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
         try:
@@ -412,7 +414,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/live")
     async def live():
-        return {"status": "alive", "version": __version__}
+        return {"status": "alive", "version": __version__, "release": build()["release"]}
 
     def readiness(service=False):
         if app.state.process_warmed is None:
@@ -1082,16 +1084,16 @@ def create_app(settings: Settings | None = None, engine=None):
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")
-    def schedule_days(request: Request, response: Response, start: s.date, end: s.date,
+    def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day (sessions, open places, errors) for the Year and Month views; staff: own duties."""
+        """One summary per source per day. Staff may opt into department published duties."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
@@ -1099,8 +1101,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
     def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
-                          session_id: s.ID | None = None, collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
+                          session_id: s.ID | None = None, include_colleagues: bool = False,
+                          collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
+        """Published sessions in force in a window. Staff may opt into department published duties.
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
         `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
@@ -1111,7 +1114,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
                                                request.headers.get("if-none-match"), collection_filter=collection_filter,
-                                               session_id=session_id)
+                                               session_id=session_id, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
@@ -2162,8 +2165,6 @@ def create_app(settings: Settings | None = None, engine=None):
             historical_ids = set(db.scalars(select(m.AuditEvent.target_id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
-            published_ids = set(db.scalars(select(m.Publication.workspace_id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.workspace_id.in_([r.id for r in rows])))) if rows else set()
             # Keep shared fingerprint rows alive across the list (the ORM identity map holds weak references).
             # Submitted or approved, but inputs changed since: it must be checked and resubmitted before review or publishing.
             from .snapshots import cheap_fingerprints
@@ -2199,7 +2200,7 @@ def create_app(settings: Settings | None = None, engine=None):
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
-                                                                        published=r.id in published_ids,
+                                                                        published=r.id in publications,
                                                                         delete_refused=r.id in delete_refused_ids),
                                     **({'fork_base': {'id': forks[r.id].id, 'source_workspace_id': forks[r.id].source_workspace_id,
                                                        'source_revision': forks[r.id].source_revision,
@@ -2676,7 +2677,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
-            from .services.rota_summary import workspace_validation, current_check
+            from .services.rota_summary import current_check, live_amendment, workspace_validation
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
@@ -2698,8 +2699,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
-            data['workspace']['validation'] = workspace_validation(db, workspace)
+            validation = data['workspace']['validation'] = workspace_validation(db, workspace, current_fingerprint)
             data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
+            if live_amendment(workspace):
+                from .services.planning import health
+                fresh = validation.get('fingerprint') == current_fingerprint
+                data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
             fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)
@@ -3542,7 +3547,12 @@ def create_app(settings: Settings | None = None, engine=None):
                       kind: str | None = Query(None, max_length=40), search: str = Query('', max_length=200),
                       search_options: s.SearchOptions | None = Depends(parse_search_options)):
         from .services import notifications as notification_service
-        with transaction(engine) as db:
+        # Home can mark a notice read while the inbox loads. Count and page must see the same state.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
             return notification_service.list_all(db, actor_for(request, db), limit=limit, offset=offset,
                                                  unread=unread, kind=kind, search=search, search_options=search_options)
 
@@ -4116,12 +4126,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        query = (select(e, m.Identity.display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        display_name = audit_log.actor_display_name(e)
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
-        from .services.audit_log import read_scope
-        query = query.where(read_scope(actor))
+        query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -4130,29 +4142,27 @@ def create_app(settings: Settings | None = None, engine=None):
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
         if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"])
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        from .services import audit_log
-        from .services.audit_log import summary_match
         masked = audit_log.masked_reason(e)
-        shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
+        shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
             query = query.where(or_(predicate(db, actor, 'audit', f['q'], f['collection_filter'].search_options,
-                as_of=f['collection_filter'].as_of, columns=[masked, m.Identity.display_name]), *shown))
+                as_of=f['collection_filter'].as_of, columns=[masked, display_name]), *shown))
         elif f["q"]:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", f["q"]) + "%"
-            query = query.where(or_(masked.ilike(like, escape="\\"), m.Identity.display_name.ilike(like, escape="\\"), *shown))
+            query = query.where(or_(masked.ilike(like, escape="\\"), display_name.ilike(like, escape="\\"), *shown))
         from .services.condition_context import evaluation_context, required_tokens
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': e.actor_id, 'person': m.Identity.display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
@@ -4199,6 +4209,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
+                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                     m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
@@ -4330,6 +4341,45 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope="bulk-resolve")
         with transaction(engine) as db:
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
+
+    @app.post("/api/bulk/leave-file")
+    async def leave_file(request: Request):
+        from .services import leave_import
+
+        def authorize():
+            bulk_read_limit(request, scope='leave-file')
+            with transaction(engine) as db:
+                require_permission(actor_for(request, db, write=True), 'availability.import')
+
+        await run_in_threadpool(authorize)
+        limit = s.SCORE_CHECK_LIMITS['file_bytes']
+        worksheet_name_limit = 31
+        require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
+                'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
+        # Allow up to four UTF-8 bytes per worksheet name character.
+        async with request.form(max_files=1, max_fields=2, max_part_size=4 * worksheet_name_limit) as form:
+            part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
+            require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
+                    and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
+            require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
+                    'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+            require(column is None or isinstance(column, str) and len(column) <= 3
+                    and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
+            data = await part.read(limit + 1)
+            require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
+                    {'file_bytes': limit})
+            return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
+                                           None if column is None else int(column))
+
+    @app.post("/api/bulk/leave-file/check")
+    def leave_file_check(value: list[s.LeaveImportLine], request: Request):
+        from .services import leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
+                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

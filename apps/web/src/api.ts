@@ -208,9 +208,10 @@ export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).
 /** C3-F5: a read that failed changed nothing: its words never suggest a save may be lost (the server's
- *  DATABASE_UNAVAILABLE is worded for a write; a gateway's HTML page parses as UNEXPECTED_RESPONSE). Callers say what
- *  could not load and offer Retry. */
+ *  DATABASE_UNAVAILABLE and COMMAND_WRITE_TIMEOUT are worded for a write; a gateway's HTML page parses as
+ *  UNEXPECTED_RESPONSE). Callers say what could not load and offer Retry. */
 const READ_PLAIN:Record<string,string>={DATABASE_UNAVAILABLE:'The system is unavailable right now. Try again in a moment.',
+  COMMAND_WRITE_TIMEOUT:'The system is busy; try again in a moment.',
   UNEXPECTED_RESPONSE:'The server is not answering properly right now. Try again in a moment.'};
 const PLAIN:Record<string,string>={
   WITHDRAWAL_ALREADY_STARTED:'This record has started; end it instead.',
@@ -546,7 +547,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'review_delegation.create':(_,x)=>({said:'Delegation recorded',done:'Delegation revoked.',undo:back('review_delegation.revoke',{reason:'Undo'},x?.delegation)}),
   'review_delegation.revoke':(_,x)=>({said:'Delegation revoked',done:'Delegation restored.',
     undo:x?.delegation&&Date.parse(x.delegation.expires_at)>Date.now()?back('review_delegation.restore',{reason:'Undo'},x.delegation):[]}),
-  'role.revoke':(_,x)=>({said:'Role revoked',undo:x?.record?[{kind:'role.grant',payload:{identity_id:x.record.identity_id,role:x.record.role,starts_on:x.record.starts_on,ends_on:x.record.ends_on,reason:'Undo'}}]:[]}),
+  'role.revoke':(_,x)=>({said:'Role revoked',undo:back('role.restore',{reason:'Undo'},x?.record)}),
   // Request and weekly-availability decisions: the server puts them back only while that is still valid (not once a rota
   // is linked to the request) and records the undo; a bulk decision is undone as one batch. A swap step is undone
   // forward: the swap closes and reopens as a new one at the earlier stage (the database keeps consent forward-only).
