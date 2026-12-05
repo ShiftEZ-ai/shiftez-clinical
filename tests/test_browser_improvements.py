@@ -253,7 +253,8 @@ def test_a_subscribed_person_opens_the_calendar_window_on_its_only_control(brows
         page.get_by_role('button', name='Schedule tools', exact=True).click()
         page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
-        expect(dialog.get_by_text(re.compile(r'^Subscribed'))).to_be_visible()  # no link on show
+        expect(dialog.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_be_visible()  # no link on show
+        expect(dialog.get_by_label('Your private calendar link', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('button', name='More link actions', exact=True)).to_be_focused()
     finally:
         context.close()
@@ -273,7 +274,7 @@ def test_a_window_closed_while_subscribing_leaves_the_focus_off_the_page_behind(
         search_for(page, 'subscribe').get_by_role('option', name='Subscribe in my calendar', exact=True).click()
         dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
         expect(dialog.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_focused()
-        page.route('**/api/commands', held.append)  # the request waits until the window is closed
+        page.route('**/api/commands', lambda route: held.append(route))  # the request waits until the window is closed
         with page.expect_request(lambda r: r.url.endswith('/api/commands')):
             dialog.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
