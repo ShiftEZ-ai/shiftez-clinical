@@ -35,11 +35,18 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
+DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_TIMEOUT_MESSAGES = {
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
+    DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+}
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'CATALOGUE_BUSY': 'definite',
-    'COMMAND_WRITE_TIMEOUT': 'unknown',
+    COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',
+    DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
@@ -1827,6 +1834,13 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+
+
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
 
 
 CONTENT_PAGE_SIZE = 200

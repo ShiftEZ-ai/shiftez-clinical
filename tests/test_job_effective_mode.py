@@ -8,7 +8,7 @@ from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import job_result_metadata
+from apps.api.serialization import effective_input_fingerprint, job_result_metadata
 from apps.api.services.job_reads import metadata
 
 
@@ -16,8 +16,10 @@ from apps.api.services.job_reads import metadata
 def test_missing_run_context_is_unknown_without_loading_inputs_or_mutating_projection(snapshot):
     retained = {'input_snapshot': snapshot, 'result': None}
     original = deepcopy(retained)
-    job = SimpleNamespace(read_metadata=retained)
-    assert metadata(job) == {'input_snapshot': {'run_context': None}, 'result': None}
+    job = SimpleNamespace(read_metadata=retained, input_fingerprint='request-token')
+    projected = metadata(job)
+    assert projected == {'input_snapshot': {'run_context': None}, 'result': None}
+    assert effective_input_fingerprint(job, projection=projected) is None
     assert retained == original
 
 
