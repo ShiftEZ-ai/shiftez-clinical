@@ -14,6 +14,18 @@ def active_people_on(day):
     return func.coalesce(person_active_on(m.Person.active, m.Person.inactive_from, day), False)
 
 
+def current_rank_memberships(department_id, day):
+    membership = m.Membership
+    return select(membership.id).where(
+        membership.department_id == department_id, membership.person_id == m.Person.id,
+        membership.withdrawn.is_(False), membership.starts_on <= day,
+        membership.ends_on.is_(None) | (membership.ends_on > day))
+
+
+def current_department_member(department_id, day):
+    return active_people_on(day) & current_rank_memberships(department_id, day).exists()
+
+
 def period_records(db, department_id, first, last):
     return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id,
                 cls.starts_on < last, cls.ends_on.is_(None) | (cls.ends_on > first)))]
@@ -57,13 +69,9 @@ def current_people(db, actor, day, *, person_ids=(), people=None):
 def current_people_counts(db, actor, day=None):
     """Count active department people and those without an effective rank here."""
     day = day or m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
-    membership, category = m.Membership, m.Category
-    has_rank = select(membership.id).join(category, category.id == membership.category_id).where(
-        membership.person_id == m.Person.id,
-        membership.department_id == actor.department_id,
-        membership.withdrawn.is_(False),
-        membership.starts_on <= day,
-        membership.ends_on.is_(None) | (membership.ends_on > day),
+    category = m.Category
+    has_rank = current_rank_memberships(actor.department_id, day).join(
+        category, category.id == m.Membership.category_id).where(
         category.department_id == actor.department_id,
         category.active.is_(True),
         category.starts_on <= day,

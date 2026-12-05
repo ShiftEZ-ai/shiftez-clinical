@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from packages.contracts.schemas import EXPLICIT_ROLES, ROLE_NAMES
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import identity
+from .governance_support import add_current_rank, identity
 from .test_browser import SMOKE_PATHS, expect_loaded, browser, live_server, sign_in, navigate, save_dialog, pick, holding  # noqa: F401
 from .test_browser import whole_list
 
@@ -211,10 +211,12 @@ def test_permitted_person_create_persists_and_does_not_grant_authority(browser, 
         form.get_by_label('Job title', exact=True).fill('Coverage verification')
         save_dialog(form)
         saved = h.get('credentialer', '/api/catalogues')
-        person = next(p for p in saved['people'] if p['display_name'] == 'Fictional created coverage person')
+        managed = h.get(role, '/api/catalogues?people_scope=department')
+        person = next(p for p in managed['people'] if p['display_name'] == 'Fictional created coverage person')
         assert person['title'] == 'Coverage verification'
+        assert not any(p['id'] == person['id'] for p in saved['people'])
         assert saved['eligibilities'] == before['eligibilities'] and saved['grants'] == before['grants']
-        assert not any(r['person_id'] == person['id'] for r in saved['memberships'])
+        assert not any(r['person_id'] == person['id'] for r in managed['memberships'])
         reload_view(page, 'people')
         # A created person opens in the detail dock too; the list row is the persisted record.
         expect(page.get_by_label('people table').get_by_text(person['display_name'], exact=True)).to_be_visible()
@@ -224,6 +226,7 @@ def test_permitted_person_create_persists_and_does_not_grant_authority(browser, 
 
 def test_credentialer_authorises_one_service_and_reload_keeps_exact_dates(browser, live_server, h):
     person = h.configure('people', {'display_name': 'Fictional eligibility coverage person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
@@ -252,6 +255,7 @@ def test_an_undo_that_keeps_a_record_changed_since_says_so_not_undone(browser, l
     """Review maintenance (credential Undo): a skill's Undo comes back "0 removed; 1 changed since and kept" when the grant
     changed after it was made. The message says so as a problem, never "the previous values are back"."""
     person = h.configure('people', {'display_name': 'Fictional undo kept person'})['record']  # holds no skill yet
+    add_current_rank(h, person['id'])
     skill = h.get('credentialer', '/api/catalogues')['capabilities'][0]
     before = {g['id'] for g in h.get('credentialer', '/api/catalogues')['grants']}
     context, page = sign_in(browser, live_server, 'credentialer')
