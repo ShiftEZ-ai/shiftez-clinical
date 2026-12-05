@@ -565,3 +565,21 @@ def test_collection_receipts_keep_selected_and_deselected_nodes(tmp_path, worker
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(report.with_suffix(".selection.json").read_text()) == ["test_sample.py::test_selected"]
     assert json.loads(report.with_suffix(".deselected.json").read_text()) == ["test_sample.py::test_omitted"]
+
+
+def test_crashed_worker_reports_the_running_test(tmp_path):
+    source = tmp_path / "test_sample.py"
+    # Match pytest-timeout's hard exit without waiting for a timer.
+    source.write_text("import os\ndef test_times_out():\n    os._exit(1)\n", encoding="utf-8")
+    report = tmp_path / "junit.xml"
+    env = {**os.environ, "PYTHONPATH": str(Path(hosted_ci.__file__).parent)}
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "hosted_ci", "-p", "no:cacheprovider",
+               "--confcutdir=" + str(tmp_path), str(source), "-n", "1", "--dist", "worksteal",
+               "--max-worker-restart=0", "--junitxml=" + str(report)]
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "test_sample.py::test_times_out" in output
+    assert "INTERNALERROR" not in output
+    case = ET.parse(report).find(".//testcase[@classname='test_sample'][@name='test_times_out']")
+    assert case is not None and case.find("error") is not None

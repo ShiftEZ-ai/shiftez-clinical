@@ -170,6 +170,11 @@ def test_a_clash_relaxes_the_cap_for_this_rota_inline_with_its_effect(browser, l
         clash = review.get_by_role('region', name='Clash')
         expect(clash.locator('.clash-rule')).to_have_count(2)
         expect(clash.locator('.clash-rule').first).to_contain_text('line 7')  # zero-based line 6, said as people count
+        # Each date stays whole inside its card, wrapping only between dates (#2270; WCAG 2.2 SC 1.4.10).
+        expect(clash.locator('.clash-dates').first).to_have_text('Fri 4 Dec 2026 – Sat 19 Dec 2026')
+        cut = clash.evaluate("""c=>[...c.querySelectorAll('.clash-dates>span')].filter(d=>{const r=d.getBoundingClientRect(),
+            card=d.closest('.clash-rule').getBoundingClientRect();return r.right>card.right+0.5||r.left<card.left-0.5;}).length""")
+        assert cut == 0
         expect(clash).to_contain_text('24 places needed, 23 possible.')
         relax = clash.locator('li.relax')
         expect(relax).to_have_count(1)  # the non-safety maximum only (D7): never the safety rule
