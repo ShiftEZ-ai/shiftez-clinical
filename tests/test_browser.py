@@ -395,8 +395,9 @@ class Traced:
             _browser_boundary("context_close_returned", completed)
 
     def finish(self,context,keep,*,artifacts=True):
-        if context not in self.open:return
-        pending=self.open.pop(context)
+        if not self.open:return
+        try:pending=self.open.pop(context)
+        except (KeyError,TypeError):return
         try:
             if keep:
                 captured=time.monotonic()
