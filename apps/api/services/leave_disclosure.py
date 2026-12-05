@@ -105,10 +105,13 @@ def disclose_leave(db, actor, body, *, own_only=False):
         return body
     people = {person for _, person, _, _ in items}
     lo, hi = min(a for *_, a, _ in items), max(b for *_, b in items)
-    availability = list(db.scalars(select(m.Availability).where(m.Availability.department_id == actor.department_id,
-                                                           m.Availability.person_id.in_(people), m.Availability.start < hi,
-                                                           m.Availability.end > lo, m.Availability.retracted.is_(False),
-                                                           m.Availability.counts_as_unavailable.is_(True))))
+    availability_query = select(m.Availability).where(
+        m.Availability.department_id == actor.department_id, m.Availability.person_id.in_(people),
+        m.Availability.start < hi, m.Availability.end > lo, m.Availability.retracted.is_(False),
+        m.Availability.counts_as_unavailable.is_(True))
+    if own_only:
+        availability_query = availability_query.where(m.Availability.kind.in_(leave_types.LEAVE_KINDS))
+    availability = list(db.scalars(availability_query))
     report_ids = {row.request_id for row in availability if row.request_id}
     reports = {row.id: row for row in db.scalars(select(m.RequestRecord).where(
         m.RequestRecord.department_id == actor.department_id, m.RequestRecord.id.in_(report_ids),
@@ -121,12 +124,13 @@ def disclose_leave(db, actor, body, *, own_only=False):
         source = reports.get(r.get('request_id')) or SimpleNamespace(**r)
         rows.append((r['person_id'], r['start'], r['end'], r['leave_type_name'], r['note'], r['id'], source))
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
-    patterns = db.scalars(select(m.AvailabilityPattern).where(m.AvailabilityPattern.department_id == actor.department_id,
-        m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(people)))
-    from .availability_patterns import occurrences
-    first, last = (lo.astimezone(zone) - timedelta(days=1)).date(), hi.astimezone(zone).date()
-    rows += [(p.person_id, a, b, KIND_LABELS['weekly_unavailable'], p.note, f'pattern:{p.id}:{day.isoformat()}', p)
-             for p in patterns for a, b, day in occurrences(p, first, last, zone, bounds=(lo, hi)) if a < hi and b > lo]
+    if not own_only:
+        patterns = db.scalars(select(m.AvailabilityPattern).where(m.AvailabilityPattern.department_id == actor.department_id,
+            m.AvailabilityPattern.status == 'active', m.AvailabilityPattern.person_id.in_(people)))
+        from .availability_patterns import occurrences
+        first, last = (lo.astimezone(zone) - timedelta(days=1)).date(), hi.astimezone(zone).date()
+        rows += [(p.person_id, a, b, KIND_LABELS['weekly_unavailable'], p.note, f'pattern:{p.id}:{day.isoformat()}', p)
+                 for p in patterns for a, b, day in occurrences(p, first, last, zone, bounds=(lo, hi)) if a < hi and b > lo]
     by_person = {}
     for row in sorted(rows, key=lambda r: r[1]):
         by_person.setdefault(row[0], []).append(row)

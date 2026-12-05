@@ -379,10 +379,13 @@ def test_staff_published_duty_shows_own_leave_type_under_every_disclosure_settin
     for mode in ('none', 'type', 'details'):
         setting(h, mode)
         for query in (path, path + '&include_colleagues=true'):
-            [duty] = h.get('staff', query)['shifts']
+            body = h.get('staff', query)
+            [duty] = body['shifts']
             [flag] = duty['double_booking_conflicts']
             assert (flag['person_id'], flag['label']) == (staff, 'Annual')
             assert 'leave' not in flag
+            serialized = json.dumps(body)
+            assert 'Synthetic private note' not in serialized and 'Sick' not in serialized
 
 
 def test_staff_open_places_come_from_the_live_whole_session_check(h):
@@ -401,6 +404,10 @@ def test_staff_open_places_come_from_the_live_whole_session_check(h):
                        'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
               target=report['id'], revision=report['revision'])
+
+    own = next(row for row in sessions(h, 'staff_two')['shifts'] if row['id'] == gap['shift_id'])
+    [flag] = own['double_booking_conflicts']
+    assert flag['person_id'] == colleague and flag['label'] == 'Unavailable' and 'leave' not in flag
 
     window = sessions(h, 'staff')
     assert {row['id']: [p['person_id'] for p in row['participants']] for row in window['shifts']} == {

@@ -37,7 +37,7 @@ def test_real_shared_publication_and_precise_absence_overlay(h):
     current=h.get("staff","/api/publications/"+pid)["snapshot"]
     flag,=current['shifts'][0]['double_booking_conflicts']
     assert (flag['code'],flag['label'],flag['start'],flag['end']) == (
-        'UNAVAILABLE','Unavailable',gaps[0]['start'],gaps[0]['end'])
+        'UNAVAILABLE','Other',gaps[0]['start'],gaps[0]['end'])
     assert 'leave' not in flag and 'Private detail' not in str(current)
     # The response has live flags; all issued fields and the stored snapshot stay frozen.
     current['shifts']=[{k:v for k,v in row.items() if k!='double_booking_conflicts'} for row in current['shifts']]

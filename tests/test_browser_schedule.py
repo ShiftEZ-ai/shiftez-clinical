@@ -458,7 +458,7 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
     h.publish(duty['workspace'])
     start, end = at(4)
     h.command('coordinator', 'availability.record', {'person_id': staff, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': start, 'end': end})
+        'leave_type': 'Annual leave', 'start': start, 'end': end, 'private_reason': 'Synthetic private leave note'})
 
     context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844 if width == 390 else 1000})
     try:
@@ -470,6 +470,7 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
         panel = page.locator('.dock-panel')
         expect(panel.get_by_role('heading', name='People', exact=True)).to_be_visible()
         expect(panel.get_by_text(f'{staff_name}: Annual,', exact=False)).to_be_visible()
+        expect(panel).not_to_contain_text('Synthetic private leave note')
         panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)
