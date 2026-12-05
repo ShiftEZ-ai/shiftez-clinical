@@ -96,6 +96,8 @@ WorkspacePart = Literal['shifts', 'validation']
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
 
 
+PeopleCatalogueScope = Literal['active', 'department', 'organisation']
+
 # Every catalogue reader must declare its audience; unknown kinds never default open.
 CATALOGUE_READS: dict[str, dict[str, str]] = {
     **{kind: {'permission': 'catalogue.read'} for kind in (
@@ -1834,6 +1836,13 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+
+
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
 
 
 CONTENT_PAGE_SIZE = 200
