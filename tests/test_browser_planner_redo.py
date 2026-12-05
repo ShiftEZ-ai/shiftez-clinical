@@ -101,20 +101,20 @@ def test_consecutive_undo_stops_when_the_edit_history_is_empty(browser, live_ser
     w, first, _ = edited_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        compact_read = f"**/api/workspaces/{w['id']}?view=compact"
+        compact_path = f"/api/workspaces/{w['id']}?view=compact"
+        compact_read = f"**{compact_path}"
 
-        def without_availability(route):
-            reply = route.fetch()
-            data = reply.json()
+        def without_availability(data):
             del data['workspace']['can_undo']
-            route.fulfill(response=reply, json=data)
+            return data
 
-        page.route(compact_read, without_availability)
+        compact_reply = h.route_json('coordinator', compact_path, without_availability)
+        page.route(compact_read, compact_reply)
         open_rota(page, w['id'])
         undo = page.locator('.planner-bar').get_by_role('button', name='Undo last edit')
         expect(undo).to_have_attribute('aria-disabled', 'true')
         expect(undo).to_have_attribute('data-tip', 'Undo availability is unknown')
-        page.unroute(compact_read, without_availability)
+        page.unroute(compact_read, compact_reply)
         page.reload()
         expect(undo).to_be_enabled()
         with command(page, 'workspace.undo') as latest:
