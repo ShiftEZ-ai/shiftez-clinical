@@ -68,7 +68,11 @@ def _source_record(row, actor, db, kind=None):
         contacts, _ = legacy_values(db, actor, {row.id: row})
         return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
-    return record(row, exclude=exclude)
+    result = record(row, exclude=exclude)
+    if isinstance(row, m.RequestRecord):
+        from .availability import request_decision_reason
+        result['decision_reason'] = request_decision_reason(actor, row)
+    return result
 
 
 def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdrawn=False):
@@ -489,14 +493,63 @@ def _tag_change(change, payload):
         not ({"add", "remove"} & change.get("payload", {}).keys()))
 
 
-def _intended_commands(item, value):
+def _intended_commands(item, value, *, classify_invalid=False):
     kind, payload, changes = _commands(item, value)
     changes = [c for c in changes if c.get("field") not in item.get("resolved_fields", [])]
     fields = [c for c in changes if c.get("field") and not c.get("item_kind")]
     actions = [c for c in changes if c not in fields]
     intended = [(kind, payload)] if kind and (fields or not actions or set(payload) - BULK_CONTEXT_FIELDS) else []
-    intended.extend(_action(change, payload) for change in actions)
+    for change in actions:
+        try:
+            intended.append(_action(change, payload))
+        except Problem:
+            if not classify_invalid:
+                raise
+            intended.append((None, {}))
     return intended
+
+
+def withdrawal_batch_reason(value, items):
+    """Replace free text when withdrawals share a reason with other operations."""
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON, BULK_WITHDRAWAL_REASON
+
+    kinds = set()
+    for item in items:
+        try:
+            commands = _intended_commands(item, value, classify_invalid=True)
+        except Problem:
+            continue  # Invalid actions are reported at the usual row boundary.
+        kind, _, changes = _commands(item, value)
+        edited = next((change for change in reversed(changes) if change.get("field") == "decision"
+                       and "decision" not in item.get("resolved_fields", [])), None)
+        for index, (action, part) in enumerate(commands):
+            decision = part.get("decision")
+            if index == 0 and action == kind and edited is not None:
+                decision = edited.get("value") if edited.get("how", "set") in {"set", "give"} else None
+            kinds.add(action == "request.decide" and decision == "withdraw")
+        if len(kinds) == 2:
+            return BULK_MIXED_WITHDRAWAL_REASON
+    if True in kinds:
+        return BULK_WITHDRAWAL_REASON
+
+
+def replace_withdrawal_reasons(value, reason, shared=None):
+    """Replace reason fields copied from the shared input, or all with no shared input."""
+    if isinstance(value, dict):
+        for key, part in value.items():
+            reason_field = key in {"reason", "override_reason"} or key == "value" and value.get("field") == "reason"
+            if reason_field and (shared is None or isinstance(part, str) and part.strip() == shared):
+                value[key] = reason
+            elif not reason_field:
+                replace_withdrawal_reasons(part, reason, shared)
+    elif isinstance(value, list):
+        for part in value:
+            replace_withdrawal_reasons(part, reason, shared)
+
+
+def _withdrawal_plan_reason(value, plan):
+    return withdrawal_batch_reason(value, (item for entry in plan.values() if entry["status"] == "execute"
+        for item in [*entry["extra"], entry["item"]]))
 
 
 def _authorize_item(actor, item, value, checked=None):
@@ -698,6 +751,11 @@ def _authorize_undo(db, actor, value):
     if not own_change:
         _, required = _policy_undo_requirements(db, actor, stored.get("items", []))
         require(required > 1, "FORBIDDEN", "Only the person who made this change can undo it", 403)
+    from .audit_log import withdrawal_inverse
+
+    if projected := withdrawal_inverse(source.result):
+        value["reason"] = projected["reason"]
+        value["items"][:] = s.BulkApply.model_validate(projected).model_dump(mode="json", exclude_none=True)["items"]
     return source.id
 
 
@@ -1433,9 +1491,12 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
             irreversible_count += not bool(inverses)
         override_reason = command.payload.get("override_reason")
         override_reason = override_reason.strip() if isinstance(override_reason, str) else ""
+        audit_reason = override_reason if len(override_reason) >= 3 else value["reason"]
+        if command.kind == "request.decide" and command.payload.get("decision") == "withdraw":
+            audit_reason = reply["record"]["decision_reason"]
         db.add(audit_envelope(db, command, reply, m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
             action=event_action(command.kind, reply), target_id=command.target_id or after.get("id"),
-            reason=override_reason if len(override_reason) >= 3 else value["reason"],
+            reason=audit_reason,
             detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
             **subject_detail(db, command.kind, reply, department_id=actor.department_id),
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),
@@ -1997,6 +2058,11 @@ def _metadata_only(row, kind, payload):
 def _check_rows(db, actor, value, items, settings, only=None, undo_source=None):
     previous, state = _copy_preview_metadata(db.info), db.info.get("bulk")
     try:
+        if reason := _withdrawal_plan_reason(value, _planned_items(value, items, only=only)):
+            shared = value["reason"]
+            value = deepcopy(value)
+            replace_withdrawal_reasons(value, reason, shared)
+            items = value["items"]
         result = _simulate_rows(db, actor, value, items, settings, only, undo_source)
         _redact_anonymised_rows(db, result[0])
         return result
@@ -2403,6 +2469,7 @@ def _retained_items(value, indexed):
 
 
 def apply(db, actor, command, settings):
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
@@ -2437,6 +2504,24 @@ def apply(db, actor, command, settings):
         finally:
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
+    deferred = value
+    reason = _withdrawal_plan_reason(value, plan)
+    if suggestions and reason != BULK_MIXED_WITHDRAWAL_REASON:
+        # A trial can defer either part of a mixed batch. Its shared text stays private in both parts.
+        if _withdrawal_plan_reason(value, _planned_items(value, items, only=only)) == BULK_MIXED_WITHDRAWAL_REASON:
+            reason = BULK_MIXED_WITHDRAWAL_REASON
+    if reason:
+        shared = value["reason"]
+        value = deepcopy(value)
+        replace_withdrawal_reasons(value, reason, shared)
+        items = value["items"]
+        for entry in plan.values():
+            if entry["status"] == "execute":
+                entry["item"], entry["extra"] = deepcopy((entry["item"], entry["extra"]))
+                replace_withdrawal_reasons(entry["item"], reason, shared)
+                replace_withdrawal_reasons(entry["extra"], reason, shared)
+        if reason == BULK_MIXED_WITHDRAWAL_REASON:
+            deferred = value
     if impactful and not check_after_write:
         ready = {index for index, entry in plan.items() if entry["status"] == "execute"}
         if ready != (only if only is not None else set(range(len(items)))) and ready:
@@ -2460,7 +2545,7 @@ def apply(db, actor, command, settings):
     with _batch(db, actor, batch_id, undo_source, session_creation=creation_only) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
-        for index, original in enumerate(items):
+        for index, original in enumerate(deferred["items"]):
             row_preview = suggestions.get(index, {})
             entry = plan[index]
             if error := entry.get("resolution_error"):
@@ -2515,12 +2600,12 @@ def apply(db, actor, command, settings):
     if waiting:
         from .bulk_staged import propose
         for role, awaiting in waiting.items():
-            preserved = _retained_items(value, awaiting)
+            preserved = _retained_items(deferred, awaiting)
             preserved['resolutions'] = {}
             reviews.append(propose(db, actor, preserved, settings, role, owner_id=stage_owner))
     if kept:
         from .bulk_staged import keep
-        preserved = _retained_items(value, kept)
+        preserved = _retained_items(deferred, kept)
         resolutions = value.get("resolutions", {})
         preserved["resolutions"] = {**{key: choice for key, choice in resolutions.items() if not key.isdigit()},
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}
@@ -2575,7 +2660,9 @@ def apply(db, actor, command, settings):
     undo_resolutions = {str(index): "shorten_anyway" for index, item in enumerate(undo)
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
-    item_kinds = {part["kind"] for part in batch["authorization_commands"]}
+    executed = batch["authorization_commands"]
+    db.info["bulk_audit_reason"] = value["reason"] if executed else "No bulk changes applied"
+    item_kinds = {part["kind"] for part in executed}
     item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))
     undo_payload = {'items': undo, 'resolutions': undo_resolutions, 'undo_of': batch_id,
@@ -2592,7 +2679,7 @@ def apply(db, actor, command, settings):
             "warnings": warnings, "impacts": impacts,
             "undo": {"kind": "bulk.apply", "payload": undo_payload} if undo else None,
             "staged": staged, "reviews": reviews, "staged_count": len(kept),
-            "authorization_commands": batch["authorization_commands"],
+            "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
                 "fix_list": workspace_reply.get('fix_list'), "fix_list_delta": workspace_reply.get('fix_list_delta')}
