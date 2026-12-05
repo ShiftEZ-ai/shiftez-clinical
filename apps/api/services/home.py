@@ -476,12 +476,13 @@ def home(db, actor, *, settings=None):
             data['review_refresh_in_ms'] = max(0, ceil((deadline - m.now()).total_seconds() * 1000))
         return data
 
-    from .read_projections import cached_department
-    if db is not None:
+    from .read_projections import cached_department, department_anchor, department_audience
+    audience = department_audience(db, actor, ('home', max_days))
+    if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]),
                                           lambda: _home_uncached(db, actor, max_days=max_days, now=now),
-                                          audience_values=('home', max_days)))
-    key = (actor.department_id, actor.identity_id, tuple(sorted(actor.roles)), max_days, stamp)
+                                          anchor=anchor, audience=audience))
+    key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
         if cached is not None:

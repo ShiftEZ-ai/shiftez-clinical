@@ -308,23 +308,16 @@ def test_saved_view_keeps_this_month_and_moves_with_the_day(browser, live_server
         expect_loaded(page, 'requests')
         assert catalogue, 'the saved-view catalogue was held after reload'
         assert any(v['id'] == view['id'] for v in h.get('coordinator', '/api/table-views?table=requests')['views'])
-        menu = toolbar(page, 'Saved views')
-        item = menu.get_by_role('menuitemradio', name=re.compile('^Starting this month'))
-        expect(item).to_have_count(0)
-        menu.get_by_role('menuitemradio', name=re.compile('^All requests')).press('End')
-        # 176a12f82: while the catalogue loads, the view shown is named by its id, so both defaults are offered (Set as
-        # department default is last). The personal view removes the department action when loaded; keep focus on the
-        # surviving personal action.
-        department_default = menu.get_by_role('menuitem', name='Set as department default', exact=True)
-        expect(department_default).to_be_focused()
-        department_default.press('ArrowUp')
-        my_default = menu.get_by_role('menuitem', name='Set as my default', exact=True)
-        expect(my_default).to_be_focused()
+        # A list opening on a remembered view waits for the views (issue 2414, DESIGN.md Loading): its toolbar is drawn
+        # but disabled, so its menu opens once they are in. (A menu refreshed while open keeps focus: the first half of
+        # this test, and the rules list in test_browser_collection_filters.py.)
+        expect(page.locator('#main button.dt-saved')).to_be_disabled()
         for route in catalogue:
             route.continue_()
+        menu = toolbar(page, 'Saved views')
+        item = menu.get_by_role('menuitemradio', name=re.compile('^Starting this month'))
         expect(item).to_contain_text(range_words(NEXT, (NEXT + timedelta(days=32)).replace(day=1) - timedelta(days=1), DAY2))
-        expect(department_default).to_have_count(0)  # a personal view is never the department default
-        expect(my_default).to_be_focused()  # New choices/actions must not move keyboard ownership to another menu item.
+        expect(menu.get_by_role('menuitem', name='Set as department default', exact=True)).to_have_count(0)  # a personal view is never the department default
         item.click()
         expect(rows(page)).to_have_count(1)
         expect(rows(page).first).to_contain_text('Staff 02')
