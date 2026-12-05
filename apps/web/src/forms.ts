@@ -58,6 +58,27 @@ export function keptAttendance(own:Attendance,was:{start:string;end:string},star
   kept[0].start=start;kept[kept.length-1].end=end;
   return {start,end,segments:kept,cut};
 }
+const LOCAL_DATETIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const localDateTimeMs=(v:string):number|null=>{if(!LOCAL_DATETIME.test(v))return null;const ms=Date.parse(v+':00Z');return Number.isNaN(ms)?null:ms;};
+const defaultTimingMinutes=(timing:{start_time?:string;end_time?:string}|null|undefined):number=>{
+  if(!timing?.start_time||!timing?.end_time)return 240;
+  const mins=(t:string)=>t==='24:00'?1440:+t.slice(0,2)*60+ +t.slice(3,5);
+  const start=mins(timing.start_time),end=mins(timing.end_time);
+  const diff=end>start?end-start:end+1440-start;
+  return Number.isFinite(diff)&&diff>0?diff:240;
+};
+/** When Session start moves to another day, shift Session end so the duty duration stays intact (falling back to the
+ *  duty type's default duration when Session end was empty or not after the prior start). Same-day start-time edits
+ *  leave Session end alone so extending or trimming a session's start keeps its end. */
+export function shiftedSessionEnd(previousStart:string,nextStart:string,currentEnd:string,fallbackMinutes=240):string|null{
+  const nextMs=localDateTimeMs(nextStart);
+  if(nextMs===null||nextStart===previousStart)return null;
+  const prevMs=localDateTimeMs(previousStart);
+  if(prevMs!==null&&previousStart.slice(0,10)===nextStart.slice(0,10))return null;
+  const endMs=localDateTimeMs(currentEnd);
+  const durationMs=prevMs!==null&&endMs!==null&&endMs>prevMs?endMs-prevMs:Math.max(1,fallbackMinutes)*60000;
+  return new Date(nextMs+durationMs).toISOString().slice(0,16);
+}
 const options=(rows:Row[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 function all(ctx:Context,kind:'people'):PersonRow[];
 function all(ctx:Context,kind:string):Row[];
@@ -900,9 +921,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
     const end=field('Session end','datetime-local',base?moved(base.end):`${day}T12:00`,{required:true,step:60});
-    let customTiming=Boolean(base);
+    let customTiming=Boolean(base),lastStart=start.input.value;
     // The end must come after the start: said on the field itself, as the browser shows any field error.
     const order=()=>end.input.setCustomValidity(start.input.value&&end.input.value&&end.input.value<=start.input.value?'The session must end after it starts.':'');
+    // Moving Session start to another day shifts Session end so the duty duration stays intact.
+    start.input.addEventListener('change',()=>{
+      const now=start.input.value;
+      const shifted=shiftedSessionEnd(lastStart,now,end.input.value,defaultTimingMinutes(lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing));
+      if(localDateTimeMs(now)!==null)lastStart=now;
+      if(shifted&&shifted!==end.input.value){end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}
+    });
     for(const input of [start.input,end.input]){input.addEventListener('input',()=>{customTiming=true;});input.addEventListener('change',order);input.addEventListener('input',order);}
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
@@ -911,6 +939,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const day=start.input.value.slice(0,10)||ws.starts_on,next=new Date(day+'T00:00:00Z');
       if(timing.end_time==='24:00'||timing.end_time<timing.start_time)next.setUTCDate(next.getUTCDate()+1);
       start.input.value=day+'T'+timing.start_time;end.input.value=next.toISOString().slice(0,10)+'T'+(timing.end_time==='24:00'?'00:00':timing.end_time);
+      lastStart=start.input.value;
       start.input.dispatchEvent(new Event('change'));end.input.dispatchEvent(new Event('change'));
       return true;
     };
