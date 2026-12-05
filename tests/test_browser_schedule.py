@@ -446,6 +446,7 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
 def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width):
     staff, colleague, _ = h.seed['people']
     names = h.get('admin', '/api/catalogues?include=people')['people']
+    staff_name = next(p['display_name'] for p in names if p['id'] == staff)
     colleague_name = next(p['display_name'] for p in names if p['id'] == colleague)
     contact_types = {t['legacy_field']: t for t in h.get('admin', '/api/contact-types')['contact_types']}
     pager, email, mobile = '5550101', 'private-colleague@example.test', '+1 202 555 0177'
@@ -455,6 +456,9 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
     mobile_type = contact_types['work_phone']['name']
     duty = h.shift(h.workspace(), *at(4), people=[staff, colleague])
     h.publish(duty['workspace'])
+    start, end = at(4)
+    h.command('coordinator', 'availability.record', {'person_id': staff, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': start, 'end': end})
 
     context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 844 if width == 390 else 1000})
     try:
@@ -465,6 +469,7 @@ def test_staff_opens_a_shared_duty_colleague_card(browser, live_server, h, width
             page.locator(f'.pchip:not(.gap)[data-shift="{duty["shift_id"]}"]').first.click()
         panel = page.locator('.dock-panel')
         expect(panel.get_by_role('heading', name='People', exact=True)).to_be_visible()
+        expect(panel.get_by_text(f'{staff_name}: Annual,', exact=False)).to_be_visible()
         panel.locator('.wk-people').get_by_role('button', name=colleague_name, exact=True).click()
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(pager)

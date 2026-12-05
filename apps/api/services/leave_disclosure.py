@@ -6,9 +6,9 @@ department's `leave_reason_display` allows:
     none    -> nothing is added (the reason stays private)
     type    -> {type, starts_on, ends_on}
     details -> {type, starts_on, ends_on, note}
-and only for roles that read the department's planning findings (staff never get it). Other departments' absences
-still block duties, but this department's setting cannot disclose their details. Findings, scores and fingerprints
-are unchanged: this is presentation of data the reader is already allowed to plan with."""
+and only for roles that read the department's planning findings. Staff published-duty labels use only their own
+leave type. Other departments' absences still block duties, but this department's setting cannot disclose
+their details. Findings, scores and fingerprints are unchanged."""
 from datetime import timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -72,13 +72,16 @@ def sanitize_leave_details(body, mode, can_disclose):
     return body
 
 
-def disclose_leave(db, actor, body):
+def disclose_leave(db, actor, body, *, own_only=False):
     """Adds `leave` to every UNAVAILABLE item in `body` (in place; returns it). An item's person and time come from
-    itself or the nearest enclosing object (a Why row's person, an open place's session)."""
+    itself or the nearest enclosing object (a Why row's person, an open place's session).
+    Own-only mode supplies the linked person's leave type for published-duty labels."""
     department = current_request_parent(db, m.Department, actor.department_id)
-    mode = department.leave_reason_display if department else 'none'
-    sanitize_leave_details(body, mode, bool(actor.permits(*PLANNING_ROLES) and mode != 'none'))
-    if not actor.permits(*PLANNING_ROLES):
+    mode = 'type' if own_only else department.leave_reason_display if department else 'none'
+    team = not own_only and actor.permits(*PLANNING_ROLES)
+    own_person = actor.person_id if own_only else None
+    sanitize_leave_details(body, mode, bool(team and mode != 'none'))
+    if not team and not own_person:
         return body
     items = []
 
@@ -90,7 +93,7 @@ def disclose_leave(db, actor, body):
         if not isinstance(node, dict):
             return
         person, start, end = node.get('person_id') or person, node.get('start') or start, node.get('end') or end
-        if node.get('code') == 'UNAVAILABLE' and person and start and end:
+        if node.get('code') == 'UNAVAILABLE' and person and start and end and (team or person == own_person):
             items.append((node, person, aware(start), aware(end)))
             if 'other_shift_id' in node:
                 return  # Clash metadata and cancel commands contain no nested findings.
@@ -133,6 +136,8 @@ def disclose_leave(db, actor, body):
         if match:
             _, start, end, kind, note, _, source = match
             if getattr(source, 'kind', None) == 'absence_report':
+                if own_only:
+                    continue
                 wording = leave_wording(department, actor, source)
                 shown = (display('details' if wording.get('note') else 'type',
                                  wording.get('label') or ABSENCE_CATEGORY_LABELS.get(wording['absence_reason'], wording['absence_reason']),
@@ -159,11 +164,11 @@ def staff_overlap_labels(body):
     return result
 
 
-def overlap_labels(db, actor, body, *, disclose=True):
+def overlap_labels(db, actor, body, *, disclose=True, own_only=False):
     """Label every time-away clash without mutating stored evidence or a narrower reader's source."""
     department = current_request_parent(db, m.Department, actor.department_id)
     mode = department.leave_reason_display if department else 'none'
-    can_disclose = bool(actor.permits(*PLANNING_ROLES) and mode != 'none')
+    can_disclose = bool(not own_only and actor.permits(*PLANNING_ROLES) and mode != 'none')
     flags = []
 
     def project(node):
@@ -186,9 +191,9 @@ def overlap_labels(db, actor, body, *, disclose=True):
     result = project(body)
     sanitize_leave_details(result, mode, can_disclose)
     if flags and disclose:
-        disclose_leave(db, actor, flags)
+        disclose_leave(db, actor, flags, own_only=own_only)
     for flag in flags:
-        leave = flag.get('leave')
+        leave = flag.pop('leave', None) if own_only else flag.get('leave')
         if leave:
             flag['label'] = leave['type'] + (f": {leave['note']}" if leave.get('note') else '')
     return result
