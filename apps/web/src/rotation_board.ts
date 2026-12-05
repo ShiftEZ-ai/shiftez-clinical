@@ -6,7 +6,7 @@ import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,fetchViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {catalogueForm,peopleChoices,rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {skeleton,settle} from './loading.js';
@@ -478,11 +478,17 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const cohorts=(ctx.catalogues.cohorts||[]);
       const template=select('Start from a template',templates.map(t=>({value:t.id,label:labelOf(t)})),kept.template||'',false,'No template');
       const cohort=select('Cohort',cohorts.map(c=>({value:c.id,label:labelOf(c)+' · '+span(c.starts_on,c.ends_on)})),cohorts.find(c=>c.starts_on<=today&&c.ends_on>today)?.id||cohorts[0]?.id||'');
-      const members=()=>{const c=cohorts.find(x=>x.id===cohort.input.value);return [...new Set((ctx.catalogues.programme_memberships||board.memberships).filter(m=>c&&m.programme_id===c.programme_id&&m.starts_on<c.ends_on&&m.ends_on>c.starts_on&&m.person_id!==ctx.me.person_id).map(m=>m.person_id))];};
-      const trainees=()=>{const w=multi('Trainees',peopleChoices(ctx),people.length?people:members(),'Choose one or more trainees');w.wrap.classList.add('span-2');return w;};
+      const trainees=()=>{
+        const c=cohorts.find(x=>x.id===cohort.input.value);
+        const memberships=(ctx.catalogues.programme_memberships||board.memberships).filter(m=>
+          c&&m.programme_id===c.programme_id&&m.starts_on<c.ends_on&&m.ends_on>c.starts_on&&m.person_id!==ctx.me.person_id);
+        const rows=programmePeople(memberships,board.people);
+        const w=multi('Trainees',peopleChoices(ctx,rows),people.length?people:rows.map(p=>p.id),'Choose one or more trainees');
+        w.wrap.classList.add('span-2');return w;
+      };
       let who=trainees();
       // Another cohort may be another programme: its own members become the trainees (unless the trainee was chosen).
-      if(!people.length)cohort.input.addEventListener('change',()=>{const next=trainees();who.wrap.replaceWith(next.wrap);who=next;});
+      cohort.input.addEventListener('change',()=>{const next=trainees();who.wrap.replaceWith(next.wrap);who=next;});
       const from=field('First block starts','date',kept.from||start,{required:true});
       const stagger=check('Stagger the blocks',!people.length,'Trainee 1 starts at block 1, trainee 2 at block 2, and so on, so the same block is not taken by everyone at once.');
       const host=el('div',{class:'span-2'});let blocks=rotationBlocks(ctx,kept.blocks||[]);host.append(blocks.wrap);
