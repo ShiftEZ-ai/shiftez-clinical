@@ -9,7 +9,7 @@ class MemoryReclamationMiddleware:
         # Lowest RSS since the last reclaim. A process whose steady working set already exceeds the threshold
         # must not run a full collection (one uninterruptible GIL hold) after every response; uvicorn
         # kills a worker that cannot answer its health ping for 5 s.
-        self.floor = 0
+        self.floor = None
 
     async def __call__(self, scope, receive, send):
         try:
@@ -18,8 +18,9 @@ class MemoryReclamationMiddleware:
             if scope['type'] == 'http' and scope['path'].startswith('/api/'):
                 memory_probe('after_response')
                 rss = resident_bytes()
-                self.floor = min(self.floor, rss)
-                if self.threshold_bytes and rss >= self.floor + self.threshold_bytes:
-                    await run_in_threadpool(release_memory)
-                    self.floor = resident_bytes()
-                    memory_probe('after_reclaim')
+                if rss:  # Zero means the resident size was unavailable.
+                    self.floor = rss if self.floor is None else min(self.floor, rss)
+                    if self.threshold_bytes and rss >= self.floor + self.threshold_bytes:
+                        await run_in_threadpool(release_memory)
+                        self.floor = resident_bytes() or None
+                        memory_probe('after_reclaim')

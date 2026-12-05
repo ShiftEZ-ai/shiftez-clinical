@@ -1209,6 +1209,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-nav strong{font-size:13.5px;white-space:nowrap;padding:0 2px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 @container (max-width:320px){.wk-nav .wk-wd{display:none}}
 .wk-nav .muted{font-size:12.5px;margin-left:auto}
+:where(planner-scroll-box:not([hidden])){display:block}
 .wk-layout{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .wk-content{flex:1;min-width:0;align-self:stretch}
 .wk-scroller{flex:1;min-width:0;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}  /* its sticky day header and corner stack inside the grid, never over the sticky toolbar a phone page scrolls under */
@@ -2258,9 +2259,10 @@ button.pg-more{min-width:var(--target-min)}
 /* Collection toolbar (table_view.ts collectionToolbar): one look for Search, Filter, Group, Sort, View, Saved views. */
 .dt-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:240px}
 .dt-tool>.icon{width:16px;height:16px;color:var(--muted)}
-.dt-tool:hover{background:var(--hover);color:var(--ink)}
+.dt-tool:where(:enabled):hover{background:var(--hover);color:var(--ink)}  /* a disabled tool keeps its own fill; the Disabled block mutes its text */
 .dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
 .dt-tool.on>.icon{color:var(--accent-text)}
+.dt-tool:disabled>.icon{color:var(--muted)}  /* after .on: a disabled active tool's icon is muted with its text (Disabled block) */
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dt-tool-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:10.5px;font-weight:700;display:inline-grid;place-items:center}
 .dt-tool-count:empty,.dt-dirty:empty,.dt-view-warn:empty{display:none}
@@ -2987,6 +2989,10 @@ details>summary{padding:6px 0}
 .pv-enter{animation:pv-fade .18s var(--ease)}
 .pv-next{animation:pv-from-right .18s var(--ease)}
 .pv-prev{animation:pv-from-left .18s var(--ease)}
+/* A transform would anchor the fixed phone Schedule key to the moving view instead of the viewport. */
+@media(max-width:720px){
+  .schedule-view > :is(.pv-enter,.pv-next,.pv-prev){animation-name:fade-in}
+}
 .pchip.is-new{animation:pv-pop .2s var(--ease)}
 /* A session changed by the last edit or auto-schedule: flashes, then keeps a quiet ring until the next change. */
 .wk-cell.is-changed{animation:pv-flash .2s ease-out;box-shadow:inset 0 0 0 1.5px var(--accent-ring)}
@@ -5879,7 +5885,8 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .clash-rule{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);display:flex;flex-direction:column;gap:4px;min-width:0}
 .clash-rule small{color:var(--muted);font-size:12px}
 .clash-rule strong{font-weight:500;font-size:13px;line-height:1.4}
-.clash-rule .rule-num{font-size:15px}
+.clash-rule .rule-num{font-size:15px;white-space:normal}
+.clash-dates>span{white-space:nowrap}
 .clash-vs{align-self:center;font-size:12px;font-weight:600;color:var(--muted)}
 .clash-math{font-size:13px;color:var(--ink-2);margin:0 0 12px;font-variant-numeric:tabular-nums}
 .decisions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}

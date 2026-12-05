@@ -297,9 +297,8 @@ def test_strict_probe_charges_native_attempts_only(h, clock, monkeypatch, search
         for candidates, core, budget in expected]
 
 
-@pytest.mark.parametrize('stop', [False, True], ids=['widen', 'stop-before-widening'])
-def test_shortlist_infeasibility_is_not_a_strict_verdict(h, clock, monkeypatch, stop):
-    _check_shortlist_infeasibility(h, monkeypatch, stop=stop)
+def test_shortlist_infeasibility_is_not_a_strict_verdict(h, clock, monkeypatch):
+    _check_shortlist_infeasibility(h, monkeypatch, stop=True)
 
 
 def test_shortlist_infeasibility_still_searches_every_candidate(h, clock, monkeypatch):

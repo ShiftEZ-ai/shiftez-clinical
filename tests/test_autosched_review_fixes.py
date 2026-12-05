@@ -3,8 +3,7 @@ from copy import deepcopy
 import pytest
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat
-from packages.domain import solver_resume
+from packages.domain import cp_sat, solver_resume
 from packages.domain.rota_summary import rota_summary
 from packages.domain.solver_progress import precheck_issues
 from packages.domain.solver_control import SolverControl
@@ -98,9 +97,9 @@ def test_resumed_precheck_issues_have_the_same_global_sort_and_cap_as_fresh_chec
 
     monkeypatch.setattr(cp_sat, '_search', search)
     updates = []
-    data = {'fingerprint': 'frozen-inputs'}
-    key = solver_resume.resume_key(data, GenerationOptions(), False, False)
-    result = cp_sat.generate(data, 2, resume_state={'key': key, 'hint': []}, progress=updates.append)
+    snapshot = {'fingerprint': 'frozen-inputs'}
+    key = solver_resume.resume_key(snapshot, GenerationOptions(), False, False)
+    result = cp_sat.generate(snapshot, 2, resume_state={'key': key, 'hint': []}, progress=updates.append)
     assert result['status'] == 'needs_more_time'
     issues = updates[0]['precheck_issues']
     assert issues == expected and len(issues) == 50

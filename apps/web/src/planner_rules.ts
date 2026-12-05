@@ -79,7 +79,8 @@ function loadSentences(){
   if(!dataNow)return;const k=keyOf(dataNow);if(saidKey===k)return;saidKey=k;said=null;conflicts=[];overlaps=new Map();
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
     const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);if(refill)refill();else if(pinned)drawPanel();},
-    ()=>{if(saidKey===k)saidKey='';});  // the rows keep the client's sentence; the next draw asks again
+    ()=>{if(saidKey===k){saidKey='';  // the rows keep the client's sentence; the next draw asks again
+      if(dataNow&&keyOf(dataNow)===k&&ready())host?.querySelector(':scope>.rk-panel')?.removeAttribute('aria-busy');}});
 }
 /** A marker with its days as a set and its place in the map's order (every result keeps the server's order). */
 type Mark={m:Marker;n:number;days:Set<number>|null};
@@ -541,6 +542,7 @@ function drawPanel(focus=false){
   const body=el('div',{class:'rk-body'});
   const sub=el('small',{},t.sub||'');
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
+  aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
     el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',x),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
@@ -651,6 +653,8 @@ function drawPanel(focus=false){
     endStalePreview();
   }
   renderList();
+  // The fallback list can be read while the explainer is still preparing the final rows and their key.
+  if(said!==null)aside.removeAttribute('aria-busy');
   markSelection();
   body.scrollTop=scroll;
   if(back?.search){const q=aside.querySelector<HTMLInputElement>('input[type=search]');q?.focus({preventScroll:true});q?.setSelectionRange(back.at??q.value.length,back.at??q.value.length);}
@@ -660,15 +664,21 @@ function drawPanel(focus=false){
     // redraw (the rules' sentences arriving, a live refresh) never drops the keyboard to the page behind the panel.
     const said=(n:Element)=>n.getAttribute('aria-label')||n.textContent,again=had?[...aside.querySelectorAll<HTMLElement>('button,[role=tab],input,select')].find(n=>n.tagName===had.tagName&&said(n)===said(had)):null;
     if(again)again.focus({preventScroll:true});
-    // Move focus immediately. Only an open can reclaim it on the next frame from a menu closing after its action.
-    else if(focus||had){const into=()=>{if(aside.isConnected&&!aside.contains(document.activeElement))(aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
-      into();if(focus)requestAnimationFrame(into);}
+    // Focus now. If the panel is still being mounted, finish the move only while focus stays at its starting point.
+    else if(focus||had){
+      const from=document.activeElement;
+      const into=()=>{const active=document.activeElement;if(aside.isConnected&&!aside.contains(active)&&(active===from||active===document.body))
+        (aside.querySelector<HTMLElement>('.rk-row-head,.rk-tools button,input')||aside.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus({preventScroll:true});};
+      into();
+      if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
+    }
   }
   // The rules' sentences arriving draw the list again in place: the panel, its tabs and its key stay the same elements,
   // so nothing holding them (focus, a screen reader, a reader of the key) is left with a detached one.
   refill=()=>{const f=document.activeElement instanceof HTMLElement&&list.contains(document.activeElement)?document.activeElement:null;
     const row=f?.closest('[data-rk-row]')?.getAttribute('data-rk-row'),name=(n:Element)=>n.getAttribute('aria-label')||n.textContent;
     subOf(t.kind==='rota'&&state.tab==='people');renderList();
+    aside.removeAttribute('aria-busy');
     if(f&&!f.isConnected)(row?list.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(row)}"] .rk-row-head`)
       :[...list.querySelectorAll<HTMLElement>('button,input,select')].find(n=>n.tagName===f.tagName&&name(n)===name(f)))?.focus({preventScroll:true});};
 }
@@ -742,7 +752,9 @@ function drawWhenReady(state:object){
   const shown=()=>host?.querySelector<HTMLElement>(':scope>.rk-panel');
   // The loading panel already took focus on open. A reply only restores focus that is still inside it.
   loadRuleMap(dataNow).then(()=>{if(mine())drawPanel();})
-    .catch(e=>{if(mine())shown()?.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));});
+    .catch(e=>{const panel=mine()?shown():null;if(!panel)return;
+      panel.querySelector('.rk-body')?.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>drawPanel(),'secondary small'));
+      panel.removeAttribute('aria-busy');});
 }
 /** Whether a rule-map answer asked for rota version `asked` by the pinned panel `state` may still draw: the same pin is
  *  open and the planner still shows that version. */

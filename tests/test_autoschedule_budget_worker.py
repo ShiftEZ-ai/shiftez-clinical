@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from dataclasses import replace
+from copy import deepcopy
 import threading
 import gc
 from types import SimpleNamespace
@@ -17,9 +18,11 @@ from apps.worker import main as worker
 from packages.domain import cp_sat, solver_control
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_rules import COMPILER_VERSION
+from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.domain.solver_resume import compress_state, decompress_state
 from tests.test_autoschedule_budget_api import budget_h, start
+from tests.test_generation_stop_grace import stop_clock  # noqa: F401
 
 
 def generation_job(h):
@@ -107,7 +110,7 @@ def test_checkpoint_survives_worker_restart_and_is_passed_to_the_recovered_attem
 
     def resumed(snapshot, *, resume_state, checkpoint, search_control, **kwargs):
         assert resume_state['encoding'] == 'gzip' and 'model' not in resume_state
-        assert decompress_state(resume_state) == state
+        assert decompress_state(resume_state) == {**state, 'provisional': True}
         assert search_control() == {'minutes': 5, 'stop': False}
         checkpoint({'key': state['key'], 'hint': state['hint']})
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
@@ -372,10 +375,10 @@ def test_heartbeat_commits_a_pending_checkpoint(pg, monkeypatch):
     monkeypatch.setattr(worker, 'heartbeat', lambda *args, **kwargs: None)
 
     def tracked_checkpoint(db, claim, state, **kwargs):
-        result = checkpoint_job(db, claim, state, **kwargs)
-        if threading.get_ident() != main_thread and state.get('key') == 'heartbeat-checkpoint':
-            persisted.set()
-        return result
+        alive = checkpoint_job(db, claim, state, **kwargs)
+        if alive and threading.get_ident() != main_thread and state.get('key') == 'heartbeat-checkpoint':
+            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
+        return alive
 
     monkeypatch.setattr(worker, 'checkpoint_job', tracked_checkpoint)
 
@@ -488,7 +491,7 @@ def test_checkpoint_rejects_a_worker_that_no_longer_owns_an_authorised_attempt(h
             db.get(m.Identity, row.requested_by).disabled = True
     assert not retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {'hint': [0]}))
     with transaction(engine) as db:
-        assert saved_state(db.get(m.Job, job_id)) == (state if lost_ownership == 'new_attempt' else None)
+        assert saved_state(db.get(m.Job, job_id)) == (None if lost_ownership == 'access_revoked' else state)
 
 
 @pytest.mark.parametrize('has_checkpoint', [True, False])
@@ -503,8 +506,9 @@ def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has
     assert retry_write(engine, worker.claim_job) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'succeeded' and row.error_code is None
-        assert row.result['status'] == 'needs_more_time' and row.completed_at is not None
+        assert row.status == 'failed' and row.error_code == 'WORKER_LEASE_EXPIRED'
+        assert row.result is None and row.completed_at is not None
+        # The saved work stays resumable through Continue.
         assert saved_state(row) == state
     assert not retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {'hint': [0]}))
 
@@ -537,6 +541,83 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
         assert row.resume_state is None and row.resume_checkpoint is None
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_h, monkeypatch, stop_clock):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    owner = threading.get_ident()
+    raw_ready, captured, canonical_written, heartbeat_done, reclaimed = (threading.Event() for _ in range(5))
+    raw_writes, canonical = [], []
+    generate = cp_sat.generate
+    checkpoint_job = worker.checkpoint_job
+    persist = worker.persist_generation_candidate
+
+    def background_heartbeat(*args, **kwargs):
+        if threading.get_ident() != owner:
+            assert raw_ready.wait(5)
+            if captured.is_set():
+                assert reclaimed.wait(5)
+
+    def delayed_write(engine, operation, *args, **kwargs):
+        if (threading.get_ident() != owner and engine.get_execution_options().get('rota_defer_busy_writer')
+                and not captured.is_set()):
+            # The heartbeat has taken its snapshot but has not acquired the database writer lock.
+            captured.set()
+            assert canonical_written.wait(5)
+            result = retry_write(engine, operation, *args, **kwargs)
+            heartbeat_done.set()
+            return result
+        return retry_write(engine, operation, *args, **kwargs)
+
+    def observe_write(db, claim, state, **kwargs):
+        saved = state.get('result') or {}
+        if threading.get_ident() != owner and saved.get('checkpointed'):
+            raw_writes.append(saved)
+        return checkpoint_job(db, claim, state, **kwargs)
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def publish(state):
+            checkpoint(state)
+            if (state.get('result') or {}).get('checkpointed') and not raw_ready.is_set():
+                raw_ready.set()
+                assert captured.wait(5)
+
+        return generate(snapshot, 3, deterministic=True, checkpoint=publish, **kwargs)
+
+    def persist_and_reclaim(engine, claim, result, **kwargs):
+        assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'} and result['additions']
+        assert result['validation']['valid'] and result['score'] is not None
+        assert persist(engine, claim, result, **kwargs)
+        canonical.append({key: result[key] for key in (
+            'solver_status', 'score', 'validation', 'additions', 'removals', 'search_elapsed_seconds')})
+        canonical_written.set()
+        try:
+            assert heartbeat_done.wait(5)
+            retry_write(engine, lambda db: expire(db, job_id))
+            assert worker.claim_pending(engine) is None
+        finally:
+            reclaimed.set()
+
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(worker, 'heartbeat', background_heartbeat)
+    monkeypatch.setattr(worker, 'retry_write', delayed_write)
+    monkeypatch.setattr(worker, 'checkpoint_job', observe_write)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', persist_and_reclaim)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    assert worker.process_one(engine)
+    assert len(raw_writes) == len(canonical) == 1 and 'validation' not in raw_writes[0]
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.attempts == 1 and row.error_code is None
+        assert not row.result.get('checkpointed') and row.resume_state is None and row.resume_checkpoint is None
+        assert {key: row.result[key] for key in canonical[0]} == canonical[0]
+    public = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
+    assert public['outcome'] == 'complete' and public['solver_status'] == canonical[0]['solver_status']
+
+
 @pytest.mark.parametrize('invalid', ['fingerprint', 'permission'])
 def test_first_recovery_does_not_return_an_unmatched_or_unauthorised_saved_proposal(h, invalid):
     job_id = generation_job(h)
@@ -554,7 +635,7 @@ def test_first_recovery_does_not_return_an_unmatched_or_unauthorised_saved_propo
     assert bool(next_attempt) == (invalid == 'fingerprint')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.result == (proposal if invalid == 'permission' else None)
+        assert row.result is None
         assert row.status == ('running' if invalid == 'fingerprint' else 'failed')
         if invalid == 'permission':
             assert row.error_code == 'ACCESS_REVOKED'
@@ -575,7 +656,8 @@ def test_temporary_checkpoint_contention_keeps_solving_and_persists_pending_best
         if len(writes) == 1:
             raise DatabaseWriteTimeout()
         alive = checkpoint_job(db, claim, saved, **kwargs)
-        persisted.set()
+        if alive:
+            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
         return alive
 
     monkeypatch.setattr(worker, 'checkpoint_job', busy_once)
@@ -667,7 +749,7 @@ def test_native_worker_compresses_preparation_once_outside_write_transactions(h,
     def solving(snapshot, *, checkpoint, **kwargs):
         state = {'key': 'compressed-once', 'model': 'x' * 200_000, 'prepared': {'data': [1, 2]}, 'hint': []}
         checkpoint(state)
-        checkpoint({**state, 'hint': [1], 'search_elapsed_seconds': 2})
+        checkpoint({'key': state['key'], 'hint': [1], 'search_elapsed_seconds': 2})
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(worker, 'retry_write', tracked_write)
@@ -716,16 +798,33 @@ def test_finish_keeps_new_result_when_prior_result_is_not_checkpointed(h):
         assert row.result == new
 
 
+def native_checkpoint(snapshot):
+    states = []
+
+    def capture(state):
+        if 'model' in state or (state.get('result') or {}).get('checkpointed'):
+            states.append(deepcopy(state))
+
+    assert cp_sat.generate(snapshot, 3, deterministic=True, checkpoint=capture)['validation']['valid']
+    return {**states[0], **states[-1]}
+
+
 @pytest.mark.parametrize('checkpoint,solver_status,condition', [
     pytest.param('empty', 'FEASIBLE', 'current', id='empty'),
     pytest.param('invalid', 'FEASIBLE', 'current', id='invalid'),
+    pytest.param('missing-removal', 'FEASIBLE', 'current', id='missing-removal'),
+    pytest.param('missing-shift', 'FEASIBLE', 'current', id='missing-shift'),
+    pytest.param('unchanged', 'FEASIBLE', 'current', id='unchanged'),
     pytest.param('valid', 'FEASIBLE', 'current', id='valid'),
     pytest.param('valid', 'OPTIMAL', 'current', id='valid-terminal-optimal'),
     pytest.param('valid', 'INFEASIBLE', 'current', id='valid-terminal-infeasible'),
     pytest.param('valid', None, 'current', id='valid-no-terminal-status'),
+    pytest.param('none', 'FEASIBLE', 'expired', id='expired-no-checkpoint'),
     pytest.param('empty', 'FEASIBLE', 'expired', id='expired-empty'),
     pytest.param('invalid', 'FEASIBLE', 'expired', id='expired-invalid'),
+    pytest.param('valid', 'FEASIBLE', 'expired', id='expired-valid'),
     pytest.param('valid', 'FEASIBLE', 'submitted', id='submitted'),
+    pytest.param('valid', 'FEASIBLE', 'superseded', id='superseded'),
 ])
 def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint(
         budget_h, checkpoint, solver_status, condition):
@@ -733,7 +832,7 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     person = h.seed['people'][0]
-    booked = [person] if checkpoint == 'empty' else []
+    booked = [person] if checkpoint in {'empty', 'missing-removal', 'missing-shift', 'unchanged'} else []
     workspace = h.shift(h.workspace(), typ=duty_type, people=booked)['workspace']
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
                        revision=workspace['revision'])['job']['id']
@@ -742,32 +841,47 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     assert claim and claim['id'] == job_id
     worker.prepare_deferred_generation(engine, claim, h.settings)
     [duty] = claim['input']['shifts']
-    # A partial-duty addition leaves a mandatory coverage gap after reconstruction.
-    end = (datetime.fromisoformat(duty['start']) + timedelta(hours=1)).isoformat() if checkpoint == 'invalid' else duty['end']
-    additions = [{'shift_id': duty['id'], 'participant': {
-        'person_id': person, 'start': duty['start'], 'end': end,
-    }}] if checkpoint != 'empty' else []
-    saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
-             'algorithm_version': claim['input']['compiler_version'],
-             'input_fingerprint': claim['input_fingerprint'], 'additions': additions, 'removals': []}
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
-        'key': worker.generation_preparation_key(claim['input']), 'model': 'synthetic model',
-        'hint': [1], 'has_solution': True, 'checkpoint_assignments': [] if checkpoint == 'empty' else [[duty['id'], person]],
-        'result': saved,
-    }))
-    stale = condition == 'submitted'
+    if checkpoint != 'none':
+        state = native_checkpoint(claim['input'])
+        saved = {**state['result']}
+        additions = saved['additions']
+        removals = saved['removals']
+        assert bool(additions) == (not booked) and not removals
+        if checkpoint == 'invalid':
+            [addition] = additions
+            saved['additions'] = [{**addition, 'participant': {**addition['participant'],
+                'end': (datetime.fromisoformat(duty['start']) + timedelta(hours=1)).isoformat()}}]
+        elif checkpoint == 'missing-removal':
+            saved['removals'] = [{'shift_id': duty['id'], 'assignment_id': 'absent', 'person_id': person}]
+        elif checkpoint == 'missing-shift':
+            saved['additions'] = [{'shift_id': 'absent', 'participant': duty['participants'][0]}]
+        elif checkpoint == 'unchanged':
+            original = duty['participants'][0]
+            saved['additions'] = [{'shift_id': duty['id'], 'participant': original}]
+            saved['removals'] = [{'shift_id': duty['id'], 'assignment_id': original['id'], 'person_id': person}]
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {**state, 'result': saved}))
+    stale = condition in {'submitted', 'superseded'}
     if condition != 'current':
         with transaction(engine, write=True) as db:
             row = db.get(m.Job, job_id)
-            if stale:
+            if condition == 'expired':
+                row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+            elif condition == 'submitted':
                 db.get(m.Workspace, row.workspace_id).status = 'submitted'
             else:
-                row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
-    recovered = checkpoint == 'valid' and not stale
+                db.add(m.Job(kind='generation', department_id=row.department_id, workspace_id=row.workspace_id,
+                    requested_by=row.requested_by, input_fingerprint=row.input_fingerprint,
+                    status='succeeded', input_snapshot=row.input_snapshot,
+                    created_at=row.created_at + timedelta(microseconds=1)))
     error = {'status': 'translation_error', 'optimality_proven': False, 'additions': [], 'removals': []}
     if solver_status is not None:
         error['solver_status'] = solver_status
+    with transaction(engine) as db:
+        spent = (db.get(m.Job, job_id).search_control or {}).get('spent_seconds', 0)
+    expected_error = {**error, 'search_elapsed_seconds': spent} if spent else error
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
+    recovered = checkpoint == 'valid' and not stale
+    resumable = recovered and condition == 'current'
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         result = row.result
@@ -775,10 +889,13 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert result['additions'] == additions
             assert result['checkpointed'] and not result['optimality_proven']
-            assert result['resume_available'] and row.resume_state and row.resume_checkpoint
-            assert 'result' not in row.resume_checkpoint
+            assert bool(result.get('resume_available')) is resumable
+            if resumable:
+                assert row.resume_state and row.resume_checkpoint
+                assert row.resume_checkpoint['result'] == saved
         else:
-            assert result == (None if stale else error)
+            assert result == (None if stale else expected_error)
+        if not resumable:
             assert row.resume_state is None and row.resume_checkpoint is None
 
     path = f'/api/jobs/{job_id}'
@@ -788,6 +905,7 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
         if stale:
             assert view['status'] == 'failed' and view['outcome'] == 'failed'
             assert view['error_code'] == 'STALE_INPUTS' and view['result'] is None
+            assert 'solver_status' not in view
             continue
         assert view['status'] == 'succeeded'
         assert view.get('solver_status') == view['result'].get('solver_status') == solver_status
@@ -802,41 +920,395 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
             assert view['outcome'] == 'failed' and view['result']['status'] == 'translation_error'
     if recovered:
         assert detail['result']['checkpointed'] and detail['result']['optimality_proven'] is False
-        assert detail['result']['resume_available']
-    else:
-        assert not (detail['result'] or {}).get('resume_available')
+    assert bool((detail['result'] or {}).get('resume_available')) is resumable
 
 
-@pytest.mark.parametrize('status', ['model_invalid', 'needs_more_time'])
-def test_finish_preserves_terminal_receipt_over_compact_checkpoint(budget_h, status):
+def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(budget_h):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain.solver_control import SolverControl
+    from packages.domain.solver_resume import prepared_state
+
     h = budget_h
-    _, job = start(h)
+    person = h.seed['people'][0]
+    duty_type = h.configure('assignment_types', {'name': 'Optional checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
+    workspace = h.shift(h.workspace(), typ=duty_type, people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
-    saved = {'status': 'candidate_with_gaps', 'checkpointed': True,
-             'input_fingerprint': claim['input_fingerprint'], 'additions': [], 'removals': []}
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
-        'key': worker.generation_preparation_key(claim['input']),
-        'hint': [1], 'has_solution': True, 'checkpoint_assignments': [], 'result': saved,
-    }))
-    stopped = status == 'needs_more_time'
-    receipt = {'status': status, 'solver_status': 'UNKNOWN', 'additions': [], 'removals': [],
-               'search_stop': {'reason': 'operator_stop' if stopped else 'failed',
-                               'search_seconds': 1, 'detail': ''}}
-    if stopped:
-        with transaction(engine, write=True) as db:
-            db.get(m.Job, job['id']).created_at -= timedelta(days=h.settings.generation_resume_days + 1)
-    assert retry_write(engine, lambda db: worker.finish_job(db, claim, receipt, None))
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    snapshot = claim['input']
+    options = GenerationOptions.model_validate(snapshot['generation_options'])
+    prepared = cp_sat._prepare(snapshot, 3, 1, SolverControl(), options, False, False)
+    state = prepared_state(worker.generation_preparation_key(snapshot), prepared)
+    [duty] = snapshot['shifts']
+
+    def witness(attends, *, provisional):
+        model = prepared['model'].clone()
+        model.add(prepared['choices'][duty['id'], person] == attends)
+        solver = cp_sat.cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        assert solver.solve(model) in (cp_sat.cp_model.OPTIMAL, cp_sat.cp_model.FEASIBLE)
+        hint = list(solver.response_proto.solution)[:prepared['score_variable_start']]
+        assignments = cp_sat.checkpoint_assignments(prepared, hint)
+        return {'has_solution': True, 'hint': hint, 'provisional': provisional,
+                'checkpoint_assignments': assignments,
+                'result': cp_sat.checkpoint_candidate(snapshot, prepared, hint, assignments)}
+
+    empty, populated = witness(0, provisional=False), witness(1, provisional=True)
+    assert not empty['result']['additions'] and populated['result']['additions']
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {**state, **populated, 'confirmed': empty}))
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        stopped = worker.recover_saved_checkpoint(row, {'status': 'needs_more_time', 'stop_reason': 'operator_stop'})
+        assert stopped['validation']['valid'] and not stopped['additions']
+        recovered = worker.recover_saved_checkpoint(row, {'status': 'translation_error', 'solver_status': 'INFEASIBLE'})
+        assert recovered['additions'] == populated['result']['additions']
+        assert recovered['validation']['valid'] and recovered['solver_status'] == 'INFEASIBLE'
+
+
+@pytest.mark.parametrize('ending,raw,native_error', [
+    ('finish', 'empty', cp_sat.cp_model.INFEASIBLE),
+    ('lease', 'empty', cp_sat.cp_model.INFEASIBLE),
+    ('finish', 'invalid', cp_sat.cp_model.INFEASIBLE),
+    ('lease', 'invalid', cp_sat.cp_model.INFEASIBLE),
+    ('finish', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('lease', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('exception', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('finish', 'valid', cp_sat.cp_model.MODEL_INVALID),
+    ('lease', 'valid', cp_sat.cp_model.MODEL_INVALID),
+    ('before_receipt', 'empty', cp_sat.cp_model.INFEASIBLE),
+    ('before_receipt', 'invalid', cp_sat.cp_model.INFEASIBLE),
+    ('before_receipt', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('timeout', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('stop_retry', 'valid', cp_sat.cp_model.INFEASIBLE),
+    ('exhausted', 'valid', cp_sat.cp_model.INFEASIBLE),
+])
+def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, monkeypatch, ending, raw, native_error, stop_clock):
+    from packages.domain.solver_control import SolverControl
+    from tests.test_generation_population import apply, create
+    from tests.test_solver_diagnostic_continuation import generation_views
+
+    h = budget_h
+    engine = h.app.state.engine
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    workspace = h.shift(h.workspace(), typ=duty_type, people=h.seed['people'][:1] if raw == 'empty' else [])['workspace']
+    job = create(h, workspace, generation_options={'mode': 'rebalance', 'shortlist_width': 0})
+    job_id = job['id']
+    heartbeat_saved = threading.Event()
+    checkpoint_job, generate, solve = worker.checkpoint_job, cp_sat.generate, SolverControl.solve
+    checkpoints, terminal = [], []
+
+    def capture_write(db, claim, state, **kwargs):
+        alive = checkpoint_job(db, claim, state, **kwargs)
+        if alive and state.get('provisional') is True and state.get('result'):
+            # Completion reads through a separate transaction.
+            event.listen(db, 'after_commit', lambda _: heartbeat_saved.set(), once=True)
+        return alive
+
+    def generate_error(snapshot, *, checkpoint, **kwargs):
+        def capture_solution(state):
+            candidate = state.get('result')
+            if state.get('provisional') is not True or not candidate:
+                checkpoint(state)
+                return
+            if raw == 'empty':
+                candidate = {**candidate, 'additions': [], 'removals': []}
+            elif raw == 'invalid':
+                [addition] = candidate['additions']
+                participant = addition['participant']
+                candidate = {**candidate, 'additions': [{**addition, 'participant': {**participant,
+                    'end': (datetime.fromisoformat(participant['start']) + timedelta(minutes=1)).isoformat()}}]}
+            state = {**state, 'result': candidate}
+            checkpoints.append(state)
+            heartbeat_saved.clear()
+            checkpoint(state)
+            assert heartbeat_saved.wait(5), 'Heartbeat did not commit the provisional checkpoint'
+
+        result = generate(snapshot, 3, deterministic=True, checkpoint=capture_solution, **kwargs)
+        terminal.append(result)
+        if ending in {'before_receipt', 'stop_retry'} and len(terminal) == 1:
+            raise SystemExit('Interrupted before receipt')
+        return result
+
+    def fail_completion(control, solver, model, tier):
+        if tier is None:
+            with transaction(engine) as db:
+                row = db.get(m.Job, job_id)
+                assert row.resume_checkpoint['provisional'] is True and row.result is None
+                assert row.resume_checkpoint['result']['checkpointed']
+            if ending == 'stop_retry' and terminal:
+                assert control.stopped
+                return cp_sat.cp_model.UNKNOWN
+            control.stopped = True
+            control.stop_deadline = stop_clock[0] + control.stop_grace_seconds
+            native_solve = solver.solve
+            presolve = []
+            if native_error == cp_sat.cp_model.INFEASIBLE:
+                model.add_bool_or([])
+            else:
+                model.proto.variables[0].domain.clear()
+
+            def at_cutoff(model, callback):
+                presolve.append(solver.parameters.cp_model_presolve)
+                status = native_solve(model, callback)
+                assert status == native_error
+                # Infeasibility is definitive only after the confirmation.
+                if status == cp_sat.cp_model.MODEL_INVALID or not presolve[-1]:
+                    stop_clock[0] = control.stop_deadline
+                return status
+
+            monkeypatch.setattr(solver, 'solve', at_cutoff)
+            status = solve(control, solver, model, tier)
+            assert presolve == ([True, False] if native_error == cp_sat.cp_model.INFEASIBLE else [True])
+            assert status == native_error
+            return status
+        return solve(control, solver, model, tier)
+
+    def interrupt_finish(db, claim, result, error, **kwargs):
+        # A delayed raw replay must leave the independently committed disposition alone.
+        assert checkpoint_job(db, claim, checkpoints[0])
+        assert db.get(m.Job, job_id).result['status'] == expected
+        raise SystemExit('Interrupted before finish')
+
+    recovered = raw == 'valid' and native_error == cp_sat.cp_model.INFEASIBLE
+    error_status = 'translation_error' if native_error == cp_sat.cp_model.INFEASIBLE else 'model_invalid'
+    expected = 'candidate_feasible' if recovered else error_status
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(worker, 'checkpoint_job', capture_write)
+    monkeypatch.setattr(cp_sat, 'generate', generate_error)
+    monkeypatch.setattr(SolverControl, 'solve', fail_completion)
+    if ending == 'lease':
+        monkeypatch.setattr(worker, 'finish_job', interrupt_finish)
+    if ending == 'exception':
+        terminal_write = worker.persist_generation_terminal
+
+        def committed_then_failed(*args, **kwargs):
+            terminal_write(*args, **kwargs)
+            with transaction(engine) as db:
+                assert db.get(m.Job, job_id).result['status'] == expected
+            raise RuntimeError('Interrupted after the terminal receipt committed')
+
+        monkeypatch.setattr(worker, 'persist_generation_terminal', committed_then_failed)
+    if ending not in {'finish', 'exception'}:
+        with monkeypatch.context() as lost:
+            if ending in {'timeout', 'exhausted'}:
+                def writer_blocked(*args, **kwargs):
+                    raise DatabaseWriteTimeout()
+
+                def finish_lost(*args, **kwargs):
+                    raise SystemExit('Interrupted before finish')
+
+                lost.setattr(worker, 'persist_generation_terminal', writer_blocked)
+                lost.setattr(worker, 'finish_job', finish_lost)
+            with pytest.raises(SystemExit, match='Interrupted before'):
+                h.process_jobs(solver_workers=1)
+        if ending == 'stop_retry':
+            h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep only a confirmed schedule'}, job_id)
+        retry_write(engine, lambda db: expire(db, job_id, exhausted=ending == 'exhausted'))
+        if ending == 'lease':
+            assert worker.claim_pending(engine, kinds=('generation',)) is None
+        elif ending == 'exhausted':
+            assert worker.claim_pending(engine, kinds=('generation',)) is None
+            for view in generation_views(h, workspace['id'], job_id):
+                assert view['status'] == 'failed' and view['error_code'] == 'WORKER_LEASE_EXPIRED'
+                assert view['result'] is None or view['result'].get('status') is None
+            with transaction(engine) as db:
+                row = db.get(m.Job, job_id)
+                manifest = row.input_snapshot['generation_manifest']
+                assert manifest['job']['status'] == 'failed'
+                assert manifest['job']['completed_at'] == aware(row.completed_at).isoformat()
+                assert manifest['result']['hash'] is None
+            return
+        else:
+            assert h.process_jobs(solver_workers=1)
+            with transaction(engine) as db:
+                assert db.get(m.Job, job_id).attempts == 2
+            if ending == 'stop_retry':
+                assert terminal[1]['status'] == 'needs_more_time'
+                for view in generation_views(h, workspace['id'], job_id):
+                    result = view['result']
+                    assert view['outcome'] == 'needs_more_time' and result['solver_status'] == 'UNKNOWN'
+                    assert result['score_completed'] is False and result.get('change_count', 0) == 0
+                assert h.command('coordinator', 'job.continue', {'reason': 'Resume the saved search'}, job_id)['job'][
+                    'status'] == 'queued'
+                return
+            assert terminal[1]['status'] == terminal[0]['status']
+    else:
+        assert h.process_jobs(solver_workers=1)
+    assert checkpoints and terminal[0]['status'] == error_status
+    failed = ending == 'exception'
+    for view in generation_views(h, workspace['id'], job_id):
+        assert view['status'] == ('failed' if failed else 'succeeded')
+        assert view['outcome'] == ('partial' if recovered and not failed else 'failed')
+        if failed:
+            assert view['error_code'] == 'RuntimeError'
+        assert view['solver_status'] == view['result']['solver_status'] == terminal[0]['solver_status'] == 'UNKNOWN'
+        assert view['result']['status'] == expected and 'checkpoint_assignments' not in view['result']
+        assert view['result']['search_stop']['reason'] == 'failed'
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.result['optimality_proven'] is False and row.result['score_completed'] is False
+        manifest = row.input_snapshot['generation_manifest']
+        assert manifest['result']['status'] == expected and manifest['result']['hash']
+        assert manifest['job']['id'] == manifest['job']['run_id'] == job_id
+        assert manifest['job']['status'] == row.status
+        assert manifest['job']['completed_at'] == aware(row.completed_at).isoformat()
+        assert manifest['input_fingerprint'] == row.input_fingerprint
+        assert bool(row.resume_checkpoint) is (recovered and not failed)
+        if recovered:
+            assert row.result['validation']['valid'] and row.result['additions'] == checkpoints[0]['result']['additions']
+        else:
+            assert row.result['additions'] == row.result['removals'] == []
+    if failed:
+        assert apply(h, workspace, job, status=409)['error']['code'] == 'JOB_STATE'
+    elif recovered:
+        assert apply(h, workspace, job)['workspace']['validation']['valid']
+    else:
+        assert apply(h, workspace, job, status=422)['error']['code'] == 'NO_CANDIDATE'
+        assert h.command('coordinator', 'job.continue', {'reason': 'Continue after completion'}, job_id,
+                         status=409)['error']['code'] == 'JOB_STATE'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_legacy_unvalidated_checkpoint_is_private_on_all_reads_and_apply(budget_h):
+    from sqlalchemy import update
+    from apps.api.auth import authenticate
+    from apps.api.errors import Problem
+    from apps.api.serialization import JOB_RESULT_VISIBILITY, job_read_metadata, job_result_projection
+    from apps.api.services import generation_reconciliation, job_reads, jobs
+    from packages.contracts import schemas
+    from tests.test_autoschedule_budget_api import start
+    from tests.test_generation_population import apply
+    from tests.test_solver_diagnostic_continuation import generation_views
+
+    h = budget_h
+    workspace, job = start(h)
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    proposal = cp_sat.generate(claim['input'], 3, deterministic=True)
+    assert proposal['additions'] and proposal['validation']['valid']
+    raw = {key: value for key, value in proposal.items() if key not in {'validation', 'search_stop', 'stop_reason'}}
+    raw.update(checkpointed=True)
+    # Simulate both old materialized projections, which can survive a worker upgrade.
+    metadata = job_read_metadata(claim['input'], proposal)
+    metadata.pop(JOB_RESULT_VISIBILITY)
+    summary = job_result_projection('generation', proposal)
+    state = {'key': worker.generation_preparation_key(claim['input']), 'model': 'synthetic preparation',
+             'has_solution': True, 'hint': [1], 'provisional': True, 'result': raw}
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+
+    def legacy(db, status):
+        db.execute(update(m.Job).where(m.Job.id == job['id']).values(
+            result=raw, read_metadata=metadata, result_summary=summary, status=status, revision=m.Job.revision + 1))
+
+    def reads():
+        for view in generation_views(h, workspace['id'], job['id']):
+            result = view['result'] or {}
+            assert result.get('status') is None and 'change_count' not in result
+            assert 'additions' not in result and 'removals' not in result
+            assert 'generation_outcome' not in result
+
+    retry_write(engine, lambda db: legacy(db, 'running'))
+    reads()
+    evidence = h.get('coordinator', f"/api/jobs/{job['id']}/evidence")
+    assert evidence['total'] == 0 and not evidence['candidates']
+    cancelled = h.command('coordinator', 'job.cancel', {'reason': 'Cancel the unfinished run'}, job['id'])['job']
+    assert cancelled['status'] == 'cancelled' and cancelled['result'] is None
+    reads()
     with transaction(engine) as db:
         row = db.get(m.Job, job['id'])
-        assert row.result == receipt
-        assert row.resume_state is None and row.resume_checkpoint is None
-    for suffix in ('', '/status'):
-        view = h.get('coordinator', f"/api/jobs/{job['id']}{suffix}")['job']
-        assert view['result']['status'] == status
-        assert view['solver_status'] == 'UNKNOWN'
-        assert view['search_stop'] == receipt['search_stop']
-        assert view['outcome'] == ('needs_more_time' if stopped else 'failed')
+        assert row.result is None and row.resume_checkpoint['result'] == raw
+
+    retry_write(engine, lambda db: legacy(db, 'succeeded'))
+    reads()
+    assert apply(h, workspace, job, status=422)['error']['code'] == 'NO_CANDIDATE'
+    client = h.client('coordinator')
+    command = schemas.Command(kind='generation.apply', expected_revision=workspace['revision'],
+        payload={'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': 'Apply the verified proposal'})
+
+    def actor(db):
+        return authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
+
+    with transaction(engine) as db:
+        assert not job_reads.proposals(db, actor(db), [db.get(m.Workspace, workspace['id'])])
+    with transaction(engine, write=True) as db:
+        db.get(m.Job, job['id']).result = proposal
+    with transaction(engine) as db:
+        plan = generation_reconciliation.prepare(db, actor(db), command)
+        assert plan is not None
+    retry_write(engine, lambda db: legacy(db, 'succeeded'))
+    with transaction(engine, write=True) as db:
+        db.info['_generation_plan'] = plan
+        with pytest.raises(Problem) as denied:
+            jobs.apply_generation(db, actor(db), command)
+        assert denied.value.code == 'NO_CANDIDATE'
+
+
+def test_lost_model_invalid_receipt_replays_search_after_a_confirmed_checkpoint(budget_h, monkeypatch):
+    from packages.domain.solver_control import SolverControl
+    from tests.test_generation_population import create
+    from tests.test_solver_diagnostic_continuation import generation_views
+
+    h = budget_h
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job = create(h, workspace, generation_options={'shortlist_width': 0})
+    engine = h.app.state.engine
+    generate, solve = cp_sat.generate, SolverControl.solve
+    confirmed, errors = [], []
+    durable = threading.Event()
+    original = worker.checkpoint_job
+
+    def committed(db, claim, state, **kwargs):
+        alive = original(db, claim, state, **kwargs)
+        if alive and state.get('provisional') is False and (state.get('result') or {}).get('checkpointed'):
+            event.listen(db, 'after_commit', lambda _: durable.set(), once=True)
+        return alive
+
+    def run(snapshot, *, checkpoint, **kwargs):
+        def save(state):
+            if state.get('provisional') is not False or not (state.get('result') or {}).get('checkpointed'):
+                checkpoint(state)
+                return
+            durable.clear()
+            checkpoint(state)
+            assert durable.wait(5), 'Heartbeat did not commit the confirmed checkpoint'
+            confirmed.append(state['hint'])
+
+        result = generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
+        assert result['status'] == 'model_invalid'
+        errors.append(result)
+        if len(errors) == 1:
+            raise SystemExit('Interrupted before model error committed')
+        return result
+
+    def invalidate_later_model(control, solver, model, tier):
+        if confirmed and tier is not None:
+            damaged = model.clone()
+            damaged.proto.variables[0].domain.clear()
+            return solve(control, solver, damaged, tier)
+        return solve(control, solver, model, tier)
+
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    monkeypatch.setattr(SolverControl, 'solve', invalidate_later_model)
+    monkeypatch.setattr(worker, 'checkpoint_job', committed)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    with pytest.raises(SystemExit, match='before model error committed'):
+        h.process_jobs(solver_workers=1)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.result is None and row.resume_checkpoint['provisional'] is False
+    retry_write(engine, lambda db: expire(db, job['id']))
+    assert h.process_jobs(solver_workers=1)
+    assert len(errors) == 2
+    with transaction(engine) as db:
+        row = db.get(m.Job, job['id'])
+        assert row.attempts == 2 and row.resume_checkpoint is None
+    for view in generation_views(h, workspace['id'], job['id']):
+        assert view['outcome'] == 'failed' and view['result']['status'] == 'model_invalid'
 
 
 def test_generation_result_metadata_retains_immutable_manifest(h):
@@ -877,16 +1349,22 @@ def test_late_checkpoint_cannot_resurrect_invalidated_preparation(h, invalidate)
     else:
         with transaction(engine, write=True) as db:
             db.get(m.Job, job_id).created_at = m.now() - timedelta(days=8)
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate == 'inputs')
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state)) == (invalidate != 'new_run')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        if invalidate == 'inputs':
+        if invalidate != 'new_run':
             assert row.resume_state is not None and row.resume_checkpoint is not None
         else:
             assert row.resume_state is None and row.resume_checkpoint is None
         if invalidate == 'new_run':
             assert list(db.scalars(select(m.Job.id).where(m.Job.workspace_id == row.workspace_id,
                 m.Job.resume_state.is_not(None)))) == [newest['id']]
+    if invalidate == 'ttl':
+        assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'status': 'needs_more_time'}, None))
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.status == 'succeeded' and row.result['status'] == 'needs_more_time'
+            assert row.resume_state is None and row.resume_checkpoint is None
 
 
 @pytest.mark.parametrize('cache_name,sweep_name', [
@@ -1120,7 +1598,7 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
     def track_final(db, claim, state, **kwargs):
         alive = checkpoint_job(db, claim, state, **kwargs)
         if alive and (state.get('result') or {}).get('validation') is not None:
-            persisted.set()
+            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
         return alive
 
     def interrupted(snapshot, *, checkpoint, **kwargs):
@@ -1139,9 +1617,12 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
     with pytest.raises(SystemExit, match='before terminal save'):
         worker.process_one(engine, settings=h.settings)
     [final] = recorded
+    current_seconds = final['search_elapsed_seconds']
+    continuation = {'from_job_id': previous['id'], 'previous_search_seconds': 12,
+                    'search_seconds': current_seconds, 'total_search_seconds': 12 + current_seconds}
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'running' and row.result == final
+        assert row.status == 'running' and row.result == {**final, 'continuation': continuation}
         assert row.read_metadata['_candidate_preparation_key'] == worker.generation_preparation_key(row.input_snapshot)
     assert final['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
     assert final['score_completed'] and final['validation']['valid']
@@ -1217,9 +1698,11 @@ def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(bu
 
     def save(state):
         result = state.get('result') or {}
-        if state.get('diagnostic_proposal') and result.get('checkpointed') and result['additions']:
+        if (state.get('diagnostic_proposal') and state.get('provisional') is False
+                and result.get('checkpointed') and result['additions']):
             assert state['strict_conflict']['strict_status'] == 'INFEASIBLE'
-            assert 'validation' not in result and 'checkpoint_assignments' not in result
+            assert 'validation' not in result
+            assert result['checkpoint_assignments'] == state['checkpoint_assignments']
             if mismatch == 'proof':
                 state = {**state, 'strict_conflict': {**state['strict_conflict'], 'input_fingerprint': 'different-input'}}
             assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
@@ -1237,9 +1720,19 @@ def test_worker_recovers_automatic_diagnostic_incumbent_with_its_strict_proof(bu
             row.resume_state = compress_state({**decompress_state(row.resume_state), 'key': 'different-model'})
         if mismatch == 'expired':
             row.created_at -= timedelta(days=h.settings.generation_resume_days + 1)
-        expire(db, job_id, exhausted=mismatch in {'assignments', 'model'})
+        expire(db, job_id)
 
-    assert retry_write(engine, worker.claim_job) is None
+    def stop_retried_search(snapshot, **kwargs):
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert row.attempts == 2 and row.result is None
+        assert kwargs['search_control']()['stop'] is True
+        return {'status': 'needs_more_time', 'stop_reason': 'operator_stop', 'solver_status': 'UNKNOWN',
+                'additions': [], 'removals': []}
+
+    h.command('coordinator', 'job.stop_keep_best', {'reason': 'Keep only the confirmed schedule'}, job_id)
+    monkeypatch.setattr(cp_sat, 'generate', stop_retried_search)
+    assert h.process_jobs(solver_workers=1)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         if reject_candidate:
@@ -1286,7 +1779,10 @@ def test_worker_restart_preserves_spent_search_budget_and_validates_saved_hint(h
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.search_control['spent_seconds'] == 300
-        assert row.result['status'] == ('candidate_feasible' if has_solution else 'needs_more_time')
+        if has_solution:
+            assert row.result['status'] == 'candidate_feasible'
+        else:
+            assert row.status == 'failed' and row.error_code == 'WORKER_LEASE_EXPIRED' and row.result is None
         assert row.attempts == (2 if has_solution else 1)
     assert bool(called) == has_solution
 
@@ -1298,14 +1794,14 @@ def test_finish_failure_preserves_already_validated_proposal_evidence(h, failure
     claim = retry_write(engine, worker.claim_job)
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': []}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
-        {'key': 'prepared', 'model': 'data', 'hint': [1], 'result': proposal}))
+        {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1], 'result': proposal}))
     if failure == 'permission':
         with transaction(engine, write=True) as db:
             db.get(m.Identity, claim['requested_by']).disabled = True
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, None, 'RuntimeError' if failure == 'exception' else None))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'failed' and row.result == proposal
+        assert row.status == 'failed' and row.result == (None if failure == 'permission' else proposal)
         assert row.error_code == ('ACCESS_REVOKED' if failure == 'permission' else 'RuntimeError')
         assert row.resume_state is None and row.resume_checkpoint is None
 
@@ -1319,7 +1815,7 @@ def test_checkpointed_finish_retains_only_non_error_stops(budget_h, error, stop_
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
-    assert worker.prepare_deferred_generation(engine, claim, h.settings)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
     proposal = {'status': 'candidate_feasible', 'checkpointed': True,
                 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
                 **({'stop_reason': stop_reason} if stop_reason else {})}
@@ -1347,7 +1843,7 @@ def test_finish_keeps_incoming_validated_proposal_without_a_prior_final_checkpoi
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, None))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.result == proposal
+        assert row.result == (proposal if invalidate == 'inputs' else None)
         assert row.status == ('succeeded' if invalidate == 'inputs' else 'failed')
         assert row.error_code == (None if invalidate == 'inputs' else 'ACCESS_REVOKED')
         assert row.resume_state is None and row.resume_checkpoint is None
@@ -1374,6 +1870,7 @@ def test_final_checkpoint_keeps_validated_proposal_after_input_invalidation(h):
 
 
 def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finishing(h):
+    # Keep the historical node name for the revoked-access case, which now drops the proposal.
     job_id = generation_job(h)
     engine = h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
@@ -1384,11 +1881,11 @@ def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finis
         {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1], 'result': proposal}))
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.result == proposal and row.status == 'running'
+        assert row.result is None and row.status == 'running'
         assert row.resume_state is None and row.resume_checkpoint is None
     retry_write(engine, lambda db: expire(db, job_id))
     assert retry_write(engine, worker.claim_job) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'failed' and row.error_code == 'ACCESS_REVOKED'
-        assert row.result == proposal
+        assert row.result is None
