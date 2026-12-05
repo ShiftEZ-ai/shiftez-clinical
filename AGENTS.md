@@ -1,67 +1,65 @@
-# Rules for agents
+# Agent rules
 
 If this file and the code or config disagree, the code wins; fix this file in the same PR.
 
 ## Project facts
-- Repo ShiftEZ-ai/shiftez-clinical (main); private board https://github.com/orgs/ShiftEZ-ai/projects/2, brief in its README; release plan: milestones, never copied
-- UI project: yes. Leads: "ShiftEZ Master|Delivery|QA|Design". Environments: ci, dev, release-candidate install, production; staging is off. No other repos.
+- Repo ShiftEZ-ai/shiftez-clinical (main); private board https://github.com/orgs/ShiftEZ-ai/projects/2, brief in its README; release plan: milestones, never copied.
+- UI project: yes. Leads: "ShiftEZ Master|Delivery|QA|Design". Envs: ci, dev, release-candidate install, production; staging off. No other repos.
 - Links: DELIVERY.md, DESIGN.md; engineering standard, orchestration skill (private, session hooks)
 
 ## Product, vision and goal
-A clinical rota product (planning, rules, CP-SAT auto-scheduling, review, approval, publication, fairness, preferences) for any clinical department, none built in. Vision (1-3 years): one hosted service for many organisations, clinical first, every employee on a phone.
+Rota planning, rules, CP-SAT scheduling, review, approval, publication, fairness and preferences for any clinical department, none built in. 1–3 years: one clinical-first hosted service for many orgs, all staff on phones.
 
-Built to last (every feature): many organisations, each record isolated in one, none assuming one department or deployment; rules, settings and organisation differences are data, not code; safety never weakens, solver status is always true; near-linear processing (≥150 people, ≥500 sessions/month, ~1,000 rules with history, years of publications); employee jobs on phone, admin jobs on both; every role, agent and integration reads only permitted personal data.
+Each feature supports many deployments/orgs, isolates tenant records, stores rules/settings/org differences as data, preserves safety and reports solver status. Scale near-linearly (≥150 people, ≥500 sessions/month, ~1,000 rules with history, years of publications). Employee jobs on phone, admin jobs on both. Personal-data reads limited by role, agent and integration.
 
-Current goal: one ~150-person department, fast on desktop and phone: admins manage people, access, requests, rules, announcements and rotas (manual or auto-scheduled); employees, by phone, see their schedule, any duty or colleague (contacts as privacy allows), send requests and swaps, read announcements, sync a calendar.
+Now: ~150-person department, fast on desktop/phone. Admins manage people, access, requests, rules, announcements and manual/auto rotas. On phones, staff view schedules, duties and colleagues (permitted contacts), send requests/swaps, read announcements and sync calendars.
 
 ## Hard limits
-1. Safety kinds (restriction, minimum rest, next-day combination, supervision, minimum cover, maximum people) are mandatory, never relaxed: authoring refuses advisory; one effective-severity function enforces stored advisory ones as mandatory. CP-SAT status is reported as is (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN); feasible is not optimal and never weakens a mandatory constraint. Why: either silently allows an unsafe rota. Instead: only a cover target may be advisory; show the weaker status. Check (in `tests/`): `test_mandatory_safety_rules.py`, `test_cp_sat_generation.py`, `test_golden_scenarios.py` (gaps: `scenarios/golden/v1/known-gaps.json`).
-2. No record reaches another organisation. Why: it exposes personal data. Instead: follow `packages/contracts/tenancy.py`. Check: `tests/test_organisation_isolation.py`.
-3. Migrations only add (never edit, rename or delete a landed one); a release never erases production data. Why: data must survive every deploy. Instead: a new migration; real-data deletes or rewrites need the owner's separate, explicit yes. Check: `migrations/safety.py`, `.github/scripts/working_policy.py` (CI), `tests/test_data_safety.py`.
-4. Public text (repository, GitHub) holds nothing private or derived from it (digests, prefixes, re-encodings): personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data; no README, product description, screenshots, roadmap, user guides or marketing (except synthetic test-failure captures as CI artifacts kept ≤7 days, never scheduled or route ones); nothing shows where it runs. Why: the repository is public (proprietary, source-visible); every write is permanent. Instead: people by role (samples: role labels, names already in tests); synthetic data, never a real roster; private facts in the private brief. Check: `scripts/privacy_check.py` (CI), `tests/test_readme_empty.py`.
-5. A critical change (below) needs one independent review to land (DELIVERY.md § Review); others merge unreviewed on green required checks. Why: its failure is irreversible, silent or public. Check: the publisher's verdict gate until issue 2261 adds CI.
+1. Safety kinds (restriction, minimum rest, next-day combination, supervision, minimum cover, maximum people) are mandatory, never relaxed. Why: unsafe rotas. Instead: reject advisory authoring; one effective-severity function makes stored advisory safety rules mandatory. Only cover targets may be advisory; show weaker status. Report CP-SAT status verbatim (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN); feasible is not optimal and never weakens constraints. `tests/test_mandatory_safety_rules.py`, `tests/test_cp_sat_generation.py`, `tests/test_golden_scenarios.py`, `tests/scenarios/golden/v1/known-gaps.json`.
+2. Isolate organisation records. Why: privacy. Instead: follow `packages/contracts/tenancy.py`. `tests/test_organisation_isolation.py`.
+3. Never edit, rename or delete landed migrations or erase production data on release. Why: durability. Instead: a new migration. Real-data deletes/rewrites need separate explicit owner approval. `migrations/safety.py`, `.github/scripts/working_policy.py`, `tests/test_data_safety.py`.
+4. No private facts or derivatives (digests, prefixes, re-encodings) in public repo/GitHub: personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data. No README, product descriptions, screenshots, roadmaps, user guides, marketing or deployment details. Only synthetic test-failure captures in CI for ≤7 days, never scheduled or route captures. Why: public writes are permanent. Instead: people by role (samples: role labels, names already in tests), synthetic data only, private facts in private brief. `scripts/privacy_check.py`, `tests/test_readme_empty.py`.
+5. Critical changes need one independent review. Why: irreversible, silent or public failure. Instead: follow DELIVERY.md § Review; others merge unreviewed on green required checks. Publisher verdict gate until CI (#2261).
 
 ## Commands
 - Set up: `npm ci`; `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
-- Build web `npm run build`; run API and worker `python scripts/dev.py`; after a schema change `npm run contracts`
-- Lint `python -m ruff check --select F821,F822,F823 .`; `npm run typecheck`; no formatter; fast checks `npm run check`; affected tests `python scripts/affected_tests.py --run`; one file `python -m pytest tests/test_x.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"`; full tests: hosted CI only
+- Web build `npm run build`; API and worker `python scripts/dev.py`; after schema changes `npm run contracts`
+- Lint `python -m ruff check --select F821,F822,F823 .`; `npm run typecheck`; no formatter; fast checks `npm run check`; affected tests `python scripts/affected_tests.py --run`; one file `python -m pytest tests/test_data_safety.py -m "not (browser or postgres or cpu_budget or wall_benchmark)"`; full suite: hosted CI only
 
 ## Single sources
-- One definition per concept: rule conditions `packages/domain/conditions.py` (frontend `apps/web/src/conditions.ts`), read via `conditions.active_rules` by every check; UI helpers `apps/web/src/dom.ts`; vanilla TypeScript client.
-- `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never copy kinds, fields, limits or `ROLE_NAMES` into the frontend. Brand strings only in `BRANDING_DEFAULTS`.
+- One definition per concept. All checks use `conditions.active_rules` from `packages/domain/conditions.py` (frontend `apps/web/src/conditions.ts`). vanilla TypeScript client; UI helpers `apps/web/src/dom.ts`.
+- `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never duplicate kinds, fields, limits or `ROLE_NAMES` in frontend. Brand strings only in `BRANDING_DEFAULTS`.
 
 ## Must-follow rules
-- Each lane watches its open PRs, acts on red within 1 h, finishes or closes them before opening new ones, and closes those whose issue is Done.
-- PR, commit, test and finding rules: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
-- Only real blockers block (stopped core job, lost or exposed data, broken safety rule); record the rest. Parallelise independent work; clear file owners.
-- Follow the checkout's rules; ask only on a real scope conflict; cite official docs; challenge instructions (this file too) for user, developer and agent experience.
-- Smallest correct change; reuse helpers; no speculative abstraction; mark a shortcut `ponytail:` with its ceiling and upgrade path.
-- Domain readers and evaluators (rule lines, conditions, validation, score, solver) leave the caller's snapshot unchanged; per-evaluation caches and findings go on a copy or are returned.
-
-Product:
-- General: nothing specific to an institution, department, clinic, rank or person; department importers live outside the repo; generic import needs none.
-- Dynamic: rules and settings apply on every dimension (person, rank, skill, programme, rotation type, cohort, tag, clinic, location with descendants, duty type, weekday, time) at the duty's moment.
-- Configurable: operator settings are edited in-app (defaults, validation, Undo, audit); other values in environment or config, never source.
-- One rule per idea (minimum, maximum, target together; scope set once); differences are lines; person facts and protected time are data; retired versions never count. Same *where*: the most specific *who* wins (person > rank/programme/tag/skill > everyone); different *where*: all apply.
-- Mandatory rules are hard constraints, advisory ones scored. Only rota adjustments, person exceptions, target overrides and approved more specific lines relax a rule; all matching lines apply, the strictest binds.
-- A preview or trial write captures its after state (snapshot or all inputs) in the savepoint before rollback; a missing input fails it.
-- Rule changes: propose, approve (another person), activate; audited, undoable. A department may grant audited, time-bound self-approval; each use has a reason, is announced and marked Self-approved.
+- Lanes watch PRs, act on red within 1 h, clear before new PRs, close on Done issues.
+- PRs, commits, tests, findings: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
+- Block on stopped core jobs, lost/exposed data or broken safety rules only. Record the rest. Parallelise independent work with file owners.
+- Follow checkout rules; ask only on scope conflicts; cite official docs; challenge rules for user, developer and agent experience.
+- Smallest correct change; reuse helpers; no speculative abstraction. Mark shortcuts `ponytail:` with limit and upgrade path.
+- Domain readers/evaluators (rule lines, conditions, validation, score, solver) preserve caller snapshots. Return caches/findings or keep on a copy.
+- No institution, department, clinic, rank or person specifics. External department importers; generic import needs none.
+- Rules and settings span (person, rank, skill, programme, rotation type, cohort, tag, clinic, location with descendants, duty type, weekday, time) at duty time.
+- Edit operator settings in-app (defaults, validation, Undo, audit). Other values in env/config only.
+- One rule per idea (min, max, target), one scope; differences are lines. Person facts and protected time are data. Ignore retired versions. Same *where*: most specific *who* wins (person > rank/programme/tag/skill > everyone). Different *where*: all apply.
+- Mandatory rules are hard constraints; advisory rules score. Only rota adjustments, person exceptions, target overrides and approved more specific lines relax rules. Apply all matches; strictest binds.
+- Previews/trial writes save after state (snapshot or all inputs) in savepoint before rollback. Missing inputs fail.
+- Propose, independently approve, activate rule changes; audit and allow Undo. Departments may grant audited, time-bound self-approval. Justify, announce and mark use Self-approved.
 
 ## Who decides
-- Owner only: money; access he grants (admin too); secrets; production deploys; destroying real data; publishing private things; closing the project.
-- Master Lead: safety, approval and exception rules; this file. Design Lead: DESIGN.md principles and mockups. Delivery Lead: release and data-safety policy.
+- Owner only: money, owner-granted access (incl. admin), secrets, production deploys, real-data destruction, private publication, project closure.
+- Master Lead: safety, approvals, exceptions, this file. Design Lead: DESIGN.md principles/mockups. Delivery Lead: release/data safety.
 
 ## Critical changes (hard limit 5)
-- Data loss: `migrations/`, commands deleting or rewriting data, retention, audit and history tables (`packages/contracts/audit.py`, `apps/api/services/audit_log.py`), backups, restore.
-- Data exposure: `apps/api/` (sign-in, permissions, encryption, personal-data reads and their filtering, calendar feeds, notifications); API shapes or queries changing what personal data a role sees; exports, prints, messages with personal data; new dependencies or install scripts; publishing anything; network or access control.
+- Data loss: `migrations/`, delete/rewrite commands, retention, audit/history tables (`packages/contracts/audit.py`, `apps/api/services/audit_log.py`), backups, restore.
+- Exposure: `apps/api/` sign-in, permissions, encryption, personal-data reads/filters, calendar feeds, notifications; API shapes/queries changing personal-data visibility; personal-data exports/prints/messages; new dependencies/install scripts; publishing; network/access control.
 - Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
 - Clinical safety: `packages/domain/`, `packages/contracts/rule_catalogue.py`, `packages/contracts/schemas.py` (`SAFETY_*`, `safety_rule()`, `PERMISSIONS`).
-- Merge gates: `.github/`, `.githooks/`, `ci/`, `scripts/privacy_check.py`, `tests/quarantine.json`, test-runner and build configuration, `package.json` scripts, deleting, skipping or weakening a test.
+- Merge gates: `.github/`, `.githooks/`, `ci/`, `scripts/privacy_check.py`, `tests/quarantine.json`, test and build config, `package.json` scripts, deleting, skipping or weakening a test.
 - Production: `infra/`, `apps/api/settings.py`, production deploys.
 
 ## Data safety
 - DELIVERY.md § Data retention (evidence, personal data, leavers, cleanup) and § Environments.
 
 ## Privacy
-- A changed value updates every assertion and derived form (initials, codes, sort keys, slugs, digests).
-- Never print or commit secrets or credential files; never type passwords in automation. Found something private: stop and report it; never fix it in public.
+- Changed values update all assertions and derivatives (initials, codes, sort keys, slugs, digests).
+- Never print or commit secrets or credential files or type passwords in automation. Private material: stop, report, never fix it in public.
