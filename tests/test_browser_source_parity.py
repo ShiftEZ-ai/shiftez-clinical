@@ -348,7 +348,11 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
         [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
         assert saved['settings']['block_quota']['proration_basis'] == 'rotation_weekdays'
         activate(h, 'workload_limit')
-        navigate(page, f'rules/workload_limit/{line_id}')
+        detail = re.compile(rf'/api/rules/catalogue/workload_limit/detail\?.*\bline_id={re.escape(line_id)}(?:&|$)')
+        with page.expect_response(detail):
+            navigate(page, f'rules/workload_limit/{line_id}')
+        expect(page.locator('.rc-waiting')).to_have_count(0)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
         restart_app(page)
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
     finally:
