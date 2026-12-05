@@ -167,7 +167,7 @@ def test_a_refused_published_change_is_said_in_its_panel_with_try_again(browser,
         context.close()
 
 
-def test_a_stale_csrf_token_never_replays_a_save(browser, live_server, h):
+def test_a_stale_csrf_token_renews_once_then_asks_to_sign_in_again(browser, live_server, h):
     """A save racing a confirmed renewal can be tried again explicitly. A genuine refusal keeps the sign-in prompt."""
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
