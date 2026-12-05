@@ -58,10 +58,11 @@ def test_rule_rows_marks_pills_and_reach(browser, live_server, h, width):
         expect(page.locator('.rule-item').filter(has_text='Weekly duties').locator('.rule-num')).to_have_text('2 – 6 → 4 duties')
         rest = page.locator('.rule-item').filter(has_text='Rest between duties')
         expect(rest.locator('.rl-mark')).to_have_text('Waiting for approval')
-        key = page.locator('.rl-legend')
+        selector = '.rl-legend'
+        key = page.locator(selector)
         if width == 390:
             expect(key.locator('.lg-more > button')).to_be_visible()
-        with legend_entries(page, key) as entries:
+        with legend_entries(page, selector) as entries:
             expect(entries).to_have_text(['Waiting for approval', 'Mandatory', 'Advisory', '≥ 2Minimum · ≤ maximum · → target'])
         # Group heads: a coloured square per topic, the count and what waits there.
         head = page.locator('.rule-group-toggle').filter(has_text='Limits & rest')

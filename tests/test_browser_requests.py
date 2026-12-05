@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts import schemas as s
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
@@ -95,6 +96,26 @@ def new_request(page, kind):
 
 def no_horizontal_scroll(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+
+
+def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'staff')
+    code = s.DATABASE_READ_TIMEOUT
+    words = s.DATABASE_TIMEOUT_MESSAGES[code]
+    url = re.compile(r'/api/requests/all(?:\?|$)')
+    try:
+        page.route(url, lambda route: route.fulfill(status=503, json={'error': {'code': code, 'message': words}}))
+        page.evaluate("location.hash='requests'")
+        alert = page.locator('#main .read-failed')
+        expect(alert).to_contain_text(f'Couldn’t load Requests. {words}')
+        expect(alert.get_by_role('button', name='Report this problem')).to_have_count(0)
+        expect(alert).not_to_contain_text('saved')
+        page.unroute(url)
+        alert.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
+        expect(alert).to_have_count(0)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])
@@ -1237,6 +1258,33 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
         assert foot.evaluate('f => getComputedStyle(f).position') == 'sticky'
         expect(panel.locator('.request-status')).not_to_contain_text('An approver decides')
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(1)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['staff', 'approver'])
+def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
+    from .test_published_changes import issued
+    publication, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              request['id'], request['revision'])
+    note = 'Private withdrawal panel wording'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request['id']).decision_reason = note
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, f"requests?open={request['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-facts')).to_be_visible()
+        if role == 'staff':
+            wording = panel.locator('.request-facts dd[data-private]').and_(panel.get_by_text(note, exact=True))
+            expect(wording).to_have_count(1)
+            expect(wording).to_be_visible()
+        else:
+            expect(panel).not_to_contain_text(note)
+            expect(panel.get_by_text('Decision reason', exact=True)).to_have_count(0)
     finally:
         context.close()
 

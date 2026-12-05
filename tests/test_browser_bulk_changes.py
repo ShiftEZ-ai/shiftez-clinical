@@ -68,9 +68,13 @@ def choose(select, label):
     select.select_option(label=next(w for w in words if label.search(w)))
 
 
-def submit(page):
+def submit(page, *, direct=False):
     """The Change form's button: "Apply N changes" when a clean result applies at once, else "Preview →"."""
-    panel(page).locator('.bulk-form .bulk-foot .button.primary').click()
+    button = panel(page).locator('.bulk-form .bulk-foot .button.primary')
+    if direct:
+        # Wait for settings() to load bulk_direct_max and switch the button from "Preview →" to "Apply N changes".
+        expect(button).to_have_text(re.compile(r'^Apply \d+ changes?$'))
+    button.click()
 
 
 def change_row(page, what, how=None):
@@ -246,7 +250,7 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')
         row.locator('input').fill('Walk-in, no appointment')
-        submit(page)
+        submit(page, direct=True)
         toast = page.locator('.toast', has_text='changed')
         expect(toast).to_be_visible()
         expect(panel(page)).to_have_count(0)  # the light path: no panel left open
@@ -446,7 +450,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast', has_text='changed')).to_be_visible()
         expect(more).to_be_empty()
         for route in held:
@@ -864,7 +868,7 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if r['person_id'] == person_id]
         assert len(made) == 1
@@ -894,7 +898,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Until', exact=True).fill('10/03/2027')
         row.get_by_label('Until time', exact=True).fill('13:30')
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
-        submit(page)  # clean and small: applied at once (the light path)
+        submit(page, direct=True)  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
         assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T07:00') and made[0]['end'].startswith('2027-03-10T11:30'), made  # +02:00
@@ -905,7 +909,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row = change_row(page, 'From', 'Set to')
         row.get_by_label('From', exact=True).fill('01/02/2027')
         row.get_by_label('From time', exact=True).fill('10:15')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
         assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T08:15'), moved
@@ -1415,7 +1419,7 @@ def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live
         row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
         row.get_by_label('From', exact=True).fill('01/01/2027')
         row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         changes = sent[0]['payload']['changes']
         assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes
@@ -2989,7 +2993,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         settled(page)
         assert [i['target_id'] for i in sent[-1]['payload']['items']] == [ids[jordan]], sent[-1]
         assert not errors, errors

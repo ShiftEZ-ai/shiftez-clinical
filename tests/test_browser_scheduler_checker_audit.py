@@ -693,6 +693,10 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
             _check_after_apply(page, h, workspace['id'], joined)
             current = h.detail(workspace)
             assert current['workspace']['validation']['fingerprint'] == current['current_fingerprint']
+            # The worker has committed. Wait for the planner to consume the check before leaving it.
+            footer = page.get_by_role('contentinfo', name='Status')
+            health = footer.locator('.fix-pills:not(.fix-stale, :has(.fix-checking)) .health-pill.ok:not([aria-busy=true])')
+            expect(health).to_be_visible()
         navigate(page, f"schedule/issues?draft={workspace['id']}&view=checks")
         expect(page.locator('.issues-head')).to_be_visible()
         expect(page.locator('.issues-counts')).not_to_contain_text('needs checking')

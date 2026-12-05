@@ -836,6 +836,42 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
         context.close()
 
 
+def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server, h):
+    person = h.get('staff', '/api/me')['person_id']
+    day = local_today()
+
+    def duty(offset, overnight=False):
+        starts = (day + timedelta(days=offset)).isoformat()
+        ends = (day + timedelta(days=offset + int(overnight))).isoformat()
+        return {'id': f'duty-{offset}', 'source_id': 'published-rota', 'kind': 'duty', 'person_id': person,
+                'start': f'{starts}T08:00:00+02:00', 'end': f'{ends}T12:00:00+02:00',
+                'services': [{'name': f'Clinic {offset}'}]}
+
+    boundary = duty(13, overnight=True)
+    windows = {0: [boundary], 14: [duty(20), boundary], 45: [duty(i) for i in range(51, 45, -1)],
+               76: [duty(78), duty(77)]}
+
+    def lookahead(route):
+        query = calendar_query(route.request.url) or {}
+        if query.get('person_id') != [person]:
+            return route.continue_()
+        offset = (date.fromisoformat(query['start'][0]) - day).days
+        route.fulfill(json={'events': windows[offset], 'pair_names': {}})
+
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        navigate(page, 'requests')
+        page.route('**/api/calendar?**', lookahead)
+        page.evaluate("history.replaceState(null, '', '#home')")
+        restart_app(page)
+        expect(page.locator('.home-hero')).to_contain_text('Clinic 13')
+        upcoming = page.get_by_role('region', name='Coming up')
+        expect(upcoming.locator('.home-duty-list .home-clinic')).to_have_text(
+            [f'Clinic {i}' for i in (20, 46, 47, 48, 49, 50, 51, 77)])
+    finally:
+        context.close()
+
+
 def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, h):
     """The look-ahead months are read together but judged in date order: a duty in the first month shows even when the
     second month's read fails."""

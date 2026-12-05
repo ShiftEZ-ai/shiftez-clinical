@@ -1,3 +1,5 @@
+import {loadingClock} from './loading_clock.js';
+
 // Run before the deferred app module executes, even when an import fails to load. The build versions the bundle's
 // path (/assets/<version>/app.js, packages/web_assets.py), so the page's one module script is found by its type.
 document.querySelector('script[type="module"]')?.addEventListener('error', () => {
@@ -26,14 +28,12 @@ document.querySelector('script[type="module"]')?.addEventListener('error', () =>
 }, {once: true});
 
 // A module that never answers (a server restarting, F-L1) fires no error: the static start-up wait follows the same
-// timing and words as every skeleton (loading.ts RETRY_AFTER, READ_TIMEOUT, WAIT_WORDS, clock; kept equal by
-// tests/test_web_loading.py: this classic script cannot import): the moving line alone, then after 15 s one quiet line
+// timing and words as every skeleton (loading.ts RETRY_AFTER, READ_TIMEOUT, WAIT_WORDS; kept equal by
+// tests/test_web_loading.py; the build inlines the shared clock): the moving line alone, then after 15 s one quiet line
 // under it, "Still loading · 0:15", ticking; past READ_TIMEOUT "Didn’t load in 1:00." with Retry (a reload). Once the app
 // runs it puts its own wait in place and this stops.
 const RETRY_AFTER = 15000, READ_TIMEOUT = 60_000;
 const SLOW_WORDS = 'Still loading', TIMED_OUT_WORDS = 'Didn’t load in';
-// shortcut: loading.ts clock (m:ss) copied, since nothing can be imported here; the test runs both on the same values.
-const startupClock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const startupWait = () => document.querySelector('#main.boot > .sk-boot:not([data-born])');
 setTimeout(() => {
   const wait = startupWait();
@@ -52,14 +52,14 @@ setTimeout(() => {
   const tick = () => {
     if (!wait.isConnected) { clearInterval(timer); return; }
     const ms = performance.now();
-    if (ms < READ_TIMEOUT) { time.textContent = startupClock(ms); return; }
+    if (ms < READ_TIMEOUT) { time.textContent = loadingClock(ms); return; }
     clearInterval(timer);
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'link-button';
     retry.textContent = 'Retry';
     retry.addEventListener('click', () => location.reload());
-    line.replaceChildren(`${TIMED_OUT_WORDS} ${startupClock(READ_TIMEOUT)}. `, retry);
+    line.replaceChildren(`${TIMED_OUT_WORDS} ${loadingClock(READ_TIMEOUT)}. `, retry);
     live.textContent = line.textContent || '';
     wait.removeAttribute('aria-busy');
   };

@@ -66,6 +66,65 @@ def test_session_basis_rejects_an_incomplete_nominal_window(working_data):
     assert 'QUOTA_CONTEXT_MISSING' in {finding['code'] for finding in checked['findings']}
 
 
+def test_absent_line_proration_settings_keep_the_legacy_report(working_data):
+    data, pid = working_data
+    policy = add_quota(data, pid, starts_on='2026-10-01')
+    rule = policy['definition']['rule']
+    assert {'proration_weekdays', 'proration_basis'}.isdisjoint(rule)
+    checked, row = checked_row(data)
+    assert_proration(data, row, days=1)
+    assert row['display'] == '0 of 2 (prorated: 1 of 5 days)'
+    rule.update(proration_weekdays=None, proration_basis='department_days')
+    explicit, _ = checked_row(data)
+    assert explicit['quota_report'] == checked['quota_report']
+    assert explicit['findings'] == checked['findings']
+
+
+@pytest.mark.parametrize('comparison,amount', [('minimum', 3), ('target', 3), ('maximum', 6)])
+def test_line_weekdays_intersect_the_calendar_and_only_prorate_lower_bounds(working_data, comparison, amount):
+    data, pid = working_data
+    data['availability'] = [{'id': uid('leave-on-selected-day'), 'person_id': pid, 'kind': 'approved_leave',
+        'start': '2026-09-28T00:00:00+02:00', 'end': '2026-09-29T00:00:00+02:00'}]
+    add_quota(data, pid, comparison=comparison, proration_weekdays=[0, 3, 5])
+    _, row = checked_row(data)
+    assert row['amount'] == amount
+    if comparison == 'maximum':
+        assert 'proration' not in row
+    else:
+        assert (row['proration']['working_days'], row['proration']['full_working_days']) == (1, 2)
+
+
+def test_eligible_days_use_line_filters_and_count_each_date_once(working_data):
+    data, pid = working_data
+    first = data['shifts'][0]
+    other_type = uid('other-eligible-type')
+    data['types'][other_type] = {**data['types'][first['assignment_type_id']], 'id': other_type}
+    data['shifts'] += [
+        {**first, 'id': uid('same-eligible-day')},
+        {**first, 'id': uid('excluded-eligible-type'), 'assignment_type_id': other_type,
+         'start': '2026-09-29T08:00:00+02:00', 'end': '2026-09-29T12:00:00+02:00'},
+        {**first, 'id': uid('leave-eligible-duty'),
+         'start': '2026-09-30T08:00:00+02:00', 'end': '2026-09-30T12:00:00+02:00'},
+    ]
+    data['availability'] = [{'id': uid('away-for-eligible-duty'), 'person_id': pid, 'kind': 'approved_leave',
+        'start': '2026-09-30T00:00:00+02:00', 'end': '2026-10-01T00:00:00+02:00'}]
+    add_quota(data, pid, amount=5, proration_basis='eligible_duty_days',
+              assignment_type_ids=[first['assignment_type_id']])
+    _, row = checked_row(data)
+    assert (row['proration']['working_days'], row['proration']['full_working_days'], row['amount']) == (1, 2, 3)
+    assert row['display'] == '0 of 3 (prorated: 1 of 2 eligible duty days)'
+
+
+def test_session_horizon_uses_the_selected_proration_weekdays(working_data):
+    data, pid = working_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    add_quota(data, pid, proration_basis='countable_session_days', proration_weekdays=[3])
+    _, row = checked_row(data)
+    assert row['amount'] == 6
+    assert 'planned_days' not in row['proration']
+    assert row['proration']['working_days'] == row['proration']['full_working_days'] == 1
+
+
 def test_session_basis_counts_distinct_matching_days_and_the_effective_overlap(working_data):
     data, pid = working_data
     current = data['shifts'][0]
@@ -134,6 +193,32 @@ def test_session_basis_includes_empty_planned_publications(working_data, stored)
     _, row = checked_row(data)
     assert row['amount'] == 4, row
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row
+
+
+@pytest.mark.parametrize('weekdays,planned,window,amount', [
+    (None, 3, 21, 1),
+    ([0, 3], 1, 6, 1),
+    ([3], 1, 3, 2),
+])
+def test_eligible_basis_prorates_by_the_planned_share_of_the_window(working_data, weekdays, planned, window, amount):
+    data, pid = working_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+              proration_basis='eligible_duty_days', proration_weekdays=weekdays)
+    _, row = checked_row(data)
+    assert row['amount'] == amount, row
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (planned, window), row
+
+
+def test_eligible_basis_is_unresolved_without_eligible_days_in_a_partly_planned_window(working_data):
+    data, pid = working_data
+    quota = add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling',
+                     proration_basis='eligible_duty_days', proration_weekdays=[0])
+    checked = evaluate(data)
+    assert checked['valid'] is False and checked['quota_report']['complete'] is False
+    assert checked['quota_report']['rows'] == []
+    [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+    assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)
 
 
 @pytest.mark.parametrize('first,last,days,amount', [

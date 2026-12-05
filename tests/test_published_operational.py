@@ -431,6 +431,66 @@ def test_amendment_and_review_show_a_changed_person_cover_line(h):
     _assert_role_on_amendment_and_review(h, amendment, change, 'SCOPED_COVERAGE_GAP')
 
 
+@pytest.mark.parametrize('case', ['tag', 'skill_gain', 'skill_loss', 'same_group'])
+def test_ordered_lead_group_changes_recheck_published_duties(h, case):
+    from .test_rule_catalogue_api import approve, line, person, propose
+
+    lead, colleague = h.seed['people'][:2]
+    if case == 'tag':
+        tag = h.configure('tags', {'name': 'Priority lead group', 'labels': ['people']})['record']
+        condition = {'field': 'tags', 'values': [tag['name']]}
+    else:
+        skill = h.configure('capabilities', {'name': 'Priority lead skill', 'starts_on': '2026-10-01'})['record']
+        grant = h.command('credentialer', 'grant.create', {
+            'person_id': colleague, 'capability_id': skill['id'],
+            'starts_on': '2026-10-07' if case == 'skill_gain' else '2026-10-01',
+            'evidence': 'Synthetic lead skill evidence',
+        })['record']
+        condition = {'field': 'capability_ids', 'values': [skill['id']]}
+    group = {'conditions': [condition]}
+    order = {
+        'tag': [group, person(lead), person(colleague)],
+        'skill_gain': [group, person(lead)],
+        'skill_loss': [person(lead), group],
+        'same_group': [person(lead), person(colleague), group],
+    }[case]
+    approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
+        numbers={'min': {'value': 1, 'level': 'mandatory'}},
+        settings={'team_lead_requirement': {'selection_order': order}})])['record'])
+
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    draft = h.shift(h.workspace())['workspace']
+    issued = h.shift(draft, start, end,
+                     people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
+    publication = h.publish(issued['workspace'])['publication_id']
+    amendment = h.workspace(base=publication)
+    duty = next(row for row in h.detail(amendment)['shifts'] if aware(row['start']) == aware(start))
+
+    if case == 'tag':
+        h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': colleague}],
+            'reason': 'Apply the priority lead tag'}, tag['id'], tag['revision'])
+    else:
+        if case == 'skill_gain':
+            impact = h.command('credentialer', 'grant.update_dates', {
+                'starts_on': '2026-10-06', 'reason': 'Extend synthetic lead skill dates',
+            }, grant['id'], grant['revision'])['published_impact']
+        else:
+            impact = _remove_cover_grant(h, (grant['id'], grant['revision']), revoke=True)['published_impact']
+        expected_hits = [] if case == 'same_group' else [(publication, issued['shift_id'], colleague)]
+        assert impact['count'] == len(expected_hits)
+        assert [(row['publication_id'], row['shift_id'], row['person_id'])
+                for row in impact['sessions']] == expected_hits
+
+    validation = h.lifecycle(amendment, 'validate')['validation']
+    assert validation['scope'] == 'published_changes'
+    assert validation['retained_checks']['session_count'] == (2 if case == 'same_group' else 1)
+    displaced = case in {'tag', 'skill_gain'}
+    assert validation['valid'] == (not displaced)
+    findings = {(f['shift_id'], f['person_id']) for f in finding_observations(validation)
+                if f['code'] == 'LEAD_NOT_QUALIFIED' and f['severity'] == 'error'}
+    assert findings == ({(duty['id'], lead)} if displaced else set())
+
+
 def test_grant_revoke_returns_published_impact_for_duties_that_used_it(h):
     from .test_be16_published import notify
 

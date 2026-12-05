@@ -38,6 +38,11 @@
       "reason": "The Rules table is replaced by the one-row Rules list, which has no columns, column menus or sideways scroll; the list layout and fit are asserted in the Rules page layout tests."
     },
     {
+      "node": "tests/test_browser_autoschedule_fix_outcome.py::test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open",
+      "owner": "maintainer",
+      "reason": "The same test now runs as its PostgreSQL case, so the live inbox signal reaches the server process the way it does in production; the unparametrized id is replaced by the [postgresql] case with the same assertions, plus a check that another rota's message still shows."
+    },
+    {
       "node": "tests/test_browser_people_timeline.py::test_a_conflict_is_drawn_on_the_departments_day[case-ieaclcnleecjnpkcignolloliaepfclecebaplfepncmiocpkcjhdgfjkibihpef]",
       "owner": "maintainer",
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eakjllhhigcakdgcloadihbnbpljnhgampmcanmkmnlnjkmghlnmomjkklpbbchd]."
