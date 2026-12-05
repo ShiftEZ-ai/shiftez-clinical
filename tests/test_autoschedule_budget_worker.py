@@ -1570,6 +1570,58 @@ def test_expired_lease_discards_old_result_when_native_completion_is_interrupted
         assert view['search_stop']['reason'] == 'operator_stop'
 
 
+@pytest.mark.parametrize('spent_seconds', [0.003368696000052296, 0.006870719000005465])
+def test_generation_search_receipt_preserves_exact_continuation_time(spent_seconds):
+    from math import nextafter
+
+    from apps.api.services.generation_resume import generation_search_receipt
+
+    snapshot = {'continuation': {'from_job_id': 'previous-run', 'previous_search_seconds': 12}}
+    # The adjacent value rounds up when added to the same previous time.
+    for seconds in (spent_seconds, nextafter(spent_seconds, 0)):
+        current, receipt = generation_search_receipt(snapshot, None, seconds)
+        assert current == receipt['search_seconds'] == seconds
+        assert receipt['total_search_seconds'] == 12 + seconds
+        assert generation_search_receipt(snapshot, {'continuation': receipt}, 0) == (current, receipt)
+
+
+@pytest.mark.parametrize('saved_time', [{}, {'search_seconds': 2}], ids=['total-only', 'larger-total'])
+def test_generation_search_receipt_recovers_larger_legacy_total(saved_time):
+    from apps.api.services.generation_resume import generation_search_receipt
+
+    snapshot = {'continuation': {'from_job_id': 'previous-run', 'previous_search_seconds': 12}}
+    saved = {'from_job_id': 'previous-run', 'total_search_seconds': 15, **saved_time}
+    assert generation_search_receipt(snapshot, {'continuation': saved}, 0) == (
+        3, {'from_job_id': 'previous-run', 'previous_search_seconds': 12,
+            'search_seconds': 3, 'total_search_seconds': 15})
+
+
+@pytest.mark.parametrize('legacy', [False, True], ids=['retained', 'legacy'])
+def test_generation_status_preserves_exact_search_time(h, legacy):
+    from apps.api.serialization import JOB_RESULT_VISIBILITY
+
+    job_id = generation_job(h)
+    spent_seconds = 0.003368696000052296
+    continuation = {'from_job_id': 'previous-run', 'previous_search_seconds': 12,
+                    'search_seconds': spent_seconds, 'total_search_seconds': 12 + spent_seconds}
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        row.input_snapshot = {**row.input_snapshot, 'continuation': {
+            'from_job_id': continuation['from_job_id'], 'previous_search_seconds': 12}}
+        row.result = {'status': 'needs_more_time', 'search_elapsed_seconds': spent_seconds,
+                      'continuation': continuation}
+        row.status = 'succeeded'
+        if legacy:
+            row.result = {'status': 'candidate_with_gaps', 'checkpointed': True,
+                          'search_stop': {'reason': 'operator_stop', 'search_seconds': spent_seconds}}
+            db.flush()
+            row.read_metadata = {key: value for key, value in row.read_metadata.items() if key != JOB_RESULT_VISIBILITY}
+
+    view = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
+    assert view['continuation'] == continuation
+    assert view['result']['search_elapsed_seconds'] == spent_seconds
+
+
 @pytest.fixture
 def recovered_continuation(budget_h, monkeypatch, diagnostic):
     from tests.test_autoschedule_budget_api import exhausted
