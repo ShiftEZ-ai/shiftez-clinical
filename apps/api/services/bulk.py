@@ -1358,6 +1358,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                 reply = {"record": prior, "impact": [], "restored_ids": [], "restored": [], "approval": approval}
             else:
                 reply = dispatch(db, actor, command, settings)
+                if not command.kind.startswith('grant.') or command.kind == 'grant.undo_create':
+                    db.info['bulk']['grant_impact'] = None
                 if command.kind in {'rotation.remove', 'rotation.restore'}:
                     if reply.get('kept_records'):
                         issue = reply['kept_records'][0]
