@@ -2,6 +2,7 @@
 from copy import deepcopy
 from functools import partial
 from datetime import date, datetime, timedelta, timezone
+from packages.domain.time import now
 import hashlib
 import json
 from pathlib import Path
@@ -315,7 +316,7 @@ def test_frozen_baseline_is_required_safe_and_hash_bound(tmp_path):
         ratchet.load_frozen_baseline(path)
     with pytest.raises(ValueError, match="Missing frozen baseline"):
         ratchet.preflight({"bootstrap": True, "base": None, "current": None}, smoke=False, limit=80,
-                          issue=123, expires_on=(datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+                          issue=123, expires_on=(now().date() + timedelta(days=30)).isoformat(),
                           baseline_path=path)
     raw = json.dumps([RED]).encode()
     path.write_bytes(raw)
@@ -811,7 +812,7 @@ def test_canary_normalization_preserves_quarantine_xfail(tmp_path):
 @pytest.mark.parametrize("hosted", [False, True], ids=["local-xfail", "ci-hosted-raw-failure"])
 def test_real_quarantine_plugin_junit_reaches_trusted_verdict(tmp_path, trusted_result, hosted):
     shutil.copyfile(ROOT / "tests/quarantine.py", tmp_path / "quarantine.py")
-    today = datetime.now(timezone.utc).date()
+    today = now().date()
     row = {**quarantine_row(), "added": "2000-01-01", "expires": today.isoformat()}
     (tmp_path / "quarantine.json").write_text(json.dumps([row]), encoding="utf-8")
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
@@ -1241,7 +1242,7 @@ def test_bootstrap_class_is_checked_against_the_exported_baseline_file(tmp_path,
     removed.write_text(json.dumps({"schema": 1, "removed": []}))
     ctx = {"bootstrap": True, "base": None, "current": listing([RED]), "base_sha": "a" * 40}
     args = {"smoke": False, "limit": 80, "issue": 123,
-            "expires_on": (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+            "expires_on": (now().date() + timedelta(days=30)).isoformat(),
             "baseline_path": baseline, "removed_path": removed}
     with pytest.raises(ValueError, match="class disagrees with the frozen baseline"):
         ratchet.preflight(ctx, **args)
@@ -1292,7 +1293,7 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
            "GITHUB_EVENT_NAME": "workflow_dispatch"}
     command = [sys.executable, "ci/make_known_failures.py", "--plan", str(plan_path),
                "--reports", str(evidence), "--unstable-issue", "123", "--cleanup-issue", "456",
-               "--unstable-expires-on", (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat()]
+               "--unstable-expires-on", (now().date() + timedelta(days=30)).isoformat()]
 
     def run(*extra):
         done = subprocess.run([*command, "--base-sha", base, *extra], cwd=repo, env=env,

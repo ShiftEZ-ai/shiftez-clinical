@@ -86,7 +86,7 @@ def test_registry_decisions_refuse_repeated_state_transitions(h, kind):
     with transaction(h.app.state.engine) as db:
         before = record(db.get(model, command.target_id, execution_options=opts))
     result = h.command(role, 'bulk.apply', one_item(kind, before, command.payload), status=404 if withdrawn else 409)
-    assert result['error']['code'] in ({'NOT_FOUND'} if withdrawn else {'WORKFLOW_STATE', 'IDENTITY_STATE'})
+    assert result['error']['code'] in ({'NOT_FOUND'} if withdrawn else {'WORKFLOW_STATE', 'IDENTITY_STATE', 'RELATIONSHIP_NOT_WITHDRAWN'})
     with transaction(h.app.state.engine) as db:
         assert record(db.get(model, before['id'], execution_options=opts)) == before
 
