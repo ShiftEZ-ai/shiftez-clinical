@@ -975,6 +975,42 @@ def test_crash_after_final_checkpoint_preserves_proposal_across_ttl_and_input_in
         assert row.resume_state is None and row.resume_checkpoint is None
 
 
+def test_lease_recovery_of_final_checkpoint_attaches_allocation_quality(budget_h, monkeypatch):
+    from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
+    from packages.domain.validation import evaluate
+    from tests.clock_support import freeze_clock
+    from tests.test_allocation_quality import target
+    from tests.test_rule_catalogue_api import approve
+
+    h = budget_h
+    freeze_clock(monkeypatch, datetime.fromisoformat('2026-10-01T09:00:00+00:00'))
+    policy = approve(h, target(h, 0))
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    assert claim and claim['id'] == job_id
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    validation = evaluate(claim['input'])
+    expected = allocation_quality_receipt(allocation_quality_limits(claim['input']), validation['quota_report'])
+    assert expected and expected[0]['policy_id'] == policy['id']
+    proposal = {'status': 'candidate_feasible', 'algorithm_version': COMPILER_VERSION,
+                'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': [],
+                'validation': validation}
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
+        {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1], 'result': proposal}))
+    with transaction(engine, write=True) as db:
+        expire(db, job_id)
+    assert retry_write(engine, worker.claim_job) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded'
+        assert row.result['allocation_quality'] == expected
+    shown = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert shown['status'] == 'succeeded' and shown['result']['allocation_quality'] == expected
+
+
 @pytest.mark.parametrize('restored', [False, True], ids=['rebuild', 'restore-replacement'])
 @pytest.mark.parametrize('infeasible', [False, True], ids=['unknown', 'infeasible-fixed-pairs'])
 def test_expired_lease_discards_old_result_when_native_completion_is_interrupted(

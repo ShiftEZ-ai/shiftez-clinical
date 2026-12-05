@@ -697,6 +697,7 @@ def finalize_generation_result(db, job, result, error, *, days, expired):
     from .generation_evidence import retain_completed_candidate_evidence
 
     if not error:
+        result = review_allocation_quality(job.input_snapshot, result)
         continuation = job.input_snapshot.get('continuation')
         if isinstance(result, dict) and isinstance(continuation, dict):
             previous_seconds = continuation.get('previous_search_seconds', 0)
@@ -805,7 +806,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 validated = (recover_saved_checkpoint(old, checkpoint, validated)
                              if not expired_cache and resume_current(db, old) else None)
             elif compatible_generation_candidate(old, validated):
-                validated = coerce_diagnostic_candidate(old.input_snapshot, validated)
+                validated = review_allocation_quality(
+                    old.input_snapshot, coerce_diagnostic_candidate(old.input_snapshot, validated))
             else:
                 validated = None
             if not validated:
