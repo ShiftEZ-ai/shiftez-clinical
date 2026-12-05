@@ -445,7 +445,7 @@ def test_runtime_options_and_validator_version_follow_canonical_owners(h, monkey
     before = manifest(data)['token']
     runtime = {key: GenerationOptions().model_dump()[key] for key in GENERATION_RUNTIME_OPTIONS}
     runtime.update({'search_minutes': 2, 'max_search_minutes': 120, 'stop_without_improvement_seconds': 30,
-                    'fairness_plateau_seconds': 45})
+                    'fairness_plateau_seconds': 45, 'first_round_fill_time_share': 0.5})
     assert runtime.keys() == GENERATION_RUNTIME_OPTIONS
     data['generation_options'] = {**data['generation_options'], **runtime}
     assert manifest(data)['token'] == before

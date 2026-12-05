@@ -5438,6 +5438,14 @@
             "title": "Fill-priority time share (0\u20131)",
             "type": "number"
           },
+          "first_round_fill_time_share": {
+            "default": 0,
+            "description": "Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.",
+            "maximum": 0.5,
+            "minimum": 0,
+            "title": "First-round fill time share (0\u20130.5)",
+            "type": "number"
+          },
           "pair_limit_max_opportunities": {
             "default": 50000,
             "maximum": 1000000,
@@ -12028,6 +12036,14 @@
             "maximum": 1,
             "minimum": 0,
             "title": "Fill-priority time share (0\u20131)",
+            "type": "number"
+          },
+          "first_round_fill_time_share": {
+            "default": 0,
+            "description": "Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.",
+            "maximum": 0.5,
+            "minimum": 0,
+            "title": "First-round fill time share (0\u20130.5)",
             "type": "number"
           },
           "pair_limit_max_opportunities": {

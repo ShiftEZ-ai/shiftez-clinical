@@ -9,7 +9,7 @@ from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat, solver_control
+from packages.domain import cp_sat, fill_priority, solver_control
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import FillPriority, allocation_tier
 from packages.domain.generation import generate as greedy_generate
@@ -607,6 +607,96 @@ def test_desired_coverage_keeps_the_fill_reserve(h, monkeypatch):
 @pytest.mark.parametrize('share', [0, 0.25, 1])
 def test_configured_fill_time_share_controls_the_total_budget(h, monkeypatch, share):
     fill_budget_check(h, monkeypatch, share)
+
+
+@pytest.mark.parametrize('share, cover_time, first_limit, second_limit, first_value', [
+    (None, 0, 4 / 14, None, 3),
+    (0.01, 0, 4 / 14, None, 3),
+    (0.25, 0, 1, 0.8125, 2),
+    (0.5, 0, 2, 1.625, 2),
+    (0.5, 7, 0.5, 0.25, 3),
+], ids=['even', 'below-even', 'quarter', 'half', 'cover-uses-most-time'])
+def test_first_round_search_share_keeps_best_values_ahead_of_repeats(
+        h, monkeypatch, share, cover_time, first_limit, second_limit, first_value):
+    data = tier_loop_data(h)
+    data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    if share is not None:
+        data['generation_options']['first_round_fill_time_share'] = share
+    frozen = copy.deepcopy(data)
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+    first_name, second_name = f'{prefix}20', f'{prefix}10'
+    repeat_count = 12
+    first = second = None
+
+    def staged_costs(rows, allocation_order, model, editable):
+        nonlocal first, second
+        first = model.new_int_var(0, 3, 'first_round_high_rank')
+        second = model.new_int_var(0, 3, 'first_round_low_rank')
+        repeat = model.new_int_var(0, 7, 'repeat_pressure')
+        model.add(first >= 1)
+        model.add(second >= 1)
+        model.add(repeat == 7 - first - second)
+        return [(first_name, [first], 0), (second_name, [second], 0),
+                *((f'fill:desired:repeat-{index}', [repeat], 0) for index in range(repeat_count))]
+
+    original, slices, repeat_values = SolverControl.solve, {}, []
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else None
+        budget = solver.parameters.max_deterministic_time
+        if name is not None:
+            slices[name] = budget
+        if name == 'coverage' or tier is None:
+            model = model.clone()
+            model.add(first == 3)
+            model.add(second == 3)
+        if name == first_name and budget < 0.75:
+            self.last_solve_deterministic_time = budget
+            return cp_model.UNKNOWN
+        if name == first_name:
+            model = model.clone()
+            model.add(first >= 2)  # A time-limited search finds 2 while 1 is still possible.
+        status = original(self, solver, model, tier)
+        if name == 'coverage' or tier is None:
+            self.last_solve_deterministic_time = cover_time if name == 'coverage' else 0
+        if name == first_name:
+            assert status == cp_model.OPTIMAL and solver.value(first) == 2
+            self.last_solve_deterministic_time = 0.75
+            return cp_model.FEASIBLE
+        if name and name.startswith('fill:'):
+            assert status == cp_model.OPTIMAL
+            self.last_solve_deterministic_time = min(0.05, budget)
+            if name.startswith('fill:desired:repeat-'):
+                repeat_values.append((solver.value(first), solver.value(second)))
+        return status
+
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', staged_costs)
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 8, deterministic=True)
+    rows = {row['name']: row for row in result['objectives']}
+
+    assert list(slices)[0] == 'coverage'
+    assert list(name for name in slices if name.startswith('fill:'))[:2] == [first_name, second_name]
+    assert rows['coverage']['value'] == 0 and rows['coverage']['proven_optimal']
+    assert rows[first_name]['value'] == first_value
+    assert rows[first_name]['search_status'] == ('FEASIBLE' if first_value == 2 else 'UNKNOWN')
+    assert not rows[first_name]['proven_optimal']
+    assert rows[second_name]['value'] == 1 and rows[second_name]['proven_optimal']
+    assert rows[second_name]['search_status'] == 'OPTIMAL'
+    assert repeat_values == [(rows[first_name]['value'], 1)] * repeat_count
+    assert slices[first_name] == pytest.approx(first_limit)
+    if second_limit is not None:
+        assert slices[second_name] == pytest.approx(second_limit)
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert result['validation']['valid'] and data == frozen
+
+
+def test_first_round_fill_time_share_has_a_validated_opt_in():
+    assert GenerationOptions().first_round_fill_time_share == 0
+    assert GenerationOptions(first_round_fill_time_share=0.5).first_round_fill_time_share == 0.5
+    for value in (-0.1, 0.51, float('inf'), float('nan')):
+        with pytest.raises(ValidationError):
+            GenerationOptions(first_round_fill_time_share=value)
 
 
 def test_fill_tier_time_share_has_a_validated_default():

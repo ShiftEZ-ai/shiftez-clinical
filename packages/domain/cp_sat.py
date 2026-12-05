@@ -43,7 +43,7 @@ from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_confli
 from .cp_sat_score import ScorePrecisionError
 from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
-from .fill_priority import STAGE_ORDER, allocation_order_rules, stage_label
+from .fill_priority import FIRST_TRAINEE_STAGE_PREFIX, STAGE_ORDER, allocation_order_rules, stage_label
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 CHECKPOINT_INTERVAL_SECONDS = 60
@@ -2718,9 +2718,13 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if is_fill:
                 if fill_budget is None:
                     fill_budget = remaining * options.fill_tier_time_share
+                fill_remaining = max(0, fill_budget - fill_spent)
                 open_fill = sum(names[t].startswith('fill:') for t in open_tiers if t >= tier)
                 open_fill += sum(names[t].startswith('fill:') for t in open_tiers) if shortlist else 0
-                limit = min(limit, max(0, fill_budget - fill_spent) / open_fill)
+                limit = min(limit, fill_remaining / open_fill)
+                if options.first_round_fill_time_share and names[tier].startswith(FIRST_TRAINEE_STAGE_PREFIX):
+                    # Pay for first places from the fill budget so remaining stages share only what they leave.
+                    limit = max(limit, min(remaining, fill_remaining) * options.first_round_fill_time_share)
                 if limit <= 0 and values is not None:
                     outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
                                      'proven_optimal': False, 'stopped_without_improvement': False,
