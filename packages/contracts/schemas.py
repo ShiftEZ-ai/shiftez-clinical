@@ -160,6 +160,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'request.decide', 'request.decide_many',
     ), ('approver', 'coordinator', 'programme_lead')),
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
+    'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
     ), ROLE_NAMES),
@@ -406,8 +407,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):
@@ -2194,8 +2198,11 @@ class GenerationOptions(Schema):
         return value
 
 
+BULK_MAX_ITEMS = 5000
+
+
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=5000, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
     bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
@@ -3665,6 +3672,7 @@ class RuleLine(Schema):
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_entry_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
+    apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
@@ -3827,7 +3835,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import catalogue_entry, entry_kinds, slot_for_number, number_range_errors
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, slot_for_number, number_range_errors
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -3855,6 +3863,7 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            measured_slots = []
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
                 if slots is None:
@@ -3864,6 +3873,8 @@ class CatalogueRule(Schema):
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
                                          {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
+                if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
+                    measured_slots.append((key, chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
@@ -3884,6 +3895,9 @@ class CatalogueRule(Schema):
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+                path, message = issue
+                _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
@@ -4347,6 +4361,11 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+
+
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
 
 
 class AvailabilityUpdate(Schema):
@@ -5005,9 +5024,32 @@ class ConflictingPlacement(Schema):
     findings: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AllocationQualityScope(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    comparison: Literal['minimum', 'maximum', 'target']
+    count_bucket: list[list[str]] | None = None
+
+
+class AllocationQualityReceipt(Schema):
+    policy_id: ID
+    policy_revision: int
+    policy_name: str
+    line_id: ID
+    metric: WorkloadMeasure
+    apply_max_deficit: float
+    worst_deficit: float | None
+    scope: Literal['person_window'] = 'person_window'
+    worst_row: AllocationQualityScope | None
+    decision: Literal['passed', 'over_limit', 'missing_measurement']
+
+
 class ProposalReconciliation(Schema):
     id: str
-    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required', 'undone']
+    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
+                    'undone', 'allocation_quality_held']
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
@@ -6110,6 +6152,8 @@ class SchedulingFactInput(Decision):
 
     @model_validator(mode='after')
     def person_data(self, info: ValidationInfo):
+        if self.line.apply_max_deficit is not None:
+            raise ValueError('Set a maximum apply deficit on an advisory quota rule line')
         if self.kind != 'protected_time' and self.person_id is None:
             raise ValueError('Personal workload and overtime records need a person')
         if self.kind == 'protected_time' and not (self.person_id or self.calendar_entry_id):
@@ -8081,6 +8125,7 @@ class JobResult(BaseModel):
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
@@ -10943,17 +10988,19 @@ class BulkItem(Schema):
 class BulkApply(SeriesOverlapAcknowledgement):
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
-    items: list[BulkItem] = Field(default_factory=list, max_length=5000)
+    items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
     changes: list[BulkChange] = Field(default_factory=list, max_length=100)
     selection: BulkSelection | None = None
     source_selection: BulkSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Original unresolved selection retained when staging exact revision-bound items.')
-    resolutions: dict[str, str] = Field(default_factory=dict, max_length=5000)
+    resolutions: dict[str, str] = Field(default_factory=dict, max_length=BULK_MAX_ITEMS)
     reason: Reason
-    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=5000)
+    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
+        description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 
     @model_validator(mode='after')
     def selected_items(self):
