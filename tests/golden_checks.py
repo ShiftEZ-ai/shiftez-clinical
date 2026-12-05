@@ -355,6 +355,37 @@ def check_published_leave_cover(data, ids, spec):
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 
+def check_published_amendment_eligibility(data, ids, spec):
+    h, expected = spec['_harness'], spec['expect']['publication']
+    draft = data['workspace']
+    person, colleague = h.seed['people'][:2]
+    rota = h.shift(draft, expected['starts_at'], expected['ends_at'],
+                   people=[person, colleague], typ=ids['duty'])['workspace']
+    pub = h.publish(rota)['publication_id']
+    amendment = h.workspace('Coverage amendment', start=draft['starts_on'], end=draft['ends_on'], base=pub)
+    submitted = h.lifecycle(amendment, 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+
+    [eligibility] = [row for row in data['eligibilities']
+                     if row['person_id'] == person and row['service_id'] == h.seed['services'][0]]
+    h.command('credentialer', 'eligibility.end', {'ends_on': expected['eligibility_ends_on'],
+        'reason': 'Synthetic credential expires before the issued duty'}, eligibility['id'], eligibility['revision'])
+
+    url = f"/api/workspaces/{approved['id']}"
+    detail = h.detail(approved)
+    assert detail['change_diff']['sessions'] == []
+    refused = h.lifecycle(approved, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    for check in (detail['workspace']['validation'], refused['details']):
+        findings = [row for row in finding_observations(check) if row['severity'] == 'error']
+        assert any(row['code'] == 'NOT_ELIGIBLE' and row['person_id'] == person for row in findings)
+        bound = [row for row in findings if row['code'] == 'SCOPED_COVERAGE_GAP' and row['rule_id'] == ids['cover']]
+        assert bound
+    fix = h.get('approver', url + '/fix-list')
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (1, 2)
+    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
 def check_split_monthly_quota(data, ids, spec):
     expected = spec['expect']
     rule, unadjusted, adjusted = (ids[key] for key in ('quota', 'unadjusted', 'adjusted'))
@@ -398,4 +429,5 @@ def check_scenario(data, ids, spec):
             'I-LOCK-REST-COVER-01': check_interaction,
             'I-PUBLISHED-ELIGIBILITY-01': check_published_eligibility,
             'I-PUBLISHED-LEAVE-COVER-01': check_published_leave_cover,
+            'I-PUBLISHED-ELIGIBILITY-LOSS-01': check_published_amendment_eligibility,
             'I-SPLIT-MONTHLY-QUOTA-01': check_split_monthly_quota}[spec['id']](data, ids, spec)

@@ -5542,7 +5542,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         if(Number(g?.count||0)>list.length)return undefined;const kept=list.filter(hit);return {count:kept.length,sessions:kept};};
       const published=only(res.published_impact),draft=only(res.draft_impact);
       return published&&draft?{published_impact:published,draft_impact:draft}:null;};
-    const coverLines=(r:Impacts)=>{
+    const coverLines=(r:Impacts,committed=false)=>{
       // SW-24: the person is named once (it is their eligibility), each line says the duty and when; the rest open in place.
       // Published duties lose cover; duties in shared drafts and rotas in review are listed too (maintenance draft_impact).
       const part=(g:Impact|undefined,one:string,many:string,draft=false)=>{const list=g?.sessions||[],n=Number(g?.count||list.length);if(!n)return [];
@@ -5550,11 +5550,19 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         const items=list.map((x,i)=>el('li',{hidden:i>=10},[draft?x.rota_name:'',only?'':x.person,x.type,x.start?`${formatDate(String(x.start),zone())} ${formatTime(String(x.start),zone())}`:''].filter(Boolean).join(' · ')));
         const rest=el('li',{class:'muted'}),more=list.length>10?button(`Show ${list.length-10} more`,()=>{items.forEach(x=>{x.hidden=false;});more!.parentElement!.remove();},'link-button'):null;
         if(more)rest.append(more);else if(n>list.length)rest.textContent=`${n-list.length} more`;
-        return [note(`${only?only+'’s ':''}${plural(n,one,many)} would need cover:`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
+        return [note(`${only?only+'’s ':''}${plural(n,one,many)} ${committed?'affected.':'would need cover:'}`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
       const lines=[...part(r.published_impact,'published duty','published duties'),...part(r.draft_impact,'duty in a draft','duties in drafts',true)];
       // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).
       return lines.length?lines:[note('No duties need cover.','info')];};
-    const lostCover=(hit:number)=>hit?` ${plural(hit,'published duty','published duties')} now need${hit===1?'s':''} cover; the coordinators are told.`:'';
+    const impactNotice=(message:string,result?:Impacts)=>{
+      const hit=Number(result?.published_impact?.count||0);
+      const duties=plural(hit,'published duty','published duties');
+      const impact=kind==='grants'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
+      notify(hit?`${message} ${impact} The coordinators are told.`:message,
+        hit?'warning':'success',undefined,undefined,showAffected(result),{undoOnWarning:true});};
+    const showAffected=(result:Impacts|undefined)=>kind==='grants'&&result?.published_impact?.sessions?.length
+      ?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',build:({body})=>{body.append(...coverLines(result,true));}})}
+      :undefined;
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
     const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
       // SW3-D-06: a record that has not started ends on its first day at the earliest (today was refused: "End must follow start").
@@ -5566,11 +5574,10 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
           if(asked!==on||!r)return;
           impact.replaceChildren(...coverLines(r));};
         const r0=r;day.input.addEventListener('change',()=>void preview());queueMicrotask(()=>void preview());}
-      return async()=>{const done=await command<{published_impact?:{count?:number}}>(kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',{ends_on:addDays(day.input.value,1),reason:reason.input.value},r.id,r.revision);await refresh();
+      return async()=>{const done=await command<Impacts>(kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',{ends_on:addDays(day.input.value,1),reason:reason.input.value},r.id,r.revision);await refresh();
         // Said, with Undo (P-10): the server's own reverse, through the one Undo registry (api.ts). F14: the published
         // duties it leaves without cover are said too (the coordinators are told separately).
-        const hit=Number(done?.published_impact?.count||0);
-        notify(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.${lostCover(hit)}`,hit?'warning':'success');};},verb),
+        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.`,done);};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
@@ -5609,8 +5616,8 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       return async()=>{const e=ends();
         const patch={...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})};
         if(!Object.keys(patch).length)throw new Error('Nothing changed.');
-        const done=await command<{published_impact?:{count?:number}}>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
-        const hit=Number(done?.published_impact?.count||0);notify(`${named(r[key])} dates changed.${lostCover(hit)}`,hit?'warning':'success');};},'Save');
+        const done=await command<Impacts>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
+        impactNotice(`${named(r[key])} dates changed.`,done);};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];
