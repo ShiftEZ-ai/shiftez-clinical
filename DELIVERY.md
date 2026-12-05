@@ -93,6 +93,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
   denies the run or cannot read capacity, the gate fails and reports the reason.
+- Default-branch merge groups check that their queue ref still points to the expected commit before producer work
+  and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
+  to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
