@@ -49,7 +49,7 @@ def input_stamp(db, workspace, *, for_feasibility=False):
         digest(toolchain(quota_policy_limit())), *policy_basis.values()])
 
 
-def _store(db, audience, kind, values, stamps):
+def _store(db, audience, kind, values, stamps, *, insert_only=False):
     """Store disposable values, isolating a lock from the reader's work."""
     C = m.WorkspaceReadProjection
     bind = db.get_bind()
@@ -72,9 +72,12 @@ def _store(db, audience, kind, values, stamps):
                 cursor.execute('PRAGMA busy_timeout=0')
                 try:
                     with connection.begin_nested():
-                        connection.execute(statement.on_conflict_do_update(
-                            index_elements=['workspace_id', 'audience', 'kind'],
-                            set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
+                        key = ['workspace_id', 'audience', 'kind']
+                        conflict = (statement.on_conflict_do_nothing(index_elements=key) if insert_only
+                                    else statement.on_conflict_do_update(
+                                        index_elements=key,
+                                        set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
+                        connection.execute(conflict)
                 finally:
                     cursor.execute(f'PRAGMA busy_timeout={timeout}')
         except OperationalError as exc:
@@ -93,11 +96,13 @@ def _store(db, audience, kind, values, stamps):
             connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
                                {'value': f'{settings.command_lock_timeout_ms}ms'})
             # A row held by another transaction keeps its value; this one is only a cache refresh.
-            lockable = set(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
-                .with_for_update(skip_locked=True)))
-            for wid in lockable:
-                connection.execute(C.__table__.update().where(C.workspace_id == wid, *key)
-                                   .values(value=values[wid], stamp=stamps[wid]))
+            lockable = set()
+            if not insert_only:
+                lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
+                    .with_for_update(skip_locked=True)))
+                for wid in lockable:
+                    connection.execute(C.__table__.update().where(C.workspace_id == wid, *key)
+                                       .values(value=values[wid], stamp=stamps[wid]))
             if new := [wid for wid in values if wid not in lockable]:
                 # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
                 connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
