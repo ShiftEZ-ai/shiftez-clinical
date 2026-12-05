@@ -18,6 +18,7 @@ jobs:
       contents: read
     outputs:
       admitted: ${{ steps.budget.outputs.admitted }}
+      reason: ${{ steps.budget.outputs.reason }}
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -39,6 +40,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
   checks:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
@@ -472,6 +474,7 @@ jobs:
       trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   ci-gate:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: ci-gate
     permissions:
       actions: read
@@ -520,15 +523,15 @@ jobs:
 
         if os.environ["GITHUB_EVENT_NAME"] == "schedule":
             if budget["result"] != "success":
-                raise SystemExit("Nightly capacity check did not succeed")
-            admitted = budget.get("outputs", {}).get("admitted")
+                raise SystemExit(f"Nightly capacity check did not succeed ({budget['result']})")
+            decision = budget.get("outputs", {})
+            admitted = decision.get("admitted")
             if (admitted == "false" and not (queue_run or scope)
                     and all(result == "skipped" for result in results.values())):
-                message = "Nightly suites deferred by the capacity check. See Nightly capacity for the recorded reason."
-                print(message)
+                message = decision.get("reason") or "Nightly capacity refused the run without a recorded reason."
                 with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
                     print(message, file=summary)
-                raise SystemExit(0)
+                raise SystemExit(message)
             if admitted != "true":
                 raise SystemExit("Nightly capacity decision is missing or inconsistent")
         elif budget["result"] == "skipped":
@@ -739,6 +742,7 @@ jobs:
         QUALIFICATION_ARTIFACT_ID: ${{ steps.qualification.outputs.artifact-id }}
       run: printf 'Queue qualification artifact id %s\n' "$QUALIFICATION_ARTIFACT_ID"
   static:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks
     needs: checks
     if: >-
