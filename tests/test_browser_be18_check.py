@@ -250,7 +250,7 @@ def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, br
         status = []
         page.on('request', lambda r: status.append(r) if r.url.endswith('/api/jobs/' + job['id'] + '/status') else None)
         navigate(page, 'schedule/list/2026-10-04?edit=' + w['id'])  # a view that reads the whole rota
-        progress = page.locator('.app-footer').get_by_role('status').filter(has_text=CHECK_WORDS)
+        progress = page.locator('.app-footer').locator('[data-check-line]').filter(has_text=CHECK_WORDS)
         expect(progress).to_contain_text('Waiting to check')
         wait_until(page, lambda: status, 'the page never joined the queued rota check')
         # Another view reads the whole rota again while the check is still queued: the reply an opening may answer from.
