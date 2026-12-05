@@ -588,6 +588,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .datetime-box{display:flex;gap:6px;min-width:0}.datetime-box>.date-box{flex:1 1 auto;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
 .datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+.field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
 .field .date-box.range>.date-text{flex:0 1 10.5em;width:10.5em;min-height:34px;padding:6px 7px;border:0;box-shadow:none;background:transparent;font-weight:600}
 .field .date-box.range>.date-text:disabled{color:var(--muted)}
 .field .date-box.range:has(>.date-text:disabled){background:var(--sub)}
@@ -2281,7 +2282,9 @@ button.pg-more{min-width:var(--target-min)}
 /* A scope date keeps its label in view (From, Until, Effective on); other scope inputs explain themselves. */
 .dt-toolbar .field.labelled{display:flex;align-items:center;gap:6px}
 .dt-toolbar .field.labelled>label{position:static;width:auto;height:auto;overflow:visible;clip:auto;font-size:12px;font-weight:500;color:var(--muted);margin:0}
-.dt-toolbar .field.date-range.labelled{flex-direction:row}
+.dt-toolbar .field.date-range.labelled{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 6px}
+.dt-toolbar .field.date-range.labelled>.field-error{grid-column:2;margin-top:0}
+@media (max-width:720px){.dt-toolbar .field.date-range.labelled>.field-error{grid-column:1/-1}}
 .dt-toolbar .field.labelled>.field-label{font-size:12px;font-weight:500;color:var(--muted);white-space:nowrap}
 .dt-toolbar .field.date-range>.date-box{flex:1;min-width:0}
 @media (min-width:721px){.dt-toolbar .field.date-range .date-box.range{flex-wrap:nowrap;min-height:32px}}
@@ -3501,14 +3504,14 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media (prefers-reduced-motion:reduce){.fx-series{transition:none}}
 .fx-table>summary{font-size:12.5px}
 .fx-table .table-scroll{margin-top:8px;max-height:320px}
-.fx-goals{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));gap:10px}
+.fx-goals{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:10px}
 .fx-goal{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);min-width:0}
 .fx-goal-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 /* Each line of a goal's name ends in its own "…" (the whole line as its tooltip), never the pair cut as one. */
 .fx-goal-name{display:grid;min-width:0}
 .fx-goal h3{margin:0;font-size:13.5px;font-weight:650}
-.fx-goal small{font-size:12px}
-.fx-goal-score{font-size:22px;font-weight:680;font-variant-numeric:tabular-nums;line-height:1.1}
+.fx-goal small{font-size:12px;overflow-wrap:anywhere}
+.fx-goal-score{flex:none;font-size:22px;font-weight:680;font-variant-numeric:tabular-nums;line-height:1.1}
 .fx-spark{width:120px;height:32px}
 .fx-spark-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
 .fx-spark-dot{fill:var(--accent)}
@@ -3586,12 +3589,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-delta .icon{width:12px;height:12px}
 .fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
 @media (max-width:1100px){.fx-grid{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:720px){
-  .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 3.5em 4.5em 4.5em;gap:2px 6px}
-  .fx-dhead span:nth-child(2){display:none}
-  .fx-row-fields{grid-template-columns:1fr}
-  .fx-big{font-size:34px}
-}
 @media (prefers-reduced-motion:no-preference){.fx-fill,.fx-bar-fill{transition:width .25s var(--ease),height .25s var(--ease)}}
 @media print{.fx-toolbar,.fx-table{display:none}}
 .fx-head .field,.fx-head-tools .field{flex-direction:row}
@@ -3600,13 +3597,19 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Header and rows share the em (13px): the value and expected tracks fit the longest header word, e.g. OVERTIME. */
 .fx-dhead,.fx-drow{grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em 6.5em}
 .fx-heat-wrap{width:max-content;max-width:100%}
-/* Phone (I-27): name, value, expected and status on one line, the bar as a full-width second line; the status says
-   its icon and signed gap (its words stay in the row's name) */
-@media (max-width:720px){.fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em}
-  .fx-drow{min-height:40px;grid-template-areas:"name val exp status" "track track track track"}
-  .fx-drow>.fx-name{grid-area:name}.fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
+/* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
+   the status says its icon and signed gap (its words stay in the row's name) */
+@media (max-width:720px){
+  .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:4px 6px}
+  .fx-dhead span:nth-child(2){display:none}
+  .fx-drow{min-height:44px;padding-block:6px;grid-template-areas:"name name name name" "track val exp status"}
+  .fx-drow>.fx-name{grid-area:name;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-weight:500}
+  .fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
   .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}.fx-status .fx-sw{display:none}
-  .fx-heat td{min-width:36px;height:36px}}
+  .fx-heat td{min-width:36px;height:36px}
+  .fx-row-fields{grid-template-columns:1fr}
+  .fx-big{font-size:34px}
+}
 .fx-duty{display:grid;gap:1px}.fx-duty>small{font-size:11.5px}
 .fx-drill .nowrap{white-space:nowrap}.fx-drill .mono{font-family:var(--mono);font-size:12.5px}.fx-drill td{padding-block:6px;vertical-align:top}
 /* Rules page: one row per rule, topics, attention, lines (v0.8 rule simplification) */
