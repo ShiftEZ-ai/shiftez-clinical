@@ -422,7 +422,11 @@ class ImporterV34Tests(unittest.TestCase):
             for key in ("PW_TRACE_DIR", "PW_SCREENSHOT_DIR"):
                 self.assertIn(f"candidate/{env[key]}/", paths)
         checkout = next(step for step in job["steps"] if step.get("with", {}).get("path") == ".trusted-controls")
-        self.assertEqual(checkout["with"]["ref"], "${{ inputs.trusted_sha }}")
+        pin = next(step for step in job["steps"] if step.get("name") == "Pin the protected Checks controls")
+        self.assertEqual(checkout["with"]["ref"], "refs/heads/${{ github.event.repository.default_branch }}")
+        self.assertEqual(pin["env"]["CHECKS_CONTROLS"], "${{ inputs.trusted_sha }}")
+        self.assertIn('git merge-base --is-ancestor "$CHECKS_CONTROLS" HEAD', pin["run"])
+        self.assertLess(job["steps"].index(checkout), job["steps"].index(pin))
         run = next(step["run"] for step in job["steps"] if step.get("name") == "Run the exact planned shard once")
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
