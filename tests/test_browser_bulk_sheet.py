@@ -1654,7 +1654,11 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
             dialog.get_by_role('button', name=f'Review {count} new rows').click()
             expect(panel.locator('.bulk-sum')).to_contain_text(f'{count} ready')
             expect(panel.get_by_text('This only adds leave. Leave that is not in the file stays as it is.')).to_be_visible()
-            panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and (r.request.post_data_json or {}).get('kind') == 'bulk.apply') as applied:
+                panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            assert applied.value.ok, applied.value.text()
+            expect(panel.get_by_role('heading', name='Results', exact=True)).to_be_visible()
             toast = page.locator('#toast-tray .toast').filter(has_text=f'Rows added: {count}')
             expect(toast).to_be_visible()
 
