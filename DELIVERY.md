@@ -465,6 +465,8 @@ Operations reports current-department live leases and the shared limits. The lim
   resources.
 - Compare PR feedback and merge-queue wall time with the standard's targets using the timing sample under
   Checks. The daily delivery record includes first-commit-to-main lead time and where it waited.
+- Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
+  `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
 - **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
   runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
   queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
