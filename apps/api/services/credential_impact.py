@@ -1,4 +1,4 @@
-"""Duties that lose cover and the existing credential notification."""
+"""Duties affected by changes to clinical credentials and their cover."""
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 from sqlalchemy import select
@@ -30,7 +30,56 @@ def eligibility_losses(db, actor, credential, before=None, *, proposed_dates=Non
     return coverage(lost['published_impact'], lost['draft_impact'])
 
 
-def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts=False):
+def _grant_hits(db, actor, credential, previous_grant, by_workspace):
+    """Upcoming published duties losing a skill seat, supervisor or named lead."""
+    from apps.api.serialization import record
+    from apps.api.snapshots import domain_snapshot, snapshot_inputs
+    from packages.domain.conditions import active_rules
+    from packages.domain.recurrence import inactive
+    from packages.domain.validation import cover_role_changed, cover_role_context, effective_type_definition
+
+    now = m.now()
+    S, A = m.Shift, m.Assignment
+    pid = credential.person_id
+    ids = set(db.scalars(select(S.workspace_id).join(A, A.shift_id == S.id).where(
+        S.workspace_id.in_(by_workspace), S.cancelled.is_(False), A.person_id == pid, A.end > now).distinct()))
+    if not ids:
+        return []
+    shared = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+    # Bulk commands can change several unflushed grants before calculating impact.
+    G = m.CapabilityGrant
+    scoped_grants = list(db.scalars(select(G).where(G.department_id == actor.department_id, G.person_id == pid)))
+    scoped_grants += [r for r in db.new if isinstance(r, G) and r.department_id == actor.department_id and r.person_id == pid]
+    current = {r.id: record(r) for r in scoped_grants if r not in db.deleted}
+    person = db.get(m.Person, pid)
+    hits = []
+    for wid in sorted(ids):
+        pub = by_workspace[wid]
+        workspace = db.get(m.Workspace, wid)
+        base = domain_snapshot(db, workspace, current_scheduling=True, operational=True, shared_inputs=shared,
+                               include_fairness=False, include_objectives=False, include_manifest=False)
+        other = [g for g in base['grants'] if g['department_id'] != actor.department_id or g['person_id'] != pid]
+        after = {**base, 'grants': [*other, *current.values()]}
+        previous = {**current, credential.id: previous_grant}
+        before = {**base, 'grants': [*other, *previous.values()]}
+        inputs = cover_role_context(after, active_rules(after), grants=after['grants'])
+        issued = cover_role_context(before, active_rules(before), grants=before['grants'])
+        focus = set(base['focus_ids'])
+        for duty in base['shifts']:
+            if duty['id'] not in focus or inactive(duty):
+                continue
+            definition = effective_type_definition(inputs, duty)
+            for assignment in duty['participants']:
+                if (assignment['person_id'] == pid and aware(assignment['end']) > now
+                        and cover_role_changed(inputs, issued, duty, assignment, definition, loss_only=True)):
+                    hits.append({'publication_id': pub.id, 'shift_id': duty['id'], 'assignment_id': assignment['id'],
+                                 'person_id': pid, 'person': person.display_name, 'type': duty['type_snapshot']['name'],
+                                 'service_id': credential.service_id, 'start': aware(assignment['start']).isoformat(),
+                                 'end': aware(assignment['end']).isoformat()})
+    return hits
+
+
+def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts=False, previous_grant=None):
     bulk = db.info.get('bulk') if not drafts else None
     context = bulk.get('credential_impact') if bulk is not None else None
     if context is None:
@@ -52,6 +101,9 @@ def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts
     zone, by_workspace = context['zone'], context['by_workspace']
     if not by_workspace:
         return {'count': 0, 'sessions': []}
+    if previous_grant is not None:
+        hits = _grant_hits(db, actor, credential, previous_grant, by_workspace)
+        return _result(db, actor, credential, hits, notify=notify)
     S, A = m.Shift, m.Assignment
     if bulk is not None:
         if 'assignments' not in context:
@@ -114,8 +166,12 @@ def affected(db, actor, credential, *, notify=False, proposed_dates=None, drafts
                      'person_id': assignment.person_id, 'person': person_name,
                      'type': shift.type_snapshot['name'], 'service_id': credential.service_id,
                      'start': aware(assignment.start).isoformat(), 'end': aware(assignment.end).isoformat()})
+    return _result(db, actor, credential, hits, notify=notify and not drafts)
+
+
+def _result(db, actor, credential, hits, *, notify):
     result = impact(hits)
-    if hits and notify and not drafts:
+    if hits and notify:
         outbox(db, actor, f'credential-impact:{credential.id}:{credential.revision}', 'credential_impact',
                {'person_id': credential.person_id, 'credential_id': credential.id, 'count': len(hits), 'sessions': hits})
     return result

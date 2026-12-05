@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 from packages.web_assets import bundle_directory
 
 STAMP = 'client-source.sha256'
+CLIENT_MODULES_ENV = 'ROTA_CLIENT_MODULES'
 
 
 def source_key(root=ROOT):
@@ -51,7 +52,7 @@ def prepare(cache, root=ROOT):
 
 
 def shared_modules(root=ROOT):
-    folder = Path(os.environ['FMUC_CLIENT_MODULES'])
+    folder = Path(os.environ[CLIENT_MODULES_ENV])
     key = source_key(root)
     if folder.name != key or (folder / STAMP).read_text() != key:
         raise ValueError('Shared client modules differ from the current source/toolchain inputs')
@@ -62,8 +63,8 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['stamp']:
         (ROOT / 'apps/web/dist' / STAMP).write_text(source_key(), encoding='utf-8')
     elif not sys.argv[1:]:
-        folder = prepare(Path(os.environ['RUNNER_TEMP']) / 'fmuc-compiled-client')
+        folder = prepare(Path(os.environ['RUNNER_TEMP']) / 'rota-compiled-client')
         with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
-            output.write('FMUC_CLIENT_MODULES=' + str(folder) + '\n')
+            output.write(f'{CLIENT_MODULES_ENV}={folder}\n')
     else:
         raise SystemExit('usage: compiled_client.py [stamp]')
