@@ -1,18 +1,19 @@
 """Keep only the current generation's private, disposable preparation and hint."""
 from datetime import datetime, timedelta
+from math import isfinite
 
-from sqlalchemy import and_, exists, func, not_, null, or_, select, update
+from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
+from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
 from packages.domain.time import aware
 
 
 RESUMABLE_GENERATION_RESULTS = frozenset({'needs_more_time', 'unknown_time_limit'})
 RESUMABLE_GENERATION_STOP_REASONS = frozenset({'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by', 'slice_limit', 'operator_stop'})
 RECOVERABLE_RUN_FAILURES = frozenset({'WORKER_LEASE_EXPIRED', 'STALE_INPUTS', 'ACCESS_REVOKED'})
-GENERATION_RUN_ERROR_RESULTS = frozenset({'invalid_inputs', 'model_invalid', 'translation_error', 'implementation_error'})
 
 
 def generation_resume_days(db):
@@ -30,6 +31,27 @@ def has_generation_checkpoint(job):
                      or checkpoint.get('strict_conflict')))
 
 
+def search_seconds(value):
+    return value if (type(value) is int or type(value) is float and isfinite(value)) and value >= 0 else 0
+
+
+def generation_search_receipt(snapshot, result, spent_seconds):
+    """The frozen link carries earlier runs' time; the row carries this run's time across leases."""
+    result = result or {}
+    current = max(search_seconds(spent_seconds), search_seconds(result.get('search_elapsed_seconds')))
+    link = snapshot.get('continuation')
+    if not isinstance(link, dict) or not link.get('from_job_id'):
+        return current, None
+    predecessor = link['from_job_id']
+    previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
+    saved = result.get('continuation')
+    if isinstance(saved, dict) and saved.get('from_job_id') == predecessor:
+        current = max(current, search_seconds(saved.get('search_seconds')),
+                      search_seconds(saved.get('total_search_seconds')) - previous)
+    return current, {'from_job_id': predecessor, 'previous_search_seconds': previous,
+                     'search_seconds': current, 'total_search_seconds': previous + current}
+
+
 def may_run(db, identity, job):
     """Current requester access: planners' checks/solves, or staff's open-offer audience work."""
     roles = current_roles(db, identity.id, job.department_id)
@@ -41,11 +63,11 @@ def may_run(db, identity, job):
 
 
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
-    """Whether this job still owns private preparation that its requester may continue."""
+    """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
         return False
     from .generation_sequence import BINDING
-    if job.input_snapshot.get(BINDING):
+    if job.status not in {'queued', 'running'} and job.input_snapshot.get(BINDING):
         return False
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
@@ -110,9 +132,7 @@ def generation_admitted(job):
     return job.read_metadata['_generation_authority_pending'].as_boolean().is_not(True)
 
 
-def resume_current(db, job, *, days=None):
-    if days is not None and resume_expired(job, days):
-        return False
+def resume_current(db, job):
     latest = db.scalar(select(m.Job.id).where(m.Job.workspace_id == job.workspace_id, m.Job.kind == 'generation',
         or_(m.Job.id == job.id, generation_admitted(m.Job)))
         .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
@@ -136,13 +156,19 @@ def prune_generation_resume(db, *, days, limit=None):
         m.Job.result['checkpointed'].as_boolean().is_(True),
         func.coalesce(m.Job.result['status'].as_string(), '').in_(('candidate_feasible', 'candidate_with_gaps'))))
     checkpoint_candidate = or_(checkpoint_candidate,
+        and_(or_(m.Job.status == 'cancelled', m.Job.error_code == 'WORKER_LEASE_EXPIRED'),
+             m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
+             or_(m.Job.resume_checkpoint['has_solution'].as_boolean().is_(True),
+                 m.Job.resume_checkpoint['hint'].is_not(None))),
         and_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
              m.Job.resume_checkpoint['strict_conflict']['strict_status'].as_string() == 'INFEASIBLE'))
-    terminal = and_(m.Job.status.not_in(['queued', 'running']), not_(checkpoint_candidate),
+    terminal = and_(m.Job.status.not_in(['queued', 'running']), checkpoint_candidate.is_not(True),
         func.coalesce(m.Job.result['status'].as_string(), '').not_in(RESUMABLE_GENERATION_RESULTS))
+    # The running attempt still needs its checkpoint to finish or recover an abandoned lease.
     deadline = m.now() - timedelta(days=days)
     requeued_at = m.Job.search_control['requeued_at'].as_string()
-    expired = and_(func.coalesce(m.Job.completed_at, m.Job.created_at) < deadline,
+    expired = and_(m.Job.status != 'running',
+                   func.coalesce(m.Job.completed_at, m.Job.created_at) < deadline,
                    or_(requeued_at.is_(None), requeued_at < deadline.isoformat()))
     eligible = m.Job.kind == 'generation'
     eligible = and_(eligible, or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None)),

@@ -310,6 +310,12 @@ def test_continue_admission_matches_saved_checkpoint_actions(cp_sat_engine, boun
     placement = next(pair for pair in model['choices'] if pair[0] in model['selected'])
     checkpoint.update(has_solution=True, checkpoint_assignments=[list(placement)])
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, checkpoint))
+    recovered = retry_write(engine, lambda db: worker.claim_job(db, recovering_worker=worker.WORKER_ID))
+    assert (recovered['id'], recovered['attempt']) == (claim['id'], claim['attempt'] + 1)
+    assert recovered['resume_state'] is not None and recovered['resume_state']['key'] == checkpoint['key']
+    assert recovered['resume_checkpoint'] is not None
+    assert recovered['resume_checkpoint']['checkpoint_assignments'] == [list(placement)]
+    claim = recovered
     result = {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN',
               'algorithm_version': inputs['compiler_version'], 'input_fingerprint': claim['input_fingerprint'],
               'additions': [], 'removals': []}
@@ -326,6 +332,9 @@ def test_continue_admission_matches_saved_checkpoint_actions(cp_sat_engine, boun
                       claim['id'], status=409 if bound else 200)
     if bound:
         assert reply['error']['code'] == 'SEQUENCE_ONLY'
+        with transaction(engine) as db:
+            finished = db.get(m.Job, claim['id'])
+            assert finished.resume_state is None and finished.resume_checkpoint is None
         work(h)
         reviewed = detail(h, sequence)
         assert (reviewed['status'], reviewed['generation_status'], reviewed['solver_status']) == (

@@ -404,7 +404,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {"catalogue.create", "catalogue.update"}:
         return catalogue.write_catalogue(db, actor, command, update=kind.endswith("update"))
     if kind in {"membership.create", "eligibility.create", "grant.create"}:
-        return catalogue.relationship(db, actor, command)
+        return catalogue.relationship(db, actor, command, report_grant_impact=kind == "grant.create")
     if kind == "membership.bulk_create":
         return catalogue.bulk_membership(db, actor, command)
     if kind in {"eligibility.bulk_create", "grant.bulk_create"}:
