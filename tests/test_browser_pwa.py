@@ -481,3 +481,41 @@ def test_admin_chooses_the_icon_background_and_a_name_change_keeps_it(browser, h
         assert (settings['short_name'], settings['icon_background']) == ('Rota pilot', '#16191b')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
+def test_events_table_reflows_without_sideways_scroll_or_clipped_alert_select(browser, h, live_server, viewport):
+    """S-31: Configuration > Notifications Events table never requires sideways scroll and keeps every Alert select
+    fully inside the panel and viewport at 1440 px and 390 px, even with the Email column visible."""
+    department_email(h)
+    context, page = sign_in(browser, live_server, 'admin', viewport=viewport)
+    try:
+        navigate(page, 'configuration/notifications')
+        panel = page.locator('.config-pane[data-kind=notifications] .dn-panel').filter(
+            has=page.get_by_role('heading', name='Events', exact=True))
+        expect(panel.locator('table.dn-table')).to_be_visible()
+        metrics = panel.evaluate("""p => {
+            const pr = p.getBoundingClientRect();
+            const scroller = p.querySelector('.table-scroll');
+            const selects = [...p.querySelectorAll('.dn-table select')].map(s => {
+                const r = s.getBoundingClientRect();
+                return {
+                    label: s.getAttribute('aria-label'),
+                    left: r.left, right: r.right, width: r.width,
+                    clipped: r.left < pr.left - 1 || r.right > pr.right + 1 || r.right > innerWidth + 1,
+                    textCut: s.scrollWidth > s.clientWidth + 1,
+                };
+            });
+            return {
+                panelRight: pr.right,
+                scrollerOverflow: scroller ? scroller.scrollWidth - scroller.clientWidth : 0,
+                pageOverflow: document.documentElement.scrollWidth - innerWidth,
+                selects,
+            };
+        }""")
+        assert metrics['selects'], 'Events table must render Alert selects'
+        assert metrics['scrollerOverflow'] <= 1, metrics
+        assert metrics['pageOverflow'] <= 1, metrics
+        assert not [s for s in metrics['selects'] if s['clipped'] or s['textCut']], metrics
+    finally:
+        context.close()
