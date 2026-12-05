@@ -394,7 +394,7 @@ def fixture_suites(path, reverse, texts, files):
     return {suite(test) for test in closure(reverse, fixtures) & files.keys()} or {"unit", "browser"}
 
 
-def direct_test_owners(changed, candidate_tests, *, direct_only=False, root=None):
+def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=(), root=None):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
     reverse, texts, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
     files = {test: texts[test] for test in test_files(root)}
@@ -419,7 +419,7 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False, root=None
                     owners |= {test for test in candidate_tests if suite(test) in suites}
             if path in candidate_tests:
                 owners.add(path)
-            if not owners:
+            if not owners and path not in optional_unowned:
                 return None
             selected.update(owners)
             continue
@@ -436,7 +436,7 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False, root=None
             readers = {source for source, text in texts.items()
                        if mentions(path, source, text, names=False) or literal.search(text)}
             owners |= (closure(reverse, {path} | readers) & files.keys()) | {path}
-        if not owners:
+        if not owners and path not in optional_unowned:
             return None
         selected.update(owners)
     return selected

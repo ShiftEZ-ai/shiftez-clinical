@@ -68,17 +68,18 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Finish v0.1.1 on its existing release branch (see § Deviations).
 
 ## Checks
-- An ordinary default-branch pull request runs static checks and directly owned tests against the verified base. Static
-  checks include lint, typechecking, privacy, generated contracts and the migration head. The fixed unit and
-  browser smoke sets are omitted from directly owned plans. The clinical safety, organisation isolation and
-  data safety tests run when their areas change. A changed helper loaded through shared test fixtures runs the
-  full affected suite. The gate proves any empty suite against the diff and committed test inventory and Checks
-  skips browser setup for an empty browser suite.
-- Both full suites run when the diff, protected base, ownership, required inventory or selector is unresolved,
-  and for CI and test controls, locks, generated client contracts, deleted or renamed test modules, or an
-  explicit full selection. The protected affected-unit pilot separately verifies a qualifying unit fixture
-  change, its node coverage and text and workflow privacy. Release pull requests use their protected target
-  selection. Merge groups collect both full suites and defer the measured extended cases in
+- Once the protected planner supports the transition, a default-branch pull request runs all Static checks and the
+  protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
+  changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
+  unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  Affected selections use one Unit job. The full inventory uses duration-balanced shards when needed.
+  The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
+  generated contracts, the migration head and the protected pipeline tests.
+- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
+  available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
+  retain their protected target plans.
+- During the transition, merge groups and main pushes retain both suites until the main fast guard and scheduled
+  full suite are verified. Merge groups collect both suites and defer the measured extended cases in
   [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs
   run both full suites, including every deferred case. The nightly selection lists exact nodes and the remaining
   per-file execution weight used to balance merge groups. Remove a node from the selection on main before renaming

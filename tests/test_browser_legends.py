@@ -25,8 +25,11 @@ def two_duties(h, name='Legend rota'):
     return h.shift(w, start, end, typ=night, people=[{'person_id': b, 'start': start, 'end': end, 'team_lead': True}])['workspace']
 
 
+LEGEND = '#main .view-legend'
+
+
 def key(page):
-    return page.locator('#main .view-legend:visible')
+    return page.locator(LEGEND).filter(visible=True)
 
 
 def colour_by(page, label):
@@ -50,14 +53,14 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
     try:
         navigate(page, 'planner')
         if viewport:  # phones open the day list: its key names the duty colours it paints
-            with legend_entries(page, key(page)) as entries:
+            with legend_entries(page, LEGEND) as entries:
                 for text in ('Clinical review session', 'Night cover'):
                     expect(entries.filter(has_text=text)).to_have_count(1)
                 expect(entries.filter(has_text='Unused duty')).to_have_count(0)
             page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
         legend = key(page)
         expect(legend).to_have_count(1)
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             # A row name does not explain its colour: every drawn hue keeps its key entry.
             for text in ('Team lead', 'Clinical review session', 'Night cover'):
                 expect(entries.filter(has_text=text)).to_have_count(1)
@@ -67,41 +70,41 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
         expect(page.locator('.wk-grid .pchip abbr.wk-tag.lead')).to_have_text('TL')
         # Filter to one duty type: only its colour, and no team lead mark.
         duty_filter(page, 'Clinical review session')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='filtered')).to_have_count(1)
             expect(entries.filter(has_text='Team lead')).to_have_count(0)
         # Weekend columns remain drawn even when no duty matches the filter.
         duty_filter(page, 'Unused duty')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Weekend')).to_have_count(1)
             for text in ('Clinical review session', 'Night cover', 'Unused duty', 'Team lead'):
                 expect(entries.filter(has_text=text)).to_have_count(0)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
         close_popover(page)
         duty_filter(page, 'Any')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Team lead')).to_have_count(1)
         # Colour by service, then rank: the key follows the drawn hue even when a group names it too.
         colour_by(page, 'Service')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Continuity clinic')).to_have_count(1)
             expect(entries.filter(has_text='Clinical review session')).to_have_count(0)
         colour_by(page, 'Rank')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Demo practitioners')).to_have_count(1)
         # Colour by time of day (the department's defaults): 08:00 is Morning and 20:00 Evening; only drawn times are keyed.
         colour_by(page, 'Time of day')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             for text in ('Morning from 06:00', 'Evening from 17:00'):
                 expect(entries.filter(has_text=text)).to_have_count(1)
             for text in ('Afternoon from', 'Night from', 'Clinical review session'):
                 expect(entries.filter(has_text=text)).to_have_count(0)
         colour_by(page, 'Duty type')
         # Codes recover full names on hover/focus/open, without a person dictionary in the key.
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Staff 01(test)')).to_have_count(0)
         show_names(page, 'code')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.locator('.code-chip')).to_have_count(0)
             for text in ('Staff 01(test)', 'Staff 02(test)'):
                 expect(entries.filter(has_text=text)).to_have_count(0)
@@ -114,14 +117,14 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
         chip.click()
         expect(page.locator('.wk-panel')).to_contain_text('Staff 01(test)')
         page.keyboard.press('Escape')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Staff 03(test)')).to_have_count(0)
         show_names(page, 'full')
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.locator('.code-chip')).to_have_count(0)
         # People: duty codes with their names; Coverage: the cell states drawn.
         pick_view(page, 'People')
-        with legend_entries(page, key(page)) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Night cover')).to_have_count(1)
             expect(entries.locator('.pg-chip').filter(has_text='NC')).to_have_count(1)
             expect(entries.filter(has_text='Unused duty')).to_have_count(0)
@@ -133,11 +136,11 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
         colour_by(page, 'Duty type')
         expect(page.locator('.people-grid .tod-code')).to_have_count(0)
         pick_view(page, 'Coverage')
-        with legend_entries(page, key(page)) as entries:
+        with legend_entries(page, LEGEND) as entries:
             for text in ('Clinical review session', 'No session'):
                 expect(entries.filter(has_text=text)).to_have_count(1)
         duty_filter(page, 'Night cover')
-        with legend_entries(page, key(page)) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='Clinical review session')).to_have_count(0)
         assert not errors
     finally:
@@ -154,7 +157,7 @@ def test_empty_planner_has_no_legend(browser, live_server, h):
         # grid above, with no duty drawn): only that entry, no duty colour, mark or day numbers.
         legend = key(page)
         expect(legend).to_have_count(1)
-        with legend_entries(page, legend) as entries:
+        with legend_entries(page, LEGEND) as entries:
             expect(entries).to_have_count(1)
             expect(entries.filter(has_text='Weekend')).to_have_count(1)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
