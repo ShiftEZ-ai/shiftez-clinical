@@ -2,11 +2,16 @@
 
 import copy
 
+from sqlalchemy import select
+
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from packages.contracts.schemas import GenerationOptions, JobResult, SolverConflictDecision
 from packages.domain.cp_sat import generate
+from packages.domain.input_manifest import digest
 from packages.domain.validation import finding_observations
+from tests.governance_support import identity
 from tests.test_solver_diagnostic_continuation import shortfall
 from tests.test_template_scheduler_audit import use_cp_sat
 
@@ -87,6 +92,7 @@ def test_conflict_explanation_offers_person_exception_only_for_allowed_rules(h):
 
 def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
     use_cp_sat(h)
+    continuer = identity(h, 'continuing-coordinator', ['admin', 'coordinator'])
     data = shortfall(h, quota=True)
     workspace = h.detail(data['workspace']['id'])['workspace']
     job = h.command('coordinator', 'job.create', {
@@ -99,12 +105,25 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
     assert reported['result']['on_conflict'] == 'report'
     assert reported['result']['resume_available']
 
-    continued = h.command('coordinator', 'job.continue',
+    continued = h.command('continuing-coordinator', 'job.continue',
                           {'reason': 'Continue with every break flagged'}, job['id'])['job']
+    assert continued['id'] == job['id']
+    assert continued['requested_by'] == job['requested_by'] != continuer
+    assert continued['status'] == 'queued' and continued['result'] is None
+    assert continued['revision'] > reported['revision']
     assert continued['effective_options']['on_conflict'] == 'continue_flagged'
     assert continued['diagnostic_proposal']
+    prior_search = reported['search_stop']['search_seconds']
+    assert continued['continuation'] == {'from_job_id': job['id'], 'previous_search_seconds': prior_search,
+                                         'search_seconds': 0, 'total_search_seconds': prior_search}
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Job, continued['id']).resume_state is not None
+        queued = db.get(m.Job, continued['id'])
+        assert queued.resume_state is not None
+        assert queued.search_control['attempts_before_requeue'] == reported['attempts']
+        assert queued.search_control['spent_seconds'] == 0
+        manifest = queued.input_snapshot['generation_manifest']
+        assert manifest['job']['id'] == job['id'] and manifest['job']['status'] == 'queued'
+        assert 'from_job_id' not in manifest['job'] and manifest['result']['hash'] is None
 
     assert process_one(h.app.state.engine, settings=h.settings)
     with transaction(h.app.state.engine) as db:
@@ -113,3 +132,16 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
         assert row.result['status'] == 'candidate_with_gaps'
         assert row.result['diagnostic_proposal']
         assert row.result['validation']['valid'] is False
+        assert row.attempts == reported['attempts'] + 1
+        assert row.input_snapshot['generation_manifest']['job']['requester'] == job['requested_by']
+        assert 'from_job_id' not in row.input_snapshot['generation_manifest']['job']
+        assert row.result['continuation']['total_search_seconds'] == prior_search + row.result['search_elapsed_seconds']
+        assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'job.continue',
+            m.AuditEvent.target_id == row.id, m.AuditEvent.actor_id == continuer))
+        evidence = m.JobCandidateEvidence
+        rows = db.scalars(select(evidence.payload).where(evidence.job_id == row.id).order_by(evidence.ordinal)).all()
+        reference = row.result[CANDIDATE_EVIDENCE_REF]
+        assert len(rows) == reference['count'] > 0
+        assert digest(rows) == reference['digest']
+    jobs = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+    assert [row['id'] for row in jobs if row['kind'] == 'generation'] == [job['id']]

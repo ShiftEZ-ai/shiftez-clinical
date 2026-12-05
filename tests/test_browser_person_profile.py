@@ -137,11 +137,42 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
     target = person(h)  # staff: their own record; everyone else: a colleague
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     reads = []
-    page.on('request', lambda r: reads.append(r.url) if '/api/' in r.url else None)
+    boot_reads = []
+    badge_requests = []
+    badge_done = []
+    reloaded = False
+
+    def on_request(r):
+        nonlocal reloaded
+        if r.is_navigation_request() and r.frame == page.main_frame:
+            reloaded = True
+            boot_reads.clear()
+            badge_requests.clear()
+            badge_done.clear()
+        elif '/api/' in r.url:
+            reads.append(r.url)
+            if reloaded:
+                boot_reads.append(r.url)
+                if '/api/notifications?limit=1' in r.url:
+                    badge_requests.append(r)
+
+    def on_response(r):
+        if r.request in badge_requests:
+            badge_done.append(r.status)
+
+    page.on('request', on_request)
+    page.on('response', on_response)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         stored_theme(page, theme)
+        wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
+        requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
+        if role in ('admin', 'coordinator', 'approver', 'staff'):
+            assert requests_badge, boot_reads
+        else:
+            assert not requests_badge, boot_reads
+        assert not [u for u in boot_reads if any(f in u for f in FORBIDDEN[role])], boot_reads
         reads.clear()
         panel = open_person(page, target)
         tabs = panel.get_by_role('tab')

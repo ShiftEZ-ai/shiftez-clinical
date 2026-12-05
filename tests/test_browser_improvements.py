@@ -281,8 +281,9 @@ def test_a_window_closed_while_subscribing_leaves_the_focus_off_the_page_behind(
         expect(dialog).to_have_count(0)
         assert len(held) == 1 and held[0].request.post_data_json['kind'] == 'calendar_feed.create'
         assert page.evaluate("() => !document.activeElement?.closest('#main .subscription')")
-        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.request.method == 'GET'):
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'):
             held[0].continue_()
+        expect(behind.get_by_text('Your new link cannot be shown again. Choose ⋯ › New link to make a fresh one.', exact=True)).to_be_visible()
         page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')  # its focus step has run
         assert h.get('staff', '/api/calendar-feed')['active'] is True
         assert page.evaluate("() => !document.activeElement?.closest('#main .subscription')")
