@@ -1515,13 +1515,13 @@ export function notifyWaiting(replies:any[],me='',after?:()=>unknown){
  *  shortcut: matched by time (the next success message within 5 s); a command-scoped message id would be exact. */
 let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:()=>unknown}, options?: {undoOnWarning?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
   if (clause && tone === 'success' && Date.now() - clause.at < 5000) message = `${message} ${clause.text}`;
   if (tone === 'success') clause = null;
-  const undo = !action && tone === 'success' ? takeUndo() : null;
+  const undo = !action && (tone === 'success' || tone === 'warning' && options?.undoOnWarning) ? takeUndo() : null;
   // G-04: one outcome; a refusal that changed nothing and may be tried again (undoRefused) offers Try again.
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));
