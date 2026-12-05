@@ -1,4 +1,4 @@
-import {el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
+import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
@@ -7,14 +7,14 @@ import type {Row} from './types.js';
 export type Impact={count?:number;sessions?:Row[]};
 export type Impacts={published_impact?:Impact;draft_impact?:Impact};
 
-export function coverLines(r:Impacts, zone=departmentTimeZone()){
+export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
   const part=(g:Impact|undefined,one:string,many:string,draft=false)=>{const list=g?.sessions||[],n=Number(g?.count||list.length);if(!n)return [];
     const who=new Set(list.map(x=>x.person).filter(Boolean)),only=who.size===1?[...who][0]:'';
     const items=list.map((x,i)=>el('li',{hidden:i>=10},[draft?x.rota_name:'',only?'':x.person,x.type,x.start?`${formatDate(String(x.start),zone)} ${formatTime(String(x.start),zone)}`:''].filter(Boolean).join(' · ')));
     const rest=el('li',{class:'muted'}),more=list.length>10?button(`Show ${list.length-10} more`,()=>{items.forEach(x=>{x.hidden=false;});more!.parentElement!.remove();},'link-button'):null;
     if(more)rest.append(more);else if(n>list.length)rest.textContent=`${n-list.length} more`;
-    return [note(`${only?only+'’s ':''}${plural(n,one,many)} would need cover:`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
+    return [note(`${only?only+'’s ':''}${plural(n,one,many)} ${committed?'affected.':'would need cover:'}`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
   const lines=[...part(r.published_impact,'published duty','published duties'),...part(r.draft_impact,'duty in a draft','duties in drafts',true)];
   // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).
   return lines.length?lines:[note('No duties need cover.','info')];
@@ -85,7 +85,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   // asks again on demand. Save stays refused until the impact shown matches the current values.
   let running:Promise<void>|null=null,timer=0;
   const run=async(asked:boolean)=>{
-    if(!(asked?form.reportValidity():form.checkValidity()))return;
+    if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
     // An automatic run keeps the completed impact for these values; Calculate again still refreshes it.
     if(!asked&&captured===JSON.stringify(many()))return;

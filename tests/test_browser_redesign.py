@@ -80,7 +80,10 @@ def test_sidebar_rail_pin_and_no_horizontal_scroll(browser, live_server, h):
         expect(sidebar).to_have_class(re.compile(r"\bpeek\b"))
         page.locator("#main").focus()
         expect(sidebar).not_to_have_class(re.compile(r"\bpeek\b"))
-        sidebar.hover(); page.clock.run_for(500)
+        # The sidebar center can move outside the rail while it closes.
+        rail_position = {"x": 16, "y": 16}
+        sidebar.hover(position=rail_position)
+        page.clock.run_for(500)
         expect(sidebar).to_have_class(re.compile(r"\bpeek\b"))
         # The peek widens the sidebar (a CSS transition): click Pin once it has settled at its full width, so the
         # click lands on the button where it ends up, not where it is mid-animation (a flake under load).
@@ -98,7 +101,8 @@ def test_sidebar_rail_pin_and_no_horizontal_scroll(browser, live_server, h):
         page.get_by_role("button", name="Unpin sidebar", exact=True).click()
         expect(shell).to_have_attribute("data-nav", "rail")
         page.mouse.move(1000, 600)
-        sidebar.hover(); page.clock.run_for(500)
+        sidebar.hover(position=rail_position)
+        page.clock.run_for(500)
         expect(sidebar).to_have_class(re.compile(r"\bpeek\b"))
         page.mouse.move(1000, 600)
         expect(sidebar).not_to_have_class(re.compile(r"\bpeek\b"))
