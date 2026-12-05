@@ -1336,6 +1336,9 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pchip.absent{text-decoration:line-through;text-decoration-color:var(--err)}
 .pchip.gap{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-weight:600}
+/* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
+.pchip.gap{overflow:hidden;text-overflow:ellipsis}
+.pchip.gap>.pchip-text{flex:1 1 auto;white-space:nowrap}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
 .pchip.proposed-add{border:1.5px dashed var(--ok);background:var(--ok-soft);color:var(--ok-text);cursor:default}
@@ -1888,7 +1891,8 @@ button.code-chip.code-open:hover{border-color:var(--accent)}
 .duty-preview-row small{font-family:var(--mono);font-size:11px;color:var(--muted)}
 .duty-preview .pchip{cursor:default}
 
-.pchip.more{background:transparent;border:1px dashed var(--line-2);color:var(--ink-2);font-weight:600}
+/* A "+N" is a solid quiet chip: dashed means only an open place. */
+.pchip.more{background:var(--subtle);border:1px solid var(--line);color:var(--ink-2);font-weight:600}
 .pchip.more:hover{border-color:var(--accent);color:var(--accent-text)}
 .wk-toggle strong{white-space:normal;overflow:visible;line-height:1.3}
 .wk-toggle strong.clamp-2{overflow:hidden}
@@ -2254,9 +2258,10 @@ button.pg-more{min-width:var(--target-min)}
 /* Collection toolbar (table_view.ts collectionToolbar): one look for Search, Filter, Group, Sort, View, Saved views. */
 .dt-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:240px}
 .dt-tool>.icon{width:16px;height:16px;color:var(--muted)}
-.dt-tool:hover{background:var(--hover);color:var(--ink)}
+.dt-tool:where(:enabled):hover{background:var(--hover);color:var(--ink)}  /* a disabled tool keeps its own fill; the Disabled block mutes its text */
 .dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
 .dt-tool.on>.icon{color:var(--accent-text)}
+.dt-tool:disabled>.icon{color:var(--muted)}  /* after .on: a disabled active tool's icon is muted with its text (Disabled block) */
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dt-tool-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:10.5px;font-weight:700;display:inline-grid;place-items:center}
 .dt-tool-count:empty,.dt-dirty:empty,.dt-view-warn:empty{display:none}
@@ -2619,6 +2624,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .resolve-what{flex:1;min-width:0;color:var(--muted)}
 .resolve-button{white-space:nowrap}
 .subscription{display:flex;flex-direction:column;gap:10px}
+/* In a window (Schedule tools, search) the window is the panel and names it. */
+.dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
 .subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
@@ -4196,7 +4203,7 @@ b.tl-more{color:var(--accent-text)}
 /* A session brought into view on the week grid (a link, the panel's subject, arrow keys) stops below its sticky day header
    and group heading (their real heights, planner_week.ts stickTops), never under them. */
 .wk-grid :is([data-session],[data-rk]){scroll-margin-top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px) + 8px)}
-.wk-cell.is-explained::before{content:'Open in panel';display:block;font-size:10.5px;font-weight:700;color:var(--accent-text);margin-bottom:2px}
+.wk-cell.is-explained::before{content:'Open in panel';display:block;font-size:10.5px;font-weight:700;color:var(--accent-text);margin-bottom:2px;margin-inline-end:var(--wk-clear);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wk-panel-body>.page-tabs-wrap{gap:10px}
 .wk-tab,.why{display:flex;flex-direction:column;gap:10px;min-width:0}
 .why-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -4360,16 +4367,20 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .side-head-actions{display:flex;gap:2px;flex:none}
 @media(max-width:1180px){.side-panel{width:auto}.panel-grip{display:none}}
 /* Phones reviewed: a side panel is a full-width sheet with no grip, for one hand. The Schedule's
-   own panels (Auto-schedule, Rules in context, a session, help) rise from the status footer and may grow up to the top
-   bar, never under it; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
+   own panels (Auto-schedule, Rules in context, a session, help) rise above the footer and Schedule key and may grow up
+   to the top bar; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
    the screen (below). Panel controls and the wish calendar are 44px tall; steps share one row. */
 @media(max-width:720px){
   .page-planner .side-panel{position:fixed;top:auto;left:0;right:0;bottom:calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px));z-index:40;width:auto;margin:0;
     max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--status-footer-height,0px) - var(--sticky-key-height,0px));border-width:1px 0 0;border-radius:16px 16px 0 0;box-shadow:var(--sh-lg);overscroll-behavior:contain}
   .page-planner .wk-panel{max-height:calc(60dvh - var(--sticky-key-height,0px))}  /* its top stays where it was: resting on the key costs the sheet, not the page */
   .rk-spot{bottom:calc(var(--status-footer-height,0px) + 8px)}
-  /* The sheet rests on the Schedule's pinned key (bottom = footer + key, both measured in dom.ts trackStatusFooter), so the
-     key stays in sight and its control is never under the sheet (legend always visible; WCAG 2.4.11). */
+  /* A short view's sticky key can sit higher than the footer, behind the sheet. Dock it below the sheet and
+     keep its space in the view so opening or closing the sheet does not shorten the page. */
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view{padding-bottom:var(--sticky-key-height,0px)}
+  .planner-body:has(.side-panel:not([hidden],.slot-covered)) #schedule-view .view-legend:not(.side-panel *){
+    position:fixed;inset-inline:var(--px);bottom:var(--status-footer-height,0px)
+  }
   .planner-body:has(.side-panel:not([hidden],.slot-covered)) .rk-spot{display:none}
   /* ...and the page's day heads stop sticking: the sheet holds the lower part of the screen, so a head pinned above it
      would sit under the sheet's title; they scroll with their days instead. */
@@ -5787,7 +5798,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .dt-group-folds{display:flex;gap:6px;padding:8px 0 0 0}
 .dt-group-folds[hidden]{display:none}
 /* People a person display leaves out of a session: one quiet "+N", red with ! when one of them breaks a rule. */
-.pchip.others{background:none;border:1px dashed var(--line-2);color:var(--ink-2);font-weight:600;justify-content:center}
+.pchip.others{background:var(--subtle);border:1px solid var(--line);color:var(--ink-2);font-weight:600;justify-content:center}
 .pchip.others.issue{border-color:var(--err);color:var(--err-text)}
 /* Month: a band says how many groups had nothing that week instead of drawing their empty lanes. */
 .wk-corner .mo-idle{display:block;font:400 10.5px var(--font);color:var(--muted);margin-top:2px}
@@ -5869,7 +5880,8 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .clash-rule{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);display:flex;flex-direction:column;gap:4px;min-width:0}
 .clash-rule small{color:var(--muted);font-size:12px}
 .clash-rule strong{font-weight:500;font-size:13px;line-height:1.4}
-.clash-rule .rule-num{font-size:15px}
+.clash-rule .rule-num{font-size:15px;white-space:normal}
+.clash-dates>span{white-space:nowrap}
 .clash-vs{align-self:center;font-size:12px;font-weight:600;color:var(--muted)}
 .clash-math{font-size:13px;color:var(--ink-2);margin:0 0 12px;font-variant-numeric:tabular-nums}
 .decisions{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}

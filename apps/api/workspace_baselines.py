@@ -404,9 +404,13 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
 
         def place_key(line):
-            # Leadership qualification subjects are deliberately excluded: the
-            # live line supplies WHO, while this key identifies the required place.
-            return line.get("where"), line.get("settings") or {}
+            # The live line supplies Who and group order. Neither changes the place of the safety bounds.
+            settings = dict(line.get("settings") or {})
+            lead_settings = {key: value for key, value in (settings.pop("team_lead_requirement", None) or {}).items()
+                             if key != "selection_order"}
+            if lead_settings:
+                settings["team_lead_requirement"] = lead_settings
+            return line.get("where"), settings
 
         sources = {}
         for index, line in enumerate(lines):
@@ -1175,6 +1179,8 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     started_at = getattr(job, "started_at", None)
     completed_at = getattr(job, "completed_at", None)
     status = status or getattr(job, "status", None) or result.get("status") or "queued"
+    job_id = job_id or getattr(job, "id", None)
+    predecessor = (snapshot.get("continuation") or {}).get("from_job_id")
     return {
         "format": GENERATION_MANIFEST_VERSION,
         "workspace": {"id": snapshot.get("workspace", {}).get("id", row.workspace_id),
@@ -1197,12 +1203,12 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
         "currency": snapshot.get("currency_hint"), "input_fingerprint": snapshot.get("fingerprint"),
         "audit_watermark": snapshot.get("audit_watermark"),
         "refresh": snapshot.get("baseline_refresh"),
-        "job": {"id": job_id or getattr(job, "id", None), "run_id": job_id or getattr(job, "id", None),
+        "job": {"id": job_id, "run_id": job_id,
                 "requester": requester_id or getattr(job, "requested_by", None), "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
                 "started_at": started_at.isoformat() if hasattr(started_at, "isoformat") else started_at,
                 "completed_at": completed_at.isoformat() if hasattr(completed_at, "isoformat") else completed_at,
                 "status": status,
-                **({"from_job_id": snapshot["continuation"]["from_job_id"]} if (snapshot.get("continuation") or {}).get("from_job_id") else {})},
+                **({"from_job_id": predecessor} if predecessor and predecessor != job_id else {})},
         "result": generation_result_manifest(result),
     }
 
@@ -1229,7 +1235,8 @@ def retain_terminal_generation_manifest(job):
         return
     result = job.result
     owner = {key: value for key, value in manifest['job'].items() if key != 'from_job_id'}
-    if predecessor := (snapshot.get('continuation') or {}).get('from_job_id'):
+    predecessor = (snapshot.get('continuation') or {}).get('from_job_id')
+    if predecessor and predecessor != job.id:
         owner['from_job_id'] = predecessor
     owner.update(status=job.status, started_at=aware(job.started_at).isoformat() if job.started_at else None,
                  completed_at=aware(job.completed_at).isoformat())

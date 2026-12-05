@@ -2,11 +2,11 @@ import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,mult
 import type {Catalogues} from './types.js';
 import {lastDayIncluded} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
+import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {pasteDialog,readValue,type AddRows} from './sheet_paste.js';
+import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
@@ -461,7 +461,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
   async function load(){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
-    try{await ctx.ready();const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    // A remembered named view's day first (a reload): the list then draws once, for it.
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read)return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
     catch(e){if(n!==read||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));}
   }
   function draw(){
@@ -481,7 +482,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key)},
-      asOf:day=>{asOf=day;void load();},afterChange:load,
+      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
@@ -521,16 +522,20 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
    *  one audit entry; a person is named as the server's name matcher reads people. */
   function adding(key:string):AddRows|undefined{
     const a=addFields(key);if(!a)return undefined;
-    return {fields:a.fields,named:a.named,
+    const leaveFile=key==='availability'&&roleOk(PERMISSIONS['availability.import'])?{types:(catalogues().leave_types||[])
+      .filter(t=>t.active!==false).map(t=>({id:t.id,name:String(t.name),short_code:String(t.short_code||'')}))}:undefined;
+    return {fields:a.fields,named:a.named,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
-      create:async records=>{
+      create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
         const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`));return at.get(d)!;};
-        const items=await Promise.all(records.map(async r=>{const v={...r};for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
+        const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
-        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,reason:'Added in the Bulk editor'} as unknown as BulkBody;
+        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,
+          ...(retractions?{leave_import_retractions:retractions}:{}),reason:retractions?'Leave spreadsheet import':'Added in the Bulk editor'} as unknown as BulkBody;
         // The paste dialog closes first; its review opens next.
         window.setTimeout(()=>void runBulk({collection:key,noun:nounOf(key),body,review:true,title:`Review ${plural(items.length,'new row')}`,
+          ...(retractions?{reviewNote:LEAVE_IMPORT_NOTE}:{}),
           message:'Rows added: {n}',onDone:()=>load()}));}};
   }
   void load();

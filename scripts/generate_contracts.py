@@ -49,7 +49,7 @@ CLASSES += [s.AccountOnboardingRow, s.AccountOnboarding, s.AccountOnboardingAppl
 CLASSES += [s.ObservedRuleEffect, s.CatalogueWorkspaceImpact]
 CLASSES += [s.NotificationList, s.NotificationReadResult, s.NotificationUnack, s.AuditPage]
 CLASSES += [s.PublishedOperationalSummary, s.PublishedOperationalAttention, s.FairnessMetricTotal]
-CLASSES += [s.HomeRotaList, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentEffectInput]
+CLASSES += [s.HomeRotaList, s.HomeExpiringCredentials, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentEffectInput]
 CLASSES += [s.PolicyVersionApproval, s.ExceptionApproval]
 CLASSES += [s.SeriesOverlapAcknowledgement, s.CatalogueBulk, s.SeriesPreviewInput, s.SeriesOverlapPreview,
             s.SeriesOverlapBatchPreview, s.SeriesOccurrenceCancel, s.SessionOverlapFlags, s.CatalogueConflictDetails]
@@ -219,6 +219,7 @@ def render():
     content += "export const MAX_WISH_POINTS = " + str(s.MAX_WISH_POINTS) + ";\n"
     content += "export const MAX_SCORE_INPUT = " + str(s.MAX_SCORE_INPUT) + ";\n"
     content += "export const SCORE_CHECK_LIMITS = " + json.dumps(s.SCORE_CHECK_LIMITS) + " as const;\n"
+    content += "export const TIME_RESOLVE_BATCH_MAX = " + str(s.TIME_RESOLVE_BATCH_MAX) + ";\n"
     content += "export const WEB_KEPT_READS = " + json.dumps(s.WEB_KEPT_READS) + " as const;\n"
     content += "export const AI_PROVIDER_KINDS = " + json.dumps(s.AI_PROVIDER_KINDS) + " as const;\n"
     content += "export const AI_REASONING_VALUES = " + json.dumps(s.AI_REASONING_VALUES) + " as const;\n"

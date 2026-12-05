@@ -98,6 +98,23 @@ def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser
 
         main = issues_page(page)
         expect(main.get_by_role('heading', name='All checks · October', exact=True)).to_be_visible()
+        # The Fix list's level words, never "issue" or "Mandatory" (#2270): the search, the count and the saved views.
+        expect(main.get_by_role('searchbox', name='Search checks', exact=True)).to_be_visible()
+        expect(page.locator('.dt-count').filter(has_text=re.compile(r'must fix|could improve')).first).to_be_attached()
+        expect(page.locator('.dt-count').filter(has_text='issue')).to_have_count(0)
+        main.locator('button.dt-saved').click()
+        for name in ('All', 'Must fix', 'Could improve'):
+            expect(page.get_by_role('menuitemradio', name=re.compile(f'^{name}'))).to_have_count(1)
+        page.keyboard.press('Escape')
+        # A view saved before the level words (filter "Mandatory") still matches: it reads as Must fix (#2270).
+        page.evaluate("""() => {const k = Object.keys(localStorage).find(k => k.startsWith('rota.table.') && k.endsWith('resolve-issues'));
+            const v = JSON.parse(localStorage.getItem(k)); v.filters = {severity: ['Mandatory']}; localStorage.setItem(k, JSON.stringify(v));}""")
+        page.reload()
+        main = issues_page(page)
+        expect(page.get_by_role('button', name=re.compile(r'^Saved views: Must fix'))).to_be_visible()
+        expect(main.locator('tbody tr[data-row]').first).to_be_visible()
+        main.locator('button.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile('^All')).click()
         expect(main.locator('.issues-counts')).to_contain_text(re.compile(r'^\d+ open · 0 resolved$'))
         expect(main.get_by_role('list', name='Open issues by reason')).to_have_count(0)  # the groups say the reasons, once
         leave = group(main, 'On leave or away')
@@ -165,7 +182,7 @@ def test_undo_applies_in_place_with_one_request_keeping_scroll_selection_and_foc
         expect(resolved).to_be_visible()
         expect(resolved.get_by_role('checkbox')).to_have_count(0)
         expect(main.locator('tbody tr[data-row]').filter(has=page.locator('td[data-col=fix] .muted')).get_by_role('checkbox')).to_have_count(0)
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         expect(bar).to_contain_text(f'{left} issues selected')
         bar.get_by_role('button', name='Clear selection').click()
 
@@ -625,7 +642,7 @@ def test_revealed_issues_clear_selection_and_undo_stay_clickable_beside_the_toas
         bar.get_by_role('button', name='Unassign', exact=True).click()
         toast = page.locator('.toast').filter(has_text='issues resolved')
         expect(toast).to_be_visible()
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         clear = bar.get_by_role('button', name='Clear selection', exact=True)
         clear.scroll_into_view_if_needed()
         clear.click()

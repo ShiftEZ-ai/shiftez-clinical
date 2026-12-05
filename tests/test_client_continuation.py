@@ -66,7 +66,7 @@ def test_each_answer_and_refusal_has_its_own_outcome(client_modules):
                for s in ('feasible', 'requirements_conflict', 'inconclusive')]
     assert run(client_modules, 'a[0].map(r=>m.continuationOutcome(r))', replies) == [
         'feasible', 'requirements_conflict', 'inconclusive']
-    codes = ['STALE_REVISION', 'STALE_INPUTS', 'RECONCILIATION_REQUIRED', 'RUN_SUPERSEDED', 'CHECK_BUSY',
+    codes = ['STALE_REVISION', 'STALE_INPUTS', 'RECONCILIATION_REQUIRED', 'ALLOCATION_QUALITY_HELD', 'RUN_SUPERSEDED', 'CHECK_BUSY',
              'INVALID_CONTEXT_DRAFT', 'SOLVER_UNAVAILABLE', None]
     assert run(client_modules, 'a[0].map(c=>m.continuationOutcome(null,c??undefined))', codes) == [
-        'stale', 'stale', 'proposal', 'superseded', 'busy', 'error', 'error', 'error']
+        'stale', 'stale', 'proposal', 'allocation_quality_held', 'superseded', 'busy', 'error', 'error', 'error']
