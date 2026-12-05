@@ -56,6 +56,14 @@ def _recorded_absences(data, pid):
             yield lo, hi, ('EXTERNAL_ROTATION', None)
 
 
+def series_placement_allowed(data, shift, person_id, *, existing_people=None):
+    """Apply the recurring pool to new placements on this duty."""
+    if existing_people is not None and person_id in existing_people:
+        return True
+    return series_candidate_allowed(data, shift, person_id) or (
+        existing_people is None and any(p['person_id'] == person_id for p in shift.get('participants', ())))
+
+
 def usual_assignee_unavailability(data, shift):
     """Recorded absence of configured usual people, independent of closure and assignment choices."""
     a, b = aware(shift['start']), aware(shift['end'])

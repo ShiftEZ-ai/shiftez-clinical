@@ -125,8 +125,8 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');
     case 'mine':{const node=empty(w.title,w.line,h?.onShowEveryone?button('Show everyone',h.onShowEveryone,'secondary'):null,'calendar');
-      // L18: someone who reads only their own duties is offered the next one, once it is known (no next step otherwise).
-      if(!h?.onShowEveryone)void h?.nextDuty?.().then(n=>{if(n)node.append(button(n.label,n.go,'secondary'));},()=>undefined);
+      // The next personal duty is still useful when the reader can browse this period.
+      void h?.nextDuty?.().then(n=>{if(n)node.append(button(n.label,n.go,'secondary'));},()=>undefined);
       return node;}
     case 'create':return empty(w.title,w.line,h?.onCreate?withIcon(button(h.create!,h.onCreate,'primary'),'plus'):null,'plus');
     case 'unlinked':return empty(w.title,w.line,null,'lock');

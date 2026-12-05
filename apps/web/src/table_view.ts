@@ -1404,7 +1404,10 @@ export function dataTable<T>(spec:TableSpec<T>){
       const ed=e.editor!(r,finish);
       panel.classList.add('dt-cell-pop');
       panel.append(el('div',{class:'dt-pop-label'},`${c.label}${targets.length>1?` · all ${targets.length} selected`:''}`),ed.node,
-        el('div',{class:'actions'},button('Cancel',()=>{done=true;close();},'ghost small'),button('Save',()=>finish(true),'primary small')));},{label:'Edit '+c.label});return;}
+        el('div',{class:'actions'},button('Cancel',()=>{done=true;close();},'ghost small'),button('Save',()=>finish(true),'primary small')));},
+      // A redraw (a check landing) replaces the cell: the editor moves to the same row's cell, named open, so help on the
+      // new cell's marks stays shut and Escape reaches the editor; with no such cell any more it closes.
+      {label:'Edit '+c.label,keep:()=>document.querySelector<HTMLElement>(`[data-table="${CSS.escape(spec.id)}"] ${rowMark(spec.rowId(r))} td.dt-edit[data-col="${CSS.escape(c.key)}"]`)});return;}
     const before=[...td.childNodes],restore=()=>{td.replaceChildren(...before);td.classList.remove('editing','saving');};
     const ed=editorFor(c,current);let done=false;
     const finish=(save:boolean,move?:1|-1)=>{if(done)return;done=true;const value=ed.read(),then=()=>{if(move)moveFrom(r,c,move);};
