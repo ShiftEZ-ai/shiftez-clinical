@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,openerOf,returnFocus,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -93,7 +93,7 @@ export type DockOptions={key:string;title:Child;sub?:Child;className?:string;wid
   refresh?:boolean;
   /** The rota the panel edits: it closes when the page no longer shows that rota (dockOutlived, D-139). */
   rota?:string};
-type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:HTMLElement|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;outlived?:string};
+type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:Opener|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;outlived?:string};
 let open:Open|null=null,pending:(()=>void)|null=null,sequence=0;
 let focusReturn:{mark:string;fallback:HTMLElement;route:string}|null=null;
 // A mark that is itself a control (a timeline bar) takes focus back; a row gives it to its first control.
@@ -218,7 +218,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   aside.append(inner);
   // Discard in the guard's bar: what was asked for next (another item, Back) goes ahead; otherwise the panels close.
   const g=guard(inner,()=>{const next=pending;pending=null;if(next){g.reset();next();}else all();});
-  open={aside,key:o.key,inner,g,opener:within||(o.refresh&&cur?.key===o.key)?cur!.opener:active,mark:o.mark,onClose:o.onClose,o,h2};
+  open={aside,key:o.key,inner,g,opener:within||(o.refresh&&cur?.key===o.key)?cur!.opener:openerOf(active),mark:o.mark,onClose:o.onClose,o,h2};
   const setHead=(title:Child,sub?:Child,step?:{label:string;go:()=>void}|null)=>{h2.replaceChildren(...el('span',{},title).childNodes);const text=h2.parentElement!;
     // A step's Back stands in for the panel's own Back (which comes back when the step ends).
     if(step!==undefined){text.querySelector(':scope>.side-step')?.remove();const own=text.querySelector<HTMLElement>(':scope>.side-back');if(own)own.hidden=!!step;
@@ -239,11 +239,11 @@ function finish(back:boolean,leaving=false){
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   cur.g.dispose();cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
-  // Back to the opener; when a save redrew it, to the open item's row.
-  const row=cur.mark?document.querySelector(cur.mark):null;
-  const opener=cur.opener?.isConnected&&cur.opener!==document.body?cur.opener:null,fallback=document.querySelector<HTMLElement>('#main');
-  (opener||rowFocus(row)||fallback)?.focus();
-  if(!opener&&!row&&cur.mark&&fallback&&document.activeElement===fallback){const to={mark:cur.mark,fallback,route:location.hash};focusReturn=to;
+  // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
+  const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');
+  if(cur.opener)returnFocus(cur.opener,rowTarget||null);
+  else (rowTarget||fallback)?.focus();
+  if(!row&&cur.mark&&fallback&&document.activeElement===fallback){const to={mark:cur.mark,fallback,route:location.hash};focusReturn=to;
     // Its onClose may take the panel's own part off the address once the close settles (a rule line link): same route.
     queueMicrotask(()=>{to.route=location.hash;});}
 }
