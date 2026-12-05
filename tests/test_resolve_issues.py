@@ -264,7 +264,7 @@ def test_resolving_requires_a_current_check_after_external_inputs_change(h, acti
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
             'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'New absence'})
     else:
-        leave = h.get('coordinator', '/api/availability')['availability'][0]
+        leave = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
         h.command('coordinator', 'availability.retract', {'reason': 'Leave cancelled'}, leave['id'], leave['revision'])
     before = h.detail(w)
     assert before['workspace']['revision'] == w['revision']

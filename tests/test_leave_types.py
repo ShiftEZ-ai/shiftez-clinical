@@ -133,14 +133,14 @@ def test_archived_request_approval_undo_and_all_read_projections(h):
     assert approved['leave_type_id'] == typ['id'] and approved['leave_type_name'] == 'Annual renamed'
     all_item = h.get('staff', '/api/requests/all?id=' + row['id'])['item']
     legacy = h.get('staff', '/api/requests')['requests'][0]
-    recorded = h.get('staff', '/api/availability')['availability'][0]
+    recorded = h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     home = next(i for i in h.get('staff', '/api/home')['my_requests'] if i['id'] == row['id'])
     assert all(i['leave_type_name'] == 'Annual renamed' and i['leave_type_id'] == typ['id'] for i in (all_item, legacy, recorded, home))
     assert home['counts_as_unavailable'] is True and 'private_reason' not in home
     assert h.get('staff', '/api/requests/all?q=Annual%20renamed')['total'] == 1
     undone = h.command('approver', 'request.undo', {'reason': 'Undo synthetic decision'}, approved['id'], approved['revision'])['record']
     assert undone['leave_type_id'] == typ['id']
-    assert h.get('staff', '/api/availability')['availability'][0]['retracted'] is True
+    assert h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]['retracted'] is True
     again = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve again'}, undone['id'], undone['revision'])['record']
     assert again['leave_type_id'] == typ['id']
 
@@ -204,6 +204,12 @@ def test_person_work_uses_catalogue_names_and_captured_defaults_with_disclosure(
         rows = [next(r for r in data['availability'] if r['id'] == recorded['id']),
                 next(r for r in data['requests'] if r['id'] == requested['id'])]
         visible = role == 'staff' or mode != 'none'
+        page = h.get(role, '/api/availability?start=2026-10-04&end=2026-10-05')
+        entry = next(r for r in page['availability'] if r['id'] == recorded['id'])
+        assert entry['leave_type_id'] == (typ['id'] if visible else None)
+        assert entry['leave_type_name'] == ('Renamed study' if visible else '')
+        assert entry['leave_type'] == ('Original leave text' if visible else '')
+        assert entry['counts_as_unavailable'] is False and 'private_reason' not in entry and 'note' not in entry
         assert all(r['label'] == ('Renamed study' if visible else 'On leave or away') for r in rows)
         assert all(r['leave_type_name'] == ('Renamed study' if visible else None) for r in rows)
         assert all(r['leave_type_id'] == (typ['id'] if visible else None) for r in rows)

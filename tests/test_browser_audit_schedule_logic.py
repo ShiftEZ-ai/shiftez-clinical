@@ -23,7 +23,7 @@ def local_start(shift):
 @pytest.mark.parametrize('width', [1440, 390])
 def test_stale_issues_require_recheck_and_renewed_selection(browser, live_server, h, width):
     w = leave_rota(h)
-    leave = h.get('coordinator', '/api/availability')['availability'][0]
+    leave = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     h.command('coordinator', 'availability.retract', {'reason': 'Leave cancelled'}, leave['id'], leave['revision'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 950})
     try:

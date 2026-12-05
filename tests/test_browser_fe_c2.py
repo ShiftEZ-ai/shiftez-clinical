@@ -377,6 +377,9 @@ def test_a_staff_cant_make_it_reaches_the_coordinators_home_and_opens_replace(br
             data['attention'] = [item, *data.get('attention', [])]
             route.fulfill(response=reply, body=json.dumps(data))
         page.route(re.compile(r'.*/api/home(\?.*)?$'), home)
+        page.route('**/api/requests/r1/absence-replacement', lambda route: route.fulfill(json={
+            'replace_action': {**item['sample'][0]['replace_action'], 'start': session['start']},
+        }))
         page.reload()
         navigate(page, 'home')
         row = page.locator('#main .home-needs-list li[data-need=absence_reported]')

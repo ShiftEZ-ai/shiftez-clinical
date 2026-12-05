@@ -17,6 +17,15 @@ def identity(h, username, roles, person=None, department=None):
     return row.id
 
 
+def without_current_duty_revisions(h, role, read):
+    """Verify live duty stamps before comparing issued or windowed evidence."""
+    current = h.get(role, '/api/me')['organisation']
+    evidence = read.copy()
+    assert evidence.pop('current_input_revision') == current['input_revision']
+    assert evidence.pop('current_availability_revision') == current['availability_revision']
+    return evidence
+
+
 def second_department(h):
     from apps.api.services import contacts
 

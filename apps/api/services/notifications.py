@@ -59,6 +59,14 @@ def _rows(db, actor, *filters, limit=100, offset=0):
                 and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
                          and actor.person_id in {proposer, recipient}))}}
         for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient in rows]
+    # The historical link stays as issued. Only the Replace button follows a still-approved duty.
+    actionable = [item for item in result if item['replace_action']]
+    if actionable:
+        from .published_changes import current_absence_replacements
+        ids = {item['link'].get('request_id') for item in actionable}
+        actions = current_absence_replacements(db, actor, ids)
+        for item in actionable:
+            item['replace_action'] = actions.get(item['link'].get('request_id'))
     # Titles stored before SW3-C-07 named both swappers for every recipient; the swap row says who may keep them.
     from .common import SWAP_SUFFIX, may_name_swap, neutral_notification_title
     named = [item for item in result if item["kind"] == "publication" and SWAP_SUFFIX in (item["title"] or "")]

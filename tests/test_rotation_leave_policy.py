@@ -157,7 +157,7 @@ def test_not_allowed_blocks_planned_leave_requests_and_records(h):
     rejected = record_away(h, status=409)
     assert rejected['error']['code'] == 'ROTATION_LEAVE_NOT_ALLOWED'
     assert request_leave(h, status=409)['error']['code'] == 'ROTATION_LEAVE_NOT_ALLOWED'
-    assert h.get('coordinator', '/api/availability')['availability'] == []
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == []
 
 
 def test_needs_approval_routes_planned_leave_record_and_undoes(h):
@@ -167,14 +167,14 @@ def test_needs_approval_routes_planned_leave_record_and_undoes(h):
     assert submitted['approval_required'] and request['status'] == 'submitted'
     assert REASON not in str(submitted)
     assert submitted['conflicts'][0]['code'] == 'ROTATION_LEAVE_NEEDS_APPROVAL'
-    assert h.get('coordinator', '/api/availability')['availability'] == []
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == []
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': REASON},
                          request['id'], request['revision'])['record']
-    absence = h.get('coordinator', '/api/availability')['availability'][0]
+    absence = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     assert absence['kind'] == 'recorded_leave' and absence['request_id'] == request['id']
     h.command('approver', 'request.undo', {'reason': REASON}, approved['id'], approved['revision'])
-    assert all(row['retracted'] for row in h.get('coordinator', '/api/availability')['availability'])
-    retracted = h.get('coordinator', '/api/availability')['availability'][0]
+    assert all(row['retracted'] for row in h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'])
+    retracted = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     assert h.command('coordinator', 'availability.restore', {'reason': REASON}, retracted['id'], retracted['revision'],
                      status=409)['error']['code'] == 'ROTATION_LEAVE_APPROVAL_REQUIRED'
 
@@ -188,7 +188,7 @@ def test_meeting_approval_cannot_authorize_leave_during_a_rotation(pg):
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': REASON},
                          meeting['id'], meeting['revision'])
     assert approved['conflicts'] == []
-    protected, = h.get('coordinator', '/api/availability')['availability']
+    protected, = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     assert (protected['kind'], protected['request_id']) == ('protected_time', meeting['id'])
 
     # Exercise the request kind guard even when the stored leave type matches the edit.
@@ -198,7 +198,7 @@ def test_meeting_approval_cannot_authorize_leave_during_a_rotation(pg):
     refused = h.command('coordinator', 'availability.update', {'kind': 'approved_leave',
         'leave_type_id': leave_type, 'reason': REASON}, protected['id'], protected['revision'], status=409)
     assert refused['error']['code'] == 'ROTATION_LEAVE_APPROVAL_REQUIRED'
-    assert h.get('coordinator', '/api/availability')['availability'] == [protected]
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == [protected]
 
 
 @pytest.mark.postgres
@@ -207,13 +207,14 @@ def test_protected_time_rejects_dates_outside_the_local_range(pg):
     start, end = '9999-12-31T20:00:00Z', '9999-12-31T21:00:00Z'
     refused = record_away(pg, 'protected_time', start=start, end=end, status=422)
     assert refused['error']['code'] == 'INTERVAL_DATES'
-    assert pg.get('coordinator', '/api/availability')['availability'] == []
+    with transaction(pg.app.state.engine) as db:
+        assert db.scalar(sa.select(m.Availability.id).where(m.Availability.department_id == pg.seed['department_id']).limit(1)) is None
 
     protected = record_away(pg, 'protected_time')['record']
     refused = pg.command('coordinator', 'availability.update', {'start': start, 'end': end, 'reason': REASON},
                          protected['id'], protected['revision'], status=422)
     assert refused['error']['code'] == 'INTERVAL_DATES'
-    assert pg.get('coordinator', '/api/availability')['availability'] == [protected]
+    assert pg.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == [protected]
 
 
 @pytest.mark.parametrize('policy,severity', [('not_allowed', 'error'), ('needs_approval', 'warning')])
@@ -255,7 +256,7 @@ def test_actual_facts_record_update_restore_and_undo_without_approval(h, policy,
     refused = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': REASON},
         row['id'], restored['record']['revision'], status=409)
     assert refused['error']['code'] == ('ROTATION_LEAVE_NOT_ALLOWED' if policy == 'not_allowed' else 'ROTATION_LEAVE_APPROVAL_REQUIRED')
-    assert h.get('coordinator', '/api/availability')['availability'][0]['kind'] == kind
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]['kind'] == kind
 
 
 def test_needs_approval_request_returns_shared_warning(h):
@@ -282,7 +283,7 @@ def test_allowed_records_directly_and_protected_time_is_exempt(h, kind):
     resident(h, 'not_allowed' if kind == 'protected_time' else 'allowed')
     result = record_away(h, kind)
     assert result['record']['kind'] == kind and not result.get('approval_required')
-    assert len(h.get('coordinator', '/api/availability')['availability']) == 1
+    assert len(h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']) == 1
 
 
 def test_rotation_create_change_plan_and_request_approval_recheck_leave(h):
@@ -472,7 +473,7 @@ def approved_leave(h, *, start=START, end=END):
     request = request_leave(h, start=start, end=end)['record']
     approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': REASON},
                          request['id'], request['revision'])['record']
-    absence = next(row for row in h.get('coordinator', '/api/availability')['availability']
+    absence = next(row for row in h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
                    if row['request_id'] == request['id'])
     return approved, absence
 

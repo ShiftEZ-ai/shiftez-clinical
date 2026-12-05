@@ -378,10 +378,12 @@ def test_one_reported_absence_is_one_home_row(browser, live_server):
           const x={person_id:'p1',person:'Hugo Young',start:'2026-11-06T10:00:00Z',end:'2026-11-06T13:00:00Z',shift_id:'s',publication_id:'pub'};
           const one=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[x],action:{key:'amend_publication'}},
             {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
-          const two=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[{...x,person_id:'p2'}],action:{key:'amend_publication'}},
+          const two=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[{...x,shift_id:'another'}],action:{key:'amend_publication'}},
             {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
-          return [one.map(r=>[r.title,r.action]),two.length];}""")
-        assert rows[0] == [[ABSENCE_REPORT_LABEL, 'Replace']] and rows[1] == 2
+          const otherPerson=H.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[{...x,person_id:'p2'}],action:{key:'amend_publication'}},
+            {key:'absence_reported',count:1,sample:[{...x,status:'approved',replace_action:{shift_id:'s',assignment_id:'a'}}]}],rotas:0,my_requests:[],recent_changes:[]});
+          return [one.map(r=>[r.title,r.action]),two.length,otherPerson.length];}""")
+        assert rows[0] == [[ABSENCE_REPORT_LABEL, 'Replace']] and rows[1:] == [2, 2]
     finally:
         context.close()
 

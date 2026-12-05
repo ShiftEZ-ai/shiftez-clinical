@@ -194,6 +194,14 @@ def overlap_labels(db, actor, body, *, disclose=True):
     return result
 
 
+def leave_display_mode(department, actor, person_id, *, own=None, absence_report=False):
+    if own is None:
+        own = actor is not None and person_id == actor.person_id
+    if own:
+        return 'details' if absence_report else 'type'
+    return department.leave_reason_display if department and actor and actor.permits(*PLANNING_ROLES) else 'none'
+
+
 def leave_wording(department, actor, row, name=None, *, own=None):
     """Serialize one leave or absence reason for this reader.
 
@@ -202,10 +210,8 @@ def leave_wording(department, actor, row, name=None, *, own=None):
     category stay generic at type level and are only retained at details level for the reader who may see details.
     """
     is_report = row.kind == 'absence_report' or getattr(row, 'absence_report', False)
+    mode = leave_display_mode(department, actor, row.person_id, own=own, absence_report=is_report)
     if is_report:
-        own = row.person_id == actor.person_id if own is None and actor else bool(own)
-        mode = 'details' if own else (
-            department.leave_reason_display if department and actor and actor.permits(*PLANNING_ROLES) else 'none')
         if mode == 'none':
             return {'label': ABSENCE_REPORT_LABEL} if getattr(row, 'absence_report', False) else {}
         details = (row.details or {}) if row.kind == 'absence_report' else {
@@ -227,9 +233,6 @@ def leave_wording(department, actor, row, name=None, *, own=None):
                 result['document_reference'] = details['document_reference']
         return result
     kind = name or row.leave_type or KIND_LABELS.get(row.kind, 'Leave')
-    own = row.person_id == actor.person_id if own is None and actor else bool(own)
-    mode = ('type' if own else
-            department.leave_reason_display if department and actor and actor.permits(*PLANNING_ROLES) else 'none')
     return {'label': kind if mode != 'none' else 'On leave or away',
             **({'leave_type_id': getattr(row, 'leave_type_id', None) if mode != 'none' else None,
                 'leave_type_name': kind if mode != 'none' else None} if name is not None else {}),

@@ -177,7 +177,7 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
     finally:
         context.close()
     jordan = h.seed['people'][1]
-    assert h.get('coordinator', '/api/availability')['availability'][0]['leave_type_id'] == selected(h, 'ANNUAL')['id']
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]['leave_type_id'] == selected(h, 'ANNUAL')['id']
     h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+03:00',
         'end': '2026-10-05T16:00:00+03:00', 'private_reason': 'Synthetic course', 'leave_type_id': selected(h, 'STUDY')['id']})
     for mode, blocking, soft in [('type', 'On leave or away · Annual', 'Study/Conference · does not block duties'),

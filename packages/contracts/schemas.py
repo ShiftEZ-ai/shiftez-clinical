@@ -254,6 +254,7 @@ MAX_REQUEST_DECISIONS = 500
 EVENT_HORIZON_MAX_DAYS = 3660
 EVENT_OCCURRENCE_RANGE_MAX_DAYS = 366
 SCHEDULE_SESSIONS_MAX_DAYS = 92  # One read of the published sessions (GET /api/schedule/sessions); the client asks within it.
+AVAILABILITY_RANGE_MAX_DAYS = 366
 WISH_RANGE_MAX_DAYS = 366  # Bound one admission/usage expansion; counts and department budgets remain configurable.
 # The one list of decisions a self-approval permission may cover (see apps/api/services/independence.py).
 IndependentAction = Literal["rota.approve", "rule.activate", "exception.approve", "request.decide", "route.decide", "skills.self"]
@@ -1050,6 +1051,30 @@ class RotationRecord(Schema):
 
 class PersonRotations(Schema):
     rotations: list[RotationRecord]
+
+
+class AvailabilityListItem(Schema):
+    id: ID
+    revision: int
+    created_at: str
+    department_id: ID
+    person_id: ID
+    start: str
+    end: str
+    kind: str
+    leave_type: str
+    leave_type_id: ID | None
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    recorded_by: ID
+    request_id: ID | None
+    retracted: bool
+    leave_type_name: str
+
+
+class AvailabilityList(Schema):
+    availability: list[AvailabilityListItem]
+    availability_partial: bool
 
 
 class PersonAvailability(Schema):
@@ -6655,12 +6680,15 @@ class SeriesOverlapPreview(Schema):
     conflict_token: str
 
 
+PublishedAbsenceReportStatus = Literal['submitted', 'approved']
+
+
 class PublishedAbsenceReport(Schema):
     """A team-safe absence marker; the private report reason never crosses this boundary."""
     request_id: ID
     person_id: ID
     assignment_id: ID
-    status: Literal['submitted', 'approved']
+    status: PublishedAbsenceReportStatus
 
 
 class SeriesOverlapPreviewItem(Schema):
@@ -6706,6 +6734,7 @@ class ScheduleSession(InstantInterval):
     usual_assignee_unavailability: list[dict[str, Any]] = Field(default_factory=list)
     double_booking_conflicts: list[SeriesOverlapConflict] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport] = Field(default_factory=list)
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
 
 
 class SeriesOccurrenceCancel(Schema):
@@ -11534,6 +11563,7 @@ class CalendarDuty(CalendarEvent):
     pair_ranks: dict[str, str]
     team_lead: bool
     overtime: bool
+    own_report_status: PublishedAbsenceReportStatus | None = None
 
 
 class CalendarRotation(CalendarEvent):
@@ -11676,6 +11706,7 @@ class PublishedScheduleShift(ReadRecord):
     usual_assignee_unavailability: list[dict[str, Any]] | None = None
     double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport]
+    own_approved_leave_ids: list[ID] = Field(default_factory=list)
     staffing: PublishedScheduleStaffing | None = None
 
 
@@ -11694,6 +11725,8 @@ class ScheduleWindow(ReadProjection):
     starts_on: str
     ends_on: str
     timezone: str
+    current_input_revision: int
+    current_availability_revision: int
     sources: list[PublishedScheduleSource]
     shifts: list[PublishedScheduleShift]
     coverage: list[PublishedCoverageInterval]
