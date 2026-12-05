@@ -421,6 +421,11 @@ Operations reports current-department live leases and the shared limits. The lim
   window plus one day, rate-limit rows at their expiry and authentication events after
   `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
   after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
+- Admitted foreground activity stores one timestamp and deadline per session plus its policy context. The worker
+  removes these records in bounded batches once their sessions are gone. PostgreSQL stores them in the same database
+  as the sessions. File-backed SQLite uses a companion database in the same directory so it can record activity
+  during a write to the main file. To retain active sessions in a local copy, stop writers and use a WAL-aware
+  SQLite backup for each database before restarting them. Restore both backups from the same copy.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
   `generation_resume_days`. See `apps/worker/main.py` for cleanup.
