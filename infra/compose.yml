@@ -65,11 +65,18 @@ services:
       DATABASE_URL_FILE: /run/runtime-inputs/database-url
       FORWARDED_ALLOW_IPS: ${EDGE_IPV4:?required}
       ROTA_IDENTITY_USERS_FILE: /var/lib/rota-identity/users
+      ROTA_COMMON_PASSWORDS_FILE: &password-policy-file /run/common-passwords.sha256
     volumes:
       - identity:/var/lib/rota-identity:rw
       - type: bind
         source: ${API_INPUT_DIR:?required}
         target: /run/runtime-inputs
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${API_COMMON_PASSWORDS_FILE:?required}
+        target: *password-policy-file
         read_only: true
         bind:
           create_host_path: false
