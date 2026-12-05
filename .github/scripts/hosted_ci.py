@@ -91,7 +91,9 @@ def pytest_configure(config):
 
         @pytest.hookimpl(optionalhook=True)
         def pytest_testnodedown(self, node, error):
-            self.deselected.update(node.workeroutput.get("hosted_deselected", []))
+            # A crashed worker never sends its session output.
+            if error is None:
+                self.deselected.update(node.workeroutput.get("hosted_deselected", []))
 
         def pytest_sessionfinish(self, session):
             if hasattr(config, "workerinput"):
