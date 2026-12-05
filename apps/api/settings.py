@@ -429,10 +429,14 @@ class Settings:
         try:
             DeploymentSessionSettingsInput(idle_minutes=self.session_idle_minutes, max_hours=self.session_hours,
                                            agent_idle_days=self.agent_idle_days, agent_max_days=self.agent_max_days)
-            if not 1 <= self.agent_access_minutes <= 60:
-                raise RuntimeError("ROTA_AGENT_ACCESS_MINUTES must be from 1 to 60")
         except ValidationError as exc:
-            raise RuntimeError("ROTA_SESSION_IDLE_MINUTES / ROTA_SESSION_HOURS: " + exc.errors()[0]["msg"]) from None
+            error = exc.errors()[0]
+            variables = {("idle_minutes",): "ROTA_SESSION_IDLE_MINUTES", ("max_hours",): "ROTA_SESSION_HOURS",
+                         ("agent_idle_days",): "ROTA_AGENT_IDLE_DAYS", ("agent_max_days",): "ROTA_AGENT_MAX_DAYS"}
+            names = variables.get(error["loc"], " / ".join(variables.values()))
+            raise RuntimeError(f"{names}: {error['msg']}") from None
+        if not 1 <= self.agent_access_minutes <= 60:
+            raise RuntimeError("ROTA_AGENT_ACCESS_MINUTES must be from 1 to 60")
         if require_authentication and self.identity_users_file and not (Path(self.identity_users_file).is_absolute() and Path(self.identity_users_file).is_file()):
             raise RuntimeError("ROTA_IDENTITY_USERS_FILE must name an existing users file by its absolute path")
         if not valid_http_url(self.public_origin, origin_only=True):

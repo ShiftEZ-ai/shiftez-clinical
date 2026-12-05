@@ -451,10 +451,12 @@ def access_command(db, actor, command, settings):
         expected(row, command.expected_revision)
         require(row.person_id != value.person_id, "IDENTITY_STATE", "This sign-in is already linked to that person"
                 if value.person_id else "This sign-in has no linked person", 409)
+        from .agent_grants import lock_agent_identity
+        lock_agent_identity(db, row.id)
         if value.person_id:
             person_access(db, actor, value.person_id)
             # The person row lock serializes concurrent links of one person, across departments too.
-            db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update())
+            db.execute(select(m.Person.id).where(m.Person.id == value.person_id).with_for_update(key_share=True))
             # Disabled sign-ins count too: enabling one again must never give a person two working sign-ins.
             require(db.scalar(select(m.Identity.id).where(m.Identity.person_id == value.person_id, m.Identity.id != row.id)
                               .limit(1)) is None,

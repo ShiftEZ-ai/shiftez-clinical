@@ -1,7 +1,12 @@
 """Agent grant audit and revocation shared by account and OAuth flows."""
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from apps.api import models as m
+
+
+def lock_agent_identity(db, identity_id):
+    """Fence grant creation and identity-wide revocation before taking any session or person locks."""
+    return db.scalar(select(m.Identity.person_id).where(m.Identity.id == identity_id).with_for_update(key_share=True))
 
 
 def grant_audit(db, grant, action, *, acted_by=None, reason=None, correlation_id=None):
@@ -13,21 +18,24 @@ def grant_audit(db, grant, action, *, acted_by=None, reason=None, correlation_id
 
 def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, correlation_id=None):
     """Revoke current rows and keep one scoped audit event for each actual state change."""
-    grants = list(db.scalars(update(m.AgentGrant).where(*filters, m.AgentGrant.revoked_at.is_(None))
-                            .values(revoked_at=m.now(), revision=m.AgentGrant.revision + 1)
-                            .returning(m.AgentGrant)))
+    G = m.AgentGrant
+    # Identity-wide and leaver revocations can overlap on grants for a formerly linked person.
+    current = select(G.id).where(*filters, G.revoked_at.is_(None)).order_by(G.id).with_for_update(key_share=True)
+    grants = list(db.scalars(update(G).where(G.id.in_(current), G.revoked_at.is_(None))
+                             .values(revoked_at=m.now(), revision=G.revision + 1).returning(G)))
     for grant in grants:
         grant_audit(db, grant, action, acted_by=acted_by, reason=reason, correlation_id=correlation_id)
     return len(grants)
 
 
 def revoke_identity_grants(db, identity_id, *, actor=None, correlation_id=None):
+    """End all grants for the sign-in, with the caller holding its identity lock."""
     return revoke_grants(db, m.AgentGrant.identity_id == identity_id, acted_by=actor.identity_id if actor else identity_id,
                          reason="Sign-in sessions ended", correlation_id=correlation_id)
 
+
 def connected(db, actor, settings, *, person_id=None):
     from datetime import timedelta
-    from sqlalchemy import select
     from apps.api.auth import require_role
     from .agent_clients import client_host
     from .agent_tokens import grant_limits
@@ -47,7 +55,7 @@ def connected(db, actor, settings, *, person_id=None):
         G.revoked_at.is_(None), G.last_refresh_at > moment - timedelta(days=idle),
         G.created_at > moment - timedelta(days=maximum), G.person_id == person_id if person_id is not None else True)
         .order_by(G.last_used_at.desc().nulls_last(), G.created_at.desc(), G.id)).all()
-    return {"enabled": department.agent_access_enabled, "grants": [
+    return {"enabled": settings.agent_access_enabled and department.agent_access_enabled, "grants": [
         {"id": row.id, "revision": row.revision, "person_id": row.person_id, "display_name": display_name,
          "client_name": client_name, "client_host": client_host(row.client_id), "scopes": row.scopes,
          "connected_at": row.created_at, "last_used_at": row.last_used_at, "can_revoke": True}
@@ -55,7 +63,6 @@ def connected(db, actor, settings, *, person_id=None):
 
 
 def revoke_command(db, actor, command):
-    from sqlalchemy import select
     from apps.api.auth import require_role
     from apps.api.errors import require
     from packages.contracts import schemas as s

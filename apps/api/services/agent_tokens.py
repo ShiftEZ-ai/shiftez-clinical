@@ -43,9 +43,9 @@ def _issue(db, grant, kind, expires_at, **fields):
 
 
 def issue_code(db, identity, department, consent, moment, *, correlation_id):
-    # Serialize replacements for the same person before competing inserts reach the active-grant index.
-    db.execute(select(m.Person.id).where(m.Person.id == identity.person_id).with_for_update()).scalar_one()
-    revoke_grants(db, m.AgentGrant.person_id == identity.person_id, m.AgentGrant.client_id == consent.client_id,
+    """Create or replace a grant under the consent transaction's person lock."""
+    revoke_grants(db, m.AgentGrant.organisation_id == department.organisation_id,
+                  m.AgentGrant.person_id == identity.person_id, m.AgentGrant.client_id == consent.client_id,
                   m.AgentGrant.department_id == department.id, action="replace", acted_by=identity.id,
                   correlation_id=correlation_id)
     grant = m.AgentGrant(organisation_id=department.organisation_id, department_id=department.id,
@@ -94,7 +94,7 @@ def _pkce(token, verifier, redirect_uri):
     return secrets.compare_digest(token.challenge or "", challenge)
 
 
-def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, settings, *, correlation_id):
+def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, settings, *, correlation_id, scope=None):
     if not _TOKEN.fullmatch(value or ""):
         return None
     key = digest(value)
@@ -112,13 +112,17 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
         return actor
     consumed = db.scalar(update(m.AgentToken).where(m.AgentToken.token_hash == key, m.AgentToken.kind == kind,
                          m.AgentToken.used_at.is_(None), m.AgentToken.expires_at > now)
-                         .values(used_at=now).returning(m.AgentToken.token_hash))
+                         .values(used_at=now).returning(m.AgentToken.token_hash)
+                         .execution_options(synchronize_session=False))
     if consumed is None:
         if db.scalar(select(m.AgentToken.used_at).where(m.AgentToken.token_hash == key)) is not None:
             revoke_grants(db, m.AgentGrant.id == grant.id, action="reuse", reason="Agent credential reuse",
                           correlation_id=correlation_id)
         return None
     if kind == "refresh":
+        # A grant has one scope. Roll back consumption on scope error so the client can retry.
+        require(scope is None or set(scope.split(" ")) == set(grant.scopes), "INVALID_SCOPE",
+                "The requested scope differs from the granted scope", 400)
         grant.last_refresh_at = now
         grant_audit(db, grant, "refresh", correlation_id=correlation_id)
     _, maximum = grant_limits(db.get(m.Department, grant.department_id), settings)

@@ -15,13 +15,16 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from apps.api import auth, models as m, oidc, session_activity
 from apps.api.auth import build_agent_actor, digest
 from apps.api.db import request_database, transaction
 from apps.api.errors import Problem
-from apps.api.services import agent_clients, agent_oauth as oauth, agent_tokens
+from apps.api.identity_store import IdentityStoreError
+from apps.api.services import agent_clients, agent_oauth as oauth, agent_tokens, leavers
+from apps.api.settings import Settings
+from apps.worker import main as worker
 from packages.contracts import schemas as s
 from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 
@@ -187,6 +190,36 @@ def test_consent_is_first_session_bound_and_always_has_an_explicit_decision(h, t
     assert "state" not in code_for(h)
 
 
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_expired_consent_is_pruned_in_bounded_batches(request, backend, tmp_path, monkeypatch):
+    h = request.getfixturevalue(backend)
+    moment = freeze_clock(monkeypatch)
+    enable(h, tmp_path)
+    tokens_for(h)
+    paths = [consent_path(browser_start(h)) for _ in range(3)]
+    older, expired, live = [path.rsplit("/", 1)[1] for path in paths]
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        used = db.scalar(select(m.AgentConsent).where(m.AgentConsent.used_at.is_not(None)))
+        used.expires_at = moment - timedelta(seconds=2)
+        db.get(m.AgentConsent, older).expires_at = moment - timedelta(seconds=1)
+        db.get(m.AgentConsent, expired).expires_at = moment
+        used_id = used.id
+        audits = db.scalar(select(func.count()).select_from(m.AuditEvent))
+    assert worker.prune_security_state(engine, batch=1) >= 1
+    with transaction(engine) as db:
+        assert db.get(m.AgentConsent, used_id) is None
+        assert set(db.scalars(select(m.AgentConsent.id))) == {older, expired, live}
+    fresh = consent_path(browser_start(h)).rsplit("/", 1)[1]
+    with transaction(engine) as db:
+        assert set(db.scalars(select(m.AgentConsent.id))) == {expired, live, fresh}
+    monkeypatch.setattr(worker, "_pruned", {})
+    assert worker.prune_security_state(engine, batch=1) >= 1
+    with transaction(engine) as db:
+        assert set(db.scalars(select(m.AgentConsent.id))) == {live, fresh}
+        assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits
+
+
 def test_oauth_ignores_extension_parameters_and_defaults_the_offline_only_scope(h, tmp_path):
     enable(h, tmp_path)
     code = code_for(h, scope="offline_access", login_hint="synthetic")["code"]
@@ -253,6 +286,18 @@ def test_rotation_reuse_ends_the_grant_and_logs_the_cause(h, tmp_path):
         assert sorted(events) == ["agent_grant.create", "agent_grant.refresh", "agent_grant.reuse"]
 
 
+def test_refresh_rejects_ungranted_scope_without_consuming_the_token(h, tmp_path):
+    enable(h, tmp_path)
+    refresh = tokens_for(h)["refresh_token"]
+    for scope in ("", "offline_access", f"{EMPLOYEE_READ} unavailable"):
+        response = swap_token(h, refresh=refresh, scope=scope)
+        assert response.status_code == 400 and response.json() == {"error": "invalid_scope"}
+    rotated = swap_token(h, refresh=refresh, scope=EMPLOYEE_READ)
+    assert rotated.status_code == 200 and rotated.json()["scope"] == EMPLOYEE_READ
+    assert swap_token(h, refresh=refresh, scope="unavailable").json() == {"error": "invalid_grant"}
+    assert agent(h, rotated.json()["access_token"]).status_code == 401
+
+
 @pytest.mark.postgres
 def test_concurrent_refresh_consumes_once_and_the_loser_revokes(pg, tmp_path):
     enable(pg, tmp_path)
@@ -274,32 +319,71 @@ def test_concurrent_refresh_consumes_once_and_the_loser_revokes(pg, tmp_path):
 
 
 @pytest.mark.postgres
-def test_approval_cannot_create_a_grant_after_its_session_ends(pg, tmp_path, monkeypatch):
+@pytest.mark.parametrize("action,expected_status", [
+    ("account.end_sessions", 401), ("account.end_other_sessions", 404), ("password_change", 404),
+])
+def test_in_progress_approval_cannot_outlast_credential_revocation(pg, tmp_path, monkeypatch, action, expected_status):
+    account_identity = pg.seed["identities"]["staff"]
+    if action == "password_change":
+        pg = with_users_file(pg, tmp_path)
+        account_identity = accepted(pg)
+        with transaction(pg.app.state.engine, write=True) as db:
+            db.get(m.Identity, account_identity).person_id = pg.seed["people"][0]
+        browser, status = sign_in(pg, "new.person", PASSWORD)
+        assert status == 200
+    else:
+        browser = pg.client("staff")
     enable(pg, tmp_path)
-    browser = pg.client("staff")
     path = consent_path(browser_start(pg, browser))
     assert browser.get(path).status_code == 200
     entered, released = Event(), Event()
-    consenting = oauth._consenting
+    limit = oauth._limit
 
-    def pause_before_approval(db, actor):
-        result = consenting(db, actor)
+    def pause_before_approval(*args):
+        limit(*args)
         entered.set()
         assert released.wait(timeout=10)
-        return result
 
-    monkeypatch.setattr(oauth, "_consenting", pause_before_approval)
+    monkeypatch.setattr(oauth, "_limit", pause_before_approval)
     with ThreadPoolExecutor(max_workers=1) as pool:
         approval = pool.submit(browser.post, path, json={"allow": True})
         try:
             assert entered.wait(timeout=10)
-            pg.command("admin", "account.end_sessions", {"reason": "Synthetic session termination"},
-                       pg.seed["identities"]["staff"])
+            if action == "password_change":
+                changed = browser.post("/api/account/password", json={
+                    "current_password": PASSWORD, "new_password": "A separate synthetic password 53"})
+                assert changed.status_code == 200
+            elif action == "account.end_other_sessions":
+                pg.command("staff", action, {"reason": "Synthetic session termination"})
+            else:
+                pg.command("admin", action, {"reason": "Synthetic session termination"}, account_identity)
         finally:
             released.set()
-        assert approval.result(timeout=10).status_code == 401
+        assert approval.result(timeout=10).status_code == expected_status
     with transaction(pg.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.AgentGrant)) == 0
+    if expected_status == 404:
+        assert browser.get("/api/me").status_code == 200
+        monkeypatch.setattr(oauth, "_limit", limit)
+        assert tokens_for(pg, browser)["scope"] == EMPLOYEE_READ
+
+
+@pytest.mark.postgres
+def test_grant_creation_holds_the_credential_lock_through_issuance(pg, tmp_path, monkeypatch):
+    enable(pg, tmp_path)
+    issue_code = agent_tokens.issue_code
+
+    def check_lock(db, identity, *args, **kwargs):
+        with pytest.raises(OperationalError) as busy, transaction(pg.app.state.engine) as other:
+            other.scalar(select(m.Identity.id).where(m.Identity.id == identity.id)
+                         .with_for_update(key_share=True, nowait=True))
+        assert busy.value.orig.sqlstate == "55P03"  # lock_not_available
+        return issue_code(db, identity, *args, **kwargs)
+
+    monkeypatch.setattr(agent_tokens, "issue_code", check_lock)
+    code = code_for(pg)["code"]
+    pg.command("staff", "account.end_other_sessions", {"reason": "End synthetic connections"})
+    assert swap_token(pg, code=code).json() == {"error": "invalid_grant"}
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
@@ -550,6 +634,63 @@ def test_ending_sessions_in_each_existing_flow_revokes_agent_grants(h, tmp_path,
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(m.AuditEvent.action == "agent_grant.revoke")) == 1
 
 
+@pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_leaver_revokes_and_audits_grants_in_the_anonymisation_transaction(request, backend, tmp_path, monkeypatch):
+    moment = freeze_clock(monkeypatch)
+    h = with_users_file(request.getfixturevalue(backend), tmp_path)
+    enable(h, tmp_path)
+    identity_id = accepted(h)
+    person_id = h.seed["people"][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, identity_id).person_id = person_id
+    browser, status = sign_in(h, "new.person", PASSWORD)
+    assert status == 200
+    leaver_token = tokens_for(h, browser)["access_token"]
+    identity(h, "other_agent_staff", ["staff"], h.seed["people"][1])
+    other_token = tokens_for(h, h.client("other_agent_staff"))["access_token"]
+    person = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    person = h.configure("people", {"display_name": person["display_name"], "active": False},
+                         person_id, person["revision"])["record"]
+    command = ("admin", "person.anonymise", {"reason": "Remove synthetic leaver details"}, person_id, person["revision"])
+    grant_id = next(row["id"] for row in h.get("admin", "/api/agent-grants")["grants"] if row["person_id"] == person_id)
+    revocations = select(m.AuditEvent).where(m.AuditEvent.action == "agent_grant.revoke",
+                                             m.AuditEvent.target_id == grant_id)
+
+    def fail_remove(self, username):
+        raise IdentityStoreError("Synthetic account removal failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(leavers.store_for(h.settings)), "remove", fail_remove)
+        h.command(*command, status=503)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.AgentGrant, grant_id).revoked_at is None
+        assert db.scalar(revocations) is None
+    result = h.command(*command)
+    assert result["scrubbed"]["agent_grants"] == 1
+    assert grant_id not in {row["id"] for row in h.get("admin", "/api/agent-grants")["grants"]}
+    assert agent(h, leaver_token).status_code == 401 and agent(h, other_token).status_code == 200
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.AgentGrant, grant_id).revoked_at.replace(tzinfo=moment.tzinfo) == moment
+        event = db.scalars(revocations).one()
+        assert event.actor_id == h.seed["identities"]["admin"] and event.department_id == h.seed["department_id"]
+
+
+def test_temporary_identity_disable_blocks_agent_tokens_until_undone(h, tmp_path):
+    enable(h, tmp_path)
+    issued = tokens_for(h)
+    identity_id = h.seed["identities"]["staff"]
+    revision = next(row["revision"] for row in h.get("admin", "/api/access")["identities"] if row["id"] == identity_id)
+    disabled = h.command("admin", "identity.disable", {"reason": "Suspend synthetic access"},
+                         identity_id, revision)["record"]
+    assert h.client("staff").get("/api/me").status_code == 401
+    assert agent(h, issued["access_token"]).status_code == 401
+    assert swap_token(h, refresh=issued["refresh_token"]).json() == {"error": "invalid_grant"}
+    h.command("admin", "identity.enable", {"reason": "Undo"}, identity_id, disabled["revision"])
+    assert h.client("staff").get("/api/me").status_code == 200
+    assert agent(h, issued["access_token"]).status_code == 200
+    assert swap_token(h, refresh=issued["refresh_token"]).status_code == 200
+
+
 def test_only_system_role_can_enable_and_deployment_session_limits_keep_inheritance(h, tmp_path):
     enable(h, tmp_path)
     operator = developer(h)
@@ -562,11 +703,14 @@ def test_only_system_role_can_enable_and_deployment_session_limits_keep_inherita
         browser_limits = {"idle_minutes": row.session_idle_minutes, "max_hours": row.session_max_hours,
                           "idle_unlimited": row.session_idle_unlimited, "max_unlimited": row.session_max_unlimited}
         policy = session_activity.current_policy(db, row.id)
+        inputs = db.get(m.Organisation, row.organisation_id).input_revision
     result = h.command("admin", "department.sessions", {**browser_limits,
                        "agent_idle_days": 21, "agent_max_days": 95}, dept["id"], dept["revision"])
     assert (result["sessions"]["agent_idle_days"], result["sessions"]["agent_max_days"]) == (21, 95)
     with transaction(h.app.state.engine) as db:
         assert session_activity.current_policy(db, dept["id"]) == policy
+        row = db.get(m.Department, dept["id"])
+        assert db.get(m.Organisation, row.organisation_id).input_revision == inputs
         assert db.scalar(select(m.DefinitionHistory.id).where(
             m.DefinitionHistory.kind == "department_agent_sessions", m.DefinitionHistory.object_id == dept["id"]))
     kept = h.command("admin", "department.sessions", browser_limits,
@@ -574,6 +718,15 @@ def test_only_system_role_can_enable_and_deployment_session_limits_keep_inherita
     assert kept["sessions"]["agent_idle_days"] == 21
     h.command("admin", "department.sessions", {**browser_limits, "agent_idle_days": 100},
               dept["id"], kept["department"]["revision"], status=422)
+
+
+@pytest.mark.parametrize("variable,value", [
+    ("ROTA_AGENT_IDLE_DAYS", "0"), ("ROTA_AGENT_MAX_DAYS", str(s.AGENT_GRANT_LIMITS["max"] + 1)),
+])
+def test_invalid_agent_settings_name_the_environment_variable(monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(RuntimeError, match=f"^{variable}:"):
+        Settings.from_env().check()
 
 
 def test_department_defaults_off_and_undo_blocks_agent_tokens(h, tmp_path):
@@ -604,6 +757,44 @@ def test_department_defaults_off_and_undo_blocks_agent_tokens(h, tmp_path):
             m.AuditEvent.actor_id == h.seed["identities"][operator],
         ).order_by(m.AuditEvent.seq)).all()
     assert reasons == ["Synthetic agent configuration", "Undo"]
+
+
+def test_existing_grants_stay_manageable_while_agent_access_is_disabled_in_deployment(h, tmp_path):
+    enable(h, tmp_path)
+    tokens_for(h)
+    listed = h.get("admin", "/api/agent-grants")
+    assert listed["enabled"] is True
+    h.app.state.settings = replace(h.app.state.settings, agent_access_enabled=False)
+    assert h.get("admin", "/api/agent-grants") == {**listed, "enabled": False}
+    grant, = listed["grants"]
+    h.command("admin", "agent_grant.revoke", {"reason": "End synthetic connection"}, grant["id"], grant["revision"])
+    assert h.get("admin", "/api/agent-grants") == {"enabled": False, "grants": []}
+
+
+@pytest.mark.parametrize("interruption", ["session", "department"])
+def test_authorize_recheck_after_client_resolution_uses_browser_redirect(h, tmp_path, monkeypatch, interruption):
+    enable(h, tmp_path)
+    browser = h.client("staff")
+    resolve = agent_clients.resolve_client
+
+    def resolve_with_change(*args):
+        with transaction(h.app.state.engine, write=True) as db:
+            if interruption == "session":
+                token_hash = digest(browser.cookies["rota_session"])
+                session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
+                auth.revoke_session(session)
+            else:
+                db.get(m.Department, h.seed["department_id"]).agent_access_enabled = False
+        return resolve(*args)
+
+    monkeypatch.setattr(agent_clients, "resolve_client", resolve_with_change)
+    location = urlsplit(browser_start(h, browser))
+    if interruption == "session":
+        assert location.fragment == "agent-consent" and oauth.PREAUTH_QUERY in parse_qs(location.query)
+    else:
+        assert location.fragment == "agent-consent?error=off"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.AgentConsent)) == 0
 
 
 @pytest.mark.parametrize("backend", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

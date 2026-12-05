@@ -19,6 +19,7 @@ from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
 from .access import department_identities, organisation_identities, require_role_change, require_sign_in
+from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 
 LINK_HOURS = {"invite": 72, "reset": 24}
@@ -90,6 +91,7 @@ def issue_link(db, actor, identity_id, purpose, settings):
 
 
 def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
+    person_id = lock_agent_identity(db, identity_id)
     moment = m.now()
     scope = [m.Session.identity_id == identity_id, m.Session.revoked.is_(False)]
     if keep:
@@ -100,14 +102,16 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None)
                                   .values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
                                         expires_at=case((m.Session.expiry_unlimited.is_(True), moment),
                                                         else_=m.Session.expires_at)).returning(m.Session)))
-    person_id = db.get(m.Identity, identity_id).person_id
     counted = 0
     for session in ended:
         if session.id in live:
             session_event(db, session, person_id, "auth.session_revoke",
                           actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
             counted += 1
-    from .agent_grants import revoke_identity_grants
+    # A retained browser session may start a new connection after revocation. Its pending approvals end here.
+    session_ids = select(m.Session.id).where(m.Session.identity_id == identity_id)
+    db.execute(update(m.AgentConsent).where(m.AgentConsent.session_id.in_(session_ids),
+               m.AgentConsent.used_at.is_(None), m.AgentConsent.expires_at > moment).values(used_at=moment))
     revoke_identity_grants(db, identity_id, actor=actor, correlation_id=correlation_id)
     return counted
 

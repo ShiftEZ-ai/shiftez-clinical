@@ -10,13 +10,14 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EXPIRED_MESSAGE, agent_roles, digest, require_live_session
+from apps.api.auth import SESSION_EXPIRED_MESSAGE, agent_roles, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
 from packages.contracts import schemas as s
 from packages.contracts.agent_access import AGENT_PATH, EMPLOYEE_READ
 from . import agent_clients, agent_tokens
+from .agent_grants import lock_agent_identity
 from .people import active_people_on
 
 
@@ -74,6 +75,13 @@ def _local_error(code):
     return RedirectResponse("/" + CONSENT_HASH + "?" + urlencode({"error": code}), status_code=303)
 
 
+def _consenting_error(problem, values):
+    if problem.status == 401:
+        # Stash the bounded request before sign-in and resume via the fixed hash.
+        return RedirectResponse("/?" + urlencode({PREAUTH_QUERY: urlencode(values)}) + CONSENT_HASH, status_code=303)
+    return _local_error("off" if problem.code == "AGENT_ACCESS_OFF" else "account")
+
+
 def _redirect(uri, state, settings, **result):
     redirect = urlsplit(uri)
     extra = {"iss": settings.public_origin, **result}
@@ -124,6 +132,12 @@ def _consent(db, consent_id, actor, *, decide=False):
     return consent
 
 
+def prune_expired_consents(db, moment, batch):
+    S = m.AgentConsent
+    expired = select(S.id).where(S.expires_at <= moment).order_by(S.expires_at, S.id).limit(batch)
+    return db.execute(delete(m.AgentConsent).where(S.id.in_(expired.with_for_update(skip_locked=True)))).rowcount
+
+
 def _exchange(app, values, correlation_id):
     settings, engine = app.state.settings, app.state.engine
     resource = requested_resource(values.get("resource"))
@@ -147,7 +161,8 @@ def _exchange(app, values, correlation_id):
         _limit(app, "token", (("client", client_id), ("identity", identity)))
     with transaction(engine, write=True, serialize=False) as db:
         response = agent_tokens.exchange(db, token, kind, client_id, resource, values.get("redirect_uri"),
-                                         values.get("code_verifier"), settings, correlation_id=correlation_id)
+                                         values.get("code_verifier"), settings, correlation_id=correlation_id,
+                                         scope=values.get("scope"))
     if isinstance(response, dict):
         return JSONResponse(response, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
     return _oauth_error("invalid_grant")
@@ -191,10 +206,7 @@ def register(app, actor_for, admit_before_writer, peer_key):
                 actor = actor_for(request, db)
                 _consenting(db, actor)
         except Problem as problem:
-            if problem.status == 401:
-                # The browser stashes the bounded request before normal sign-in and resumes via the fixed hash.
-                return RedirectResponse("/?" + urlencode({PREAUTH_QUERY: urlencode(values)}) + CONSENT_HASH, status_code=303)
-            return _local_error("off" if problem.code == "AGENT_ACCESS_OFF" else "account")
+            return _consenting_error(problem, values)
         _limit(app, "authorize", (("identity", actor.identity_id),))
         try:
             client = agent_clients.resolve_client(app, values.get("client_id", ""), peer)
@@ -214,18 +226,24 @@ def register(app, actor_for, admit_before_writer, peer_key):
         scopes = _scopes(values.get("scope"))
         if not scopes:
             return _authorize_error(values, settings, "invalid_scope")
-        with transaction(engine, write=True, serialize=False) as db:
-            actor = actor_for(request, db)
-            _consenting(db, actor)
-            agent_clients.save_client(db, client)
-            now = m.now()
-            db.execute(delete(m.AgentConsent).where(m.AgentConsent.expires_at <= now))
-            consent = m.AgentConsent(client_id=client.id, redirect_uri=redirect, resource=resource_url(settings),
-                                     scopes=list(scopes), challenge=values["code_challenge"], state=values.get("state"),
-                                     expires_at=now + _CONSENT_TTL)
-            db.add(consent)
-            db.flush()
-            location = "/" + CONSENT_HASH + "/" + consent.id
+        try:
+            with transaction(engine, write=True, serialize=False) as db:
+                actor = actor_for(request, db)
+                _consenting(db, actor)
+                agent_clients.save_client(db, client)
+                moment = m.now()
+                # Retire one expired request per new request, even when traffic exceeds the worker's batch rate.
+                prune_expired_consents(db, moment, batch=1)
+                consent = m.AgentConsent(client_id=client.id, redirect_uri=redirect, resource=resource_url(settings),
+                                         scopes=list(scopes), challenge=values["code_challenge"], state=values.get("state"),
+                                         expires_at=moment + _CONSENT_TTL)
+                db.add(consent)
+                db.flush()
+                location = "/" + CONSENT_HASH + "/" + consent.id
+        except Problem as problem:
+            if problem.status not in {401, 403}:
+                raise
+            return _consenting_error(problem, values)
         return RedirectResponse(location, status_code=303)
 
     @app.get("/api/agent-consents/{consent_id}", response_model=s.AgentConsentDetails)
@@ -252,14 +270,19 @@ def register(app, actor_for, admit_before_writer, peer_key):
             actor = actor_for(request, db, write=True)
         _limit(app, "authorize", (("identity", actor.identity_id),))
         with transaction(engine, write=True, serialize=False) as db:
+            if value.allow:
+                # Account writers and sign-in take Identity before Session. Person orders grant replacements.
+                person_id = lock_agent_identity(db, actor.identity_id)
+                session_id = db.scalar(select(m.Session.id).where(m.Session.id == actor.session_id,
+                    m.Session.identity_id == actor.identity_id, m.Session.department_id == actor.department_id)
+                    .with_for_update(key_share=True))
+                require(session_id is not None, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+                if person_id:
+                    db.scalar(select(m.Person.id).where(m.Person.id == person_id,
+                        m.Person.organisation_id == actor.organisation_id).with_for_update(key_share=True))
+            # Recheck the cookie, CSRF, admitted activity, identity, department and active person after waiting.
             actor = actor_for(request, db, write=True)
             identity, department = _consenting(db, actor)
-            if value.allow:
-                # A session ended concurrently must not create a grant after revocation finishes.
-                session = db.get(m.Session, actor.session_id, populate_existing=True, with_for_update=True)
-                require(session is not None and session.identity_id == actor.identity_id
-                        and session.department_id == actor.department_id, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
-                require_live_session(db, session, settings)
             consent = _consent(db, consent_id, actor, decide=True)
             result = ({"code": agent_tokens.issue_code(db, identity, department, consent, m.now(),
                                                        correlation_id=request.state.correlation_id)}
@@ -293,4 +316,6 @@ def register(app, actor_for, admit_before_writer, peer_key):
                 return _oauth_error("temporarily_unavailable", 429, retry=problem.details["retry_after"])
             if problem.status in {401, 403}:
                 return _oauth_error("invalid_grant")
+            if problem.code == "INVALID_SCOPE":
+                return _oauth_error("invalid_scope")
             raise

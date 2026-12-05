@@ -944,8 +944,10 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             # credential row fails closed and the caller can retry after the edit commits.
             for model, row in ((Account, current_account), (Identity, current_identity)):
                 if row is not None:
+                    # Identity foreign-key checks can proceed while sign-in waits for the previous session.
                     locked_rows[model] = db.scalar(select(model).where(model.id == row.id)
-                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                        .with_for_update(skip_locked=True, key_share=model is Identity)
+                        .execution_options(populate_existing=True))
                     sign_in_busy |= locked_rows[model] is None
         current_account, current_identity = _login_identity(db, data, settings)
         if sign_in_busy:
