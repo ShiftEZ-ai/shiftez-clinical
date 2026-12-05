@@ -75,8 +75,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Affected selections use one Unit job. The full inventory uses duration-balanced shards when needed.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   generated contracts, the migration head and the protected pipeline tests.
-- Default-branch PRs on this route use one Unit replica and zero Browser shards. Release pull requests retain
-  their protected target plans, including the affected-unit pilot where it qualifies.
+- Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
+  available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
+  retain their protected target plans.
 - During the transition, merge groups and main pushes retain both suites until the main fast guard and scheduled
   full suite are verified. Merge groups collect both suites and defer the measured extended cases in
   [the nightly selection](ci/nightly-selection.json). Release-branch pushes and the scheduled Unit and Browser jobs

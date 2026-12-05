@@ -148,8 +148,8 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     doc = "docs/example.md"
     unit = "tests/test_owned_api.py"
     changed = {path, doc}
-    required = {"tests/test_domain.py", "tests/test_migration_ids.py", "tests/test_organisation_isolation.py", unit}
     browser = trusted_ci.PR_BROWSER_SMOKE
+    required = (trusted_ci.PR_SMOKE - {browser}) | {"tests/test_organisation_isolation.py", unit}
     files = sorted(required | {browser, "tests/test_unrelated.py"})
     event = {"repository": {"default_branch": "main"},
              "pull_request": {"base": {"ref": "main"}, "labels": labels}}
@@ -202,7 +202,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (3 if full else 1)
+    assert len(shards) == (4 if full else 1)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
 
@@ -232,6 +232,52 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     event["pull_request"]["base"]["ref"] = "release/v0.1.1"
     with pytest.raises(ValueError, match="default-branch pull request"):
         trusted_ci.plan(base, False, pr_unit_only=True)
+
+
+@pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [
+    ({"apps/api/services/example.py"}, b"A\0tests/test_browser_new.py\0", False, False),
+    ({"tests/test_removed.py", "tests/test_renamed.py"}, b"", True, False),
+    ({"tests/shared_fixture.py"}, b"M\0apps/api/services/example.py\0", False, True),
+])
+def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
+        monkeypatch, changed, drift, deleted, reads_owners):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    base, candidate, trusted = "a" * 40, "b" * 40, "c" * 40
+    files = trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {
+        "tests/test_organisation_isolation.py", "tests/test_unrelated.py", "tests/test_renamed.py",
+    }
+
+    def git(*args):
+        if args[0] == "merge-base":
+            assert args == ("merge-base", "--is-ancestor", base, trusted)
+            return b""
+        assert "--name-status" in args and args[-3:] == (base, trusted, "--")
+        return drift
+
+    def read_file(revision, path):
+        if deleted and revision == candidate and path == "tests/test_removed.py":
+            return None
+        return b"pass\n"
+
+    def control_inventory(revision):
+        assert revision == base
+        return {"helpers": set(), "product_imports": set()}
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert reads_owners and direct_only
+        assert set(paths) == changed and inventory == files and not optional_unowned
+        return None
+
+    monkeypatch.setattr(trusted_ci.policy, "git", git)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", control_inventory)
+    monkeypatch.setattr(trusted_ci.policy, "read_file", read_file)
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda *args: (2, "test input"))
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+    selected = trusted_ci.pr_unit_files(changed, files, base=base, candidate=candidate,
+                                        trusted_sha=trusted if drift else base)
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
 
 
 @pytest.mark.parametrize("owners", [[], {"tests/test_missing.py"}])

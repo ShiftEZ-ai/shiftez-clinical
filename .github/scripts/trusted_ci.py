@@ -225,13 +225,15 @@ def affected_files(changed, files, *, exact_base=False):
     return required | owners
 
 
-def pr_test_controls(changed, base, candidate, trusted_sha):
+def pr_test_controls(changed, base, candidate):
     if not changed:
         return False
-    inventory = policy.control_inventory(trusted_sha)
+    inventory = policy.control_inventory(base)
     for path in sorted(changed):
         try:
             before, after = policy.read_file(base, path), policy.read_file(candidate, path)
+            if path.startswith("tests/") and after is None:
+                return True
             tier, _ = policy.tier(path, before, after, inventory)
         except ValueError:
             # Working Policy refuses unreadable controls independently.
@@ -247,10 +249,11 @@ def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
         or Path(path).name in {"generated.ts", "conftest.py"} for path in changed
     )
     owners = None
-    if not full and not pr_test_controls(changed, base, candidate, trusted_sha):
+    if (not full and direct_ownership_unchanged(policy.git, base, trusted_sha)
+            and not pr_test_controls(changed, base, candidate)):
         selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
         owners = selector["direct_test_owners"](
-            sorted(changed), files, direct_only=trusted_sha == base,
+            sorted(changed), files, direct_only=True,
             optional_unowned={path for path in changed if path.endswith(".md")},
         )
         if owners is not None and (not isinstance(owners, set) or not owners <= files):
