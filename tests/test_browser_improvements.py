@@ -293,7 +293,7 @@ def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, 
     h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
     feed = h.command('staff', 'calendar_feed.create', {})
     h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
-    hidden = [event_type(h)['feed_id']] if replace_link else []
+    hidden = [event_type(h)['id']] if replace_link else []
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'insights/exports')
