@@ -21,7 +21,10 @@ EXTENSION_ROLES = set(next(t for t in DEFAULT_CONTACT_TYPES if t["legacy_field"]
 def search(page, query):
     page.keyboard.press("Control+k")
     menu = page.get_by_role("dialog", name="Command menu")
-    menu.get_by_role("combobox").fill(query)
+    expect(menu).to_be_visible()
+    field = menu.get_by_role("combobox")
+    expect(field).to_be_visible()
+    field.fill(query)
     return menu
 
 
@@ -204,33 +207,46 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
         expect(page).to_have_url(re.compile("edit=" + draft_id))
         # The finite publications list may omit an older version. Its exact authorized source remains readable.
         page.route(re.compile(r"/api/publications$"), lambda route: route.fulfill(json={"publications": []}))
+        bar = page.locator('.planner-toolbar')
         for name, publication_id, wording in (("Original searched publication", old_pub, "superseded and read-only"),
                                                ("Current searched publication", current_pub, "published and read-only")):
             menu = search(page, name)
             menu.get_by_role("option").filter(has_text=name).click()
             expect(page).to_have_url(re.compile(r"#schedule/week/2026-10-04\?edit=none&source=" + publication_id + "$"))
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
             expect(page.locator("#main")).to_contain_text(wording)
+            expect(bar).to_contain_text("4 Oct")
             expect(page.get_by_role("button", name="New session", exact=True)).to_have_count(0)
             page.reload()
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
             expect(page.locator("#main")).to_contain_text(wording)
-            bar = page.locator('.planner-toolbar')
+            expect(bar).to_contain_text("4 Oct")
             bar.get_by_role('button', name='Next week', exact=True).click()
             later = re.compile(r'#schedule/week/2026-10-11\?edit=none&source=' + publication_id + '$')
             expect(page).to_have_url(later)
+            expect(bar).to_contain_text("11 Oct")
             page.reload()
             expect(page).to_have_url(later)
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator('#main')).to_contain_text(name)
+            expect(bar).to_contain_text("11 Oct")
             bar.get_by_role('button', name='Previous week', exact=True).click()
             expect(page).to_have_url(re.compile(r'/2026-10-04\?edit=none&source=' + publication_id + '$'))
+            expect(bar).to_contain_text("4 Oct")
             dates = page.evaluate("""() => {
                 const day=new Date(),format=d=>d.toLocaleDateString('en-CA',{timeZone:'Asia/Riyadh'});
                 const today=format(day);day.setDate(day.getDate()+28);return {today,away:format(day)};
             }""")
             navigate(page, 'schedule/week/' + dates['away'] + '?edit=none&source=' + publication_id)
-            bar.get_by_role('button', name='Go to today', exact=True).click()
+            today_button = bar.get_by_role('button', name='Go to today', exact=True)
+            expect(today_button).to_be_enabled()
+            today_button.click()
             expect(page).to_have_url(re.compile('/' + dates['today'] + r'\?edit=none&source=' + publication_id + '$'))
+            expect(today_button).to_be_disabled()
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+            expect(page.locator("#main")).to_contain_text(name)
         # Stale publication links report a read failure rather than showing an unrelated draft.
         page.evaluate("id=>location.hash='schedule/week/2026-10-04?edit=none&source='+id", str(uuid.uuid4()))
         expect(page.locator("#main [role=alert]")).to_contain_text("Couldn’t load the schedule.")

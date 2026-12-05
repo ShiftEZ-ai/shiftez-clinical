@@ -1,16 +1,18 @@
 {
   "id": "A-PREF-01",
   "check": "check_preference",
-  "revision": 3,
+  "revision": 4,
   "title": "Preference (weight, boundaries and safety)",
   "intent": "Positive allocation priority changes choices under pressure, while mandatory protection wins.",
   "pressure": "Three editable backup assignments are uniquely preserved by stability when preference weight is zero. Priority nine outweighs priority one when enabled. The preference-only counterfactual omits the mandatory Sunday restriction.",
   "covers": {
+    "dimension.weekdays": ["preferred_weekday"],
     "kind.allocation_preference": [
       "counterfactual",
       "ablation",
       "component_maths",
       "soft_priority",
+      "preferred_weekday",
       "oracle"
     ],
     "kind.allocation_preference.priority": [
@@ -470,6 +472,7 @@
       ],
       "minimum_shift": 3
     },
+    "preferred_weekday": {"days": [0], "session": "s1", "assignment": ["p1", "p0", "p1"]},
     "oracle": {
       "people": 3,
       "sessions": 3,
