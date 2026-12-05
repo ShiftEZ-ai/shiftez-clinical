@@ -18,6 +18,7 @@ jobs:
       contents: read
     outputs:
       admitted: ${{ steps.budget.outputs.admitted }}
+      reason: ${{ steps.budget.outputs.reason }}
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -39,6 +40,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: python3 -I .trusted-controls/.github/scripts/nightly_budget.py
   checks:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Checks
     permissions:
       actions: read
@@ -58,6 +60,7 @@ jobs:
       pr_unit_only: ${{ steps.select.outputs.pr_unit_only }}
       artifact_attempt: ${{ github.run_attempt }}
       plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
+      shard_plan: ${{ steps.shard-plan.outputs.encoded }}
       unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
       affected_unit_files: ${{ steps.plan.outputs.affected_unit_files }}
       browser_matrix: ${{ steps.plan.outputs.browser_matrix }}
@@ -190,6 +193,15 @@ jobs:
         CI_PR_UNIT_ONLY: ${{ steps.select.outputs.pr_unit_only }}
         CI_ALLOWANCE_DATE: ${{ steps.allowances.outputs.date }}
       run: python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" plan --base-sha "$BASE_SHA" --measurement "$MEASUREMENT"
+    - name: Pass the sealed Checks plan to default-branch PR shards
+      id: shard-plan
+      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch && steps.affected-scope.outputs.scope == '' && steps.bootstrap.outputs.bootstrap != 'true'
+      run: |
+        set -o pipefail
+        encoded=$(gzip -n -c .run/reports/shard-plan.json | base64 -w0)
+        test "${#encoded}" -gt 0
+        test "${#encoded}" -le 65536
+        printf 'encoded=%s\n' "$encoded" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: steps.affected-scope.outputs.scope == ''
       with:
@@ -389,7 +401,7 @@ jobs:
         if-no-files-found: error
         retention-days: 1
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: steps.affected-scope.outputs.scope == ''
+      if: steps.affected-scope.outputs.scope == '' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref != github.event.repository.default_branch)
       with:
         name: ci-web-${{ github.run_attempt }}
         path: candidate/apps/web/dist/
@@ -421,6 +433,7 @@ jobs:
       unit_count: ${{ needs.checks.outputs.unit_count }}
       browser_count: ${{ needs.checks.outputs.browser_count }}
       plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
+      shard_plan: ${{ needs.checks.outputs.shard_plan }}
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
       artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
       replica: ${{ matrix.replica }}
@@ -486,6 +499,7 @@ jobs:
       unit_count: ${{ needs.checks.outputs.unit_count }}
       browser_count: ${{ needs.checks.outputs.browser_count }}
       plan_sha256: ${{ needs.checks.outputs.plan_sha256 }}
+      shard_plan: ${{ needs.checks.outputs.shard_plan }}
       allowance_date: ${{ needs.checks.outputs.allowance_date }}
       artifact_attempt: ${{ needs.checks.outputs.artifact_attempt }}
       replica: ${{ matrix.replica }}
@@ -496,6 +510,7 @@ jobs:
       trusted_sha: ${{ needs.checks.outputs.trusted_sha }}
       bootstrap: ${{ needs.checks.outputs.bootstrap }}
   ci-gate:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: ci-gate
     permissions:
       actions: read
@@ -563,15 +578,15 @@ jobs:
 
         if os.environ["GITHUB_EVENT_NAME"] == "schedule":
             if budget["result"] != "success":
-                raise SystemExit("Nightly capacity check did not succeed")
-            admitted = budget.get("outputs", {}).get("admitted")
+                raise SystemExit(f"Nightly capacity check did not succeed ({budget['result']})")
+            decision = budget.get("outputs", {})
+            admitted = decision.get("admitted")
             if (admitted == "false" and not (queue_run or scope)
                     and all(result == "skipped" for result in results.values())):
-                message = "Nightly suites deferred by the capacity check. See Nightly capacity for the recorded reason."
-                print(message)
+                message = decision.get("reason") or "Nightly capacity refused the run without a recorded reason."
                 with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
                     print(message, file=summary)
-                raise SystemExit(0)
+                raise SystemExit(message)
             if admitted != "true":
                 raise SystemExit("Nightly capacity decision is missing or inconsistent")
         elif budget["result"] == "skipped":
@@ -782,6 +797,7 @@ jobs:
         QUALIFICATION_ARTIFACT_ID: ${{ steps.qualification.outputs.artifact-id }}
       run: printf 'Queue qualification artifact id %s\n' "$QUALIFICATION_ARTIFACT_ID"
   static:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Static checks
     needs: checks
     if: >-

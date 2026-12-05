@@ -186,7 +186,7 @@ def test_staff_people_lists_only_department_colleagues_and_opens_every_card(brow
         expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
         for person_id in sorted(expected):
             colleague = page.locator(f'#main .dt-body [data-row="{person_id}"]')
-            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card?upcoming=1')) as loaded:
+            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card')) as loaded:
                 colleague.locator('strong').first.click()
             assert loaded.value.ok
             person = loaded.value.json()['person']

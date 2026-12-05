@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, inspect, literal, select, union_all
+from sqlalchemy import func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import DRAFT_POLICY_BASIS, context_draft_hint, draft_policy_hint
@@ -36,6 +36,11 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     stamp = [workspace.revision, workspace.content_revision, workspace.status,
              validation_stamp, *parent_revisions, *draft_policy_hint(workspace).values(),
              *context_draft_hint(db, workspace).values()]
+    if workspace.base_publication_id:
+        from packages.domain.validation import ENGINE_VERSION
+        from .published_changes import PUBLISHED_CHECK_VERSION
+        base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
+        stamp.extend((ENGINE_VERSION, PUBLISHED_CHECK_VERSION, base_until))
     if include_check_state:
         from .rota_summary import validation_job_stamp
         stamp.append(validation_job_stamp(db, workspace_id=workspace.id))
@@ -73,6 +78,7 @@ def workspace_list_etag(db, actor, representation):
         m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.Department.id == actor.department_id)).one()
     from .job_reads import job_stamp
+    from .published_changes import PUBLISHED_CHECK_VERSION
     workspace_stamp = db.execute(select(
         func.count(m.Workspace.id), func.coalesce(func.sum(m.Workspace.revision), 0),
         func.coalesce(func.sum(m.Workspace.content_revision), 0),
@@ -80,17 +86,16 @@ def workspace_list_etag(db, actor, representation):
         func.max(m.Workspace.created_at),
         func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on)
     ).where(m.Workspace.department_id == actor.department_id)).one()
-    publication_stamp = db.execute(select(func.count(m.Publication.id),
-        func.coalesce(func.sum(m.Publication.revision), 0), func.max(m.Publication.revision),
-        func.max(m.Publication.created_at)).where(m.Publication.department_id == actor.department_id)).one()
-    change_stamp = db.execute(select(func.count(m.PublicationChangeList.id),
-        func.coalesce(func.sum(m.PublicationChangeList.revision), 0),
-        func.max(m.PublicationChangeList.revision), func.max(m.PublicationChangeList.created_at)).where(
-            m.PublicationChangeList.department_id == actor.department_id)).one()
-    fork_stamp = db.execute(select(func.count(m.WorkspaceForkBase.id),
-        func.coalesce(func.sum(m.WorkspaceForkBase.revision), 0),
-        func.max(m.WorkspaceForkBase.revision), func.max(m.WorkspaceForkBase.created_at)).where(
-            m.WorkspaceForkBase.department_id == actor.department_id)).one()
+    def stamp_rows(model):
+        return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
+                      func.max(model.revision), func.max(model.created_at)).where(
+                          model.department_id == actor.department_id).subquery()
+
+    publications = stamp_rows(m.Publication)
+    change_lists = stamp_rows(m.PublicationChangeList)
+    fork_bases = stamp_rows(m.WorkspaceForkBase)
+    related = db.execute(select(publications, change_lists, fork_bases).select_from(publications)
+                         .join(change_lists, true()).join(fork_bases, true())).one()
     # Access versions are immutable history. Every access transition also
     # increments the owning workspace revision, so workspace_stamp already
     # invalidates this ETag; scanning the full access history here was a
@@ -101,8 +106,8 @@ def workspace_list_etag(db, actor, representation):
                          sorted(actor.roles), representation,
                          (department.revision, department.catalogue_revision, organisation.revision,
                           organisation.input_revision, organisation.availability_revision,
-                          today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id), tuple(publication_stamp),
-                          tuple(change_stamp), tuple(fork_stamp), DRAFT_POLICY_BASIS))
+                          today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
+                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION))
 
 
 def summary_etag(db, actor, workspace, view, group_version_id):
@@ -123,12 +128,18 @@ def summary_etag(db, actor, workspace, view, group_version_id):
         func.coalesce(func.sum(m.Workspace.content_revision), 0), func.max(m.Workspace.revision),
         func.max(m.Workspace.content_revision), func.max(m.Workspace.created_at)
     ).where(m.Workspace.department_id == workspace.department_id, m.Workspace.archived_at.is_(None))).one()
+    from packages.domain.validation import ENGINE_VERSION
+    from .published_changes import PUBLISHED_CHECK_VERSION
     from .operations import worker_state
     from .rota_summary import validation_job_stamp
     now = m.now()
     day = now.astimezone(ZoneInfo(row.timezone)).date()
+    versions = (ENGINE_VERSION,)
+    if workspace.base_publication_id:
+        base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
+        versions += (PUBLISHED_CHECK_VERSION, base_until)
     return revision_etag("workspace-summary", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day,
+                         sorted(actor.roles), view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          validation_job_stamp(db, workspace_id=workspace.id),
                          worker_state(db, now)['worker_liveness'],
                          workspace.rule_adjustments or [], workspace.target_overrides or [],
@@ -178,6 +189,8 @@ def check_projection(workspace, check):
             target_overrides=workspace.target_overrides), current=None if any(
                 row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}),
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
+        **({'published_check_version': check['published_check_version']}
+           if check and 'published_check_version' in check else {}),
         'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components') if key in manifest},
         'health': health(SimpleNamespace(validation=check, accepted_issues=workspace.accepted_issues))}
 
