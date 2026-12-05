@@ -36,6 +36,32 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    if body is None:
+        with pytest.raises(ValueError, match="^PR body is required$"):
+            policy.require_pr_body(body)
+        return
+    with pytest.raises(ValueError, match="^PR body must start with"):
+        policy.require_pr_body(body)
+    with pytest.raises(ValueError, match=f"^PR body has missing or empty sections: {missing}$"):
+        policy.require_pr_body("Refs #1\n\n" + body)
+
+
 PR_BODY = "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none"
 
 
