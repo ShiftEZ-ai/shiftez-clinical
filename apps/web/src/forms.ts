@@ -685,7 +685,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
-    const name=field('Rota name','text',base?`Amendment · ${base.name||'publication '+base.sequence}`:preset?.name||'',{required:true,maxlength:160});
+    // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
+    const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
     // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
     // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
     // must not stop the name from following.
