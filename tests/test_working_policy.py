@@ -590,14 +590,56 @@ def pytest_runtest_makereport(item, call):
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
-        self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        standalone_guard = next(step for step in standalone_steps if step.get("name") == "Enforce target policy without executing PR code")
-        self.assertEqual(standalone_guard["env"], {**guard_env, "POLICY_CHECK_PR_BODY": "true"})
+        standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(
+            standalone_guard,
+            {
+                "name": "Enforce target policy without executing PR code",
+                "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
+                "run": (
+                    'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
+                    '  workdir="$PWD"\n'
+                    '  cd "$CI_MERGE_GROUP_LIVENESS"\n'
+                    '  exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"\n'
+                    'fi\n'
+                    'python -I .github/scripts/working_policy.py guard\n'
+                ),
+            },
+        )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])
         self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
+
+    def test_generated_contract_recovery_only_uploads_the_two_files_on_pr_failure(self):
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+        static = workflow["jobs"]["static"]
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+
+        steps = static["steps"]
+        index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
+        check, regenerate, upload = steps[index:index + 3]
+        self.assertEqual(check, {
+            "name": "Generated contracts", "id": "contracts", "run": "python scripts/generate_contracts.py --check",
+        })
+        self.assertEqual(regenerate, {
+            "name": "Regenerate contracts for the author", "id": "regenerate-contracts",
+            "if": "failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'",
+            "run": "python scripts/generate_contracts.py",
+        })
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual({key: value for key, value in upload.items() if key != "uses"}, {
+            "if": "failure() && steps.regenerate-contracts.outcome == 'success'",
+            "with": {
+                "name": "generated-contracts-${{ github.run_attempt }}",
+                "path": "candidate/apps/web/src/generated.ts\ncandidate/packages/contracts/public-schemas.json\n",
+                "if-no-files-found": "error",
+            },
+        })
 
     def run_checks_guard_step(self, guard_source, branch="dev", tier1_path=".github/workflows/ci.yml"):
         import yaml
@@ -1606,6 +1648,7 @@ class BootstrapControlTests(unittest.TestCase):
                 self.assertEqual(scope['id'], 'affected-scope')
                 self.assertEqual(scope['if'].strip(),
                                  "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'"
+                                 " && steps.select.outputs.pr_unit_only != 'true'"
                                  " && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha")
                 self.assertLess(context_index + 1, plan_index)
                 plan = checks[plan_index]

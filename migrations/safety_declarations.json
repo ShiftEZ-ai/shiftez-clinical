@@ -734,5 +734,10 @@
     "class": "additive",
     "sha256": "892f54594e680390b076f186d2cef0b75d5b76579bca4a53746c2b648aa10138",
     "review": "Adds an optional short code to services and locations with an empty default and preserves every existing row without a backfill."
+  },
+  "0164_session_activity": {
+    "class": "destructive",
+    "sha256": "6fdbb940dedf1d780b0f5cbda284b5c9e61fe667bc84d44b5176eef8b1bee648",
+    "review": "Creates an empty activity table and restricts its PostgreSQL grants. The conditional grant block is outside the additive proof. Confirm this revision after a verified backup. Recover with a forward repair or restore the verified backup with its compatible image."
   }
 }

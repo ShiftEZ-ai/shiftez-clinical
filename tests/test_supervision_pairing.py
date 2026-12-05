@@ -108,7 +108,8 @@ def test_allocation_tries_another_supervisor_when_first_has_a_scoped_limit(h):
     assert len(h.detail(w)['shifts'][0]['participants']) == 2  # Suggestions do not mutate the draft.
 
 
-def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, monkeypatch):
+@pytest.mark.parametrize('stop_after_repair', [False, True])
+def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, monkeypatch, stop_after_repair):
     first, supervisor, next_trainee = h.seed['people']
     rank = h.seed['trainee_category']
     for trainee in (first, next_trainee):
@@ -133,8 +134,19 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
 
     run = SolverControl.solve
     probes = []
+    controls, checkpoints = {}, []
 
     def observe(control, solver, model, tier):
+        if tier == 'repair' and stop_after_repair:
+            native_solve = solver.solve
+
+            def solve_and_stop(*args):
+                status = native_solve(*args)
+                control.stop_grace_seconds = 0
+                controls['stop'] = True
+                return status
+
+            monkeypatch.setattr(solver, 'solve', solve_and_stop)
         status = run(control, solver, model, tier)
         if tier == 'repair':
             assert solver.parameters.max_deterministic_time == 2.5
@@ -143,9 +155,17 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
         return status
 
     monkeypatch.setattr(SolverControl, 'solve', observe)
-    result = solve(current, 5, deterministic=True, resume_state=saved)
+    result = solve(current, 5, deterministic=True, resume_state=saved,
+                   search_control=lambda: controls, checkpoint=lambda state: checkpoints.append(copy.deepcopy(state)))
     assert len(probes) == 1 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    if stop_after_repair:
+        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE', result
+        assert not result['additions'] and not result['removals']
+        checkpoint = checkpoints[-1]
+        assert checkpoint['has_solution'] and checkpoint['provisional'] is False
+        result = checkpoint['result']
+    else:
+        assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
     assert current == before
     assert [row['person_id'] for row in result['removals']] == [first]
     [added] = [row['participant'] for row in result['additions']]

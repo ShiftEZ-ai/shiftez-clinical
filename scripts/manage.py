@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import secrets
 import sys
+from urllib.parse import parse_qsl
+from urllib.request import url2pathname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from alembic import command
 from alembic.config import Config
@@ -17,7 +19,8 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.script.revision import ResolutionError
 from pydantic import ValidationError
-from sqlalchemy import func, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
                                refuse_test_flags, secret_from_env)
@@ -115,6 +118,43 @@ def check_duplicate_prechecks(db, pending, fresh):
                 raise SystemExit(f'Refusing migration {step.revision}: duplicate rows found by pre-check')
 
 
+def _sqlite_migration_inspection_url(url):
+    # Use the same filename and URI flag coercion as the SQLite driver.
+    (filename,), options = url.get_dialect()().create_connect_args(url)
+    if filename == ':memory:':
+        return url
+    if options.get('uri') and filename.startswith('file:'):
+        # SQLAlchemy has already decoded the outer URL. A literal URI delimiter in its database
+        # component can change the filename or swallow the read-only mode passed to SQLite.
+        if '?' in url.database or '#' in filename:
+            raise ValueError('Invalid SQLite URI path: encode reserved characters for both URL layers')
+        location, _, native_query = filename[5:].partition('?')
+        native_modes = [value for key, value in parse_qsl(native_query, keep_blank_values=True) if key == 'mode']
+        if native_modes != ([url.query['mode']] if 'mode' in url.query else []):
+            raise ValueError('Invalid SQLite URI options: cannot establish a read-only open')
+        mode = url.query.get('mode', 'rwc')
+        if mode == 'memory' or location == ':memory:':
+            return url
+        if mode not in {'ro', 'rw', 'rwc'}:
+            raise ValueError('Unsupported SQLite database open mode')
+        readonly = url.update_query_dict({'mode': 'ro'})
+        location = location.removeprefix('//localhost') if location.startswith('//localhost/') else location
+        local_path = not location.startswith('//') or location.startswith('///')
+        if mode != 'rwc' or 'vfs' in url.query or not local_path or not location:
+            return readonly
+        path = Path(url2pathname(location))
+    else:
+        path = Path(filename).absolute()
+        driver_options = {key: value for key, value in url.query.items() if key in options}
+        readonly = url.set(database=path.as_uri(), query={**driver_options, 'mode': 'ro', 'uri': 'true'})
+    try:
+        path.stat()
+    except FileNotFoundError:
+        # Inspect an empty store only when the requested target can be created by the upgrade.
+        return 'sqlite://'
+    return readonly
+
+
 def check_migrations(url, confirmed=()):
     """Read-only deploy gate, run before any backup, writer stop or upgrade.
 
@@ -124,7 +164,11 @@ def check_migrations(url, confirmed=()):
     Returns the pending revision ids, oldest first.
     """
     script = ScriptDirectory.from_config(alembic_config(url))
-    engine = make_engine(url)
+    parsed = make_url(url)
+    if parsed.get_backend_name() == 'sqlite':
+        engine = create_engine(_sqlite_migration_inspection_url(parsed), hide_parameters=True)
+    else:
+        engine = make_engine(url)
     try:
         with engine.connect() as db:
             db.exec_driver_sql('SET TRANSACTION READ ONLY' if db.dialect.name == 'postgresql'
@@ -428,6 +472,17 @@ def reissue_first_admin(settings, reason, output):
             engine.dispose()
 
 
+def _audit_seeded_roles(db, department_id, actor_id, source, reason, correlation_id):
+    """Record every grant in the department being initialized within its seed transaction."""
+    from apps.api.services.audit_log import command_event
+
+    db.flush()
+    for binding in db.scalars(select(m.RoleBinding).where(m.RoleBinding.department_id == department_id)):
+        db.add(command_event(db, "role.grant", {"record": record(binding)}, department_id=department_id,
+            actor_id=actor_id, target_id=binding.id, reason=reason, correlation_id=correlation_id,
+            detail={"role": binding.role, "source": source}))
+
+
 def init_institution(settings, args, invite, confirmed):
     from scripts.system_command import apply, maintenance_identity
 
@@ -458,6 +513,7 @@ def init_institution(settings, args, invite, confirmed):
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
                                   correlation_id, settings)
+                _audit_seeded_roles(db, dept.id, actor.id, "setup", invite.reason, correlation_id)
                 db.add(m.AuditEvent(department_id=dept.id, actor_id=actor.id, action=BOOTSTRAP_AUDIT_ACTION,
                     target_id=receipt["record"]["id"], reason=invite.reason, correlation_id=correlation_id,
                     detail={"receipt_id": receipt["receipt_id"], "link_id": receipt["link"]["id"], "maintenance": True}))
@@ -583,10 +639,14 @@ def main():
         if args.action == "init-demo":
             if os.getenv("ROTA_ENV") == "production":
                 raise RuntimeError("Demo bootstrap is prohibited in production")
+            from scripts.system_command import maintenance_identity
+
             with transaction(engine, write=True) as db:
                 values = demo_data(db, empty=args.empty)
                 db.add(m.RoleBinding(identity_id=values["identities"]["admin"], department_id=values["department_id"],
                                      role=INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+                actor = maintenance_identity(db, m, select)
+                _audit_seeded_roles(db, values["department_id"], actor.id, "demo", "Initialize demo roles", m.uid())
             directory = ROOT / ".run"
             directory.mkdir(exist_ok=True)
             path = directory / "demo-credentials.json"

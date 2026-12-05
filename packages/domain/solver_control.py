@@ -49,6 +49,9 @@ class SolverControl:
         self.search_control = search_control or (lambda: {})
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
+        self.flush_checkpoint_solution = None
+        self.checkpoint_provisional = False
+        self.full_model_witness = False
         self.search_budget = None
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
         if not isfinite(self.search_spent) or self.search_spent < 0:
@@ -267,7 +270,7 @@ class SolverControl:
         return timings
 
     def solve(self, solver, model, tier):
-        """Confirm every native infeasibility result without presolve, within the same budget."""
+        """Confirm a presolve infeasibility within the original budget."""
         if isinstance(tier, int):
             self.last_search_stop_reason = None
         self.last_solve_deterministic_time = 0.0
@@ -288,7 +291,7 @@ class SolverControl:
         self.last_search_budget = initial_budget if managed else None
         started = clock()
         status = self._solve_once(solver, model, tier)
-        if status != cp_model.INFEASIBLE:
+        if status != cp_model.INFEASIBLE or not parameters.cp_model_presolve:
             return status
         # OR-Tools 9.15 may falsely reject even an assumption model with default probing.
         # Confirmation shares the original solve slice, including extensions observed during the first solve.
@@ -301,6 +304,8 @@ class SolverControl:
         remaining = min(remaining, available)
         if tier is None:
             remaining = min(remaining, max(0, self.completion_budget - self.completion_spent))
+            if self.stop_deadline is not None:
+                remaining = min(remaining, self.stop_deadline - time.monotonic() - self.reserve_seconds)
         if not deterministic and not isfinite(remaining):
             remaining = 10.0  # Keep confirmation bounded for callers with no solve allowance.
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
@@ -313,7 +318,13 @@ class SolverControl:
             parameters.cp_model_presolve = False
             parameters.max_time_in_seconds = remaining
             parameters.max_deterministic_time = deterministic_remaining
-            return self._solve_once(solver, model, tier, extend_slice=False)
+            try:
+                confirmed = self._solve_once(solver, model, tier, extend_slice=False)
+            except StopGraceExpired:
+                if tier is None:
+                    return cp_model.UNKNOWN
+                raise
+            return confirmed
         finally:
             parameters.cp_model_presolve = presolve
             parameters.max_time_in_seconds = wall_limit
@@ -384,6 +395,8 @@ class SolverControl:
                     if control.cancelled() or control.stopped and tier is not None:
                         self.stop_search()
                     return
+                if not control.checkpoint_provisional:
+                    control.full_model_witness = True
                 if not first_incumbent:
                     first_incumbent.append(time.monotonic() - solve_started)
                 if control.first_solution_seconds is None:
@@ -504,11 +517,19 @@ class SolverControl:
                 self._solve_started = None
             elif completion_seconds is not None:
                 self.completion_spent += time.monotonic() - solve_started
+        # A definitive completion error needs no candidate validation reserve.
+        if status == cp_model.MODEL_INVALID or (
+                tier is None and status == cp_model.INFEASIBLE and not solver.parameters.cp_model_presolve):
+            if self.cancelled():
+                raise Cancelled()
+            return status
         try:
             self.check()
         except StopGraceExpired:
             if tier is None:
                 return cp_model.UNKNOWN
+            if (searching or repairing) and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+                return status
             raise
         if completion_grace_remaining() <= 0:
             return cp_model.UNKNOWN

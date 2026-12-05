@@ -8,16 +8,20 @@ SQLite: BEGIN IMMEDIATE is a tested local-development analogue, not production.
 """
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 import logging
 import os
 from pathlib import Path
 from threading import Lock, get_native_id
 import time
+from typing import Callable
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
 from sqlalchemy.sql.expression import RollbackToSavepointClause
+from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
 
@@ -25,10 +29,18 @@ from .settings import Settings
 WRITE_LOCK_KEY = 704391602
 log = logging.getLogger("rota.db")
 
-# Set by the HTTP middleware for the lifetime of one request.  SQLAlchemy's
-# event hooks run in the same context as sync FastAPI handlers, so this keeps
-# DB time out of request handlers and never carries SQL text or parameters.
-request_db_time_ms: ContextVar[dict | None] = ContextVar("request_db_time_ms", default=None)
+@dataclass
+class RequestDatabase:
+    after_response: Callable[..., None]
+    ms: float = 0.0
+    # The handler declares whether the user asked to save, independent of its SQL transactions.
+    write_intent: bool = False
+    activity_at: datetime | None = None
+    has_session_cookie: bool = False
+
+
+# The HTTP middleware and its SQL hooks share request state across sync handlers.
+request_database: ContextVar[RequestDatabase | None] = ContextVar("request_database", default=None)
 _lock_diagnostic_guard = Lock()
 _lock_diagnostic_last_at = None
 _lock_diagnostic_suppressed = 0
@@ -612,8 +624,12 @@ def stamp_snapshot_input_statement(execution):
 
 class DatabaseWriteTimeout(Problem):
     def __init__(self):
-        super().__init__(503, "COMMAND_WRITE_TIMEOUT",
-                         "The system is busy, so this change was not saved. Try again.")
+        super().__init__(503, s.COMMAND_WRITE_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.COMMAND_WRITE_TIMEOUT])
+
+
+class DatabaseReadTimeout(Problem):
+    def __init__(self):
+        super().__init__(503, s.DATABASE_READ_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_READ_TIMEOUT])
 
 
 class DatabaseWriteDeferred(Exception):
@@ -654,6 +670,8 @@ def _write_timeouts(connection, cursor, state):
     else:
         remaining = _remaining(state["deadline"]) if state["deadline"] is not None else settings.command_statement_timeout_ms
         limits = (min(settings.command_lock_timeout_ms, remaining), min(settings.command_statement_timeout_ms, remaining))
+    if state.get("sqlite_no_busy_wait"):
+        limits = (0, limits[1])
     if state.get("limits") == limits:
         return
     if connection.dialect.name == "postgresql":
@@ -778,6 +796,7 @@ def make_engine(url: str, *, settings: Settings | None = None):
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def sqlite_pragmas(connection, _record):
+            from .session_activity import initialize_sqlite
             from .services.search import register_sqlite
             register_sqlite(connection)
             connection.execute("PRAGMA foreign_keys=ON")
@@ -785,10 +804,11 @@ def make_engine(url: str, *, settings: Settings | None = None):
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
                                 "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
+            initialize_sqlite(connection, engine.dialect)
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
-            # Includes the short keep-alive and rate-limit writes before command dispatch.
+            # Also bounds session activity and rate-limit writes outside the command transaction.
             with connection.cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
@@ -803,6 +823,9 @@ def make_engine(url: str, *, settings: Settings | None = None):
     @event.listens_for(engine, "before_cursor_execute")
     def bound_statement(connection, cursor, statement, parameters, context, executemany):
         context._rota_started = time.monotonic()
+        if statement == 'BEGIN IMMEDIATE' and connection.dialect.name == 'sqlite':
+            from .session_activity import detach_before_write
+            detach_before_write(connection)
         if state := connection.info.get("rota_write"):
             if (connection.dialect.name == "postgresql"
                     and isinstance(getattr(context.compiled, "statement", None), RollbackToSavepointClause)):
@@ -821,9 +844,9 @@ def make_engine(url: str, *, settings: Settings | None = None):
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
         elapsed = (time.monotonic() - getattr(context, "_rota_started", time.monotonic())) * 1000
-        metrics = request_db_time_ms.get()
-        if metrics is not None:
-            metrics["ms"] += elapsed
+        request_db = request_database.get()
+        if request_db is not None:
+            request_db.ms += elapsed
         if state := connection.info.get("rota_write"):
             write_elapsed = (time.monotonic() - state["statement_started"]) * 1000
             if write_elapsed >= 250:
@@ -880,6 +903,49 @@ def allow_long_idle(db, minutes: int):
 
 
 @contextmanager
+def sqlite_no_busy_wait(connection):
+    """Skip contended side writes and restore the pooled connection's timeout."""
+    state = connection.info.get("rota_write")
+    already_no_wait = state is not None and state.get("sqlite_no_busy_wait", False)
+    with closing(connection.connection.driver_connection.cursor()) as cursor:
+        timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
+        cursor.execute('PRAGMA busy_timeout=0')
+        if state is not None:
+            state["sqlite_no_busy_wait"] = True
+        try:
+            yield
+        finally:
+            if state is not None:
+                if not already_no_wait:
+                    state.pop("sqlite_no_busy_wait")
+                # The cached writer limits no longer describe the restored connection.
+                state.pop("limits", None)
+            cursor.execute(f'PRAGMA busy_timeout={timeout}')
+
+
+def between_read_snapshots(db, operation):
+    """Run a short session-state transaction on the same checkout before the response snapshot."""
+    connection = db.connection()
+    postgres = connection.dialect.name == 'postgresql'
+    options = connection.get_execution_options()
+    snapshot = options.get('isolation_level') == 'REPEATABLE READ'
+    explicit_sqlite = not postgres and connection.connection.driver_connection.in_transaction
+    db.commit()
+    if snapshot:
+        connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+    try:
+        with connection.begin():
+            result = operation(connection)
+    finally:
+        if snapshot:
+            connection.execution_options(isolation_level='REPEATABLE READ',
+                                         postgresql_readonly=options.get('postgresql_readonly', False))
+    if explicit_sqlite:
+        db.execute(text('BEGIN'))
+    return result
+
+
+@contextmanager
 def _write_phase(state, phase):
     state["phase"], state["phase_started"] = phase, time.monotonic()
     fields = {**state["context"], "phase": phase, "pid": os.getpid(), "native_thread_id": get_native_id()}
@@ -906,14 +972,18 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
-    if request_db_time_ms.get() is not None:
+    request_db = request_database.get()
+    if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:
-        if write:
+        if write or (request_db is not None and request_db.has_session_cookie):
             connection = engine.connect()
             session.bind = connection
+            if not write:
+                session.info['_restart_auth_read'] = True
+        if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
             connection.info["rota_write"] = state
@@ -947,7 +1017,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
             state["serializing"] = False
             if serialize:
-                if request_db_time_ms.get() is not None:
+                if request_db is not None:
                     # Application writes to these rows hold this lock until transaction end.
                     session.info['_request_parents'] = {}
                     session.info['_request_authority'] = {}
@@ -958,6 +1028,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
+        activity = session.info.get('_session_activity')
+        snapshot = engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
         if write:
             with _write_phase(state, "flush"):
                 session.flush()
@@ -965,6 +1037,15 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
             session.commit()
+        if activity is not None:
+            # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
+            try:
+                if snapshot:
+                    connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+                with connection.begin():
+                    activity(connection)
+            except Exception as exc:
+                log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
         if pending := session.info.pop('_live_changes', []):
             from . import live
             for topic, change in pending:
