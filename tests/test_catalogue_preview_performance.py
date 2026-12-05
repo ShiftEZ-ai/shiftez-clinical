@@ -1,4 +1,5 @@
 """Exact-impact oracles and deterministic work guards for catalogue previews."""
+from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -454,9 +455,10 @@ def test_credential_withdrawal_reads_assignments_in_batches_at_department_scale(
 
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 12, tzinfo=timezone.utc))
     h = scale_harness(backend)
-    workspace, data, _, _ = scale_department(h, assigned=True)
-    person_id = next(p['person_id'] for shift in data['shifts']
-                     if shift['workspace_id'] == workspace['id'] for p in shift['participants'])
+    workspace, data, additions, _ = scale_department(h, assigned=True)
+    # Snapshot order can put a four-duty weekly assignee first.
+    assignments_per_person = Counter(row['participant']['person_id'] for row in additions)
+    person_id, _ = assignments_per_person.most_common(1)[0]
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:
         credential = db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == person_id,
