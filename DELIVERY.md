@@ -214,6 +214,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
+- Provision the private password-policy file for the API and its first-administrator commands on each install.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
