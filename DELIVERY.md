@@ -93,7 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  denies the run or cannot read capacity, the gate fails and reports the reason.
+  denies the run or cannot read capacity, the gate fails. The nightly capacity job records the reason
+  and census duration in its summary.
 - Default-branch merge groups check that their queue ref still points to the expected commit before producer work
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
@@ -128,9 +129,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. A unique same-file function rename with the
-  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
-  An undeclared disappearance fails.
+- The required check compares collected tests at the base and the head. It accepts name or literal label edits for
+  standalone functions with direct inputs and plain assertions when both collections prove a one-to-one match.
+  Automatic approval also requires the reviewed runner and collection inputs and unchanged PostgreSQL marking.
+  A possible rename blocks until it can be proved. A removal ledger row cannot resolve it.
+  Give parameter cases stable, descriptive labels before changing their inputs. Genuine retirements require a
+  node-level removal ledger entry.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
@@ -214,6 +218,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
+- Provision the private password-policy file for the API and its first-administrator commands on each install.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -429,7 +434,10 @@ Operations reports current-department live leases and the shared limits. The lim
   SQLite backup for each database before restarting them. Restore both backups from the same copy.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
-  `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+  `generation_resume_days`. Search checkpoints stay private until an eligible result passes canonical
+  validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
+  Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
+  state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
 - When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration

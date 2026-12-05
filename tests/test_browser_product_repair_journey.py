@@ -531,7 +531,7 @@ def test_new_person_save_opens_rank_and_clinic_next_steps(browser, live_server, 
         expect(panel.get_by_role('button', name='Add rank', exact=True)).to_be_visible()
         expect(panel.get_by_role('heading', name='Clinics', exact=True)).to_be_visible()
         expect(panel).not_to_contain_text('Cannot be scheduled yet')
-        person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['display_name'] == 'Fictional Noor Preparation')
+        person = next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['display_name'] == 'Fictional Noor Preparation')
         assert person['current_category_ids'] == []
     finally:
         context.close()

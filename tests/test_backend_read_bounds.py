@@ -124,6 +124,7 @@ def coordinator_read_client(read_department, monkeypatch):
 
 @pytest.mark.parametrize('path,person_rows', [
     ('/api/catalogues?include=people', True),
+    ('/api/catalogues?include=people&people_scope=department', True),
     ('/api/directory', False),
     ('/api/people/summary', False),
 ])

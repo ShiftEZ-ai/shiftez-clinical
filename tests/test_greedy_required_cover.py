@@ -205,7 +205,7 @@ def test_minimum_repair_limits_the_search_to_short_people_after_a_partial_run(h,
     def search(snapshot, budget, workers, control, *args, **kwargs):
         if '_minimum_repair_people' not in snapshot:
             control.mark_stop('time_limit')
-            return copy.deepcopy(partial)
+            return copy.deepcopy(partial), None
         assert snapshot['_minimum_repair_people'] == {short}
         return generate(snapshot, budget, workers, control, *args, **kwargs)
 

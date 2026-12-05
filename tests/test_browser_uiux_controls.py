@@ -323,7 +323,7 @@ def test_directory_filtered_empty_keeps_controls_and_recovers(browser, live_serv
             facet("Status", "Active")
             visible_people(inactive=True)
             facet("Status", "Active")
-        stored = h.get("coordinator", "/api/catalogues")["people"]
+        stored = h.get("coordinator", "/api/catalogues?people_scope=department")["people"]
         assert {person["id"] for person in stored} == person_ids
         assert all(not person["active"] for person in stored)
     finally:

@@ -1,6 +1,7 @@
 """Compare candidate evidence with target policy using only the protected dev verifier."""
 import argparse
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,16 @@ from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_bran
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import earlier_reports, validate_selected_reports
 import stale_evidence
+
+RENAME_CONTEXT_PATHS = (
+    ".github/scripts/hosted_ci.py", ".github/scripts/sentinel_plugin.py", ".github/scripts/trusted_ci.py",
+    ".github/workflows/ci-tests.yml", ".github/workflows/ci.yml",
+    "ci/known-skips.json", "ci/quarantine_registry.py", "conftest.py",
+    "pyproject.toml", "requirements/build.lock", "requirements/postgres.lock", "requirements/test.lock",
+    "tests/__init__.py", "tests/conftest.py", "tests/quarantine.json", "tests/quarantine.py",
+)
+# Re-review the hooks, autouse fixtures and runner inputs before refreshing this Git tree seal.
+RENAME_CONTEXT_SHA256 = "394e2de40aed2df9ee8e60343d522b2e1f76cd28fbe333cf2e65313053d9c8bf"
 
 
 def git(*args):
@@ -147,6 +158,37 @@ def stale_options(kind, branch, data, base, candidate, scope):
     return {}
 
 
+def rename_context(base, candidate, nodes, maker):
+    for revision in (base, candidate, "HEAD"):
+        inputs = git("ls-tree", "-z", revision, "--", *RENAME_CONTEXT_PATHS)
+        if hashlib.sha256(inputs).hexdigest() != RENAME_CONTEXT_SHA256:
+            return False
+    quarantine = policy.decode(policy.read_file(base, QUARANTINE))
+    skips = policy.decode(policy.read_file(base, "ci/known-skips.json"))["skips"]
+    registered = {row["node"] for row in skips}
+    for row in quarantine:
+        node = row["nodeid"]
+        registered.add(node if maker.SAFE_NODE.fullmatch(node) else maker.canonical_node(node))
+    return not (nodes & registered)
+
+
+def compare_census(before, after, ledger, candidate_ledger, census_base, candidate, maker):
+    def read_sources(path):
+        return policy.read_file(census_base, path), policy.read_file(candidate, path)
+
+    possible, approved = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    if approved:
+        paths = policy.paths(git("diff", "--no-renames", "--name-only", "-z", census_base, candidate, "--"))
+        modules = {node.split("::", 1)[0].encode() for node in approved}
+        # A changed fixture, dependency, or collection hook can change the meaning of the test.
+        if (set(paths) - modules - {b"ci/removed-tests.json"}
+                or not rename_context(census_base, candidate, set(approved) | set(approved.values()), maker)):
+            approved = {}
+    allowed = node_census.allowed_removals(
+        ledger, candidate_ledger, before, after | possible.keys(), maker.SAFE_NODE.fullmatch)
+    return node_census.compare(before, after, allowed, renames=possible, approved_renames=approved)
+
+
 def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker, flags):
     if plan["replicas"] != [1, 2] or policy.read_file(candidate, policy.KNOWN) is not None:
         raise ValueError("Bootstrap measurement requires two replicas and no allowance list")
@@ -161,11 +203,13 @@ def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker
         expected = {p.decode() for p in raw_files if policy.re.fullmatch(rb"tests/(?:[\w-]+/)*test_[\w-]+\.py", p)}
         before = node_census.base_nodes(plan, reports, census_base, os.environ["GITHUB_RUN_ID"],
             os.environ["GITHUB_RUN_ATTEMPT"], maker.canonical_node, expected)
-        ledger = policy.read_file(candidate, "ci/removed-tests.json")
-        if ledger is None:
+        candidate_ledger = policy.read_file(candidate, "ci/removed-tests.json")
+        if candidate_ledger is None:
             raise ValueError("Bootstrap node-removal ledger is missing")
-        allowed = node_census.removed_nodes(ledger, maker.SAFE_NODE.fullmatch)
-        node_census.emit(node_census.compare(before, set(runs[0]), allowed), output)
+        policy.decode(candidate_ledger)
+        ledger = policy.read_file(census_base, "ci/removed-tests.json")
+        census = compare_census(before, set(runs[0]), ledger, candidate_ledger, census_base, candidate, maker)
+        node_census.emit(census, output)
     output.mkdir(parents=True, exist_ok=True)
     if evidence.recovered or evidence.unobserved:
         maker.report_outside(None, runs, output, recovered=evidence.recovered, reruns=evidence.reruns,
@@ -313,8 +357,8 @@ def main():
                 candidate_ledger=policy.read_file(candidate,'ci/removed-tests.json') if candidate_ledger_allowed else ledger
                 # The shard checked that the candidate collected every deferred node before excluding it from execution.
                 candidate_nodes = set(runs[0]) | nightly_nodes
-                allowed=node_census.allowed_removals(ledger,candidate_ledger,before_nodes,candidate_nodes,maker.SAFE_NODE.fullmatch)
-                census=node_census.compare(before_nodes,candidate_nodes,allowed)
+                census = compare_census(before_nodes, candidate_nodes, ledger, candidate_ledger,
+                                        census_base, candidate, maker)
                 node_census.emit(census,output)
                 if nightly_nodes:
                     maker.write_summary_lines([f"Tests deferred to nightly: {len(nightly_nodes)} (ci/nightly-selection.json)"])
