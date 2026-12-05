@@ -7506,8 +7506,9 @@ function subscriptionPanel(visit:FeedVisit){
       el('a',{class:'button secondary',href:'https://calendar.google.com/calendar/r?cid='+encodeURIComponent(webcal),target:'_blank',rel:'noopener noreferrer'},'Google Calendar'),
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
-    // This panel while shown (a window too); else the page's panel a live redraw put in its place.
-    const settle=()=>visit.current()&&(box.isConnected?box:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
+    // This panel while shown (a window too); else the page's panel a live redraw put in its place. A window closed while
+    // the request ran keeps its panel inside it: the focus then stays where the person put it, never on the page behind.
+    const settle=()=>visit.current()&&(box.isConnected?box:box.closest('dialog')?null:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
     // One change at a time per visit: a different action stays visibly held until it settles, never merged into it.
     const change=(kind:'create'|'revoke')=>{
       if(!usable()||visit.changing)return;

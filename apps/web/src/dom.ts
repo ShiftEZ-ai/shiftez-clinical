@@ -2381,19 +2381,23 @@ export function askDirtyDialog(then?:()=>void){
   const d=open[at];guards.get(d)!.tryCloseThen(()=>{closers.get(d)?.();then?.();});
   return true;
 }
-/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button;
- *  never on the header's Close, which the browser would pick. Fields a form draws a moment later still get the focus,
- *  unless the person already moved it. */
+/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
+ *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
+ *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
+ *  first other control is taken only once that moment has passed. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
-  const pick=()=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>visible(n)&&!n.closest('[inert],[hidden]'))
-    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible);
+  const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
+  const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
+    ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
-  const settle=()=>{if(!dialog.open)return false;const target=pick();if(!target)return false;
+  const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
-  if(!settle())requestAnimationFrame(()=>{settle();});
+  if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog, noted when it opens: the control, its row key, the record row it sits in and its name. */
 type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string};
