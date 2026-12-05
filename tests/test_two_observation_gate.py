@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "ci"), str(ROOT / ".github/scripts"), str(ROOT / "tests")]
 import make_known_failures as maker
 import known_skips
+from quarantine_registry import utc_today
 
 NODE = "tests/test_product.py::test_a"
 STALE_SHA = "a" * 40
@@ -27,7 +28,7 @@ class TwoObservationGateTests(unittest.TestCase):
         self.folder = Path(self.temp.name)
         passed = {NODE: "passed"}
         self.current = maker.candidate_list([passed, passed], set(), "a" * 40, 1,
-            (date.today() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
+            (utc_today() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
             root_evidence_sha256="b" * 64,
             root_runs=[{"run_id": "1", "run_attempt": "1", "replica": r} for r in (1, 2)])
 
@@ -321,6 +322,7 @@ class TwoObservationGateTests(unittest.TestCase):
         candidate_settings = self.folder / settings_path.relative_to(ROOT)
         candidate_settings.parent.mkdir()
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
+        candidate_settings.with_name("nightly-selection.json").write_text("{}\n", encoding="utf-8")
         sources = dict.fromkeys(files, "def test_a(): pass\n")
         sources.update(dict.fromkeys(browser_owners, "from apps.api.models import value\n"))
         sources.update({owner: "from apps.api.quick_fixture import value\n# docs/linked.md\n",
@@ -384,6 +386,8 @@ class TwoObservationGateTests(unittest.TestCase):
                        ("pull_request", shared, [], "main", False, True, "main"),
                        ("pull_request", owned, [], "dev", False, False, "main")]
             events += [("pull_request", owner, ["stale-base-fixture"], "main", False, False, "main"),
+                       ("pull_request", owned, ["stable-ownership-fixture"], "main", False, True, "main"),
+                       ("pull_request", owned, ["new-module-fixture"], "main", False, False, "main"),
                        ("pull_request", linked_doc, [], "main", False, True, "main"),
                        ("pull_request", unknown_doc, [], "main", False, False, "main")]
             events += [("pull_request", owned, [], "release/v1.2.3", False, True, "main"),
@@ -404,8 +408,12 @@ class TwoObservationGateTests(unittest.TestCase):
                         return f"{candidate} {base} {head}".encode()
                     if args[0] == "merge-base":
                         self.assertIn(args, [("merge-base", "--is-ancestor", event_base, base),
-                                             ("merge-base", "--is-ancestor", base, "refs/remotes/origin/" + branch)])
+                                             ("merge-base", "--is-ancestor", base, "refs/remotes/origin/" + branch),
+                                             ("merge-base", "--is-ancestor", base, trusted_sha)])
                         return b""
+                    if "--name-status" in args:
+                        self.assertEqual(args[-3:], (base, trusted_sha, "--"))
+                        return ownership_delta
                     self.assertEqual(args[-3:], (base, candidate, "--"))
                     changed = [path, owner] if path == shared else [path]
                     return ("\0".join(changed) + "\0").encode()
@@ -422,10 +430,13 @@ class TwoObservationGateTests(unittest.TestCase):
                     if name == "tests/test_legacy_encoding.py":
                         return b"# coding: latin-1\nvalue = '\xe9'\n"
                     return b"x = 1\n"
-                exact_base = branch == default and "stale-base-fixture" not in labels
-                trusted_sha = base if exact_base else head
+                ownership_delta = {("stale-base-fixture",): b"M\0tests/test_quick_owner.py\0",
+                                   ("stable-ownership-fixture",): b"M\0apps/api/quick_fixture.py\0",
+                                   ("new-module-fixture",): b"A\0apps/api/new_fixture.py\0"}.get(tuple(labels))
+                exact_base = branch == default
+                trusted_sha = base if exact_base and ownership_delta is None else head
                 def control_inventory(revision):
-                    self.assertEqual(revision, base if branch.startswith("release/") else trusted_sha)
+                    self.assertEqual(revision, base)
                     return {"helpers": {"tools/control.py"},
                             "product_imports": {shared, "tests/test_product_helper.py"}}
                 with self.subTest(event=event, path=path, labels=labels, branch=branch, deleted=deleted, case=index,
