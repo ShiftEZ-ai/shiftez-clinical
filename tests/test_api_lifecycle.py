@@ -133,6 +133,16 @@ def test_self_approval_is_rejected_even_with_both_roles(h):
     assert h.lifecycle(w,"approve",status=403)["error"]["code"]=="SELF_APPROVAL"
 
 
+def test_an_approval_reply_carries_the_review_progress_a_rota_read_shows(h):
+    """Issue 1389: the approval's reply carries the approver's review_progress, the same as reading the rota, so the page
+    shows the approved rota from the reply without reading the whole rota again."""
+    w=h.shift(h.workspace())["workspace"];w=h.lifecycle(w,"submit")["workspace"]
+    approved=h.lifecycle(w,"approve","approver")
+    assert approved["workspace"]["status"]=="approved"
+    assert approved["review_progress"]["pending_step"] is None and approved["review_progress"]["can_decide"] is False
+    assert approved["review_progress"]==h.get("approver","/api/workspaces/"+w["id"])["review_progress"]
+
+
 def test_revoked_approver_cannot_authorise_publication(h):
     w=h.shift(h.workspace())["workspace"];w=h.lifecycle(w,"submit")["workspace"];w=h.lifecycle(w,"approve","approver")["workspace"]
     bindings=h.get("admin","/api/access")["bindings"]

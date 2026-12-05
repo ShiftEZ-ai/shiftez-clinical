@@ -35,11 +35,18 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
+DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_TIMEOUT_MESSAGES = {
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
+    DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+}
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'CATALOGUE_BUSY': 'definite',
-    'COMMAND_WRITE_TIMEOUT': 'unknown',
+    COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',
+    DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
@@ -558,6 +565,14 @@ class SystemStatusFiles(Schema):
     model_config = ConfigDict(str_strip_whitespace=False)
     health: str | None
     alerts: list[str]
+
+
+class WorkerSlotUsage(Schema):
+    department_interactive_in_use: int
+    department_long_solve_in_use: int
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]
@@ -3103,9 +3118,22 @@ def quota_target_amount(metric, amount):
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
-QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+
+
+def _ordered_unique_weekdays(days):
+    if len(days) != len(set(days)):
+        raise ValueError('Proration weekdays must be unique')
+    return sorted(days)
+
+
+QuotaProrationWeekdays = Annotated[
+    list[Annotated[int, Field(ge=0, le=6, strict=True)]],
+    Field(min_length=1, max_length=7, json_schema_extra={'uniqueItems': True}),
+    AfterValidator(_ordered_unique_weekdays),
+]
 
 
 class BlockQuota(Schema):
@@ -3134,6 +3162,7 @@ class BlockQuota(Schema):
     prorate_department_days: bool = False
     proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
+    proration_weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
     weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
@@ -4562,12 +4591,13 @@ class QuotaProration(Schema):
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)
-    full_working_days: int = Field(gt=0)
+    full_working_days: int = Field(ge=0)
     starts_on: date
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 

@@ -26,7 +26,7 @@ jobs:
       UNIT_COUNT: ${{ inputs.unit_count }}
       BROWSER_COUNT: ${{ inputs.browser_count }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
-      PR_LOCAL_INPUTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
+      SHARD_LOCAL_WEB: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch) }}
       REPLICA: ${{ inputs.replica }}
       BASE_SHA: ${{ inputs.base_sha }}
       CENSUS_BASE_DIR: ${{ github.workspace }}/.base-census
@@ -48,6 +48,27 @@ jobs:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - name: Load the merge-group liveness check
+      if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.workflow_sha }}
+        path: .merge-group-liveness
+        sparse-checkout: .github/scripts/merge_group_liveness.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Require the current merge group
+      if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      working-directory: .
+      run: |
+        guard="$RUNNER_TEMP/merge-group-liveness"
+        mkdir -p "$guard/.github/scripts"
+        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard/.github/scripts/"
+        cd "$guard"
+        python3 -I .github/scripts/merge_group_liveness.py
+        printf 'CI_MERGE_GROUP_LIVENESS=%s\n' "$guard" >> "$GITHUB_ENV"
     - name: Validate the Checks artifact attempt
       working-directory: .
       env:
@@ -150,7 +171,7 @@ jobs:
         test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
         git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
     - name: Load artifact transport from the workflow commit
-      if: env.PR_LOCAL_INPUTS != 'true' || inputs.suite == 'browser'
+      if: env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.workflow_sha }}
@@ -171,14 +192,14 @@ jobs:
       run: |
         set -o pipefail
         inputs=()
-        if [ "$PR_LOCAL_INPUTS" != true ]; then
+        if [ "$SHARD_LOCAL_WEB" != true ]; then
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
         fi
         if [ "$SUITE" = browser ]; then
           inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
-          if [ "$PR_LOCAL_INPUTS" = true ]; then
+          if [ "$SHARD_LOCAL_WEB" = true ]; then
             test "${#SHARD_PLAN}" -gt 0
             test "${#SHARD_PLAN}" -le 65536
             mkdir -p "$RUNNER_TEMP/checks-plan"
@@ -207,18 +228,28 @@ jobs:
         echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/public-ci-playwright" >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
       run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
         python3 -m venv "$CI_PYTHON_TEMP/public-ci-venv"
         "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
-    - name: Build web inputs for default-branch PR shards
-      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
+    - name: Build web inputs on the shard
+      if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
       run: |
         python scripts/build_web.py
         python scripts/compiled_client.py stamp
     - name: Restore the locked Chromium and install system dependencies
       if: inputs.suite == 'browser'
       run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
         tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/hosted-shared/ci-browser.tar"
         apt_bundle="$RUNNER_TEMP/public-ci-apt"
         recorded_image=$(cat "$apt_bundle/image-version" 2>/dev/null || true)
@@ -296,14 +327,21 @@ jobs:
       env:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
+        CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule')
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      run: python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
+      run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
+        python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run --suite "$SUITE" --shard "$SHARD_INDEX" --replica "$REPLICA" --base-sha "$BASE_SHA" --plan-sha256 "$PLAN_SHA256" --measurement "$MEASUREMENT"
     - name: Retain first-attempt reports and failure evidence
       id: evidence
-      if: always()
+      if: always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true')
       # A transient artifact-service timeout must not discard a finished shard; the next step retries once.
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -319,7 +357,7 @@ jobs:
         if-no-files-found: error
         retention-days: 7
     - name: Retry the evidence upload once
-      if: always() && steps.evidence.outcome == 'failure'
+      if: always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true') && steps.evidence.outcome == 'failure'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: ci-test-${{ github.run_attempt }}-${{ inputs.suite }}-${{ inputs.shard }}-${{ inputs.replica }}
@@ -345,6 +383,9 @@ jobs:
       suite:
         type: string
         required: true
+      pr_unit_only:
+        type: boolean
+        default: false
       shard:
         type: number
         required: true
