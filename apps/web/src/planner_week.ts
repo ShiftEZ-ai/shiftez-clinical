@@ -940,8 +940,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},bands?'Week':({service:'Service',type:'Duty type',location:'Location',time:'Duty time',none:'Session'} as Record<string,string>)[weekView.groupBy]));
   const weekendMark=<E extends Element>(n:E)=>markWeekend(key,n);
   /** A day's numbers and bar, entered in the key while they count something (a day without sessions says "—"). */
-  const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov'},checked?'3/4':'3'),
-    (checked?'Day numbers: places filled / needed (bar red when short)':'Day numbers: sessions')+(filtered?' (filtered sessions)':''),3);
+  const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov lg-sample','aria-hidden':'true'},checked?'e.g. 3/4':'e.g. 3'),
+    (checked?'Day numbers (example): places filled / needed, bar red when short':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
   /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
   function dayHead(day:string){
     const t=tally(onDay(day));

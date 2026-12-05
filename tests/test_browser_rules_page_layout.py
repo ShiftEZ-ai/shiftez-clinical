@@ -391,3 +391,30 @@ def test_rules_page_rules_list_scroll_reaches_last_workload_line(browser, live_s
         assert last.evaluate('e=>{const r=e.getBoundingClientRect(),s=e.closest(".rt-scroll").getBoundingClientRect();return r.bottom<=s.bottom+1}')
     finally:
         context.close()
+
+
+def test_rule_line_numbers_carry_contract_unit_and_days_stay_one_line(browser, live_server, h):
+    """S-22: numeric rule columns show their contract unit in the heading and editors, and short Days ranges
+    (Sun–Sat) stay on one line without wrapping mid-range."""
+    flag(h, legacy=False)
+    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}}, weekdays=list(range(7)))])
+    v2_rule(h, 'days_off_together', [line({'min': {'value': 20, 'level': 'medium'}}, weekdays=list(range(7)))])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        for rule_id, unit in (('duty_spacing', 'hours'), ('days_off_together', 'days')):
+            navigate(page, f'rules/{rule_id}')
+            head = page.locator('[data-table=rule-line-db] thead th[data-col="n_min"]')
+            expect(head).to_contain_text(f'Min ({unit})')
+            days = page.locator('[data-table=rule-line-db] tbody td[data-col="days"] .rc-days-nowrap').first
+            expect(days).to_have_text('Sun–Sat')
+            assert days.evaluate("""e => {
+              const cs = getComputedStyle(e), r = e.getBoundingClientRect(), lh = parseFloat(cs.lineHeight) || 20;
+              return cs.whiteSpace === 'nowrap' && r.height <= lh * 1.5;
+            }""")
+            # Inline editor shows the unit beside the field without changing its accessible name.
+            page.locator('[data-table=rule-line-db] tbody td[data-col="n_min"]').first.click()
+            editor = page.get_by_role('dialog', name='Edit Min')
+            expect(editor.locator('.rc-num-unit')).to_have_text(unit)
+            page.keyboard.press('Escape')
+    finally:
+        context.close()

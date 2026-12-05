@@ -196,3 +196,30 @@ def test_unknown_attention_kind_without_drafts_has_words(client_modules):
         capture_output=True, text=True, check=True, timeout=15,
     )
     assert result.stdout.strip() == 'Future issue'
+
+
+def test_column_unit_and_inherited_unit_words_read_contract_metadata(client_modules):
+    """S-22: number column units come from the contract entry or its single slot field, never hard-coded; lines with
+    only inherited numbers still resolve their unit words."""
+    got = _evaluate(
+        client_modules,
+        """({
+          travel: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='travel_between_places'), 'min'),
+          spacingMin: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='duty_spacing'), 'min'),
+          spacingApply: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='duty_spacing'), 'apply'),
+          workload: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'), 'max'),
+          people: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='people_per_session'), 'min'),
+          inheritedOne: m.unitWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='days_off_together'), {numbers:{}}, {min:{value:1,from:'l0'}}),
+          inheritedMany: m.unitWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='days_off_together'), {numbers:{}}, {min:{value:20,from:'l0'}}),
+        })""",
+        {},
+    )
+    assert got == {
+        'travel': 'minutes',
+        'spacingMin': 'hours',
+        'spacingApply': '',
+        'workload': '',
+        'people': 'people',
+        'inheritedOne': 'day',
+        'inheritedMany': 'days',
+    }, got
