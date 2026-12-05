@@ -75,6 +75,6 @@ def test_failed_job_error_codes_read_as_plain_words(client_modules):
     assert got['WORKER_LOST'] == 'Interrupted before it finished — run again'
     assert got['ACCESS_REVOKED'] == 'Access changed while it ran'
     assert got['SOME_NEW_CODE'] == 'Stopped before it finished — run again'
-    assert got['None'] == '' and got[''] == ''
+    assert got['null'] == '' and got[''] == ''
     for code in ('STALE_INPUTS', 'ISSUE_GONE', 'SOLVER_RULE_INCOMPATIBLE', 'WORKER_LOST', 'ACCESS_REVOKED', 'SOME_NEW_CODE'):
         assert code not in got[code]
