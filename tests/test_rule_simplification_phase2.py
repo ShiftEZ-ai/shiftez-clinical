@@ -149,7 +149,7 @@ def test_line_contract_for_people_ranks_and_numbers():
 
 
 def test_balance_preferences_become_balance_goals_with_what_changes():
-    physical, virtual = SERVICE['Physical ZZ'], SERVICE['Virtual ZZ']
+    physical, virtual = SERVICE['Physical UCC'], SERVICE['Virtual UCC']
     services = {physical: {'mode': 'physical'}, virtual: {'mode': 'virtual'}}
     ucc = {'service_ids': [physical, virtual]}
     pref = lambda name, scope=ucc, **r: rule(name, {'kind': 'allocation_preference', 'priority': 0, **r}, scope, severity='advisory')  # noqa: E731
@@ -213,7 +213,7 @@ def test_overtime_switched_off_by_retired_limits_points_at_the_limits_in_force()
 
 def test_can_work_at_is_a_dated_person_condition():
     from datetime import datetime
-    clinic = SERVICE['Physical ZZ']
+    clinic = SERVICE['Physical UCC']
     data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'people': {PERSON['Kopofiku']: {}},
             'eligibilities': [{'id': 'e', 'person_id': PERSON['Kopofiku'], 'service_id': clinic, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}]}
     tree = {'match': 'all', 'conditions': [{'field': 'eligible_service_ids', 'op': 'any', 'values': [clinic]}]}

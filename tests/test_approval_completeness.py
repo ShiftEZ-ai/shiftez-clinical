@@ -36,18 +36,24 @@ def checked_approval(h, **fields):
     return h, workspace, policy, job
 
 
-@pytest.mark.parametrize('change', ['none', 'other_workspace', 'other_rota_shift'])
+@pytest.mark.parametrize('change', ['none', 'other_workspace', 'other_rota_shift', 'archive', 'coarse_revision'])
 def test_review_ready_receipt_remains_activatable_after_unrelated_changes(approval_receipt, change):
     h, workspace, policy, job = approval_receipt
-    if change != 'none':
+    if change == 'coarse_revision':
+        # Also exercise the fallback when a coarse invalidation cannot prove currency.
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    elif change != 'none':
         other = h.workspace('Unrelated historical rota', start='2025-01-05', end='2025-01-12')
         if change == 'other_rota_shift':
             h.shift(other, start='2025-01-06T08:00:00+03:00', end='2025-01-06T12:00:00+03:00', people=[])
+        if change == 'archive':
+            h.lifecycle(other, 'archive')
     with transaction(h.app.state.engine) as db:
         current = db.get(m.Workspace, workspace['id'])
         receipt = db.get(m.Job, job['id'])
         hint = receipt.read_metadata['input_snapshot']['currency_hint']
-        assert currency_match(hint, currency_hint(db, current)) is (change == 'none')
+        assert currency_match(hint, currency_hint(db, current)) is (change != 'coarse_revision')
         assert receipt.input_fingerprint == feasibility_fingerprints(db, [current])[current.id]
     review = h.get('approver', f"/api/policies/{policy['id']}/review")
     effect, = review['effect']

@@ -27,7 +27,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 1
+_HOME_PROJECTION_VERSION = 2
 
 
 def _home_stamp(db, actor, now, max_days):
@@ -79,7 +79,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks)
+    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -93,7 +93,8 @@ def rota_strip(db, actor, start, end, limit, offset):
                 check_status=check_job['status'] if check_job else None,
                 check_queued_at=check_job['queued_at'] if check_job else None)
             value = {**value, 'summary': {key: summary[key] for key in (
-                'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps', 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
+                'session_count', 'places_needed', 'places_filled', 'places_open', 'sessions_with_gaps',
+                'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
         value['fresh'] = bool(checks[row.id]['checked'] and checks[row.id]['fingerprint'] == current_inputs.get(row.id))
         workspaces.append({**{key: getattr(row, key) for key in ('id', 'status', 'starts_on', 'ends_on', 'base_publication_id')},
                            'name': names[row.id],
@@ -166,7 +167,7 @@ def _home_uncached(db, actor, *, max_days):
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
         # Home reads saved currency. Unknown submitted rotas get no review offer.
-        current_inputs = cheap_fingerprints(db, live, checks=checks)
+        current_inputs = cheap_fingerprints(db, live, checks=checks, confirm_catalogue_changes=True)
         if can("coordinator", "approver", "programme_lead"):
             unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
             if unconfirmed:
@@ -434,12 +435,13 @@ def home(db, actor, *, settings=None):
     from .notification_audience import is_test_identity
     stamp = (_HOME_PROJECTION_VERSION, _home_stamp(db, actor, now, max_days),
              settings.publish_test_people_only, is_test_identity(actor))
-    from .read_projections import cached_department
-    if db is not None:
+    from .read_projections import cached_department, department_anchor, department_audience
+    audience = department_audience(db, actor, ('home', max_days))
+    if (anchor := department_anchor(db, actor.department_id)) is not None:
         return cached_department(db, actor, 'home', digest([stamp, max_days]),
                                  lambda: _home_uncached(db, actor, max_days=max_days),
-                                 audience_values=('home', max_days))
-    key = (actor.department_id, actor.identity_id, tuple(sorted(actor.roles)), max_days, stamp)
+                                 anchor=anchor, audience=audience)
+    key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
         if cached is not None:

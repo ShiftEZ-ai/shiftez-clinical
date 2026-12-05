@@ -2,14 +2,14 @@
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, inspect, literal, select, union_all
+from sqlalchemy import func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import DRAFT_POLICY_BASIS, draft_policy_hint
 from packages.domain.input_manifest import digest
 from .planning import health
 from .conditional_reads import revision_etag
-from .read_projections import cached, source_identity, CANONICAL_AUDIENCE
+from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 
 
 def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False):
@@ -85,17 +85,16 @@ def workspace_list_etag(db, actor, representation):
         func.max(m.Workspace.created_at),
         func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on)
     ).where(m.Workspace.department_id == actor.department_id)).one()
-    publication_stamp = db.execute(select(func.count(m.Publication.id),
-        func.coalesce(func.sum(m.Publication.revision), 0), func.max(m.Publication.revision),
-        func.max(m.Publication.created_at)).where(m.Publication.department_id == actor.department_id)).one()
-    change_stamp = db.execute(select(func.count(m.PublicationChangeList.id),
-        func.coalesce(func.sum(m.PublicationChangeList.revision), 0),
-        func.max(m.PublicationChangeList.revision), func.max(m.PublicationChangeList.created_at)).where(
-            m.PublicationChangeList.department_id == actor.department_id)).one()
-    fork_stamp = db.execute(select(func.count(m.WorkspaceForkBase.id),
-        func.coalesce(func.sum(m.WorkspaceForkBase.revision), 0),
-        func.max(m.WorkspaceForkBase.revision), func.max(m.WorkspaceForkBase.created_at)).where(
-            m.WorkspaceForkBase.department_id == actor.department_id)).one()
+    def stamp_rows(model):
+        return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
+                      func.max(model.revision), func.max(model.created_at)).where(
+                          model.department_id == actor.department_id).subquery()
+
+    publications = stamp_rows(m.Publication)
+    change_lists = stamp_rows(m.PublicationChangeList)
+    fork_bases = stamp_rows(m.WorkspaceForkBase)
+    related = db.execute(select(publications, change_lists, fork_bases).select_from(publications)
+                         .join(change_lists, true()).join(fork_bases, true())).one()
     # Access versions are immutable history. Every access transition also
     # increments the owning workspace revision, so workspace_stamp already
     # invalidates this ETag; scanning the full access history here was a
@@ -106,8 +105,8 @@ def workspace_list_etag(db, actor, representation):
                          sorted(actor.roles), representation,
                          (department.revision, department.catalogue_revision, organisation.revision,
                           organisation.input_revision, organisation.availability_revision,
-                          today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id), tuple(publication_stamp),
-                          tuple(change_stamp), tuple(fork_stamp), DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION))
+                          today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
+                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION))
 
 
 def summary_etag(db, actor, workspace, view, group_version_id):
@@ -194,43 +193,40 @@ def check_projection(workspace, check):
         'health': health(SimpleNamespace(validation=check, accepted_issues=workspace.accepted_issues))}
 
 
-def _stored_check_stamps(db, workspace_ids):
-    if not workspace_ids:
-        return {}
-    projection = m.WorkspaceReadProjection
-    return dict(db.execute(select(projection.workspace_id, projection.stamp).where(
-        projection.workspace_id.in_(workspace_ids), projection.audience == CANONICAL_AUDIENCE,
-        projection.kind == 'stored_check')).all())
-
-
-def check_stamp(db, workspace, *, stored_stamps=None, validation=...):
-    # Deferred collection reads must reuse the compact projection without hydrating
-    # the full validation JSON; write listeners still include the changed value.
-    if validation is ... and 'validation' not in workspace.__dict__:
-        if stored_stamps is None:
-            stored_stamps = _stored_check_stamps(db, [workspace.id])
-        stamp = stored_stamps.get(workspace.id)
-        if stamp is not None:
-            return stamp
+def check_stamp(db, workspace, *, validation=...):
     return digest([source_identity(db), workspace.revision, workspace.accepted_issues,
                    workspace.validation if validation is ... else validation])
 
 
 def stored_checks(db, workspaces):
     workspaces = {w.id: w for w in workspaces}
-    stamps = _stored_check_stamps(db, [wid for wid, w in workspaces.items() if 'validation' not in w.__dict__])
-    def acquire(ids):
-        result = {wid: check_projection(workspaces[wid], workspaces[wid].validation) for wid in ids
-                  if 'validation' in workspaces[wid].__dict__}
-        missing = set(ids) - result.keys()
-        if missing:
-            rows = db.execute(select(m.Workspace.id, m.Workspace.validation).where(
-                m.Workspace.id.in_(missing)).execution_options(yield_per=1))
-            for wid, check in rows:
-                result[wid] = check_projection(workspaces[wid], check)
-        return result
-    return cached(db, workspaces, 'stored_check',
-                  {wid: check_stamp(db, w, stored_stamps=stamps) for wid, w in workspaces.items()}, build_many=acquire)
+    if not workspaces:
+        return {}
+    writing = db.connection().info.get('rota_write') or db.new or db.dirty
+    projection = m.WorkspaceReadProjection
+    stored = {} if writing else {wid: (stamp, value) for wid, stamp, value in db.execute(
+        select(projection.workspace_id, projection.stamp, projection.value).where(
+            projection.workspace_id.in_(workspaces), projection.audience == CANONICAL_AUDIENCE,
+            projection.kind == 'stored_check'))}
+    checks = {wid: value for wid, (_, value) in stored.items()}
+    backfill = {}
+    for wid, workspace in workspaces.items():
+        if 'validation' in workspace.__dict__:
+            stamp = check_stamp(db, workspace)
+            if wid not in stored or stored[wid][0] != stamp:
+                checks[wid] = check_projection(workspace, workspace.validation)
+                if wid not in stored:
+                    backfill[wid] = stamp
+    if missing := workspaces.keys() - checks.keys():
+        rows = db.execute(select(m.Workspace.id, m.Workspace.validation).where(
+            m.Workspace.id.in_(missing)).execution_options(yield_per=1))
+        for wid, validation in rows:
+            workspace = workspaces[wid]
+            checks[wid] = check_projection(workspace, validation)
+            backfill[wid] = check_stamp(db, workspace, validation=validation)
+    if backfill and not writing and not db.info.get('_activation_read'):
+        _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: checks[wid] for wid in backfill}, backfill, insert_only=True)
+    return checks
 
 
 def store_check(_mapper, connection, workspace):
