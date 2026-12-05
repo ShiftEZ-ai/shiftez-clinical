@@ -31,10 +31,11 @@ def eligibility_losses(db, actor, credential, before=None, *, proposed_dates=Non
 
 
 def _grant_hits(db, actor, credential, previous_grant, by_workspace):
-    """Upcoming published duties losing a skill seat, supervisor or named lead."""
+    """Upcoming published duties with lost cover or changed team lead groups."""
     from apps.api.serialization import record
     from apps.api.snapshots import domain_snapshot, snapshot_inputs
     from packages.domain.conditions import active_rules
+    from packages.domain.leadership import ordered_group_memberships
     from packages.domain.recurrence import inactive
     from packages.domain.validation import cover_role_changed, cover_role_context, effective_type_definition
 
@@ -68,10 +69,13 @@ def _grant_hits(db, actor, credential, previous_grant, by_workspace):
         for duty in base['shifts']:
             if duty['id'] not in focus or inactive(duty):
                 continue
+            assignments = [p for p in duty['participants'] if p['person_id'] == pid and aware(p['end']) > now]
+            if not assignments:
+                continue
             definition = effective_type_definition(inputs, duty)
-            for assignment in duty['participants']:
-                if (assignment['person_id'] == pid and aware(assignment['end']) > now
-                        and cover_role_changed(inputs, issued, duty, assignment, definition, loss_only=True)):
+            groups_changed = ordered_group_memberships(inputs, duty) != ordered_group_memberships(issued, duty)
+            for assignment in assignments:
+                if groups_changed or cover_role_changed(inputs, issued, duty, assignment, definition, loss_only=True):
                     hits.append({'publication_id': pub.id, 'shift_id': duty['id'], 'assignment_id': assignment['id'],
                                  'person_id': pid, 'person': person.display_name, 'type': duty['type_snapshot']['name'],
                                  'service_id': credential.service_id, 'start': aware(assignment['start']).isoformat(),
