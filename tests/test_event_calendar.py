@@ -147,20 +147,20 @@ def test_calendar_settings_are_revisioned_scoped_and_survive_link_rotation(h):
     assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
 
     def set_detail(link, detail, status=200):
-        return h.command("staff", "calendar_feed.settings", {"detail": detail}, link["id"], link["revision"], status)
+        return h.command("staff", "calendar_feed.settings", {"detail": detail}, link["feed_id"], link["revision"], status)
 
     detailed = set_detail(shown, "event_date")
-    assert detailed["id"] == shown["id"] != saved["id"] and detailed["revision"] == saved["revision"]
+    assert detailed["feed_id"] == shown["feed_id"] != saved["feed_id"] and detailed["revision"] == saved["revision"]
     assert h.get("staff", "/api/calendar-feed")["hidden_event_type_ids"] == [row["event_type_id"]]
     assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
     assert set_detail(saved, "event", 409)["error"]["code"] == "STALE_REVISION"
     private = set_detail(detailed, "generic")
     assert set_detail(detailed, "event_date", 409)["error"]["code"] == "STALE_REVISION"
     current = h.get("staff", "/api/calendar-feed")
-    assert (current["id"], current["revision"], current["detail"]) == (private["id"], private["revision"], "generic")
+    assert (current["feed_id"], current["revision"], current["detail"]) == (private["feed_id"], private["revision"], "generic")
     assert current["hidden_event_type_ids"] == [row["event_type_id"]]
     assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
-    cleared = h.command("staff", "calendar_feed.settings", {"hidden_event_type_ids": []}, current["id"], current["revision"])
+    cleared = h.command("staff", "calendar_feed.settings", {"hidden_event_type_ids": []}, current["feed_id"], current["revision"])
     assert cleared["hidden_event_type_ids"] == [] and cleared["detail"] == "generic"
     assert f"UID:event-{row['id']}@rota.invalid" in h.client("staff").get(rotated["path"]).text
     h.command("staff", "calendar_feed.revoke")

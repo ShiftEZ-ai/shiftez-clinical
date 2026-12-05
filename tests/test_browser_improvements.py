@@ -293,7 +293,7 @@ def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, 
     h.publish(h.shift(h.workspace('Subscribed rota'), people=[me])['workspace'])
     feed = h.command('staff', 'calendar_feed.create', {})
     h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=feed['revision'])
-    hidden = [event_type(h)['id']] if replace_link else []
+    hidden = [event_type(h)['feed_id']] if replace_link else []
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'insights/exports')
@@ -309,7 +309,7 @@ def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, 
             # The replacement reaches the same revision as the edit whose Undo is still on screen.
             replacement = h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': hidden},
                                     revision=replacement['revision'])
-            assert replacement['id'] != saved['id']
+            assert replacement['feed_id'] != saved['feed_id']
             current = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, revision=replacement['revision'])
             assert current['revision'] == saved['revision']
         else:
@@ -321,11 +321,11 @@ def test_calendar_detail_undo_refuses_a_superseded_change(browser, live_server, 
         assert undo.value.status == 409 and undo.value.json()['error']['code'] == 'STALE_REVISION'
         attempted = undo.value.request.post_data_json
         assert (attempted['target_id'], attempted['expected_revision'], attempted['payload']) == (
-            saved['id'], saved['revision'], {'detail': 'event_date'})
+            saved['feed_id'], saved['revision'], {'detail': 'event_date'})
         expect(page.get_by_text('This record changed while you were working. Your change was not saved.', exact=True)).to_be_visible()
         expect(shows.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
         stored = h.get('staff', '/api/calendar-feed')
-        assert all(stored[k] == current[k] for k in ('id', 'revision', 'detail', 'hidden_event_type_ids'))
+        assert all(stored[k] == current[k] for k in ('feed_id', 'revision', 'detail', 'hidden_event_type_ids'))
     finally:
         context.close()
 
@@ -369,8 +369,9 @@ def reopen_calendar(page, later_visit):
     else:
         panel = page.locator('#main .subscription')
         panel.evaluate("n => n.dataset.previousPanel = 'true'")
-        page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-        expect(page.locator('#main .subscription:not([data-previous-panel])')).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed')):
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+        expect(page.locator('#main .subscription[data-previous-panel]:not([inert])')).to_be_visible()
     expect(page.get_by_role('radiogroup', name='Shows', exact=True)).to_be_visible()
 
 
@@ -395,7 +396,7 @@ def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live
         else:
             expect(link).to_be_visible()
             assert page.request.get(link.input_value()).ok
-        assert h.get('staff', '/api/calendar-feed')['id'] == saved['id']
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == saved['feed_id']
     finally:
         context.close()
 
@@ -404,7 +405,7 @@ def test_delayed_creation_shows_private_link_only_in_its_own_visit(browser, live
                          ids=['same-visit-newer-revision', 'later-visit-newer-revision', 'replacement-link'])
 def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server, h, later_visit, replace):
     feed = h.command('staff', 'calendar_feed.create', {})
-    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['id'], feed['revision'])
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'insights/exports')
@@ -414,8 +415,8 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
         saved = h.get('staff', '/api/calendar-feed')
         assert saved['detail'] == 'generic'
         target = h.command('staff', 'calendar_feed.create', {}) if replace else saved
-        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, target['id'], target['revision'])
-        assert (current['id'] != saved['id']) == replace
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, target['feed_id'], target['revision'])
+        assert (current['feed_id'] != saved['feed_id']) == replace
         assert (current['revision'] < saved['revision']) == replace
         reopen_calendar(page, later_visit)
         detailed = page.get_by_role('radio', name='Event and date', exact=True)
@@ -432,7 +433,7 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
         expect(page.get_by_text('Calendar shows: Generic.', exact=True)).to_have_count(0)
         expect(detailed).to_have_attribute('aria-checked', 'true')
         stored = h.get('staff', '/api/calendar-feed')
-        assert (stored['id'], stored['revision'], stored['detail']) == (current['id'], current['revision'], 'event_date')
+        assert (stored['feed_id'], stored['revision'], stored['detail']) == (current['feed_id'], current['revision'], 'event_date')
     finally:
         context.close()
 
@@ -440,7 +441,7 @@ def test_delayed_privacy_reply_preserves_more_recent_status(browser, live_server
 @pytest.mark.parametrize('stale_edit', [True, False], ids=['rejected-revision', 'delayed-newer-status'])
 def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, h, stale_edit):
     feed = h.command('staff', 'calendar_feed.create', {})
-    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['id'], feed['revision'])
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, feed['feed_id'], feed['revision'])
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page, 'insights/exports')
@@ -452,7 +453,7 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
         assert saved['detail'] == 'generic'
         reopen_calendar(page, False)
         expect(generic).to_have_attribute('aria-checked', 'true')
-        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, saved['id'], saved['revision'])
+        current = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, saved['feed_id'], saved['revision'])
         path = '**/api/calendar-feed'
         held = []
 
@@ -497,7 +498,7 @@ def test_calendar_accepts_only_confirmed_privacy_evidence(browser, live_server, 
             reload_settings.click()
             expect(detailed).to_have_attribute('aria-checked', 'true')
         stored = h.get('staff', '/api/calendar-feed')
-        assert (stored['id'], stored['revision'], stored['detail']) == (saved['id'], saved['revision'] + 1, 'event_date')
+        assert (stored['feed_id'], stored['revision'], stored['detail']) == (saved['feed_id'], saved['revision'] + 1, 'event_date')
     finally:
         context.close()
 
@@ -515,7 +516,7 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
         page.wait_for_function('() => window.calendarCommitted')
         assert not h.get('staff', '/api/calendar-feed')['active']
         replacement = h.command('staff', 'calendar_feed.create', {})
-        assert replacement['id'] != first['id']
+        assert replacement['feed_id'] != first['feed_id']
         if hold_status:
             held = []
 
@@ -524,7 +525,7 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
                     route.fulfill(status=500, json={'error': {'code': 'READ_FAILED', 'message': 'Cannot load calendar settings.'}})
                     return
                 response = route_fetch(route)
-                assert response.ok and response.json()['id'] == replacement['id']
+                assert response.ok and response.json()['feed_id'] == replacement['feed_id']
                 held.append((route, response))
                 page.evaluate('window.replacementHeld = true')
 
@@ -545,7 +546,7 @@ def test_delayed_stop_does_not_report_a_replacement_link_stopped(browser, live_s
             reopen_calendar(page, False)
         expect(page.get_by_text('Calendar link stopped.', exact=True)).to_have_count(0)
         expect(page.get_by_role('button', name='More link actions', exact=True)).to_be_visible()
-        assert h.get('staff', '/api/calendar-feed')['id'] == replacement['id']
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == replacement['feed_id']
     finally:
         context.close()
 
@@ -563,10 +564,11 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
         installed = h.get('staff', '/api/calendar-feed')
         with other.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as refused:
             other.get_by_role('button', name='Subscribe in my calendar').click()
-        assert refused.value.request.post_data_json['payload'] == {'if_inactive': True}
+        assert refused.value.request.post_data_json['payload'] == {
+            'expected_feed_id': None, 'expected_person_id': installed['person_id']}
         expect(other.get_by_role('button', name='More link actions')).to_be_visible()
         expect(other.get_by_label('Your private calendar link')).to_have_count(0)
-        assert h.get('staff', '/api/calendar-feed')['id'] == installed['id']
+        assert h.get('staff', '/api/calendar-feed')['feed_id'] == installed['feed_id']
         assert first.request.get(link.input_value()).ok
     finally:
         next_context.close()
@@ -600,19 +602,21 @@ def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_ser
         link = peer.get_by_label('Your private calendar link', exact=True)
         expect(link).to_be_visible()
         path = link.input_value()
-        peer_id = installed.value.json()['id']
+        peer_id = installed.value.json()['feed_id']
         if discover_before_loss:
             reopen_calendar(page, False)
             held[0].abort('failed')
         else:
             page.get_by_role('button', name='Reload calendar settings').click()
         expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
-        page.get_by_role('button', name='More link actions').click()
-        page.get_by_role('menuitem', name='Stop sharing', exact=True).click()
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as stop:
-            page.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
-        assert stop.value.request.post_data_json['target_id'] == peer_id
-        expect(page.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
+        # The landed visit holds other link actions until its in-flight Subscribe settles.
+        expect(page.get_by_role('button', name='More link actions')).to_be_disabled()
+        peer.get_by_role('button', name='More link actions').click()
+        peer.get_by_role('menuitem', name='Stop sharing', exact=True).click()
+        with peer.expect_response(lambda r: r.url.endswith('/api/commands') and r.ok) as stop:
+            peer.get_by_role('menuitem', name='Confirm? Stop sharing', exact=True).click()
+        assert stop.value.request.post_data_json['payload']['expected_feed_id'] == peer_id
+        expect(peer.get_by_text('Calendar link stopped.', exact=True)).to_be_visible()
         stopped = h.get('staff', '/api/calendar-feed')
         assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
         page.wait_for_function('() => window.heldSubscribe >= 2')
@@ -623,7 +627,7 @@ def test_undelivered_subscribe_cannot_reverse_a_confirmed_stop(browser, live_ser
         assert delayed.request.post_data_json['expected_revision'] == before['binding_revision']
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.status == 409) as stale:
             delayed.continue_()
-        assert stale.value.json()['error']['code'] == 'STALE_REVISION'
+        assert stale.value.json()['error']['code'] == 'STALE_CALENDAR_FEED'
         expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
         assert h.get('staff', '/api/calendar-feed') == stopped and peer.request.get(path).status == 404
     finally:
@@ -704,7 +708,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         reload_settings = page.get_by_role('button', name='Reload calendar settings', exact=True)
         expect(reload_settings).to_be_visible()
         delayed.fulfill(response=reply)
-        expect(page.locator('#main .subscription:not([data-original-panel])')).to_be_visible()
+        expect(page.locator('#main .subscription[data-original-panel]:not([inert])')).to_be_visible()
         if not newer:
             expect(reload_settings).to_be_visible()
             expect(page.get_by_role('radio', name='Generic', exact=True)).to_have_count(0)
@@ -719,7 +723,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         else:
             expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()
         assert current['active'] == (action != 'stop')
-        assert (current['id'] != before['id']) == (action in ('subscribe', 'rotate', 'stop'))
+        assert (current['feed_id'] != before['feed_id']) == (action in ('subscribe', 'rotate', 'stop'))
         assert h.get('staff', '/api/calendar-feed')['revision'] == current['revision']
         if action == 'subscribe':
             # This create committed, but every reply was lost and the client retained its operation key.
@@ -737,7 +741,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
             link = page.get_by_label('Your private calendar link', exact=True)
             expect(link).to_be_visible()
             active = h.get('staff', '/api/calendar-feed')
-            assert active['id'] == fresh.value.json()['id'] != current['id']
+            assert active['feed_id'] == fresh.value.json()['feed_id'] != current['feed_id']
             assert active['active'] and page.request.get(link.input_value()).ok
     finally:
         context.close()

@@ -42,17 +42,19 @@ def feed_command(db, actor, command):
             old.hidden_event_type_ids = sorted(ids)
         old.detail = value.detail or old.detail
         old.revision += 1
-        return {"active": True, "id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
+        return {"active": True, "feed_id": old.id, "revision": old.revision, "hidden_event_type_ids": old.hidden_event_type_ids,
                 "detail": old.detail}
-    if "if_inactive" in command.payload:
-        require(command.kind == "calendar_feed.create" and command.target_id is None
-                and command.payload["if_inactive"] is True, "VALUE_INVALID", "Use Subscribe to start an inactive link.", 422)
-        require(command.expected_revision is not None, "REVISION_REQUIRED", "Reload the calendar settings before subscribing.", 428)
-        require(old is None and command.expected_revision == binding_revision, "STALE_REVISION",
-                "Your calendar link has changed. Review its current settings.", 409)
-    if command.target_id is not None:
-        require(old is not None and old.id == command.target_id, "STALE_REVISION",
-                "Your calendar link has changed. Review its current settings.", 409)
+    if command.payload:  # an empty payload is the unguarded form older clients send
+        change = s.CalendarFeedChangeInput.model_validate(command.payload)
+        # The person shown when the control was offered: a binding changed since then never gets this reader's link.
+        require(change.expected_person_id == actor.person_id and change.expected_feed_id == (old.id if old else None),
+                "STALE_CALENDAR_FEED", "The calendar subscription changed. Check its current state before trying again.", 409)
+        if old:
+            expected(old, command.expected_revision)
+        elif command.kind == "calendar_feed.create" and command.expected_revision is not None:
+            # An older Subscribe cannot make a new link after someone else created and then stopped one.
+            require(command.expected_revision == binding_revision, "STALE_CALENDAR_FEED",
+                    "The calendar subscription changed. Check its current state before trying again.", 409)
     if old:
         old.revoked, old.revision = True, old.revision + 1
     if command.kind == "calendar_feed.revoke":
@@ -64,7 +66,7 @@ def feed_command(db, actor, command):
     db.add(feed)
     db.flush()
     # The secret is shown once; only its hash is stored.
-    return {"created": True, "id": feed.id, "path": f"/calendar/{token}.ics", "revision": feed.revision,
+    return {"created": True, "path": f"/calendar/{token}.ics", "feed_id": feed.id, "revision": feed.revision,
             "hidden_event_type_ids": feed.hidden_event_type_ids, "detail": feed.detail}
 
 

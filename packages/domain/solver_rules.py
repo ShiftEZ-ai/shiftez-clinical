@@ -19,7 +19,8 @@ from .rule_serialization import stored_definition
 # 42: keep weighted service-mode balance within staffing demand.
 # 43: scope staffing exemptions to duties that can meet the demand.
 # 44: retain both bounds of contradictory team lead ranges in frozen inputs.
-COMPILER_VERSION = 'cp-sat-44'
+# 45: bind mandatory supervision spread to the selected attendance and named pairs.
+COMPILER_VERSION = 'cp-sat-45'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

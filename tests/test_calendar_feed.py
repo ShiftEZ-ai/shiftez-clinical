@@ -29,40 +29,76 @@ def events(response):
             for block in unfolded.split('BEGIN:VEVENT\r\n')[1:]]
 
 
-@pytest.mark.parametrize('kind', ['calendar_feed.create', 'calendar_feed.revoke'])
-def test_link_action_does_not_replace_or_stop_a_different_subscription(h, kind):
-    first = h.command('staff', 'calendar_feed.create', {})
-    replacement = h.command('staff', 'calendar_feed.create', {}, first['id'])
-    refused = h.command('staff', kind, {}, first['id'], status=409)
-    assert refused['error']['code'] == 'STALE_REVISION'
-    current = h.get('staff', '/api/calendar-feed')
-    assert current['active'] and current['id'] == replacement['id']
-    h.command('staff', 'calendar_feed.revoke', {}, replacement['id'])
-    assert not h.get('staff', '/api/calendar-feed')['active']
+def feed_change(h, kind, seen, revision=None, person=None, payload=None):
+    payload = payload or {'expected_feed_id': seen, 'expected_person_id': person or h.get('staff', '/api/me')['person_id']}
+    reply = h.client('staff').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
+        json={'kind': 'calendar_feed.' + kind, 'payload': payload, 'expected_revision': revision})
+    return reply.status_code  # a successful response can contain a bearer link
 
 
-def test_subscribe_only_if_inactive_preserves_existing_link_and_legacy_rotation(h):
-    use = {'if_inactive': True}
+def feed_rows(h):
+    with transaction(h.app.state.engine) as db:
+        return [(f.id, f.person_id, f.revoked) for f in db.scalars(select(m.CalendarFeed))]
+
+
+def test_feed_controls_can_only_change_the_subscription_the_reader_saw(h):
+    change = lambda *args: feed_change(h, *args)
+    rows = lambda: [(feed, revoked) for feed, _, revoked in feed_rows(h)]
+
+    assert change('create', None) == 200
+    assert change('create', None) == 409
+    first = h.get('staff', '/api/calendar-feed')
+    assert rows() == [(first['feed_id'], False)]
+    assert change('create', first['feed_id'], first['revision']) == 200
+    second = h.get('staff', '/api/calendar-feed')
+    assert first['feed_id'] != second['feed_id']
+    assert change('revoke', first['feed_id'], first['revision']) == 409
+    assert change('create', first['feed_id'], first['revision']) == 409
+    assert change('revoke', second['feed_id'], second['revision'] + 1) == 409
+    assert dict(rows()) == {first['feed_id']: True, second['feed_id']: False}
+    assert change('revoke', second['feed_id'], second['revision']) == 200
+    assert h.get('staff', '/api/calendar-feed')['active'] is False
+
+
+def test_subscribe_refuses_a_person_binding_changed_after_the_offer(h):
+    from .test_identity_person_link import link
+    account, other = h.seed['identities']['staff'], h.seed['people'][2]
+    shown = h.get('staff', '/api/calendar-feed')
+    assert shown['linked'] is True and shown['active'] is False and shown['person_id'] != other
+    link(h, account, other)  # an administrator changes the link between the offer and the write
+    assert feed_change(h, 'create', None, person=shown['person_id']) == 409
+    assert feed_change(h, 'create', None, payload={'expected_feed_id': None}) == 422  # the guard always names the person
+    assert feed_rows(h) == []
+    fresh = h.get('staff', '/api/calendar-feed')
+    assert fresh['person_id'] == other and fresh['active'] is False
+    assert feed_change(h, 'create', None, person=fresh['person_id']) == 200
+    assert [(person, revoked) for _, person, revoked in feed_rows(h)] == [(other, False)]
+    link(h, account, None)  # the feed read reports an unlink itself (the web panel ends its visit on it)
+    unlinked = h.get('staff', '/api/calendar-feed')
+    assert unlinked['linked'] is False and unlinked['person_id'] is None
+
+
+def test_delayed_subscribe_cannot_restart_a_stopped_subscription(h):
     def status():
         return h.get('staff', '/api/calendar-feed')
 
-    original = status()['binding_revision']
-    assert h.command('staff', 'calendar_feed.create', use, status=428)['error']['code'] == 'REVISION_REQUIRED'
-    key = str(uuid.uuid4())
-    first = h.command('staff', 'calendar_feed.create', use, revision=original, key=key)
-    refused = h.command('staff', 'calendar_feed.create', use, revision=original, status=409)
-    assert refused['error']['code'] == 'STALE_REVISION' and status()['id'] == first['id']
-    replacement = h.command('staff', 'calendar_feed.create', {})
-    assert replacement['id'] != first['id']
-    h.command('staff', 'calendar_feed.revoke', {}, replacement['id'])
+    before = status()
+    guarded = {'expected_person_id': before['person_id'], 'expected_feed_id': None}
+    first_key = str(uuid.uuid4())
+    first = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], key=first_key)
+    assert feed_change(h, 'create', None, revision=before['binding_revision']) == 409
+    assert status()['feed_id'] == first['feed_id']
+    current = h.command('staff', 'calendar_feed.create', {})
+    assert current['feed_id'] != first['feed_id']
+    assert feed_change(h, 'revoke', current['feed_id'], current['revision']) == 200
     stopped = status()
-    assert not stopped['active'] and stopped['binding_revision'] > original
-    replay = h.command('staff', 'calendar_feed.create', use, revision=original, key=key)
-    assert replay['id'] == first['id'] and 'path' not in replay
-    late = h.command('staff', 'calendar_feed.create', use, revision=original, status=409)
-    assert late['error']['code'] == 'STALE_REVISION' and status() == stopped
-    new = h.command('staff', 'calendar_feed.create', use, revision=stopped['binding_revision'])
-    assert status()['id'] == new['id'] and new['id'] not in (first['id'], replacement['id'])
+    assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+    replay = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], key=first_key)
+    assert replay['feed_id'] == first['feed_id'] and 'path' not in replay
+    late = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], status=409)
+    assert late['error']['code'] == 'STALE_CALENDAR_FEED' and status() == stopped
+    new = h.command('staff', 'calendar_feed.create', guarded, revision=stopped['binding_revision'])
+    assert status()['feed_id'] == new['feed_id'] and new['feed_id'] not in (first['feed_id'], current['feed_id'])
 
 
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):
@@ -81,7 +117,7 @@ def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts
     assert 'path' not in repeated and 'path' not in recovered
     assert repeated['created'] is True and recovered['created'] is True
     assert repeated['receipt_id'] == recovered['receipt_id'] == result['receipt_id']
-    assert repeated['id'] == recovered['id'] == result['id'] == h.get('staff', '/api/calendar-feed')['id']
+    assert repeated['feed_id'] == recovered['feed_id'] == result['feed_id'] == h.get('staff', '/api/calendar-feed')['feed_id']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert client.get(result['path']).status_code == 200
     with transaction(h.app.state.engine) as db:
@@ -203,7 +239,12 @@ def test_feed_detail_starts_private_and_changes_through_the_audited_settings_com
     # Settings without a level keep it, and a new link keeps the choice.
     kept = h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': []}, revision=saved['revision'])
     assert kept['detail'] == 'event_date'
-    assert h.command('staff', 'calendar_feed.create', {})['detail'] == 'event_date'
+    replacement = h.command('staff', 'calendar_feed.create', {})
+    assert replacement['detail'] == 'event_date'
+    stale = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, created['feed_id'],
+                      revision=replacement['revision'], status=409)
+    assert stale['error']['code'] == 'STALE_REVISION'
+    assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
     with transaction(h.app.state.engine) as db:
         audited = [e.detail.get('payload_fields') for e in db.scalars(select(m.AuditEvent).where(
             m.AuditEvent.actor_id == h.seed['identities']['staff']))]

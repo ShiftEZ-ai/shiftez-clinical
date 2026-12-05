@@ -1837,6 +1837,13 @@ class CalendarFeedSettingsInput(Schema):
     detail: 'PwaDetail | None' = None  # None keeps the link's current level
 
 
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
+
+
 CONTENT_PAGE_SIZE = 200
 
 
