@@ -30,7 +30,7 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 5
+PUBLISHED_CHECK_VERSION = 6
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement'}
 
 
@@ -283,6 +283,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     affected = [sh for pair in changes for sh in pair if sh]
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
+    from packages.domain.leadership import ordered_group_memberships
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
                                             effective_type_definition)
@@ -325,7 +326,9 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             if (affected_people or legacy_role_duty or incomplete_cover or line_reach.get(sh['id'])
                     or any(definition.get(key) != issued_definition.get(key, default)
                            for key, default in (('requirements', []), ('supervision', None)))
-                    or drift and frozen and _lead_demand(inputs, sh) != _lead_demand(previous, old)):
+                    or (drift and frozen and (
+                        _lead_demand(inputs, sh) != _lead_demand(previous, old)
+                        or ordered_group_memberships(inputs, sh) != ordered_group_memberships(previous, old)))):
                 affected.append(sh)
                 people.update(affected_people)
     # The person-rule pass does not replace per-participant session checks on other duties.
