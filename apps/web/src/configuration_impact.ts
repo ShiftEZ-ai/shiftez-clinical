@@ -6,6 +6,7 @@ import type {Row} from './types.js';
 
 export type Impact={count?:number;sessions?:Row[]};
 export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited?:boolean};
+type SavedConfiguration=CatalogueConflictDetails & Row & Impacts;
 
 export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
@@ -51,7 +52,7 @@ function leaveClashes(found:TimelineConflict[]){
  *  `read` may return several commands (the same record for many people): each is previewed and saved with its own
  *  fingerprint, in turn, and `names` labels each one in the preview. `finalize` adds what only the save carries (a
  *  recurring session's double-booking acknowledgement), so it never changes the previewed values. */
-export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:CatalogueConflictDetails & Row)=>void){
+export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:SavedConfiguration)=>void){
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
   let captured='',fingerprints:string[]=[],harmless=false;
@@ -160,7 +161,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       // Each saved record changes the shared inputs, so later records are re-checked just before saving: the only
       // change since the reviewed preview is this same batch.
       try{const fp=i===0?fingerprints[0]:(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)})).source_fingerprint;
-        const sent=finalize(value),saved:CatalogueConflictDetails & Row=await command(sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);n++;
+        const sent=finalize(value),saved=await command<SavedConfiguration>(sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);n++;
         clashes.push(...saved?.rotation_leave_conflicts||[]);onSaved?.(saved);}
       catch(e){if(values.length===1)throw e;captured='';fingerprints=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
     }
