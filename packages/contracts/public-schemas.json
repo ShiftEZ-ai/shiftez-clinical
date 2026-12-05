@@ -46883,6 +46883,23 @@
         ],
         "default": null,
         "title": "Undo Of"
+      },
+      "leave_import_retractions": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 5000,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+        "title": "Leave Import Retractions"
       }
     },
     "required": [
@@ -47175,6 +47192,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -53078,6 +53112,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -54456,6 +54507,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -55900,6 +55968,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
