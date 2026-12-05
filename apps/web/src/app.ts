@@ -7,7 +7,7 @@ import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reportedDuty,rev
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
-import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
+import {configurationImpact,coverLines,notifyPublishedImpact,type Impact,type Impacts} from './configuration_impact.js';
 import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
@@ -6102,15 +6102,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         if(Number(g?.count||0)>list.length)return undefined;const kept=list.filter(hit);return {count:kept.length,sessions:kept};};
       const published=only(res.published_impact),draft=only(res.draft_impact);
       return published&&draft?{published_impact:published,draft_impact:draft}:null;};
-    const impactNotice=(message:string,result?:Impacts)=>{
-      const hit=Number(result?.published_impact?.count||0);
-      const duties=plural(hit,'published duty','published duties');
-      const impact=kind==='grants'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
-      notify(hit?`${message} ${impact} The coordinators are told.`:message,
-        hit?'warning':'success',undefined,undefined,showAffected(result),{undoOnWarning:true});};
-    const showAffected=(result:Impacts|undefined)=>kind==='grants'&&result?.published_impact?.sessions?.length
-      ?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',build:({body})=>{body.append(...coverLines(result,zone(),true));}})}
-      :undefined;
+    const impactNotice=(message:string,result?:Impacts)=>notifyPublishedImpact(message,result,kind==='grants'?'grant':'eligibility',zone());
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
     const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
       // SW3-D-06: a record that has not started ends on its first day at the earliest (today was refused: "End must follow start").
