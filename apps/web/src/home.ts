@@ -37,7 +37,7 @@ export interface HomeHooks {
   /** The self-approved decisions this reader may see (the department's for audit readers, else their own), in the audit log's words. */
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
-  subscription:()=>Promise<HTMLElement>;
+  subscription:HomeSubscription;
   readDutyCalendar:(path:string)=>Promise<DutyCalendar>;
   /** False once another page render started (a late reply must not touch the new page's title). */
   allowed:(page:string)=>boolean;
@@ -590,12 +590,13 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
-  const subscribe=link('Add to calendar',()=>subscribeAfter(list,subscribe,hooks),{'aria-expanded':'false'});
+  const subscribe=calendarButton(hooks.subscription,true);
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),hooks.readDutyCalendar);
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
+    if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
     if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
@@ -611,17 +612,33 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   return {hero,list};
 }
 
-/** The calendar subscription panel (shared with Insights › Exports) opens below `anchor`; its button stays and closes
- *  it again (LIVE-52). */
-async function subscribeAfter(anchor:HTMLElement,trigger:HTMLElement,hooks:HomeHooks){
-  const open=anchor.nextElementSibling?.matches('.subscription')?anchor.nextElementSibling:null;
-  if(open){open.remove();trigger.setAttribute('aria-expanded','false');return;}
-  anchor.after(await hooks.subscription());trigger.setAttribute('aria-expanded','true');}
+/** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
+export interface HomeSubscription {current:()=>boolean;open:()=>void;panel?:HTMLElement}
+
+/** Reattach only to the committed Home, whether the feed read, the duties or the page mount finished last. */
+export function restoreHomeSubscription(visit:HomeSubscription,focused:Element|null=document.activeElement){
+  const panel=visit.panel;if(!panel||!visit.current())return;
+  const triggers=document.querySelectorAll<HTMLButtonElement>('#main [data-home-calendar]');
+  const current=[...triggers].find(b=>!b.closest('[hidden]'));
+  for(const b of triggers)b.setAttribute('aria-expanded',String(b===current));
+  const anchor=current?.closest('section');
+  if(!anchor){panel.remove();return;}
+  if(anchor.nextElementSibling!==panel)anchor.after(panel);
+  if(focused instanceof HTMLElement&&panel.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});
+}
+function calendarButton(visit:HomeSubscription,inline=false){
+  const trigger=button('Add to calendar',()=>{
+    if(!visit.current()||!trigger.isConnected)return;
+    if(visit.panel){visit.panel.remove();delete visit.panel;trigger.setAttribute('aria-expanded','false');return;}
+    visit.open();restoreHomeSubscription(visit);
+  },'secondary small',{'data-home-calendar':'','aria-expanded':'false',...(inline?{class:'link-button'}:{})});
+  return trigger;
+}
 
 /** A linked person who cannot open the Schedule still subscribes to their duties from Home. */
 function calendarCard(hooks:HomeHooks){
   const node=el('section',{class:'panel home-card','aria-labelledby':'home-calendar-title'},el('div',{class:'home-head'},el('h2',{id:'home-calendar-title'},'My calendar')));
-  const add=button('Add to calendar',()=>subscribeAfter(node,add,hooks),'secondary small',{'aria-expanded':'false'});
+  const add=calendarButton(hooks.subscription);
   node.append(add);
   return node;
 }
@@ -647,7 +664,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const box=team&&teamView(team,{density:'card',nameOf,fullName,problem:notHere?{kind:'elsewhere',supervisor:sup!}:null,key,
     // The one person pill (D78): a colleague's opens their card; yours is drawn.
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
-  const calendar=button('Add to calendar',()=>subscribeAfter(hero,calendar,hooks),'secondary small',{'aria-expanded':'false'});
+  const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   const reported=e.own_report_status;
