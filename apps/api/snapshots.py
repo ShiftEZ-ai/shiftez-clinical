@@ -1225,6 +1225,19 @@ def _snapshot_policy_where(db, department_ids, binding_where):
     return department & P.id.in_(_policy_lineage_ids(db, policies, bindings))
 
 
+def _scheduling_rule_sources(db, department_ids):
+    sources = scheduling_sources(department_ids)
+    sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    return sources
+
+
+def scheduling_rule_inputs(db, department_ids):
+    """Resolve current policy sources without loading people or duty inputs."""
+    acquired = records_many(db, _scheduling_rule_sources(db, department_ids),
+                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
+    return {'policies': acquired['policies'], **scheduling_inputs(db, department_ids, acquired=acquired)}
+
+
 def _snapshot_inputs(db, org):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
@@ -1236,8 +1249,7 @@ def _snapshot_inputs(db, org):
                if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
-    sources.update(scheduling_sources(department_ids))
-    sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    sources.update(_scheduling_rule_sources(db, department_ids))
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),

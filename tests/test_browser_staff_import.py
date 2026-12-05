@@ -92,7 +92,7 @@ def test_upload_preview_and_apply_split_between_coordinator_and_credentialer(bro
         expect(review).not_to_contain_text("Every row is matched")
         review.get_by_role("button", name="Apply people & ranks").click()
         expect(page.get_by_text(re.compile(r"Applied 1 new and 1 updated people"))).to_be_visible()
-        assert any(p["display_name"] == "Dr Nadia Example" for p in h.get("admin", "/api/catalogues")["people"])
+        assert any(p["display_name"] == "Dr Nadia Example" for p in h.get("admin", "/api/catalogues?people_scope=department")["people"])
     finally:
         context.close()
     context, page = sign_in(browser, live_server, "credentialer")
@@ -149,7 +149,8 @@ def test_bulk_authorise_clinics_opens_the_one_change_engine_then_saves(browser, 
 
 def test_invalid_import_recovers_to_corrected_preview_without_applying(browser, live_server, h):
     setup_catalogue(h)
-    before = h.get('admin', '/api/catalogues')
+    catalogue = '/api/catalogues?people_scope=department'
+    before = h.get('admin', catalogue)
     batches_before = h.get('coordinator', '/api/staff-imports')['batches']
     values = dict(display_name='Import recovery person (test)', short_code='qarec', rank='Demo practitioners',
                   rank_from='2026-10-01', clinics='Minor injuries', skills='Suturing', skill_evidence='Fictional evidence')
@@ -191,7 +192,7 @@ def test_invalid_import_recovers_to_corrected_preview_without_applying(browser, 
         expect(review.get_by_role('button', name='Apply people & ranks', exact=True)).to_be_enabled()
         batch = next(b for b in h.get('coordinator', '/api/staff-imports')['batches'] if b['source_name'] == 'Audit corrected email')
         assert batch['status'] == 'preview'
-        after = h.get('admin', '/api/catalogues')
+        after = h.get('admin', catalogue)
         for key in ('people', 'memberships', 'programme_memberships', 'eligibilities', 'grants'):
             assert after[key] == before[key], key
     finally:
