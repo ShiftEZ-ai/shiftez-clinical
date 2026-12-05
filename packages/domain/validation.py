@@ -1525,6 +1525,15 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
                            'affected_shift_ids': sorted(sessions)})
 
 
+def staffing_policy_key(policy):
+    """Identify a resolved staffing obligation independently of its shared citation."""
+    line = policy.get('template_line') or {}
+    definition = policy['definition']
+    return (policy['id'], line.get('id'), line.get('line'), line.get('slot'), counting_key(policy),
+            definition['severity'], definition.get('strength', 'medium'), *_policy_scope_key(policy),
+            json.dumps(definition['rule'], sort_keys=True, default=str))
+
+
 def staffing_peers(data, policy, a, b, *, shifts=None):
     """Overlapping sessions selected by a staffing line, shared by validation and reach."""
     selector = session_scope(policy['definition']['scope'])
@@ -1968,6 +1977,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
     person_cache = trial_cache.setdefault('people', {}) if trial_cache is not None else None
     contribution_cache = trial_cache.setdefault('quota_contributions', {}) if trial_cache is not None else None
+    on_scoped_cover_gap = data.get('_on_scoped_cover_gap')
     overlap_witness = data.get('_overlap_witness')
     if overlap_witness is not None:
         overlap_witness.clear()
@@ -2048,7 +2058,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     pooled_cover = [p for p in data['policies'] if p['status'] == 'active'
                     and p['definition']['rule'].get('aggregation') == 'service_group']
     # These session checks read other sessions' participants; keep their full evaluation.
-    if ((partial is not None and not complete_partial) or quota_only
+    if ((partial is not None and not complete_partial) or quota_only or on_scoped_cover_gap is not None
             or (data.get('skip_coverage') and not data.get('_allow_session_cache_with_skip_coverage'))
             or service_caps or pooled_cover):
         session_cache = None
@@ -2116,6 +2126,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return not issued_supervision.get('require_pairing', False) and effective_supervision.get('require_pairing', False)
         return True
 
+    staffing_keys = {}
+
+    def staffing_key(policy):
+        key = id(policy)
+        if key not in staffing_keys:
+            staffing_keys[key] = staffing_policy_key(policy)
+        return staffing_keys[key]
+
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
             explanation=None, counted_trainees=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
@@ -2137,9 +2155,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
+        cover_key = staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
         # Keep a comparable population without copying trainee identities into the finding.
         population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
-        key = (code, shift, person, str(a), str(b), rule, str(extra), population)
+        key = (code, shift, person, str(a), str(b), rule, str(extra), cover_key, population)
         if key in seen:
             return
         seen.add(key)
@@ -2160,6 +2179,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
                          **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
+        if cover_key is not None and on_scoped_cover_gap is not None:
+            on_scoped_cover_gap(findings[-1], policy, cover_key)
 
     if data.get('operational'):
         for shift in shifts:
@@ -2336,7 +2357,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
 
     def cover_peers(policy, a, b):
-        key = (policy['id'], (policy.get('template_line') or {}).get('line'), counting_key(policy), a, b)
+        key = (staffing_key(policy), a, b)
         if key in peer_cache:
             return peer_cache[key]
         peer_cache[key] = staffing_peers(data, policy, a, b, shifts=shifts)
