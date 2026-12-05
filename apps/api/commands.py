@@ -788,6 +788,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
     if db is not None:
         from .services.leave_disclosure import overlap_labels
         result = overlap_labels(db, actor, result)
+        if kind == 'workspace.approve':
+            from .services.workspace_detail import approval_reply
+            result = approval_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
@@ -1236,7 +1239,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")
-        from .services.audit_log import event_action, subject_detail
+        from .services.audit_log import command_event
         db.flush()
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
@@ -1248,10 +1251,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 target_id = made.get('id')
             else:
                 target_id = command.target_id or made.get('id')
-            db.add(audit_envelope(db, command, result, m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                                action=event_action(command.kind, result), target_id=target_id,
-                                reason=reason, detail={**subject_detail(db, command.kind, result, department_id=actor.department_id),
-                                                      "receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
+            event = command_event(db, command.kind, result, department_id=actor.department_id,
+                                actor_id=actor.identity_id, target_id=target_id, reason=reason,
+                                detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
                                     key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),
                                                        **({'absence_category': command.payload['category']}
                                                           if command.kind == 'request.create'
@@ -1285,7 +1287,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {})},
-                                correlation_id=correlation_id)))
+                                correlation_id=correlation_id)
+            db.add(audit_envelope(db, command, result, event))
         db.flush()
         # A one-time link (invitation, password reset) goes back to the admin once and is never stored: the receipt
         # above was written without it, so a retried request with the same key gets the receipt, not the link.
@@ -1295,6 +1298,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             result = {**result, 'authorization_url': authorization_url}
         from .services.leave_disclosure import overlap_labels
         result = overlap_labels(db, actor, result)
+        if command.kind == 'workspace.approve':
+            from .services.workspace_detail import approval_reply
+            current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
+            result = approval_reply(db, actor, result, current_fingerprint=current)
         if command.kind.startswith(('person.contact.', 'catalogue.', 'bulk.', 'staff_import.')):
             from .services.contacts import redact_reply
             result = redact_reply(db, actor, result)

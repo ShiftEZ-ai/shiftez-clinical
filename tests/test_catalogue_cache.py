@@ -243,7 +243,7 @@ def test_rule_catalogue_single_flight_wait_is_bounded_without_stale_safety_data(
     from apps.api.services.read_projections import department_audience
     audience_values = ('catalogue-shared-v1', 1, False, '2026-11-07', None, False)
     audience = department_audience(None, actor, audience_values, shared_body=True)
-    key = ('department', 1, False, '2026-11-07', None, False, stamp, audience)
+    key = (None, 'department', 1, False, '2026-11-07', None, False, stamp, audience)
     rule_catalogue._catalogue_cache.pop(key, None)
     monkeypatch.setattr(rule_catalogue, 'require_catalogue_read', lambda *_args: None)
     monkeypatch.setattr(rule_catalogue, '_catalogue_uncached',
