@@ -53,13 +53,20 @@ def _payload(kind, payload, reason):
     return payload if kind in NO_REASON else {**payload, "reason": reason}
 
 
-def _source_record(row, actor, db):
+def _source_record(row, actor, db, kind=None):
     if isinstance(row, m.Job):
         return record(row, exclude={'input_snapshot', 'result', 'resume_checkpoint', 'resume_state',
                                    'read_metadata', 'result_summary', 'progress', 'search_control'})
     if isinstance(row, m.StaffWish):
         from .wishes import wish_record
         return wish_record(row, actor)
+    if isinstance(row, m.Person):
+        from .contacts import LEGACY_FIELDS, legacy_values
+        base = record(row, exclude=PRIVATE | LEGACY_FIELDS)
+        if kind == 'catalogue.undo_create':
+            return base
+        contacts, _ = legacy_values(db, actor, {row.id: row})
+        return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
     result = record(row, exclude=exclude)
     if isinstance(row, m.RequestRecord):
@@ -646,6 +653,12 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
+            if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
+                try:
+                    people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
+                except ValidationError:
+                    continue  # Dispatch owns row diagnostics.
+                reference_ids[m.Person].update(item.id for item in people.items)
             if action in {'membership.create', 'eligibility.create', 'grant.create',
                           'membership.bulk_create', 'eligibility.bulk_create', 'grant.bulk_create'}:
                 for cls, field in ((m.Person, 'person_id'), (m.Service, 'service_id'),
@@ -820,7 +833,7 @@ def _expand(db, actor, item, value):
     if kind is None and cls is m.Person:
         payload.setdefault("catalogue", "people")
     source_id = _target_id(kind or "", payload, target)
-    before = _source_record(source, actor, db) if source is not None else {}
+    before = _source_record(source, actor, db, kind) if source is not None else {}
     if before:
         if kind == "job.cancel" and revision is None:
             # Worker progress advances revisions while Stop is open. The job
@@ -855,7 +868,10 @@ def _expand(db, actor, item, value):
             catalogue = payload.get("catalogue")
             schema = s.CATALOGUE_SCHEMAS.get(catalogue)
             require(schema is not None, "UNKNOWN_CATALOGUE", "Unsupported catalogue")
-            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before})
+            from .contacts import LEGACY_FIELDS
+            # Only explicit contact edits write to the department's contact catalogue.
+            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before
+                                 and (catalogue != "people" or k not in LEGACY_FIELDS)})
             proposed.update(deepcopy(payload.get("value", {})))
             destination = proposed
         else:
@@ -1383,7 +1399,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     if not result else current.get("revision")})
         cls = _model(command.kind, command.payload)
         source_id = _target_id(command.kind, command.payload, command.target_id)
-        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db) if cls and source_id else {}
+        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db, command.kind) if cls and source_id else {}
         if prior:
             state = db.info["bulk"]
             advanced = state.setdefault("advanced", {})
@@ -1501,7 +1517,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         cls = _source_model(kind, payload, changes)
         source_id = _target_id(kind or "", payload, item.get("target_id"))
         current = _source_record(_target(db, actor, cls, source_id,
-            include_withdrawn=bool(current.get('withdrawn'))), actor, db)
+            include_withdrawn=bool(current.get('withdrawn'))), actor, db, kind)
     if workspace_source:
         before = own_before
         if workspace_source["collection"] == "sessions":

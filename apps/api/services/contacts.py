@@ -5,7 +5,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from pydantic import StringConstraints, TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
@@ -130,16 +130,44 @@ def contact_rows(db, actor, people):
         m.PersonContact.department_id == actor.department_id, m.PersonContact.person_id.in_(people)))}
 
 
+def _legacy_state(db, actor, people):
+    scoped, unshared = contact_people(db, actor, people)
+    configured = {typ.legacy_field: typ for typ in types(db, actor) if typ.legacy_field}
+    return scoped, unshared, contact_rows(db, actor, scoped), configured
+
+
+def _clear_batch_contacts(db, *_):
+    if bulk := db.info.get('bulk'):
+        bulk.pop('legacy_contacts', None)
+
+
+def _batch_legacy_state(db, actor, people):
+    bulk = db.info.get('bulk')
+    targets = db.info.get('bulk_department_people', {}).get(actor.department_id, {})
+    if bulk is None or not people <= targets.keys():
+        return None
+    # Use the same affiliation and fallback rules as the single-person writer.
+    if not db.info.get('legacy_contact_events'):
+        event.listen(db, 'after_flush', _clear_batch_contacts)
+        event.listen(db, 'after_soft_rollback', _clear_batch_contacts)
+        db.info['legacy_contact_events'] = True
+    key = (actor.organisation_id, actor.department_id)
+    states = bulk.setdefault('legacy_contacts', {})
+    if key not in states:
+        states[key] = _legacy_state(db, actor, targets)
+    return states[key]
+
+
 def legacy_values(db, actor, people):
     if not people:
         return {}, set()
-    scoped, legacy = contact_people(db, actor, people)
-    rows = contact_rows(db, actor, scoped)
-    mappings = {typ.legacy_field: typ.id for typ in types(db, actor) if typ.legacy_field}
+    _, unshared, rows, configured = (_batch_legacy_state(db, actor, people.keys())
+                                     or _legacy_state(db, actor, people))
+    mappings = {field: typ.id for field, typ in configured.items()}
     values = {pid: {field: row.value if (row := rows.get((pid, mappings.get(field)))) is not None
-                    else getattr(person, field) if pid in legacy else '' for field in LEGACY_FIELDS}
+                    else getattr(person, field) if pid in unshared else '' for field in LEGACY_FIELDS}
               for pid, person in people.items()}
-    return values, legacy
+    return values, unshared.intersection(people)
 
 
 def validate_value(typ, value):
@@ -160,9 +188,14 @@ def sync_legacy(db, actor, person, values, reason):
     """Write through to the contact types in the actor's department."""
     if not values:
         return
-    configured = list(db.scalars(select(m.ContactType).where(
-        m.ContactType.department_id == actor.department_id, m.ContactType.legacy_field.in_(values))))
-    existing = contact_rows(db, actor, [person.id])
+    batch = _batch_legacy_state(db, actor, {person.id})
+    if batch and person.id in batch[0]:
+        _, _, existing, mappings = batch
+        configured = [typ for field, typ in mappings.items() if field in values]
+    else:
+        configured = list(db.scalars(select(m.ContactType).where(
+            m.ContactType.department_id == actor.department_id, m.ContactType.legacy_field.in_(values))))
+        existing = contact_rows(db, actor, [person.id])
     for typ in configured:
         value = values[typ.legacy_field]
         row = existing.get((person.id, typ.id))
@@ -174,6 +207,7 @@ def sync_legacy(db, actor, person, values, reason):
         else:
             row = m.PersonContact(person_id=person.id, department_id=actor.department_id, contact_type_id=typ.id, value=value)
             db.add(row)
+            existing[person.id, typ.id] = row
         history(db, actor, 'person_contacts', row, reason)
 
 
