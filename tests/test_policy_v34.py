@@ -12,7 +12,7 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 import yaml
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 HELPERS=Path(__file__).resolve().parents[1]/'.github/scripts'
 if not HELPERS.is_dir():HELPERS=Path(__file__).resolve().parent
 sys.path.insert(0,str(HELPERS))
@@ -21,6 +21,7 @@ import cut_root_measurements as importer
 import affected_unit_pilot as pilot
 import working_policy as policy
 import nightly_budget
+import merge_group_liveness as liveness
 
 class ImporterV34Tests(unittest.TestCase):
     def setUp(self):
@@ -28,6 +29,118 @@ class ImporterV34Tests(unittest.TestCase):
         self.folder=Path(self.temp.name)
         self.plan={'schema':1,'sha':'a'*40,'tree':'b'*40,'replicas':[1,2],'smoke':False}
         self.raw=json.dumps(self.plan).encode()
+
+    def test_merge_group_probe_only_stops_on_confirmed_supersession(self):
+        ref = "refs/heads/gh-readonly-queue/main/pr-3-" + "a" * 40
+        sha = "b" * 40
+        live = subprocess.CompletedProcess([], 0, f"{sha}\t{ref}\n".encode())
+        moved = subprocess.CompletedProcess([], 0, f"{'c' * 40}\t{ref}\n".encode())
+        moved_again = subprocess.CompletedProcess([], 0, f"{'d' * 40}\t{ref}\n".encode())
+        missing = subprocess.CompletedProcess([], 2, b"")
+        failed = subprocess.CompletedProcess([], 128, b"")
+        malformed = subprocess.CompletedProcess([], 0, b"")
+        timed_out = subprocess.TimeoutExpired("git", 10)
+        cases = (
+            ("current", [live], None),
+            ("missing", [missing, missing], "no longer exists"),
+            ("moved", [moved, moved], "different commit"),
+            ("newly visible", [missing, live], None),
+            ("moved twice", [moved, moved_again], None),
+            ("missing then moved", [missing, moved], None),
+            ("moved then missing", [moved, missing], None),
+            ("lookup failed", [missing, failed], None),
+            ("malformed response", [missing, malformed], None),
+            ("lookup timed out", [missing, timed_out], None),
+            ("lookup could not start", [OSError()], None),
+        )
+        for name, responses, failure in cases:
+            with self.subTest(name=name), patch.dict(os.environ, {"GITHUB_SERVER_URL": "https://example.test"}), \
+                    patch.object(liveness.subprocess, "run", side_effect=responses) as git, \
+                    patch.object(liveness.time, "sleep") as delay:
+                if failure:
+                    with self.assertRaisesRegex(liveness.SupersededGroup, failure):
+                        liveness.require_current("example/repo", ref, sha)
+                else:
+                    liveness.require_current("example/repo", ref, sha)
+                self.assertEqual(git.call_count, len(responses))
+                if len(responses) == 2:
+                    delay.assert_called_once_with(60)
+                else:
+                    delay.assert_not_called()
+                self.assertEqual(git.call_args.args[0][-2:], ["https://example.test/example/repo.git", ref])
+                self.assertEqual(git.call_args.kwargs["timeout"], 10)
+                self.assertEqual(git.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_merge_group_guard_checks_before_launch_and_stops_an_owned_child(self):
+        check = Mock(side_effect=liveness.SupersededGroup("superseded"))
+        with patch.object(liveness.subprocess, "Popen") as start:
+            with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
+                liveness.run_current(["test-command"], check)
+            start.assert_not_called()
+        check = Mock(side_effect=[None, liveness.SupersededGroup("superseded")])
+        process = Mock(pid=100)
+        process.wait.side_effect = [subprocess.TimeoutExpired("test-command", 60), 0, 0]
+        with patch.object(liveness.subprocess, "Popen", return_value=process) as start, \
+                patch.object(liveness.os, "killpg") as kill:
+            with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
+                liveness.run_current(["test-command"], check)
+            start.assert_called_once_with(["test-command"], cwd=None, start_new_session=True)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual([entry.args for entry in kill.call_args_list],
+                             [(process.pid, liveness.signal.SIGTERM), (process.pid, liveness.signal.SIGKILL)])
+        with patch.object(liveness.subprocess, "Popen", return_value=Mock(wait=Mock(return_value=7))), \
+                patch.object(liveness.os, "killpg") as kill:
+            self.assertEqual(liveness.run_current(["test-command"], Mock()), 7)
+            kill.assert_not_called()
+
+    def test_merge_group_entrypoint_marks_only_confirmed_supersession(self):
+        output = self.folder / "github-env"
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
+                patch.object(liveness.signal, "signal"), \
+                patch.object(liveness.sys, "argv", ["guard", str(self.folder), "/tmp/test-step.sh"]), \
+                patch.object(liveness, "run_current", return_value=7) as monitor:
+            self.assertEqual(liveness.main(), 7)
+            self.assertEqual(monitor.call_args.args[0], ["bash", "-e", "/tmp/test-step.sh"])
+            self.assertEqual(monitor.call_args.kwargs, {"cwd": str(self.folder)})
+            self.assertFalse(output.exists())
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_ENV": str(output)}), \
+                patch.object(liveness.signal, "signal"), \
+                patch.object(liveness.sys, "argv", ["guard"]), \
+                patch.object(liveness, "run_current", side_effect=liveness.SupersededGroup("superseded")):
+            with self.assertRaisesRegex(SystemExit, "superseded"):
+                liveness.main()
+        self.assertEqual(output.read_text().splitlines(), ["CI_MERGE_GROUP_SUPERSEDED=true"])
+
+    def test_only_main_merge_group_producers_use_the_liveness_guard(self):
+        workflows = HELPERS.parent / "workflows"
+        scope = ("${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == "
+                 "format('refs/heads/{0}', github.event.repository.default_branch) }}")
+        for name, job_id in (("ci.yml", "checks"), ("ci.yml", "static"), ("ci-tests.yml", "tests"),
+                             ("working-policy.yml", "policy")):
+            with self.subTest(workflow=name, job=job_id):
+                doc = yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
+                job = doc["jobs"][job_id]
+                load, check = job["steps"][1:3]
+                self.assertEqual(load["if"], scope)
+                self.assertEqual(check["if"], scope)
+                self.assertEqual(load["with"]["ref"], "${{ github.workflow_sha }}")
+                self.assertEqual(load["with"]["sparse-checkout"], ".github/scripts/merge_group_liveness.py")
+                self.assertEqual(job.get("permissions", doc["permissions"])["contents"], "read")
+                self.assertNotIn("write", job.get("permissions", doc["permissions"]).values())
+                self.assertIn('$RUNNER_TEMP/merge-group-liveness', check["run"])
+                self.assertIn('printf \'CI_MERGE_GROUP_LIVENESS=%s\\n\'', check["run"])
+                scripts = [check["run"], *(step["run"].split("\nfi\n", 1)[0] for step in job["steps"][3:]
+                                           if 'exec env -u CI_MERGE_GROUP_LIVENESS' in step.get("run", ""))]
+                self.assertGreater(len(scripts), 1)
+                helper = ".github/scripts/merge_group_liveness.py"
+                for script in scripts:
+                    arguments = list(policy.script_arguments(script, name, {helper}))
+                    self.assertIn(helper, arguments)
+                    self.assertFalse(any("$" in arg and not isinstance(arg, policy.Unresolved) for arg in arguments))
+        ci_gate = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]
+        self.assertEqual(ci_gate["if"], "always()")
+        self.assertFalse(any(step.get("name") == "Require the current merge group" for step in ci_gate["steps"]))
+
     def layout(self,corrupt=None):
         artifacts=[]
         for index in range(87):
