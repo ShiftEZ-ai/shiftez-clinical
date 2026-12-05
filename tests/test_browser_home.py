@@ -1174,3 +1174,41 @@ def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server,
         expect(page).to_have_url(re.compile('edit=' + re.escape(w['id'])))
     finally:
         context.close()
+
+
+def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_server, h):
+    """On the recipient colleague's Home, a swap offer waiting for them says 'Waiting for your reply'
+    rather than 'Waiting for <their own name>'."""
+    colleague_id = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague_id)
+    colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
+    start = local_today() + timedelta(days=5)
+    w = h.workspace('Home swap rota', start.isoformat(), (start + timedelta(days=7)).isoformat())
+    w = h.shift(w, f'{start.isoformat()}T08:00:00+03:00', f'{start.isoformat()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    next_day = (start + timedelta(days=1)).isoformat()
+    w = h.shift(w, f'{next_day}T08:00:00+03:00', f'{next_day}T12:00:00+03:00', people=[colleague_id])['workspace']
+    pub = h.publish(w)['publication_id']
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    h.command('staff', 'swap.offer', {
+        'publication_id': pub, 'assignment_id': duty['assignment_id'],
+        'recipient_person_id': colleague_id, 'expires_at': (clock_now() + timedelta(days=1)).isoformat(),
+        'reason': 'Home wording check',
+    })
+
+    context, page = sign_in(browser, live_server, 'staff_two', DESKTOP)
+    try:
+        navigate(page, 'home')
+        mine = page.get_by_role('region', name='My requests')
+        item = mine.locator('.home-request-list li').first
+        expect(item.locator('.badge')).to_have_text('Waiting for your reply')
+        expect(mine).not_to_contain_text(f'Waiting for {colleague_name}')
+    finally:
+        context.close()
+
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    try:
+        navigate(page, 'home')
+        mine = page.get_by_role('region', name='My requests')
+        expect(mine.locator('.home-request-list li .badge').first).to_have_text(f'Waiting for {colleague_name}')
+    finally:
+        context.close()

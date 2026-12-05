@@ -1529,3 +1529,101 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         expect(panel.locator('.request-history')).to_contain_text('Approved below zero')
     finally:
         context.close()
+
+
+def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdrawn(browser, live_server, h):
+    """A swap offer declined by the invited colleague reads Declined with their name (and Declined in history),
+    while the proposer withdrawing their own offer stays Withdrawn."""
+    colleague_id = h.seed['people'][1]
+    identity(h, 'staff_two', ['staff'], colleague_id)
+    colleague_name = next(p['display_name'] for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == colleague_id)
+    pub = published(h, days=2)
+    duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+    expires = (clock_now() + timedelta(days=1)).isoformat()
+    declined_swap = h.command('staff', 'swap.offer', {
+        'publication_id': pub, 'assignment_id': duty['assignment_id'],
+        'recipient_person_id': colleague_id, 'expires_at': expires, 'reason': 'Colleague decline check',
+    })['swap']
+
+    # The invited colleague sees "Waiting for your reply" and "Decline offer", then declines.
+    context, page = sign_in(browser, live_server, 'staff_two')
+    try:
+        navigate(page, f"requests?open={declined_swap['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-status .badge')).to_have_text('Waiting for your reply')
+        panel.get_by_role('button', name='Decline offer', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Decline swap offer', exact=True)
+        dialog.get_by_role('button', name='Decline offer', exact=True).click()
+        expect(page.locator('#toast-tray .toast', has_text='Offer declined.')).to_be_visible()
+    finally:
+        context.close()
+
+    # The offering employee sees Declined + "Declined by <colleague>" (not bare "Withdrawn").
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, f"requests?open={declined_swap['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-status .badge.err')).to_have_text('Declined')
+        expect(panel.locator('.request-status')).to_contain_text(f'Declined by {colleague_name}')
+        expect(panel.locator('.request-history')).to_contain_text(f'Declined · {colleague_name}')
+        listed = rows(page).and_(page.locator(f'[data-row="{declined_swap["id"]}"]'))
+        expect(listed.locator('td[data-col=status] .badge.err')).to_have_text('Declined')
+        expect(listed.locator('td[data-col=status]')).to_contain_text(f'Declined by {colleague_name}')
+    finally:
+        context.close()
+
+    # Self-withdrawal by the proposer stays Withdrawn.
+    self_swap = h.command('staff', 'swap.offer', {
+        'publication_id': pub, 'assignment_id': duty['assignment_id'],
+        'recipient_person_id': colleague_id, 'expires_at': expires, 'reason': 'Self withdrawal check',
+    })['swap']
+    h.command('staff', 'swap.withdraw', {'reason': 'No longer needed'}, self_swap['id'], self_swap['revision'])
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, f"requests?open={self_swap['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-status .badge.neutral')).to_have_text('Withdrawn')
+        expect(panel.locator('.request-status')).to_contain_text('Withdrawn before it was published')
+        expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+    finally:
+        context.close()
+
+
+def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason(browser, live_server, h):
+    """Editing a leave record and clicking Save without a reason (or with whitespace only) surfaces a visible
+    error message and focuses the Reason field instead of failing silently."""
+    types = h.get('admin', '/api/catalogues')['leave_types']
+    person = h.seed['people'][0]
+    rec = h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': types[0]['id'],
+        'start': f'{day()}T08:00:00+03:00', 'end': f'{day()}T16:00:00+03:00', 'private_reason': 'Recorded leave',
+    })['record']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f"requests?open={rec['id']}")
+        panel = page.locator('.request-panel')
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        dialog.get_by_label('Unavailable until', exact=True).fill(f'{day()}T17:00')
+        reason = dialog.get_by_label('Reason', exact=True)
+        expect(reason).to_have_value('')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_be_visible()
+        expect(reason).to_have_attribute('aria-invalid', 'true')
+        expect(reason).to_be_focused()
+        expect(dialog.locator('.field-error:visible')).to_have_text('Add a reason')
+        expect(dialog.locator('[role=alert]')).to_contain_text('Add a reason')
+        # Whitespace-only reason is refused locally too.
+        reason.fill('   ')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(reason).to_have_attribute('aria-invalid', 'true')
+        expect(reason).to_be_focused()
+        expect(dialog.locator('.field-error:visible')).to_have_text('Add a reason')
+        # Providing a valid reason clears the error and saves cleanly.
+        reason.fill('Adjusted end time')
+        expect(reason).not_to_have_attribute('aria-invalid', 'true')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#toast-tray .toast', has_text='Leave record changed.')).to_be_visible()
+    finally:
+        context.close()
