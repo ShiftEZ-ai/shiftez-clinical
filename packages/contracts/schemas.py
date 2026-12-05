@@ -3467,7 +3467,8 @@ class BalanceGoal(Schema):
     ends_on: date | None = None
     # equal_share: pro rata to days available in the department; target: an amount each (or per person);
     # min_per_pair: at least `amount` with each partner; max_min: lift whoever is furthest below their share.
-    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread'] = 'equal_share'
+    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread', 'least_used_lead'] = Field(
+        default='equal_share', json_schema_extra={'x-choice-metrics': {'least_used_lead': ['lead_turns']}})
     amount: float | None = Field(default=None, ge=0, le=100000)
     person_amounts: dict[ID, float] = Field(default_factory=dict, max_length=500)
     share_by: BalanceShareBy = Field(default='available_days',
@@ -3494,6 +3495,8 @@ class BalanceGoal(Schema):
     @model_validator(mode='after')
     def coherent(self, info: ValidationInfo):
         _balance_share_metric(self.metric, self.share_by)
+        if self.aim == 'least_used_lead' and self.metric != 'lead_turns':
+            raise ValueError('Prefer the lead with fewer turns is only available for Lead turns')
         if (self.metric == 'workload') != (self.aim == 'workload_spread'):
             raise ValueError('Workload uses the workload spread aim, and only workload does')
         if self.metric == 'workload' and self.period != 'rota':
@@ -8142,6 +8145,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
     'transition_protection': 'Protected duties',
+    'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
