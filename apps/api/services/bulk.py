@@ -53,7 +53,7 @@ def _payload(kind, payload, reason):
     return payload if kind in NO_REASON else {**payload, "reason": reason}
 
 
-def _source_record(row, actor, db):
+def _source_record(row, actor, db, kind=None):
     if isinstance(row, m.Job):
         return record(row, exclude={'input_snapshot', 'result', 'resume_checkpoint', 'resume_state',
                                    'read_metadata', 'result_summary', 'progress', 'search_control'})
@@ -62,8 +62,11 @@ def _source_record(row, actor, db):
         return wish_record(row, actor)
     if isinstance(row, m.Person):
         from .contacts import LEGACY_FIELDS, legacy_values
+        base = record(row, exclude=PRIVATE | LEGACY_FIELDS)
+        if kind == 'catalogue.undo_create':
+            return base
         contacts, _ = legacy_values(db, actor, {row.id: row})
-        return {**record(row, exclude=PRIVATE | LEGACY_FIELDS), **contacts[row.id]}
+        return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
     return record(row, exclude=exclude)
 
@@ -772,7 +775,7 @@ def _expand(db, actor, item, value):
     if kind is None and cls is m.Person:
         payload.setdefault("catalogue", "people")
     source_id = _target_id(kind or "", payload, target)
-    before = _source_record(source, actor, db) if source is not None else {}
+    before = _source_record(source, actor, db, kind) if source is not None else {}
     if before:
         if kind == "job.cancel" and revision is None:
             # Worker progress advances revisions while Stop is open. The job
@@ -1338,7 +1341,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     if not result else current.get("revision")})
         cls = _model(command.kind, command.payload)
         source_id = _target_id(command.kind, command.payload, command.target_id)
-        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db) if cls and source_id else {}
+        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db, command.kind) if cls and source_id else {}
         if prior:
             state = db.info["bulk"]
             advanced = state.setdefault("advanced", {})
@@ -1453,7 +1456,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         cls = _source_model(kind, payload, changes)
         source_id = _target_id(kind or "", payload, item.get("target_id"))
         current = _source_record(_target(db, actor, cls, source_id,
-            include_withdrawn=bool(current.get('withdrawn'))), actor, db)
+            include_withdrawn=bool(current.get('withdrawn'))), actor, db, kind)
     if workspace_source:
         before = own_before
         if workspace_source["collection"] == "sessions":
