@@ -23,7 +23,8 @@ from .rule_serialization import stored_definition
 # 46: compile duty rank and supervision constraints using current rank validity.
 # 48: check proposed safety rules on the same selector basis as activation.
 # 49: bind prospective safety selectors to the receipt before their rules activate.
-COMPILER_VERSION = 'cp-sat-49'
+# 50: combine baseline safety with mandatory supervision spread on selected attendance and named pairs.
+COMPILER_VERSION = 'cp-sat-50'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

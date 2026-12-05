@@ -45,7 +45,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent
+- [Critical changes](AGENTS.md#critical-changes-hard-limit-5) get one independent
   review of the full diff from merge base to exact head. The reviewer returns all findings in one verdict.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
@@ -110,8 +110,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
   The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
-  Default-branch PR shards receive the sealed Checks plan through a bounded job output and build their web assets
-  from the exact candidate and installed locks. These shards fetch only the browser bundle when they need it.
+  Default-branch PR shards receive the sealed Checks plan through a bounded job output. Default-branch PR and
+  merge-group shards build web assets from the exact candidate and installed locks. These shards fetch only the
+  browser bundle when they need it.
   The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
 - The CI toolchain build runs on runtime or dependency lock changes. It verifies the locked Python, Node and
   Chromium image before publishing an attested digest from the default branch. The published digest is the input
@@ -127,9 +128,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. A unique same-file function rename with the
-  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
-  An undeclared disappearance fails.
+- The required check compares collected tests at the base and the head. It accepts name or literal label edits for
+  standalone functions with direct inputs and plain assertions when both collections prove a one-to-one match.
+  Automatic approval also requires the reviewed runner and collection inputs and unchanged PostgreSQL marking.
+  A possible rename blocks until it can be proved. A removal ledger row cannot resolve it.
+  Give parameter cases stable, descriptive labels before changing their inputs. Genuine retirements require a
+  node-level removal ledger entry.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
@@ -428,7 +432,10 @@ Operations reports current-department live leases and the shared limits. The lim
   SQLite backup for each database before restarting them. Restore both backups from the same copy.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
-  `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+  `generation_resume_days`. Search checkpoints stay private until an eligible result passes canonical
+  validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
+  Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
+  state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
 - When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration

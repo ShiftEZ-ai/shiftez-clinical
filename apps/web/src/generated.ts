@@ -952,6 +952,11 @@ export type CalendarDuty = {
   "overtime": boolean;
 };
 
+export type CalendarFeedChangeInput = {
+  "expected_feed_id": string | null;
+  "expected_person_id": string;
+};
+
 export type CalendarFeedSettingsInput = {
   "hidden_event_type_ids"?: Array<string>;
 };

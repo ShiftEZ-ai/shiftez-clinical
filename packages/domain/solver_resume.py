@@ -11,7 +11,7 @@ from ortools.sat.python import cp_model
 from .solver_rules import COMPILER_VERSION
 
 
-PREPARATION_FORMAT = 18
+PREPARATION_FORMAT = 19
 JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
@@ -60,7 +60,20 @@ def decompress_state(state, *, check=None):
             raise ValueError('Prepared-state envelope does not match its contents')
     if check is not None:
         check()
-    return {**restored, **state['checkpoint']} if state.get('checkpoint') else restored
+    checkpoint = state.get('checkpoint')
+    if not checkpoint or ('key' in checkpoint and checkpoint['key'] != restored.get('key')):
+        return restored
+    immutable = {'model', 'prepared', 'key'}
+    if 'key' not in checkpoint:
+        immutable.update({'strict_conflict', 'provisional', 'confirmed'})
+    merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
+    if (merged.get('hint') != restored.get('hint') and ('key' not in checkpoint or 'provisional' not in checkpoint)
+            and merged.get('hint')):
+        merged['provisional'] = True
+        # A changed legacy hint does not carry the old hint's translated edits.
+        if 'result' not in checkpoint:
+            merged.pop('result', None)
+    return merged
 
 
 def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
@@ -94,6 +107,17 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
         'solver': solver_version, 'options': semantic,
         'feasibility_only': feasibility_only,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def checkpoint_strict_conflict(checkpoint, key, fingerprint):
+    if checkpoint.get('key') != key:
+        return None
+    conflict = checkpoint.get('strict_conflict')
+    # `proven` describes the named explanation. The strict solve can prove infeasibility without finding a core.
+    if (isinstance(conflict, dict) and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False and conflict.get('input_fingerprint') == fingerprint):
+        return conflict
+    return None
 
 
 def pack(value):

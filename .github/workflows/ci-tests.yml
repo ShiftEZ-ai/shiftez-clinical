@@ -26,7 +26,7 @@ jobs:
       UNIT_COUNT: ${{ inputs.unit_count }}
       BROWSER_COUNT: ${{ inputs.browser_count }}
       PLAN_SHA256: ${{ inputs.plan_sha256 }}
-      PR_LOCAL_INPUTS: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch }}
+      SHARD_LOCAL_WEB: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch) }}
       REPLICA: ${{ inputs.replica }}
       BASE_SHA: ${{ inputs.base_sha }}
       CENSUS_BASE_DIR: ${{ github.workspace }}/.base-census
@@ -171,7 +171,7 @@ jobs:
         test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"
         git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"
     - name: Load artifact transport from the workflow commit
-      if: env.PR_LOCAL_INPUTS != 'true' || inputs.suite == 'browser'
+      if: env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.workflow_sha }}
@@ -192,14 +192,14 @@ jobs:
       run: |
         set -o pipefail
         inputs=()
-        if [ "$PR_LOCAL_INPUTS" != true ]; then
+        if [ "$SHARD_LOCAL_WEB" != true ]; then
           inputs+=(--artifact "ci-web-$ARTIFACT_ATTEMPT" candidate/apps/web/dist)
         fi
         if [ "$SUITE" = browser ]; then
           inputs+=(--artifact "ci-browser-$ARTIFACT_ATTEMPT" "$RUNNER_TEMP/hosted-shared")
         fi
         if [ "$INCLUDE_PLAN" = true ]; then
-          if [ "$PR_LOCAL_INPUTS" = true ]; then
+          if [ "$SHARD_LOCAL_WEB" = true ]; then
             test "${#SHARD_PLAN}" -gt 0
             test "${#SHARD_PLAN}" -le 65536
             mkdir -p "$RUNNER_TEMP/checks-plan"
@@ -237,8 +237,8 @@ jobs:
         "$CI_PYTHON_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock"
         echo "$CI_PYTHON_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
         npm ci --ignore-scripts
-    - name: Build web inputs for default-branch PR shards
-      if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch
+    - name: Build web inputs on the shard
+      if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.base.ref == github.event.repository.default_branch)
       run: |
         python scripts/build_web.py
         python scripts/compiled_client.py stamp

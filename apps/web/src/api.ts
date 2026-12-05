@@ -266,9 +266,10 @@ const PENDING_STORE='fmuc.pending-commands';
 const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
 function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
- *  null when none was committed or it cannot be read now. */
+ *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
+ *  stays unknown). A change of account meanwhile is said as itself. */
 const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{cache:'no-store'})
-  .then(r=>r?.status==='committed'?r:null,()=>null);
+  .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way: a live pulse that arrives meanwhile is most likely this page's own change (see onPulse).
 let inFlight=0;
@@ -340,6 +341,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
           const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
+          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
+          if(done===undefined)throw new ApiError('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
