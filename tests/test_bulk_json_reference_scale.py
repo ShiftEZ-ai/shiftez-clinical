@@ -60,12 +60,12 @@ def json_reference_measurement(request, scale_harness):
     with Session(h.app.state.engine, autoflush=False) as db, pytest.MonkeyPatch.context() as patch:
         rows = list(db.scalars(select(m.Service).where(m.Service.id.in_(targets))))
         db.info["bulk"] = {"creation_undo_targets": {m.Service: set(targets)}}
-        original = catalogue._json_strings
+        original = catalogue.json_strings
         def strings(value):
             decoded["values"] += 1
             decoded["snapshots"] += int(isinstance(value, dict) and "shifts" in value and "people" in value)
             return original(value)
-        patch.setattr(catalogue, "_json_strings", strings)
+        patch.setattr(catalogue, "json_strings", strings)
         _, metrics = measure(h, "creation-undo-json-500", lambda: [
             catalogue._require_json_unreferenced(db, row) for row in rows])
         references = db.info["bulk"]["creation_json_references"]

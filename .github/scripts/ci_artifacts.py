@@ -11,8 +11,8 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 ARCHIVE_SECONDS = 60
-BROWSER_ARCHIVE_BYTES_PER_SECOND = 2_000_000
-BROWSER_ARCHIVE_MAX_SECONDS = 120
+ARCHIVE_BYTES_PER_SECOND = 2_000_000
+ARCHIVE_MAX_SECONDS = 120
 LIST_SECONDS = 30
 REPORT = re.compile(r"ci-test-([1-9][0-9]*)-[a-z]+-[1-9][0-9]*-[1-9][0-9]*")
 INPUT = re.compile(r"ci-(?:browser|web|plan)-[1-9][0-9]*")
@@ -41,17 +41,15 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
         if (name not in destinations and not REPORT.fullmatch(name)
                 or type(artifact_id) is not int or artifact_id < 1 or row["expired"] is not False
                 or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-                or name.startswith("ci-browser-") and (type(size) is not int or size < 1)):
+                or type(size) is not int or size < 1):
             raise SystemExit("Invalid run artifact metadata")
 
     def fetch(row):
         artifact_id = row["id"]
         archive = scratch / f"{artifact_id}.zip"
-        browser_size = row["size_in_bytes"] if row["name"].startswith("ci-browser-") else None
-        limit = ARCHIVE_SECONDS
-        if browser_size is not None:
-            rate = BROWSER_ARCHIVE_BYTES_PER_SECOND
-            limit = min(BROWSER_ARCHIVE_MAX_SECONDS, max(ARCHIVE_SECONDS, (browser_size + rate - 1) // rate))
+        size = row["size_in_bytes"]
+        rate = ARCHIVE_BYTES_PER_SECOND
+        limit = min(ARCHIVE_MAX_SECONDS, max(ARCHIVE_SECONDS, (size + rate - 1) // rate))
         started = monotonic()
         try:
             with archive.open("wb") as output:
@@ -60,10 +58,11 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
         except subprocess.SubprocessError:
             raise SystemExit(f"Run artifact {artifact_id} download failed (limit {limit}s)") from None
         finally:
-            if browser_size is not None and archive.is_file():
+            if archive.is_file():
                 received = archive.stat().st_size
                 elapsed = monotonic() - started
-                print(f"Browser archive download: {received} of {browser_size} bytes in {elapsed:.2f}s "
+                label = "Browser archive" if row["name"].startswith("ci-browser-") else row["name"]
+                print(f"{label} download: {received} of {size} bytes in {elapsed:.2f}s "
                       f"(limit {limit}s)", flush=True)
         digest = row["digest"]
         return {"id": artifact_id, "path": archive, "sha256": digest[7:], "github_digest": digest}

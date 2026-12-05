@@ -8,12 +8,13 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
 }
+const readBusy=(code?:string)=>code==='RULE_CATALOGUE_BUSY'||code==='DATABASE_READ_TIMEOUT';
 /** The signed-in account changed while a request was in flight: its result is discarded silently. */
 /** The result no longer applies: the account changed, or the page that asked was left (`leavePage`). Callers ignore it. */
 /** An error that is not the person's to fix, so it offers "Report this problem": a server fault (5xx, an unreadable
  *  answer), a lost connection (not being offline, nor a result discarded on purpose), or a programming bug. Validation,
  *  refusals (4xx) and the messages forms throw for the person are not. */
-export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&e.code!=='RULE_CATALOGUE_BUSY'||e.code==='UNEXPECTED_RESPONSE'
+export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!readBusy(e.code)||e.code==='UNEXPECTED_RESPONSE'
   ||e.status===0&&!['NETWORK_OFFLINE','PAGE_LEFT','SESSION_CHANGED'].includes(e.code)
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
@@ -118,10 +119,9 @@ async function sent<T>(path:string, options:RequestOptions, renewed:boolean, ans
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
-  // A busy rule catalogue (503 RULE_CATALOGUE_BUSY) is a failed read with Retry, never data; it says nothing of the
-  // server's health.
-  const catalogueBusy=response.status===503&&payload?.error?.code==='RULE_CATALOGUE_BUSY';
-  answered(catalogueBusy?null:[502,504].includes(response.status)||response.status===503);
+  // Busy reads show the server's explanation and Retry without changing the overall connection status.
+  const busyRead=response.status===503&&readBusy(payload?.error?.code);
+  answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   const unreadable=!parsed&&response.ok&&path==='/api/commands';
   if(!response.ok||unreadable) {
@@ -266,9 +266,10 @@ const PENDING_STORE='fmuc.pending-commands';
 const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
 function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
- *  null when none was committed or it cannot be read now. */
+ *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
+ *  stays unknown). A change of account meanwhile is said as itself. */
 const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{cache:'no-store'})
-  .then(r=>r?.status==='committed'?r:null,()=>null);
+  .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way: a live update that would redraw the page waits while a write is pending (see onPulse).
 let inFlight=0;
@@ -343,6 +344,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
           const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
+          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
+          if(done===undefined)throw new ApiError('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
@@ -555,7 +558,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'review_delegation.create':(_,x)=>({said:'Delegation recorded',done:'Delegation revoked.',undo:back('review_delegation.revoke',{reason:'Undo'},x?.delegation)}),
   'review_delegation.revoke':(_,x)=>({said:'Delegation revoked',done:'Delegation restored.',
     undo:x?.delegation&&Date.parse(x.delegation.expires_at)>Date.now()?back('review_delegation.restore',{reason:'Undo'},x.delegation):[]}),
-  'role.revoke':(_,x)=>({said:'Role revoked',undo:x?.record?[{kind:'role.grant',payload:{identity_id:x.record.identity_id,role:x.record.role,starts_on:x.record.starts_on,ends_on:x.record.ends_on,reason:'Undo'}}]:[]}),
+  'role.revoke':(_,x)=>({said:'Role revoked',undo:back('role.restore',{reason:'Undo'},x?.record)}),
   // Request and weekly-availability decisions: the server puts them back only while that is still valid (not once a rota
   // is linked to the request) and records the undo; a bulk decision is undone as one batch. A swap step is undone
   // forward: the swap closes and reopens as a new one at the earlier stage (the database keeps consent forward-only).
