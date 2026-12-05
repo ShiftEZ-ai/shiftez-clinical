@@ -7,8 +7,8 @@ from packages.domain.time import now as clock_now
 from datetime import date, datetime, timezone
 import uuid
 from typing import get_args
-from sqlalchemy import (Boolean, CheckConstraint, Date, DateTime, Enum, Float, ForeignKey, Index,
-                        Integer, JSON, LargeBinary, String, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
+from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
+                        Integer, JSON, LargeBinary, String, Table, Text, ForeignKeyConstraint, UniqueConstraint, event, false, func, inspect, select, text, true, update)
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as OrmSession, mapped_column, object_session, relationship
 
@@ -238,6 +238,13 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+
+
+SessionActivity = Table('session_activity', Base.metadata,
+    Column('session_id', String(36), primary_key=True),
+    Column('policy_revision', Integer, nullable=False),
+    Column('last_active_at', DateTime(timezone=True), nullable=False),
+    Column('expires_at', DateTime(timezone=True)))
 
 
 class AuthConfiguration(Record, Base):

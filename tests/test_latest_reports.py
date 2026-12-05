@@ -332,8 +332,14 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
+    local_web = ("github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
+                 "github.event.pull_request.base.ref == github.event.repository.default_branch)")
+    checks_steps = ci["checks"]["steps"]
+    web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
+    assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
     shards = reusable["jobs"]["tests"]
+    assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
     assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
     for name in ("ci-web-", "ci-browser-", "ci-plan-"):
@@ -348,9 +354,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         checkout = next(step for step in steps if step.get("with", {}).get("path") == path)
         assert steps.index(bound) < steps.index(checkout)
         assert checkout["with"]["ref"] == f"${{{{ steps.{step_id}.outputs.{revision} }}}}"
-    build = next(step for step in shards["steps"] if step.get("name") == "Build web inputs for default-branch PR shards")
-    assert build["if"] == ("github.event_name == 'pull_request' && "
-                           "github.event.pull_request.base.ref == github.event.repository.default_branch")
+    transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
+    assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
+    build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
+    assert build["if"] == local_web
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
@@ -414,7 +421,7 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
     step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
     plan = b'{"schema":1,"suites":{}}\n'
     output = tmp_path / "outputs"
-    env = {**os.environ, "PR_LOCAL_INPUTS": "true", "INCLUDE_PLAN": "true", "SUITE": "unit",
+    env = {**os.environ, "SHARD_LOCAL_WEB": "true", "INCLUDE_PLAN": "true", "SUITE": "unit",
            "ARTIFACT_ATTEMPT": "1", "SHARD_PLAN": b64encode(gzip.compress(plan)).decode(),
            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
     # There is no artifact transport checkout here, so any attempted download fails the step.
@@ -424,6 +431,25 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
     assert output.read_text().splitlines() == [f"plan={restored}"]
     with pytest.raises(subprocess.CalledProcessError):
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
+
+
+@pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
+    ("unit", "true", "false", []),
+    ("browser", "true", "false", ["ci-browser-1"]),
+    ("unit", "false", "true", ["ci-web-1", "ci-plan-1"]),
+])
+def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, local_web, include_plan, expected):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    transport = tmp_path / ".artifact-transport/.github/scripts/ci_artifacts.py"
+    transport.parent.mkdir(parents=True)
+    transport.write_text("import sys\nprint('\\n'.join(sys.argv[4::3]))\n", encoding="utf-8")
+    env = {**os.environ, "SHARD_LOCAL_WEB": local_web, "INCLUDE_PLAN": include_plan,
+           "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_OUTPUT": str(tmp_path / "outputs")}
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True,
+                            text=True, check=True)
+    assert result.stdout.splitlines() == expected
 
 
 @pytest.fixture
