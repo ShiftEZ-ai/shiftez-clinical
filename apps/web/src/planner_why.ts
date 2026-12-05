@@ -4,7 +4,7 @@
  * The server decides every group, reason and score effect (POST /api/planner/why: the fill-options checks and
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';
-import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented} from './dom.js';
+import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates} from './findings.js';
 import {peopleChoices,type Context} from './forms.js';
@@ -106,7 +106,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const key=[w.id,w.revision,mode,state.person||'',ids.join(',')].join(':');
   if(!cache.has(key))cache.set(key,request<Row>('/api/planner/why',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...(mode==='person'?{person_id:state.person,runner_up:true}:{})})}).catch(e=>{cache.delete(key);throw e;}));
   const chips=el('div',{class:'why-chips',role:'group','aria-label':'Show'}),list=el('div',{class:'why-list'},
-    working(mode==='person'?'Checking each session…':`Checking ${ctx.catalogues.people.length} people against every active rule…`));
+    working(mode==='person'?'Checking each session…':`Checking ${plural(ctx.catalogues.people.length,'person','people')} against every active rule…`));
   // A screen reader hears a short summary of the result, not the whole list (QA-127c); the list itself is read on demand.
   const said=el('p',{class:'sr-only',role:'status'});
   root.append(chips,said,list);
@@ -139,7 +139,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
       said.textContent=[`${found.length} ${mode==='person'?(found.length===1?'session':'sessions'):(found.length===1?'person':'people')}`,
         ...GROUPS.map(([g,name])=>[count(g),name] as const).filter(([n])=>n).map(([n,name])=>`${n} ${name.toLowerCase()}`)].join(', ');
       list.replaceChildren(...(shown.length?shown:[q||state.group?emptyLine('Nobody matches.',button('Show everyone',()=>{search.value='';state.q='';state.group='';render();search.focus();},'secondary small')):emptyLine('Nobody to explain here.')]),
-        cut?note(mode==='person'?'Some score comparisons were cut short to keep this quick. Narrow the range for the rest.':`Score effects are worked out for the first ${result.scored_limit} people listed.`):'',
+        cut?note(mode==='person'?'Some score comparisons were cut short to keep this quick. Narrow the range for the rest.':`Score effects are worked out for the first ${plural(result.scored_limit,'person','people')} listed.`):'',
         // How people are compared is help on demand, not a paragraph closing the tab (G-43).
         result.basis?el('details',{class:'wk-basis'},el('summary',{},'How people are compared'),el('p',{},result.basis)):'');
     };
