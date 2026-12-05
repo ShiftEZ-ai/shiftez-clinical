@@ -235,7 +235,7 @@ in `app.css` and `phoneQuery` in `dom.ts` (scripts never write their own query);
 and a desktop window narrowed below it gets the same rule at once.
 
 - **On a phone:** Home (the employee Home: next duties, my requests, and only the requests waiting for your decision under
-  Needs you), the Schedule (your published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
+  Needs you), the Schedule (your own and colleagues’ published duties; no drafts or planning), Requests (ask, view, withdraw; Approve /
   Decline with the schedule impact for coordinators and approvers) and the Inbox, plus the account menu. People with
   other roles get exactly these too, with or without a person link: every role gets
   Requests, the Schedule (read-only), the Inbox, approvals (Access & approvals › Review routes: Activate / Retire, each
@@ -256,11 +256,11 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
-- **Your own duties:** a Schedule view that holds only the reader's duties (staff, or My duties on)
-  says "You have no duties this week" when it is empty, never "Nothing published" (the rota may be published without
-  them), with **Show everyone** where the reader may read the team's duties, else **Next duty: <day>** when there is
-  one. Staff have no My duties control: their Schedule is always their own duties (`scheduleEmptyWords` in
-  `schedule.ts`).
+- **My duties** is the staff Schedule default. **View settings › Layers › Everyone** shows the department’s
+  published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty is ahead.
+  A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
+  **Open in Schedule** shows that colleague’s
+  published duties, and Back returns to the previous view.
 - **Approver review on a phone:** Home's **Rota to review** opens the
   approval review at once (`#schedule?approve=<rota>`, the one `phone` exception for approvers and programme leads):
   the combined rota in one section per scheduling group, each adjustment and acknowledged gap quoted with its author,
@@ -527,7 +527,7 @@ and a desktop window narrowed below it gets the same rule at once.
   loading · m:ss"; on failure it reads “Couldn’t load <section>.” + Retry, on timeout “Didn’t load in 1:00.” + Retry;
   Still loading in muted text, its clock said once; a failure ending in error tone, a timeout ending in warning tone; it takes its room
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
-  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
+  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
   thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
   300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
@@ -558,6 +558,11 @@ and a desktop window narrowed below it gets the same rule at once.
   locked); a refusal says why under the password, keeps the input and focuses the password; success has no splash —
   the app frame appears at once with the page as a skeleton while the sign-in card fades out (~150 ms). A page reload
   takes the same path. Work being done rather than read (rule checks) is one spinner line (`working`).
+  If a session ends during an edit, sign-in covers the current page. Institutional sign-in opens in a new tab.
+  The editor returns with its entries after sign-in to the same account and department. A change of account or
+  department opens a fresh page.
+  If the new tab can't report back, returning to the page checks the sign-in; a browser without tab messaging offers
+  same-tab sign-in and says it clears the entries.
   Form dialogs' Save is the same busy button ("Saving…" with the spinner after 300 ms).
   Actions apply optimistically where the reply allows (`savingMark` / `savedMark` / `failedMark`): the change shows at
   once, what is still saving carries a small spinner and a dotted underline, ✓ once confirmed; a refusal puts the row
@@ -874,6 +879,10 @@ and a desktop window narrowed below it gets the same rule at once.
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
     lines always open the shared Preview (rows marked New) before one apply with one Undo.
+    Leave takes a file as a second source, with a worksheet choice for workbooks. Map one leave per row or one person per
+    row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
+    ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
+    unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.
@@ -954,7 +963,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - Submit for review… / Publish… is the one way to staff (one dialog, named after the step it takes): a summary (period, sessions, people notified, rule
   check, open places), then what changed since you started (overlaps, other drafts with
   Compare and an unticked "Discard … after publishing"), then Submit for review or Publish
-  (press twice). Staff see the same page, published only, their own duties.
+  (press twice). Staff see the same page, with published duties only.
 - **People, teams and issues**. Four rules:
   - **One person pill** (`personPill` in `person_pill.ts`) for every person on every surface: Week, Month, Day bar,
     List, session panel, agenda, Home, My duties, the person card and published views. It is sized by the pill tokens
@@ -1100,8 +1109,9 @@ and a desktop window narrowed below it gets the same rule at once.
   reads "This session is closed". There is no month-wide amendment form for these.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
-  assign"), then Review: WAS / NOW, one line "Passes every check" (its help: only the changed sessions and the changed
-  people's other duties are checked; unchanged sessions keep the checks they were published with), Approval (Urgent
+  assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that
+  current availability, eligibility, required skills, supervision, team lead or cover rules now affect, published
+  findings for affected people, and rules that span their duties. All other sessions keep their published checks. Then Approval (Urgent
   "N approvers notified now" only when an urgent route is configured, else Routine), and one primary named after the
   step ("Send for urgent approval").
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber
