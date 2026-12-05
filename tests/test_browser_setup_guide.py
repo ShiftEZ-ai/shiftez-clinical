@@ -190,7 +190,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         draft_dialog = page.get_by_role('dialog', name='New rota', exact=True)
         draft_dialog.get_by_label('Rota name', exact=True).fill('First setup rota')
         save_dialog(draft_dialog)
-        page.locator('.planner-toolbar').get_by_role('button', name='Add session', exact=True).click()
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
         session_panel = page.locator('.dock-panel')
         session_panel.get_by_label('Duty type', exact=True).select_option(label='Morning clinic')
         session_panel.get_by_label('Location', exact=True).select_option(label='Room 1')
