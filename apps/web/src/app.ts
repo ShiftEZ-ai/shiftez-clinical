@@ -1105,6 +1105,7 @@ const ruleCatalogueOn=()=>!!(me?.department as Row|undefined)?.display_settings?
 function applyDisplay(){
   feedReaderStale=false;  // the account was read again
   if(feedVisit&&!feedVisit.current())forgetFeedVisit();  // a reader change ends the visit even when Exports has no panel
+  if(feedDialog&&!feedDialog.current())feedDialog.stop();
   if(me){setTableAccount(me.identity_id,me.department.id);setWeekStart(me.organisation.week_start,me.organisation.timezone);setWeekend((me.department as Row|undefined)?.weekend_days);setLeaveDisplay((me.department as Row|undefined)?.leave_reason_display,me.person_id);if(!catalogues.assignment_types)setTypeColours(me.duty_types||[]);}const d=(me?.department as Row|undefined)?.display_settings||{};
   Object.assign(paths.rules,{title:'Rules',roles:[ruleCatalogueOn()?CAPABILITY.RULES_READ:CAPABILITY.RULES_PAGE]});/* B128: the contract's role lists, never a copy */setDepartmentNames(d.names_default);setDepartmentProperties(d.person_labels_enabled===true&&Array.isArray(d.properties)&&d.properties.length?d.properties as ViewProperty[]:null);codeRules.ignoreAl=d.ignore_al_prefix!==false;codeRules.unique=d.avoid_duplicate_codes!==false;
   // The department's title and particle lists (D75, display settings), else the contract's defaults.
@@ -1584,16 +1585,16 @@ let unsureFeed:{identity:string;person:string;before:string|null}|null=null;
 onSessionReset(()=>{lateFeed=null;unsureFeed=null;});
 /** A feed read saw a person binding newer than the account (`me`): no calendar visit opens until the account is read again. */
 let feedReaderStale=false;
-let feedDialogStop:(()=>void)|null=null;
+let feedDialog:{current:()=>boolean;stop:()=>void}|null=null;
 function forgetFeedVisit(){
   if(!feedVisit)return;
   feedVisit.page.removeEventListener('abort',forgetFeedVisit);
   feedVisit.panel?.remove();feedVisit.shown=null;feedVisit=null;closeOrphanPopover();
   for(const b of document.querySelectorAll('#main [data-home-calendar]'))b.setAttribute('aria-expanded','false');
 }
-onSessionReset(()=>{forgetFeedVisit();feedDialogStop?.();});
+onSessionReset(()=>{forgetFeedVisit();feedDialog?.stop();});
 /** An unlink or a change of person seen first by the feed read ends the visit, its pending replies and its one-time link. */
-function feedReaderChanged(){feedReaderStale=true;forgetFeedVisit();feedDialogStop?.();void refresh(true,new Set<LiveScope>(['access']));}
+function feedReaderChanged(){feedReaderStale=true;forgetFeedVisit();feedDialog?.stop();void refresh(true,new Set<LiveScope>(['access']));}
 function calendarVisit():FeedVisit{
   if(feedVisit?.current())return feedVisit;
   forgetFeedVisit();
@@ -7383,7 +7384,8 @@ function subscriptionPanel(visit:FeedVisit){
       return run.then(async r=>{
         if(!visit.current()){
           // With or without its path (a confirmed retry carries none), nobody saw this link.
-          if(kind==='create'){lateFeed=r.feed_id;if(feedVisit?.current())void feedVisit.draw?.();}
+          if(kind==='create')lateFeed=r.feed_id;
+          if(feedVisit?.current())void feedVisit.draw?.();
           return;
         }
         visit.shown=kind==='create'?{id:r.feed_id,path:r.path,recovered:!r.path}:null;
@@ -7424,19 +7426,20 @@ function subscriptionPanel(visit:FeedVisit){
 /** The same subscription panel in a window, for Schedule tools and search: read first, so focus lands on its first control. */
 function subscriptionDialog(){
   if(!me?.person_id||feedReaderStale)return;
-  feedDialogStop?.();
+  feedDialog?.stop();
   const {identity_id,person_id,department,organisation}=me,page=pageReadSignal(),ac=new AbortController();
   let alive=true,closeDialog:(()=>void)|null=null;
   const stop=()=>{
     if(!alive)return;
     alive=false;ac.abort();page.removeEventListener('abort',stop);visit.shown=null;
-    if(feedDialogStop===stop)feedDialogStop=null;
+    if(feedDialog===handle)feedDialog=null;
     const close=closeDialog;closeDialog=null;close?.();closeOrphanPopover();
   };
   const visit:FeedVisit={page:ac.signal,shown:null,open:()=>{},
     current:()=>alive&&!ac.signal.aborted&&!feedReaderStale&&!!me&&me.identity_id===identity_id&&me.person_id===person_id&&
       me.department.id===department.id&&me.organisation.id===organisation.id};
-  feedDialogStop=stop;page.addEventListener('abort',stop,{once:true});
+  const handle={current:visit.current,stop};
+  feedDialog=handle;page.addEventListener('abort',stop,{once:true});
   const panel=visit.panel=subscriptionPanel(visit);
   void visit.draw?.().then(()=>{
     if(!visit.current())return;

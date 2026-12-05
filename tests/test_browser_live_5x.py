@@ -395,6 +395,44 @@ def test_exports_discards_a_create_reply_across_unlink_and_relink(private_feed_b
         context.close()
 
 
+def test_subscription_dialog_discards_a_create_reply_across_unlink_and_relink(private_feed_browser, live_server, h):
+    published(h)
+    context, page = sign_in(private_feed_browser, live_server, 'staff')
+    try:
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        hold_calendar_reply(page, '/api/commands', dialog.get_by_role('button', name='Subscribe in my calendar', exact=True).click)
+        account = h.seed['identities']['staff']
+        link_person(h, account, None)
+        foreground_refresh(page, 'schedule')
+        expect(dialog).to_have_count(0)
+        link_person(h, account, h.seed['people'][0])
+        foreground_refresh(page, 'schedule')
+        page.evaluate("""() => {
+            window.sawPrivateField = false;
+            new MutationObserver(records => {
+                if (records.some(r => [...r.addedNodes].some(n => n.nodeType === 1 &&
+                    (n.matches('input[data-private]') || n.querySelector('input[data-private]'))))) window.sawPrivateField = true;
+            }).observe(document.body, {childList:true, subtree:true});
+            addEventListener('rota-saved', e => {
+                if (e.detail.kind === 'calendar_feed.create') window.feedSaved = true;
+            });
+            window.releaseHomeFeed();
+        }""")
+        page.wait_for_function('() => window.feedSaved === true')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
+        expect(dialog.get_by_text(LATE_LINK, exact=True)).to_be_visible()
+        assert page.evaluate('window.sawPrivateField') is False
+        assert page.evaluate("!document.querySelector('dialog .subscription input[data-private], dialog .subscription-apps a')")
+        saved = h.get('staff', '/api/calendar-feed')
+        assert saved['active'] is True and feed_rows(h) == {saved['feed_id']: False}
+    finally:
+        context.close()
+
+
 def test_home_calendar_holds_stop_while_a_committed_create_awaits_its_reply(private_feed_browser, live_server, h):
     published(h)
     context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
