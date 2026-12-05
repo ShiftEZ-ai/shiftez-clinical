@@ -45,7 +45,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent
+- [Critical changes](AGENTS.md#critical-changes-hard-limit-5) get one independent
   review of the full diff from merge base to exact head. The reviewer returns all findings in one verdict.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
