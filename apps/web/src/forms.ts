@@ -9,7 +9,7 @@ import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './a
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
-import {configurationImpact} from './configuration_impact.js';
+import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {runBulk} from './bulk_change.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -1062,10 +1062,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:start.input.value,ends_on:end.input.value||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
-      await command(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
+      const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       // Said with Undo (the one Undo registry, api.ts): a record just made is taken back as if never added. Said before the
       // refresh, so a slow refresh cannot hand the Undo to the generic "Saved." fallback.
-      notify(said[kind]);await ctx.refresh();};
+      if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);
+      else notify(said[kind]);
+      await ctx.refresh();};
   },titles[kind]);
 }
 

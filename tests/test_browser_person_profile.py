@@ -311,6 +311,79 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         context.close()
 
 
+def test_granting_a_skill_opens_the_affected_published_duties(browser, live_server, h):
+    p = person(h)
+    plain_skill = h.configure('capabilities', {'name': 'Synthetic plain grant skill', 'starts_on': '2020-01-01'})['record']
+    impact_skill = h.configure('capabilities', {'name': 'Synthetic impact grant skill', 'starts_on': '2020-01-01'})['record']
+    context, page = sign_in(browser, live_server, 'credentialer')
+
+    def with_grant_impact(route):
+        payload = route.request.post_data_json if route.request.method == 'POST' else None
+        if not isinstance(payload, dict) or payload.get('kind') != 'grant.create':
+            return route.continue_()
+        reply = route.fetch()
+        body = reply.json()
+        if (payload.get('payload') or {}).get('capability_id') == impact_skill['id']:
+            body['published_impact'] = {
+                'count': 1,
+                'sessions': [{
+                    'person': p['display_name'],
+                    'type': 'Dated cover qualification',
+                    'start': '2026-10-06T08:00:00+00:00',
+                    'end': '2026-10-06T16:00:00+00:00',
+                }],
+            }
+        else:
+            body['published_impact'] = {'count': 0, 'sessions': []}
+        route.fulfill(response=reply, json=body)
+
+    try:
+        page.route('**/api/commands', with_grant_impact)
+        panel = open_person(page, p)
+
+        # Empty published_impact keeps the normal success toast without an affected-duties panel action.
+        section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(plain_skill['id'])
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic plain qualification')
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        plain_toast = page.locator('.toast.success').filter(has_text='Skill granted.')
+        expect(plain_toast).to_be_visible()
+        expect(plain_toast).not_to_contain_text('The coordinators are told.')
+        expect(plain_toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        expect(plain_toast.get_by_role('button', name='View affected duties', exact=True)).to_have_count(0)
+        plain_toast.get_by_role('button', name='Dismiss message', exact=True).click()
+
+        # Non-empty published_impact shows the warning notice with Undo and opens the shared docked panel.
+        section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(impact_skill['id'])
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic impact qualification')
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        warning = page.locator('.toast.warning').filter(
+            has_text='Skill granted. 1 published duty affected. The coordinators are told.'
+        )
+        expect(warning).to_be_visible()
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        warning.get_by_role('button', name='View affected duties', exact=True).click()
+        impact = page.get_by_role('region', name='Affected published duties')
+        expect(impact).to_contain_text(f"{p['display_name']}’s 1 published duty affected.")
+        duties = impact.locator('.impact-list li')
+        expect(duties).to_have_count(1)
+        expect(duties.first).to_contain_text('Dated cover qualification')
+        expect(duties.first).to_contain_text('6 Oct 2026')
+        assert impact.evaluate('n => n.contains(document.activeElement)')
+        page.keyboard.press('Escape')
+        expect(impact).to_have_count(0)
+        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
+                             " || a?.textContent?.trim() === 'View affected duties'; }")
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 @pytest.mark.parametrize('role,width,theme', [('approver', 1440, 'dark'), ('auditor', 390, 'light')])
 def test_person_rules_show_only_their_exceptions_and_preserve_approval_authority(browser, live_server, h, role, width, theme):
     p, other = person(h), person(h, 1)
