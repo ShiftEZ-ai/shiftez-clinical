@@ -147,6 +147,40 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         assert all(contact_values[department, person_id] == '' for person_id in ids[2:])
 
 
+def test_bulk_people_tag_remove_and_readd_in_one_batch_round_trips(h):
+    department = h.seed['department_id']
+    tag = h.configure('tags', {'name': 'Synthetic keep tag', 'labels': ['people']})['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Synthetic tag roundtrip person',
+                          short_code='TAGRT1', tags=[tag['name']])
+        add_department_people(h, db, [person])
+        db.add(m.TagMember(department_id=department, tag_id=tag['id'], kind='people', member_id=person.id))
+        person_id, revision = person.id, person.revision
+    payload = {
+        'item_kind': 'catalogue.update',
+        'common': {'catalogue': 'people'},
+        'items': [
+            {'target_id': person_id, 'expected_revision': revision, 'changes': [{'field': 'tags', 'value': []}]},
+            {'target_id': person_id, 'expected_revision': revision, 'changes': [{'field': 'tags', 'value': [tag['name']]}]},
+        ],
+        'reason': REASON,
+    }
+    checked = preview(h, 'admin', payload)
+    assert checked['counts']['ready'] == 2
+    applied = h.command('admin', 'bulk.apply', payload)
+    assert applied['counts']['changed'] == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person_id).tags == [tag['name']]
+        assert [(row.tag_id, row.member_id) for row in db.scalars(
+            select(m.TagMember).where(m.TagMember.member_id == person_id))] == [(tag['id'], person_id)]
+    undone = h.command('admin', **applied['undo'])
+    assert undone['counts']['changed'] == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person_id).tags == [tag['name']]
+        assert [(row.tag_id, row.member_id) for row in db.scalars(
+            select(m.TagMember).where(m.TagMember.member_id == person_id))] == [(tag['id'], person_id)]
+
+
 def test_bulk_failure_is_atomic_and_has_index(h):
     payload = people_change(h)
     payload["items"][1]["expected_revision"] = 999

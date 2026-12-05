@@ -27,9 +27,10 @@ def person_inactive_from_transition(db, actor, row, active, current):
         if bulk is None:
             return _local_today(db, actor.department_id)
         dates = bulk.setdefault('person_local_dates', {})
-        if actor.department_id not in dates:
-            dates[actor.department_id] = _local_today(db, actor.department_id)
-        return dates[actor.department_id]
+        key = (actor.organisation_id, actor.department_id)
+        if key not in dates:
+            dates[key] = _local_today(db, actor.department_id)
+        return dates[key]
     return current
 
 
