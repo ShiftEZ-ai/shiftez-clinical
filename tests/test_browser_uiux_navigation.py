@@ -3,6 +3,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -21,7 +22,7 @@ def test_navigation_sets_page_title_and_moves_focus_to_main(browser, live_server
         page.locator('.topbar .bell').click()
         page.get_by_role('dialog', name='Inbox').get_by_role('button', name='Open inbox', exact=True).click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'inbox', timeout=20000)
-        expect(page).to_have_title('Inbox · Rota')
+        expect(page).to_have_title(f"Inbox · {BRANDING_DEFAULTS['app_name']}")
         expect(page.locator('#main')).to_be_focused()
     finally:
         context.close()
