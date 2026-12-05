@@ -1,7 +1,6 @@
 """Ordinary gate observations never grant an implicit committed allowance."""
 from contextlib import chdir
 from datetime import timedelta
-from packages.domain.time import now
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "ci"), str(ROOT / ".github/scripts"), str(ROOT / "tests")]
 import make_known_failures as maker
 import known_skips
+from quarantine_registry import utc_today
 
 NODE = "tests/test_product.py::test_a"
 STALE_SHA = "a" * 40
@@ -27,7 +27,7 @@ class TwoObservationGateTests(unittest.TestCase):
         self.folder = Path(self.temp.name)
         passed = {NODE: "passed"}
         self.current = maker.candidate_list([passed, passed], set(), "a" * 40, 1,
-            (now().date() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
+            (utc_today() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
             root_evidence_sha256="b" * 64,
             root_runs=[{"run_id": "1", "run_attempt": "1", "replica": r} for r in (1, 2)])
 
