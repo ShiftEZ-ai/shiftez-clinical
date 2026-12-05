@@ -14,10 +14,14 @@ import pypdfium2
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .test_browser_qa_planner import checked_rota, clinic, settled
+
 from .governance_support import identity
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, pick_view  # noqa: F401
+from .test_browser_pairs import paired
+from .test_browser_qa_planner import checked_rota, clinic, settled
 from .test_leave_disclosure import setting
 
 pytestmark = pytest.mark.browser
@@ -641,3 +645,48 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
         hold[0] = False
         release()
         context.close()
+
+
+def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
+    trainee, supervisor, coordinator = h.seed['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, h.seed['identities']['coordinator']).person_id = coordinator
+    workspace = paired(h, h.workspace())
+    duty, = h.detail(workspace)['shifts']
+    publication = h.publish(workspace)['publication_id']
+    window = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'
+    team_schedule = h.get('coordinator', window)
+    people = team_schedule['people']
+
+    for role, viewer, permitted in (('coordinator', coordinator, {trainee, supervisor, coordinator}),
+                                    ('staff', trainee, {trainee, supervisor})):
+        assert h.get(role, '/api/me')['person_id'] == viewer
+        schedule = team_schedule if role == 'coordinator' else h.get(role, window)
+        published = next(row for row in schedule['shifts'] if row['id'] == duty['id'])
+        assert published['publication_id'] == publication
+        assert {p['person_id'] for p in published['participants']} == permitted
+
+        context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844}, phone_notice=True)
+        try:
+            navigate(page, 'schedule/week/2026-10-04')
+            item = page.locator(f'#schedule-view .ag-item[data-session="{duty["id"]}"]')
+            expect(item).to_be_visible()
+            expect(item).not_to_contain_text(people[viewer]['display_name'])
+            if role == 'staff':
+                expect(item.locator('.ag-teams')).to_contain_text(people[supervisor]['display_name'])
+                expect(item.locator('.team-box')).to_contain_text('You')
+            expect(page.get_by_role('button', name='Schedule tools', exact=True)).to_be_visible()
+            dialog, preview = open_export(page)
+            # Paper may strip the session id from the row, but keeps its duty name and time.
+            row = preview.locator('.export-body .ag-item').filter(
+                has=page.get_by_text('08:00–12:00', exact=True), has_text=duty['type_snapshot']['name'])
+            expect(row).to_be_visible()
+            names = row.locator('[data-part="people"], .ag-teams .pchip-name')
+            for person_id in sorted(permitted):
+                expect(names.filter(has_text=schedule['people'][person_id]['display_name'])).to_be_visible()
+            expect(row).not_to_contain_text(re.compile(r'\bYou\b'))
+            for person_id in sorted(people.keys() - permitted):
+                expect(preview).not_to_contain_text(people[person_id]['display_name'])
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+        finally:
+            context.close()
