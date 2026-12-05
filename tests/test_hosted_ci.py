@@ -116,6 +116,7 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("path", "labels", "full"), [
     ("apps/api/services/test_owner.py", [], False),
+    ("apps/api/services/test_large_owner.py", [], False),
     (".github/workflows/ci.yml", [], True),
     ("ci/bootstrap-settings.json", [], True),
     ("requirements/test.lock", [], True),
@@ -154,6 +155,8 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     event = {"repository": {"default_branch": "main"},
              "pull_request": {"base": {"ref": "main"}, "labels": labels}}
     unit_inventory = set(files) - {browser}
+    small = not full and path == "apps/api/services/test_owner.py"
+    unit_seconds = 24 if small else 70
 
     def owners(paths, inventory, *, direct_only, optional_unowned):
         assert set(paths) == changed and inventory == set(files)
@@ -193,7 +196,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
     monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
     monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
-        "suites": {"unit": {"files": dict.fromkeys(unit_inventory, 70)},
+        "suites": {"unit": {"files": dict.fromkeys(unit_inventory, unit_seconds)},
                    "browser": {"files": {browser: 240}}},
     })
 
@@ -202,7 +205,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (4 if full else 1)
+    assert len(shards) == (1 if small else 4 if full else 3)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
 
@@ -221,10 +224,13 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     with pytest.raises(ValueError, match="misclassifies"):
         verify(plan)
     plan["suites"]["browser"]["shards"] = []
-    if not full:
-        plan["suites"]["unit"]["shards"] = [{"files": [path]} for path in sorted(required)]
-        with pytest.raises(ValueError, match="misclassifies"):
-            verify(plan)
+    with pytest.raises(ValueError, match="different duration weights"):
+        verify(dict(plan, duration_sha256="0" * 64))
+    plan["suites"]["unit"]["shards"] = (
+        [{"files": [path]} for path in sorted(expected)] if small else [{"files": sorted(expected)}]
+    )
+    with pytest.raises(ValueError, match="balanced shard count"):
+        verify(plan)
     plan["suites"]["unit"]["shards"] = [{"files": sorted(trusted_ci.PR_SMOKE - {browser})}]
     with pytest.raises(ValueError, match="Unit-only plan differs"):
         verify(plan)
@@ -232,6 +238,20 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     event["pull_request"]["base"]["ref"] = "release/v0.1.1"
     with pytest.raises(ValueError, match="default-branch pull request"):
         trusted_ci.plan(base, False, pr_unit_only=True)
+
+
+@pytest.mark.parametrize(("seconds", "cap", "smaller_count", "expected"), [
+    ({"a": 100, "b": 100, "c": 100}, 2, 2, 2),
+    ({"a": 360, "b": 10, "c": 10}, 4, 2, 2),
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 3),
+])
+def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(monkeypatch, seconds, cap, smaller_count, expected):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    shards = duration_shards(list(seconds), seconds, cap, smaller_count)
+    assert len(shards) == expected
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
 
 
 @pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [

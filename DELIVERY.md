@@ -72,7 +72,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
-  Affected selections use one Unit job. The full inventory uses duration-balanced shards when needed.
+  Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
+  committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   generated contracts, the migration head and the protected pipeline tests.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
