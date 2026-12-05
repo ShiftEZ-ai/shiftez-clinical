@@ -124,6 +124,8 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
+            elif path == "/api/bulk/leave-file":
+                maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
         try:
@@ -412,7 +414,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/live")
     async def live():
-        return {"status": "alive", "version": __version__}
+        return {"status": "alive", "version": __version__, "release": build()["release"]}
 
     def readiness(service=False):
         if app.state.process_warmed is None:
@@ -4123,12 +4125,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        query = (select(e, m.Identity.display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        display_name = audit_log.actor_display_name(e)
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
-        from .services.audit_log import read_scope
-        query = query.where(read_scope(actor))
+        query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -4137,29 +4141,27 @@ def create_app(settings: Settings | None = None, engine=None):
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
         if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"])
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        from .services import audit_log
-        from .services.audit_log import summary_match
         masked = audit_log.masked_reason(e)
-        shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
+        shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
             query = query.where(or_(predicate(db, actor, 'audit', f['q'], f['collection_filter'].search_options,
-                as_of=f['collection_filter'].as_of, columns=[masked, m.Identity.display_name]), *shown))
+                as_of=f['collection_filter'].as_of, columns=[masked, display_name]), *shown))
         elif f["q"]:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", f["q"]) + "%"
-            query = query.where(or_(masked.ilike(like, escape="\\"), m.Identity.display_name.ilike(like, escape="\\"), *shown))
+            query = query.where(or_(masked.ilike(like, escape="\\"), display_name.ilike(like, escape="\\"), *shown))
         from .services.condition_context import evaluation_context, required_tokens
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': e.actor_id, 'person': m.Identity.display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
@@ -4206,6 +4208,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
+                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                     m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
@@ -4337,6 +4340,45 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope="bulk-resolve")
         with transaction(engine) as db:
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
+
+    @app.post("/api/bulk/leave-file")
+    async def leave_file(request: Request):
+        from .services import leave_import
+
+        def authorize():
+            bulk_read_limit(request, scope='leave-file')
+            with transaction(engine) as db:
+                require_permission(actor_for(request, db, write=True), 'availability.import')
+
+        await run_in_threadpool(authorize)
+        limit = s.SCORE_CHECK_LIMITS['file_bytes']
+        worksheet_name_limit = 31
+        require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
+                'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
+        # Allow up to four UTF-8 bytes per worksheet name character.
+        async with request.form(max_files=1, max_fields=2, max_part_size=4 * worksheet_name_limit) as form:
+            part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
+            require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
+                    and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
+            require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
+                    'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+            require(column is None or isinstance(column, str) and len(column) <= 3
+                    and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
+            data = await part.read(limit + 1)
+            require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
+                    {'file_bytes': limit})
+            return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
+                                           None if column is None else int(column))
+
+    @app.post("/api/bulk/leave-file/check")
+    def leave_file_check(value: list[s.LeaveImportLine], request: Request):
+        from .services import leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
+                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,

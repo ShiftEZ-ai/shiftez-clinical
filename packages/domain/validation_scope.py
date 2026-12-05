@@ -1,14 +1,25 @@
 """Conservative dependency closure; rule applicability stays in the canonical validator."""
+from bisect import bisect_left
 from datetime import date, timedelta
+from itertools import accumulate
 from zoneinfo import ZoneInfo
 from .time import aware
 
 
 def affected_sessions(shifts, changed, *, spans=None):
     """Include simultaneous peers on either side of an edit (cover, supervision and resources)."""
-    changed_spans = [(aware(row['start']), aware(row['end'])) for row in changed]
+    changed_spans = sorted((aware(row['start']), aware(row['end'])) for row in changed)
+    if not changed_spans:
+        return set()
+    starts, ends = zip(*changed_spans)
+    latest_end = list(accumulate(ends, max))
     spans = spans if spans is not None else ((aware(row['start']), aware(row['end']), row['id']) for row in shifts)
-    return {sid for start, end, sid in spans if any(start < b and a < end for a, b in changed_spans)}
+    result = set()
+    for start, end, sid in spans:
+        index = bisect_left(starts, end) - 1
+        if index >= 0 and start < latest_end[index]:
+            result.add(sid)
+    return result
 
 
 def assignment_scope(data, before, after):

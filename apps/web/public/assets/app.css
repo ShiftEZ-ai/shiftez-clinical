@@ -2258,9 +2258,10 @@ button.pg-more{min-width:var(--target-min)}
 /* Collection toolbar (table_view.ts collectionToolbar): one look for Search, Filter, Group, Sort, View, Saved views. */
 .dt-tool{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:240px}
 .dt-tool>.icon{width:16px;height:16px;color:var(--muted)}
-.dt-tool:hover{background:var(--hover);color:var(--ink)}
+.dt-tool:where(:enabled):hover{background:var(--hover);color:var(--ink)}  /* a disabled tool keeps its own fill; the Disabled block mutes its text */
 .dt-tool.on{color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent-ring)}
 .dt-tool.on>.icon{color:var(--accent-text)}
+.dt-tool:disabled>.icon{color:var(--muted)}  /* after .on: a disabled active tool's icon is muted with its text (Disabled block) */
 .dt-tool-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dt-tool-count{min-width:17px;height:17px;padding:0 5px;border-radius:var(--r-full);background:var(--accent);color:var(--accent-ink);font-size:10.5px;font-weight:700;display:inline-grid;place-items:center}
 .dt-tool-count:empty,.dt-dirty:empty,.dt-view-warn:empty{display:none}
@@ -2623,6 +2624,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .resolve-what{flex:1;min-width:0;color:var(--muted)}
 .resolve-button{white-space:nowrap}
 .subscription{display:flex;flex-direction:column;gap:10px}
+/* In a window (Schedule tools, search) the window is the panel and names it. */
+.dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
 .subscription .subscription-apps,.subscription .subscription-link,.subscription .subscription-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
