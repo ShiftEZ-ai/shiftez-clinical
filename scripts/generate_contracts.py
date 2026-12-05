@@ -30,7 +30,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.DateSetEntryDeleteInput, s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
            s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
            s.MonitorTokenInput, s.MonitorIntegrationStatus, s.MonitorTokenResult, s.MonitorEvent, s.MonitorIncident,
-           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles,
+           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,

@@ -72,7 +72,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
-  Affected selections use one Unit job. The full inventory uses duration-balanced shards when needed.
+  Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
+  committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
   generated contracts, the migration head and the protected pipeline tests.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
@@ -93,6 +94,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
   denies the run or cannot read capacity, the gate fails and reports the reason.
+- Default-branch merge groups check that their queue ref still points to the expected commit before producer work
+  and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
+  to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
@@ -219,6 +223,15 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   custody and apply role-based access, retention and leaver rules. A refresh replaces the copy. Keep evidence
   containing that data out of public text. Only production holds identifiable data. Before granting access beyond
   the owner and agents, shift the dates in that data as well.
+
+### Worker job capacity
+
+Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WORKER_CPU_CAP` consistently on the API
+and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
+these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
+long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
+A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
+Operations reports current-department live leases and the shared limits. The limits govern job admission.
 
 ### Bootstrap a new installation
 

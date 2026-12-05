@@ -78,6 +78,29 @@ jobs:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - &load_merge_group_liveness
+      name: Load the merge-group liveness check
+      if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.workflow_sha }}
+        path: .merge-group-liveness
+        sparse-checkout: .github/scripts/merge_group_liveness.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - &require_current_merge_group
+      name: Require the current merge group
+      if: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+      working-directory: .
+      run: |
+        guard="$RUNNER_TEMP/merge-group-liveness"
+        mkdir -p "$guard/.github/scripts"
+        cp -- .merge-group-liveness/.github/scripts/merge_group_liveness.py "$guard/.github/scripts/"
+        cd "$guard"
+        python3 -I .github/scripts/merge_group_liveness.py
+        printf 'CI_MERGE_GROUP_LIVENESS=%s\n' "$guard" >> "$GITHUB_ENV"
     - name: Pin the UTC allowance date
       id: allowances
       working-directory: .
@@ -253,6 +276,11 @@ jobs:
       env:
         CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
       run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
         wheels="$RUNNER_TEMP/public-ci-wheels"
         if [ "$CACHE_HIT" != true ]; then
           python3 -m venv "$RUNNER_TEMP/public-ci-venv"
@@ -295,6 +323,11 @@ jobs:
       env:
         BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
       run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
         build_web() {
           python scripts/build_web.py && python scripts/compiled_client.py stamp
         }
@@ -811,6 +844,8 @@ jobs:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - *load_merge_group_liveness
+    - *require_current_merge_group
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ needs.checks.outputs.trusted_sha }}
@@ -875,6 +910,11 @@ jobs:
         python3 .github/scripts/hosted_ci.py runtime --tool node
     - name: Install hash-locked dependencies
       run: |
+        if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
+          workdir="$PWD"
+          cd "$CI_MERGE_GROUP_LIVENESS"
+          exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
         python3 -m venv "$RUNNER_TEMP/public-ci-venv"
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
         echo "$RUNNER_TEMP/public-ci-venv/bin" >> "$GITHUB_PATH"
