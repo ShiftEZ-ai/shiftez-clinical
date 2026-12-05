@@ -251,6 +251,17 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
+def apply_deficit_issue(entry, slots):
+    if entry['id'] == 'allocation_order':
+        return ('apply_max_deficit',), 'A maximum apply deficit for allocation order or trainee places requires the shared round count.'
+    if not slots or any(slot['kind'] != 'block_quota' for _, slot, _ in slots):
+        return ('apply_max_deficit',), 'A maximum apply deficit requires an advisory quota bound or target with a person and period count.'
+    for key, slot, level in slots:
+        if level not in ADVISORY and not (level is None and slot['advisory']):
+            return ('numbers', key, 'level'), 'This number must be advisory when an Apply deficit limit is set. Clear the limit to use this strength.'
+    return None
+
+
 def safety_slot_policy(entry, key, rule, line):
     """Resolve a catalogue number to its contract-declared safety merge policy."""
     from .schemas import safety_merge_policy
@@ -279,8 +290,10 @@ for _e in RULE_CATALOGUE:
     _e['safety'] = any(k in NEVER_OVERRIDDEN for k in entry_kinds(_e))
     _e['line_settings'] = _line_settings(_e)
     if _e['id'] == 'team_leads':
-        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders'}
-        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.'}
+        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders',
+                                'selection_order': 'Eligible groups in order'}
+        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.',
+                              'selection_order': 'Only the first group with someone eligible on the duty may lead. Put the fallback last.'}
         _e['setting_option_labels'] = {'count_scope': {
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
     if _e['id'] == 'fair_share':

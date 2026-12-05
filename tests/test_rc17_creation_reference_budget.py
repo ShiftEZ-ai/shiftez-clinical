@@ -65,11 +65,11 @@ def retained_publications_reference_measurement(request, scale_harness):
         db.add(target)
         db.flush()
         decoded = []
-        original = catalogue._json_strings
+        original = catalogue.json_strings
         def tracked(value):
             decoded.append(value)
             return original(value)
-        monkeypatch.setattr(catalogue, '_json_strings', tracked)
+        monkeypatch.setattr(catalogue, 'json_strings', tracked)
         started, cpu_started = perf_counter(), process_time()
         catalogue._require_unreferenced(db, target)
         elapsed, cpu = perf_counter() - started, process_time() - cpu_started

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "ci"), str(ROOT / ".github/scripts"), str(ROOT / "tests")]
 import make_known_failures as maker
 import known_skips
+from quarantine_registry import utc_today
 
 NODE = "tests/test_product.py::test_a"
 STALE_SHA = "a" * 40
@@ -27,7 +28,7 @@ class TwoObservationGateTests(unittest.TestCase):
         self.folder = Path(self.temp.name)
         passed = {NODE: "passed"}
         self.current = maker.candidate_list([passed, passed], set(), "a" * 40, 1,
-            (date.today() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
+            (utc_today() + timedelta(days=30)).isoformat(), 80, cleanup_cap=0,
             root_evidence_sha256="b" * 64,
             root_runs=[{"run_id": "1", "run_attempt": "1", "replica": r} for r in (1, 2)])
 
@@ -321,6 +322,7 @@ class TwoObservationGateTests(unittest.TestCase):
         candidate_settings = self.folder / settings_path.relative_to(ROOT)
         candidate_settings.parent.mkdir()
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
+        candidate_settings.with_name("nightly-selection.json").write_text("{}\n", encoding="utf-8")
         sources = dict.fromkeys(files, "def test_a(): pass\n")
         sources.update(dict.fromkeys(browser_owners, "from apps.api.models import value\n"))
         sources.update({owner: "from apps.api.quick_fixture import value\n# docs/linked.md\n",
