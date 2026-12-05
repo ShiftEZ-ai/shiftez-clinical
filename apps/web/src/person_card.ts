@@ -65,7 +65,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const contacts=contactRows(ctx,p,name,card.contacts,types),extra=more(ctx,p,card,hooks);
   const actions=contacts.add||extra?el('div',{class:'pc-actions'},contacts.add||'',extra?.toggle||''):null;
   const details=contacts.list||actions||extra?el('div',{class:'pc-contacts-box'},contacts.list||'',actions||'',extra?.body||''):null;
-  return [...today,key.root,details].filter((n):n is HTMLElement=>!!n);
+  return [...today,key.root,...(details?[details]:[])];
 }
 
 /** The person's own supervision team on a duty, drawn by the one team box (team_view.ts); others' names open their card. */
