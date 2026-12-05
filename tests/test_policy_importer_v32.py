@@ -1,6 +1,6 @@
 """Public v3.2 guard, original-root importer and node-census regressions."""
 import copy
-from datetime import date, timedelta
+from datetime import timedelta
 import hashlib
 import json
 import os
@@ -26,6 +26,7 @@ import cut_root_measurements as importer
 import failure_classifications
 import node_census
 import trusted_verdict
+from quarantine_registry import utc_today
 
 class PublicV32Cases(unittest.TestCase):
     def setUp(self):
@@ -166,6 +167,9 @@ class PublicV32Cases(unittest.TestCase):
     def check_event_replicas(self, event, replicas):
         accepted={'schema':3,'fails':[],'unstable':[]}
         planner=importer.trusted_ci
+        nightly_config = self.folder / "ci/nightly-selection.json"
+        nightly_config.parent.mkdir()
+        nightly_config.write_text("{}\n", encoding="utf-8")
         def git(*args):
             return self.root['tree'] if args[-1]=='HEAD^{tree}' else 'tests/test_policy_importer_v32.py\ntests/test_browser_recurring_sessions.py' if args[0]=='ls-files' else self.root['sha']
         durations={'suites':{'unit':{'files':{'tests/test_policy_importer_v32.py':1.0}},'browser':{'files':{'tests/test_browser_recurring_sessions.py':1.0}}}}
@@ -181,7 +185,9 @@ class PublicV32Cases(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(maker,'at_revision',return_value=accepted):
             context=maker.context(self.root['base_sha'])
             self.assertEqual(context['replicas'],replicas)
-            with patch.object(planner,'settings',return_value={'unit_shards':1,'browser_shards':1}), \
+            with patch.object(planner,'TRUSTED',self.folder), \
+                 patch.object(planner.subprocess, 'check_output', return_value=base + '\n'), \
+                 patch.object(planner,'settings',return_value={'unit_shards':1,'browser_shards':1}), \
                  patch.object(hosted,'git',side_effect=git),patch.object(hosted,'load_durations',return_value=durations), \
                  patch.object(planner.canaries,'sha',return_value='f'*64), \
                  patch.object(policy, 'event', return_value=payload), \
@@ -264,7 +270,7 @@ class PublicV32Cases(unittest.TestCase):
     def test_stop2_root_error_has_own_class_and_replica_metadata(self):
         self.write_reports(error=True)
         runs,measurements=importer.import_runs(self.capture,self.plan,self.reports,self.root,maker)
-        config={"unstable_issue":1,"unstable_expires_on":(date.today()+timedelta(days=30)).isoformat(),"unstable_limit":80,"cleanup_issue":1}
+        config={"unstable_issue":1,"unstable_expires_on":(utc_today()+timedelta(days=30)).isoformat(),"unstable_limit":80,"cleanup_issue":1}
         metadata=json.dumps({'schema':1,'status':'REVIEWED','entries':[{'node':'tests/test_unit.py::test_case','class':'baseline-error','owner':'runtime-owner','reason':'Reviewed original root setup error'}]}).encode()
         raw,listing,skips=importer.build_cut(runs,measurements,self.root,config,maker,set(),"a"*64,set(),{},metadata,self.capture['performance'])
         self.assertEqual(listing["fails"],[{"node":"tests/test_unit.py::test_case","class":"baseline-error","owner":"runtime-owner","reason":"Reviewed original root setup error"}])
@@ -611,7 +617,7 @@ TestReport.__init__ = conceal
                  patch.object(maker,'load_root_evidence',return_value=(None,None)), \
                  patch.object(maker,'require_root_binding'),patch.object(maker,'load_removed_tests',return_value=([],None)), \
                  patch.object(maker,'git',return_value=''):
-                maker.preflight(ctx,smoke=False,limit=80,issue=1,expires_on=(date.today()+timedelta(days=30)).isoformat())
+                maker.preflight(ctx,smoke=False,limit=80,issue=1,expires_on=(utc_today()+timedelta(days=30)).isoformat())
         finally:os.chdir(previous)
         self.assertNotIn('source_sha256',(HERE/'cut_root_measurements.py').read_text())
 

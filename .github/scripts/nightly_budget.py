@@ -44,7 +44,7 @@ def main():
         message = f"Nightly {action}: {running} running jobs, {NIGHTLY_JOBS} free slots required."
     print(message)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-        output.write(f"admitted={str(admitted).lower()}\n")
+        output.write(f"admitted={str(admitted).lower()}\nreason={message}\n")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(message + "\n")
 

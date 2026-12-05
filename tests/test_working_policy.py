@@ -36,6 +36,26 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -571,7 +591,10 @@ def pytest_runtest_makereport(item, call):
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
         self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        self.assertEqual(next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")["env"], guard_env)
+        standalone_guard = next(step for step in standalone_steps if step.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(standalone_guard["env"], {**guard_env, "POLICY_CHECK_PR_BODY": "true"})
+        self.assertIn("edited", standalone["on"]["pull_request"]["types"])
+        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
@@ -1478,6 +1501,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             folder = Path(temporary).resolve()
             trusted_root = folder / "trusted"
             (trusted_root / "ci").mkdir(parents=True)
+            (trusted_root / "ci/nightly-selection.json").write_text("{}\n", encoding="utf-8")
             config = {"unit_shards": 1, "browser_shards": 1, "unstable_limit": 80, "unstable_issue": 1,
                       "unstable_expires_on": "2099-01-01", "cleanup_issue": 1}
             self.assertTrue(folder.is_relative_to(scratch_root))
@@ -1553,7 +1577,9 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                     "tests/test_a.py::test_a", "tests/test_browser_a.py::test_a"}))
                 stack.enter_context(patch.object(node_census, "removed_nodes", return_value=set()))
                 emit_census = stack.enter_context(patch.object(node_census, "emit"))
+                import trusted_ci as trusted_ci_mod
                 stack.enter_context(patch.object(verifier, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(trusted_ci_mod, "TRUSTED", trusted_root))
                 stack.enter_context(patch.object(canaries, "verify_directory"))
                 stack.enter_context(patch.object(sys, "argv", argv))
                 stack.enter_context(patch.object(sys, "path", list(sys.path)))
@@ -1632,24 +1658,35 @@ class BootstrapControlTests(unittest.TestCase):
                                  "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'"
                                  " && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha")
                 self.assertLess(context_index + 1, plan_index)
-                plan, upload = checks[plan_index:plan_index + 2]
-                self.assertEqual(plan['id'], 'plan')
+                plan = checks[plan_index]
+                packed = next(step for step in checks if step.get('id') == 'shard-plan')
+                upload_index = next(i for i, step in enumerate(checks)
+                                    if step.get('with', {}).get('name') == 'ci-plan-${{ github.run_attempt }}')
+                upload = checks[upload_index]
                 self.assertEqual(plan['if'], "steps.affected-scope.outputs.scope == ''")
                 self.assertEqual(upload['if'], plan['if'])
+                self.assertEqual(packed['if'],
+                                 "github.event_name == 'pull_request'"
+                                 " && github.event.pull_request.base.ref == github.event.repository.default_branch"
+                                 " && steps.affected-scope.outputs.scope == ''"
+                                 " && steps.bootstrap.outputs.bootstrap != 'true'")
+                self.assertLess(plan_index, checks.index(packed))
+                self.assertLess(checks.index(packed), upload_index)
                 self.assertTrue(plan['run'].startswith('python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/'))
-                self.assertEqual(upload['with']['name'], 'ci-plan-${{ github.run_attempt }}')
                 for name_after_plan in ('Install the committed runtime pins', 'Install hash-locked dependencies',
                                         'Build web assets and compiled client modules'):
-                    self.assertIn(name_after_plan, [step.get('name') for step in checks[plan_index + 2:]])
+                    self.assertIn(name_after_plan, [step.get('name') for step in checks[upload_index + 1:]])
             for job in doc['jobs'].values():
                 steps = job.get('steps', [])
                 for index, step in enumerate(steps):
                     if step.get('id') != 'bootstrap': continue
                     count += 1
                     fallback = steps[index + 1]
+                    primary = next(prior for prior in reversed(steps[:index])
+                                   if prior.get('uses', '').startswith('actions/checkout@'))
                     self.assertEqual(fallback['if'], "steps.bootstrap.outputs.bootstrap == 'true'")
                     self.assertEqual(fallback['with']['ref'], '${{ github.event.pull_request.head.sha }}')
-                    self.assertEqual(fallback['with'].get('path'), steps[index - 1]['with'].get('path'))
+                    self.assertEqual(fallback['with'].get('path'), primary['with'].get('path'))
                     self.assertEqual(fallback['with']['persist-credentials'], 'false')
                     script = ('.trusted-controls/' if fallback['with'].get('path') else '') + '.github/scripts/'
                     script += 'working_policy.py' if name == 'working-policy.yml' else 'trusted_ci.py'
