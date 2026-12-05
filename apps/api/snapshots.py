@@ -1520,6 +1520,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     result = DomainSnapshot(result, read_quality=read_quality)
     if draft_rules:
         result['_draft_policy_basis'] = draft_rules['draft_policy_basis']
+        if baseline is None:
+            # An older draft without a baseline already reads every department at its live revision.
+            result['_live_safety_departments'] = list(result['departments'].values())
     if result['organisation']['id'] != org.id:
         raise ValueError('Snapshot inputs belong to another organisation')
     department_ids = result.pop('department_ids')
