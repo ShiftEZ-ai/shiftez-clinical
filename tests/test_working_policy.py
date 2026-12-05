@@ -1608,24 +1608,35 @@ class BootstrapControlTests(unittest.TestCase):
                                  "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'"
                                  " && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha")
                 self.assertLess(context_index + 1, plan_index)
-                plan, upload = checks[plan_index:plan_index + 2]
-                self.assertEqual(plan['id'], 'plan')
+                plan = checks[plan_index]
+                packed = next(step for step in checks if step.get('id') == 'shard-plan')
+                upload_index = next(i for i, step in enumerate(checks)
+                                    if step.get('with', {}).get('name') == 'ci-plan-${{ github.run_attempt }}')
+                upload = checks[upload_index]
                 self.assertEqual(plan['if'], "steps.affected-scope.outputs.scope == ''")
                 self.assertEqual(upload['if'], plan['if'])
+                self.assertEqual(packed['if'],
+                                 "github.event_name == 'pull_request'"
+                                 " && github.event.pull_request.base.ref == github.event.repository.default_branch"
+                                 " && steps.affected-scope.outputs.scope == ''"
+                                 " && steps.bootstrap.outputs.bootstrap != 'true'")
+                self.assertLess(plan_index, checks.index(packed))
+                self.assertLess(checks.index(packed), upload_index)
                 self.assertTrue(plan['run'].startswith('python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/'))
-                self.assertEqual(upload['with']['name'], 'ci-plan-${{ github.run_attempt }}')
                 for name_after_plan in ('Install the committed runtime pins', 'Install hash-locked dependencies',
                                         'Build web assets and compiled client modules'):
-                    self.assertIn(name_after_plan, [step.get('name') for step in checks[plan_index + 2:]])
+                    self.assertIn(name_after_plan, [step.get('name') for step in checks[upload_index + 1:]])
             for job in doc['jobs'].values():
                 steps = job.get('steps', [])
                 for index, step in enumerate(steps):
                     if step.get('id') != 'bootstrap': continue
                     count += 1
                     fallback = steps[index + 1]
+                    primary = next(prior for prior in reversed(steps[:index])
+                                   if prior.get('uses', '').startswith('actions/checkout@'))
                     self.assertEqual(fallback['if'], "steps.bootstrap.outputs.bootstrap == 'true'")
                     self.assertEqual(fallback['with']['ref'], '${{ github.event.pull_request.head.sha }}')
-                    self.assertEqual(fallback['with'].get('path'), steps[index - 1]['with'].get('path'))
+                    self.assertEqual(fallback['with'].get('path'), primary['with'].get('path'))
                     self.assertEqual(fallback['with']['persist-credentials'], 'false')
                     script = ('.trusted-controls/' if fallback['with'].get('path') else '') + '.github/scripts/'
                     script += 'working_policy.py' if name == 'working-policy.yml' else 'trusted_ci.py'
