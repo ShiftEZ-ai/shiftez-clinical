@@ -1346,6 +1346,8 @@ def cover_role_context(data, policies, *, grants=None, commitments=None):
     context.pop('_scope_membership_index', None)
     context['_supervision_commitments'] = supervision_commitments(context) if commitments is None else commitments
     leadership.prepare(context)
+    if any(p['definition']['rule'].get('selection_order') for p in context['_leadership_policies']):
+        context['_cover_role_boundaries'] = coverage_boundary_inputs(context)
     return context
 
 

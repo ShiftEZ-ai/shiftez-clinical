@@ -5,11 +5,12 @@ from datetime import timedelta
 from apps.api.services.rule_effects import effect_projection
 from apps.api.services.staffing import _new_candidate_findings
 from packages.domain.cp_sat import generate
-from packages.domain.quotas import applicable_policies
+from packages.domain.quotas import applicable_policies, quota_bound
 from packages.domain.rule_effects import observed_effect
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.golden_checks import feasible, place, register_check, shift, solve
+from tests.scheduler_departments import _id
 
 
 @register_check
@@ -203,5 +204,79 @@ def check_quota_proration(data, ids, spec):
         reduced = observed(without_one)
         assert reduced['status'] == 'below_minimum' and reduced['actual'] == amounts['amount'] - 1
         counted.update(sessions)
-    return {'assertions': {'validator', 'counterfactual', 'partial_bounds', 'precheck', 'seed_robustness', 'exception_comparison', 'quota_comparison'},
+    check_line_proration(data, ids, expected['line_proration'], person, rule, observed)
+    return {'assertions': {'validator', 'counterfactual', 'partial_bounds', 'precheck', 'seed_robustness',
+                           'exception_comparison', 'quota_comparison'},
             'bindings': {'workload': len(counted)}}
+
+
+def check_line_proration(data, ids, expected, person, rule, observed):
+    eligible_basis = 'eligible_duty_days'
+
+    def work(settings, *, amount=expected['full_amount']):
+        candidate = copy.deepcopy(data)
+        [policy] = [p for p in candidate['policies'] if p['id'] == rule]
+        [line] = policy['definition']['rule']['lines']
+        line['numbers']['min']['value'] = amount
+        # Swap only the proration choice; the stored line keeps its measure and other settings.
+        kept = {key: value for key, value in line['settings']['block_quota'].items()
+                if key not in ('proration_basis', 'proration_weekdays')}
+        line['settings']['block_quota'] = {**kept, **settings}
+        return candidate
+
+    def leave(candidate, intervals):
+        candidate['availability'].extend(
+            {'id': _id('quota-proration-leave', start), 'person_id': person,
+             'kind': 'approved_leave', 'start': start, 'end': end}
+            for start, end in intervals)
+
+    def parity(candidate, days, eligible, amount, status):
+        row = observed(candidate)
+        assert (row['proration']['working_days'], row['proration']['full_working_days'], row['amount']) == (
+            days, eligible, amount)
+        result = generate(candidate, 5, workers=1, feasibility_only=True)
+        assert result['status'] == status, result
+        if status == 'candidate_feasible':
+            solved = observed(feasible(candidate, result))
+            assert solved['status'] == 'met' and solved['proration'] == row['proration']
+        else:
+            [shortfall] = [item for item in result['diagnostics'] if item['code'] == 'QUOTA_STRUCTURAL_SHORTFALL']
+            assert shortfall['required'] == amount
+        return row
+
+    weekdays = work({'proration_weekdays': expected['weekdays']})
+    narrower = work({'proration_weekdays': expected['weekdays'][:1]})
+    [selected] = [policy for policy in applicable_policies(weekdays) if policy['id'] == rule]
+    [other] = [policy for policy in applicable_policies(narrower) if policy['id'] == rule]
+    assert quota_bound(selected) != quota_bound(other)
+    leave(weekdays, expected['non_duty_leave'])
+    row = parity(weekdays, 2, 2, expected['full_amount'], 'candidate_feasible')
+    assert row['proration']['weekdays'] == expected['weekdays']
+    assert 'selected weekdays' in row['display']
+    legacy = work({})
+    leave(legacy, expected['non_duty_leave'])
+    assert observed(legacy)['amount'] == expected['part_amount']
+
+    ineligible = work({'proration_basis': eligible_basis})
+    next(row for row in ineligible['eligibilities'] if row['id'] == ids['eligible0'])['ends_on'] = expected['no_eligibility_from']
+    row = parity(ineligible, 0, 0, expected['full_amount'], 'requirements_conflict')
+    assert row['proration']['basis'] == eligible_basis
+
+    partial = work({'proration_basis': eligible_basis})
+    leave(partial, [expected['part_window_leave']])
+    parity(partial, 1, 2, expected['part_amount'], 'candidate_feasible')
+
+    horizon = expected['planning_horizon']
+    partly_planned = work({'proration_basis': eligible_basis}, amount=horizon['configured_amount'])
+    partly_planned['workspace']['ends_on'] = horizon['draft_ends_on']
+    row = parity(partly_planned, 2, 2, horizon['amount'], 'candidate_feasible')
+    assert (row['proration']['planned_days'], row['proration']['window_days']) == (
+        horizon['planned_days'], horizon['window_days'])
+
+    rotation = work({'proration_basis': eligible_basis})
+    [before] = [item for item in rotation['rotations'] if item['id'] == ids['rotation']]
+    after = {**before, 'id': _id('quota-proration-rotation'), 'starts_on': expected['rotation_change'],
+             'department_available': False}
+    before['ends_on'] = after['starts_on']
+    rotation['rotations'].append(after)
+    parity(rotation, 1, 2, expected['part_amount'], 'candidate_feasible')

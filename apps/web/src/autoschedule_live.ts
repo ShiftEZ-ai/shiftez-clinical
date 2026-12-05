@@ -355,9 +355,12 @@ export type FinishCard={gain:number|null;review:()=>void;apply:(()=>Promise<unkn
 type Run={id:string;hooks:LiveHooks;update:(job:Row)=>void;finish:(job:Row,card:FinishCard|null)=>void;dispose:()=>void;ended:()=>boolean;tick:()=>void};
 let current:Run|null=null;
 
-/** The live view of one auto-schedule run; asking again for the same job gives the same one (redraws keep it). */
-export function liveRun(jobId:string,hooks:LiveHooks):Run{
-  if(current?.id===jobId){current.hooks=hooks;return current;}
+/** Keep the live view across redraws and reopen it when a finished clash resumes. */
+export function liveRun(jobId:string,hooks:LiveHooks,running=false):Run{
+  if(current?.id===jobId){
+    if(!running||!current.ended()){current.hooks=hooks;return current;}
+    endFinished();
+  }
   current?.dispose();
   const run=start(jobId,hooks);current=run;return run;
 }

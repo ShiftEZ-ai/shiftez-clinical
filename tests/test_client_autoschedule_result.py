@@ -55,6 +55,17 @@ def test_solver_receipt_distinguishes_unfinished_score_from_no_candidate(client_
     assert text[1].endswith(' · no score: nothing placed')
 
 
+def test_solver_receipt_says_only_what_the_run_row_knows(client_modules):
+    """A run that placed something but whose row carries no score or stop reason drops those clauses (#2270): never
+    "no score: nothing placed" for a run that changed the rota, never "Stop reason: unknown"."""
+    placed = {'kind': 'generation', 'result': {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE',
+        'additions': [{'shift_id': 's1'}, {'shift_id': 's2'}], 'removals': []}}
+    counted = {'kind': 'generation', 'result': {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE', 'change_count': 2}}
+    text = run(client_modules, "console.log(JSON.stringify(a.map(j=>m.solverReceipt(j).textContent)));", [placed, counted])
+    for said in text:
+        assert said.startswith('Solver status: FEASIBLE') and ' · ' not in said
+
+
 def test_solver_receipt_of_a_stopped_run_ignores_its_capped_summary_score(client_modules):
     stopped = {'kind': 'generation', 'result': {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE',
         'score': None, 'score_completed': False, 'change_count': 1,
@@ -493,8 +504,9 @@ def test_a_run_continued_past_a_conflict_counts_its_rules_broken(client_modules)
     texts = run(client_modules, "console.log(JSON.stringify(a.map(r=>m.breaksNote(r)?.textContent ?? '')));", [
         {'on_conflict': 'continue_flagged', 'breaks': [{}]}, {'on_conflict': 'continue_flagged', 'breaks': [{}, {}]},
         {'on_conflict': 'report', 'breaks': [{}]}])
-    assert texts == ['Continued with 1 must fix · each blocks publishing until fixed',
-                     'Continued with 2 must fix · each blocks publishing until fixed', '']
+    # Counted as rule conflicts: the Must fix tile beside it counts something else (#2270).
+    assert texts == ['Continued past 1 rule conflict · each blocks publishing until fixed',
+                     'Continued past 2 rule conflicts · each blocks publishing until fixed', '']
 
 
 def test_a_capacity_cause_without_a_total_names_its_requirements_not_the_engine_note(client_modules):
