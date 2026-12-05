@@ -328,6 +328,10 @@ jobs:
         CI_ALLOWANCE_DATE: ${{ inputs.allowance_date }}
         CI_CHECKS_PLAN: ${{ steps.shard-inputs.outputs.plan }}
         CI_PR_UNIT_ONLY: ${{ inputs.pr_unit_only }}
+        UI_COVERAGE_DIR: >-
+          ${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) ||
+              (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' ||
+               github.event_name == 'push' && github.ref == 'refs/heads/main') && '.run/reports/ui-coverage') || '' }}
         CI_RECORD_TEST_IMPACT: >-
           ${{ github.run_attempt == 1 && inputs.measurement == 'false'
           && (github.event_name == 'push' || github.event_name == 'schedule')

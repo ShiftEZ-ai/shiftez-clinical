@@ -459,7 +459,7 @@ def download_steps(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              sizes=None, limits=None):
+              report_suite=None, sizes=None, limits=None):
         sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
@@ -500,7 +500,8 @@ def download_steps(tmp_path, monkeypatch):
         scratch = tmp_path / "scratch"
         scratch.mkdir()
         root = None if destinations else tmp_path / ".candidate-evidence/test-results"
-        downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch, unpack)
+        downloaded = ci_artifacts.download("example/project", "10", destinations or {}, root, report_attempt, scratch,
+                                           unpack, report_suite=report_suite)
         monkeypatch.setenv("EXPECTED_NAMES", ",".join(downloaded))
         return downloaded
 
@@ -527,6 +528,21 @@ def test_single_download_retains_provider_identity_and_test_outcome(download_ste
             maker.evaluate(current, current, runs)
     else:
         assert maker.evaluate(current, current, runs)
+
+
+@pytest.mark.parametrize("attempt", [None, "2"])
+def test_browser_report_download_keeps_coverage_files_and_excludes_other_artifacts(download_steps, attempt):
+    fetch, verify = download_steps
+    older, current = "ci-test-1-browser-1-1", "ci-test-2-browser-1-1"
+    coverage = "reports/ui-coverage/sample.json"
+    names = ["ci-plan-2", "ci-test-2-unit-1-1", older, current]
+    files = {name: {coverage: name.encode()} for name in (older, current)}
+    expected = [older, current] if attempt is None else [current]
+    assert fetch(names, files, report_attempt=attempt, report_suite="browser") == expected
+    exec(verify, {})
+    root = Path(".candidate-evidence/test-results")
+    for name in expected:
+        assert (root / name / coverage).read_bytes() == name.encode()
 
 
 def test_download_inventory_binds_all_attempts_and_refuses_partial_or_extra_directories(download_steps):
