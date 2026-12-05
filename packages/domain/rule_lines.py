@@ -844,6 +844,8 @@ def source_edits(copies):
                 # These copies are already split into bounds/targets; schema normalization can re-add empty fields.
                 d = {**d, 'rule': {k: v for k, v in d['rule'].items() if k not in ('target_amount', 'target_strength')}}
             item['definition'] = d
+            if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None:
+                item['_apply_quality'] = _apply_quality_line(copy, line)
             if advisory_slot:
                 item['_advisory_catalogue_slot'] = True
             out.append(item)
@@ -1523,6 +1525,7 @@ def expand(policy, outrank=True, *, stored_goal=True):
         template = c.get('_v2_template_line')
         item = {k: v for k, v in c.items() if k != '_v2_template_line'}
         out.append({**item, 'template_line': (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line']),
+                    **({'_apply_quality': dict(c['_apply_quality'])} if '_apply_quality' in c else {}),
                     'definition': {**d, 'scope': dict(d['scope']), 'rule': dict(d['rule'])}})
     return out
 
@@ -1596,6 +1599,11 @@ def _expand(policy, outrank=True, stored_goal=True):
     return out
 
 
+def _apply_quality_line(policy, line):
+    return {'policy_id': policy['id'], 'policy_revision': policy['revision'], 'policy_name': policy['name'],
+            'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
+
+
 def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal=True):
     from .conditions import effective_severity
 
@@ -1653,6 +1661,9 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                                       + [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]}}
     return {**policy, 'kind': kind, 'starts_on': starts_on, 'ends_on': ends_on,
             **({'_quota_full_window': quota_window} if quota_window else {}),
+            **({'_apply_quality': _apply_quality_line(policy, line)}
+               if kind == 'block_quota' and level != 'mandatory' and line.get('apply_max_deficit') is not None
+               and policy.get('id') else {}),
             '_catalogue_sources': sources,
             **({'_advisory_catalogue_slot': True} if advisory and effective_severity(kind, 'advisory') == 'mandatory' else {}),
             # Conversion makes the original policy partition explicit; keep grouping metadata identical.

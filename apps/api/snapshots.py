@@ -12,14 +12,21 @@ from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
 from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
+
+
+FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
+COVER_EVIDENCE_FORMAT = 1
+COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
+COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
+                         | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
 
 
 class DomainSnapshot(dict):
@@ -615,19 +622,20 @@ def _fingerprint_shared_inputs(db, workspace):
     return prepared_snapshot_inputs(db, organisation)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
-    """Return currencies proven by stored dirty hints without rebuilding snapshots.
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, confirm_catalogue_changes=False):
+    """Return currencies proven by stored dirty hints.
 
-    Collection and landing reads must never rebuild a department snapshot merely
-    to label a row as fresh. Missing or stale hints are omitted so callers can
-    conservatively show unknown/outdated and let an authoritative read resolve it.
+    Callers can confirm checked drafts after a catalogue-only change through the
+    full fingerprint reader. Other mismatches stay unconfirmed.
     """
     from packages.domain.input_manifest import digest, feasibility_token, toolchain
+    from .services.published_changes import PUBLISHED_CHECK_VERSION
 
     current_toolchain = digest(toolchain(quota_policy_limit()))
     departments = {}
     revision_stamps = {}
     result = {}
+    catalogue_changes = []
     context_hints = context_draft_hints(db, workspaces)
     if feasibility and workspaces:
         _seed_baseline_hints(db, workspaces)
@@ -643,6 +651,9 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
         if workspace.id in result:
             continue
         check = (checks or {}).get(workspace.id) or {}
+        scope = check.get('scope') or (check.get('validation') or {}).get('scope')
+        if not feasibility and scope == 'published_changes' and check.get('published_check_version') != PUBLISHED_CHECK_VERSION:
+            continue
         manifest = check.get('input_manifest') or {}
         if feasibility and ('format' not in manifest or not {'content', 'mandatory_inputs', 'toolchain'} <=
                             (manifest.get('components') or {}).keys()):
@@ -661,12 +672,25 @@ def cheap_fingerprints(db, workspaces, *, checks, feasibility=False):
             revision_stamps[organisation_id] = {
                 'input_revision': rows[0].input_revision, 'availability_revision': rows[0].availability_revision,
                 'department_revisions': [list(row[:3]) for row in rows]}
-        if (currency_match(hint, {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
-                      'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})})
-                and manifest.get('components', {}).get('toolchain') == current_toolchain
-                and manifest.get('token')):
+        if manifest.get('components', {}).get('toolchain') != current_toolchain or not manifest.get('token'):
+            continue
+        current = {**revision_stamps[organisation_id], 'content_revision': workspace.content_revision,
+                   'baseline': _baseline_hint(db, workspace), **draft_policy_hint(workspace),
+                   **context_hints.get(workspace.id, {})}
+        if currency_match(hint, current):
             result[workspace.id] = (feasibility_token({'input_manifest': manifest})
                                     if feasibility else manifest['token'])
+        elif confirm_catalogue_changes and not feasibility and workspace.status == 'draft':
+            # Access history can move the catalogue counter while the checked inputs stay the same.
+            previous_departments = hint.get('department_revisions')
+            current_departments = current['department_revisions']
+            if (isinstance(previous_departments, list)
+                    and all(isinstance(row, list) and len(row) == 3 for row in previous_departments)
+                    and [row[:2] for row in previous_departments] == [row[:2] for row in current_departments]
+                    and currency_match({**hint, 'department_revisions': current_departments}, current)):
+                catalogue_changes.append(workspace)
+    if catalogue_changes:
+        result.update(fingerprints(db, catalogue_changes, checks=checks))
     return result
 
 
@@ -1983,6 +2007,73 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     return pickle.loads(cache[key])
 
 
+def issued_type_definition(shift):
+    return (shift.get('type_snapshot') or {}).get('definition') or {}
+
+
+def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_on, zone):
+    from .services.published_changes import cover_comparison_policies
+    from packages.domain.validation import LEAVE_BUFFER_KINDS, supervision_commitments, within_dates
+
+    # A duty starting inside the rota can cross its last midnight.
+    start = min([local_midnight(starts_on, zone), *(aware(sh['start']) for sh in shifts)])
+    end = max([local_midnight(ends_on, zone), *(aware(sh['end']) for sh in shifts)])
+    policies = cover_comparison_policies(data, department_id, shifts)
+    references = json_strings((policies, [issued_type_definition(sh) for sh in shifts]))
+    for source, key in (('memberships', 'category_id'), ('grants', 'capability_id'),
+                        ('programme_memberships', 'programme_id'), ('rotations', 'cohort_id'),
+                        ('rotations', 'rotation_type_id')):
+        references.update(row[key] for row in data[source] if row['person_id'] in person_ids
+                          and row.get(key) and within_dates(row, start, end, zone))
+    references.update(row['programme_id'] for ident, row in data['cohorts'].items()
+                      if ident in references and row['department_id'] == department_id)
+
+    buffer_days = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in policies), default=0)
+    # An overnight restriction can start on the previous local day. Its leave buffer also looks forward.
+    tz = ZoneInfo(zone)
+    first_day = start.astimezone(tz).date()
+    after_last_day = (end - timedelta(microseconds=1)).astimezone(tz).date() + timedelta(days=1)
+    buffer_start = local_midnight(first_day - timedelta(days=buffer_days + 1), zone)
+    buffer_end = local_midnight(after_last_day + timedelta(days=buffer_days), zone)
+    availability = []
+    for row in data['availability']:
+        if row['person_id'] not in person_ids:
+            continue
+        leave_buffer = bool(buffer_days and row.get('kind') in LEAVE_BUFFER_KINDS)
+        lo, hi = (buffer_start, buffer_end) if leave_buffer else (start, end)
+        a, b = max(lo, aware(row['start'])), min(hi, aware(row['end']))
+        if a < b:
+            availability.append({'id': row['id'], 'person_id': row['person_id'], 'start': a, 'end': b,
+                                 'leave_buffer': leave_buffer})
+
+    # Supervision checks overlap within duties. Only leave restrictions look outside this window.
+    commitments = {}
+    for pid, rows in supervision_commitments(data).items():
+        if pid not in person_ids:
+            continue
+        clipped = [(sid, max(a, start), min(b, end)) for sid, a, b in rows if overlaps(a, b, start, end)]
+        if clipped:
+            commitments[pid] = clipped
+    # Exceptions have local-day precision, including the final day of any overnight duty.
+    first_on, after_last_on = first_day.isoformat(), after_last_day.isoformat()
+    return {
+        'format': COVER_EVIDENCE_FORMAT,
+        **{key: {ident: row for ident, row in data[key].items()
+                 if ident in references and row['department_id'] == department_id}
+           for key in COVER_CATALOGUE_KEYS},
+        'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
+                   for pid in person_ids if pid in data['people']},
+        'policies': policies,
+        'commitments': commitments,
+        'availability': availability,
+        'exceptions': [{**{key: row[key] for key in ('id', 'person_id', 'status', 'policy_id', 'policy_revision')},
+                        'starts_on': max(row['starts_on'], first_on), 'ends_on': min(row['ends_on'], after_last_on)}
+                       for row in data['exceptions'] if row['person_id'] in person_ids
+                       and row['department_id'] == department_id and row['status'] == 'approved'
+                       and within_dates(row, start, end, zone)],
+    }
+
+
 def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_shifts: list[dict] | None = None,
                          data: dict | None = None) -> dict:
     from .auth import department_person
@@ -2006,8 +2097,11 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_default_window'] = json_value(data.get('fairness_default_window', DEFAULT_FAIR_SHARE_WINDOW))
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
-    result['fairness_qualification'] = json_value({key: data.get(key, []) for key in
-        ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')})
+    result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    # Keep amendment comparison facts private with the frozen fairness evidence.
+    person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
+    result['fairness_qualification']['cover'] = json_value(_publication_cover(
+        data, workspace.department_id, result['shifts'], person_ids, workspace.starts_on, workspace.ends_on, org.timezone))
     result['leadership'] = {'format': 1, 'workspace_id': workspace.id,
         'type_lead_ownership': json_value(data.get('type_lead_ownership', [])),
         'policies': json_value([p for p in data['policies'] if p['definition']['rule']['kind'] == 'team_lead_requirement'
@@ -2039,7 +2133,6 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
                        for wish in result['wishes']]
     result["availability_revision"] = org.availability_revision
     result["input_revision"] = org.input_revision
-    person_ids = {a["person_id"] for s in result["shifts"] for a in s["participants"]}
     result["people"] = {pid: {"id": pid, "display_name": name} for pid, name in db.execute(
         select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(person_ids),
             department_person(org.id, workspace.department_id)))}
@@ -2049,7 +2142,7 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['place_capacity'] = place_capacity_inputs(data, result['shifts'])
     service_ids = {ident for shift in result['shifts'] for ident in shift['service_ids']}
     pool_ids = {demand['resource_pool_id'] for shift in result['shifts']
-                for demand in shift['type_snapshot']['definition'].get('resources', [])}
+                for demand in issued_type_definition(shift).get('resources', [])}
     for key, ids in (('locations', location_ids), ('services', service_ids), ('resource_pools', pool_ids)):
         result[key] = {ident: json_value(data[key][ident]) for ident in sorted(ids) if ident in data[key]}
     calendar_ids = {row['calendar_id'] for key in ('locations', 'services', 'resource_pools')

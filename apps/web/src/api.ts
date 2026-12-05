@@ -19,9 +19,11 @@ export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 export const SESSION_CHANGED_MESSAGE='Your signed-in account changed; the previous action was discarded.';
-let sessionGeneration=0,readsOk=0;
+let sessionGeneration=0,readsOk=0,readsSent=0;
 /** How many reads have come back from the server so far (the live pulse aside). */
 export const readsDone=()=>readsOk;
+/** How many reads were asked of the server so far, answered or not (the live pulse aside). */
+export const readsAsked=()=>readsSent;
 let signingOut=false;
 export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
@@ -79,6 +81,7 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
 async function sent<T>(path:string, options:RequestOptions, renewed:boolean, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0):Promise<T> {
   const {question,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
+  if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=new Headers(options.headers);headers.set('Accept','application/json');
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -205,9 +208,10 @@ export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?
 // Plain words for refusals about rotas overlapping each other; their details carry the rotas and the ways out
 // (GET /api/schedule/overlaps answers the same before creating or publishing).
 /** C3-F5: a read that failed changed nothing: its words never suggest a save may be lost (the server's
- *  DATABASE_UNAVAILABLE is worded for a write; a gateway's HTML page parses as UNEXPECTED_RESPONSE). Callers say what
- *  could not load and offer Retry. */
+ *  DATABASE_UNAVAILABLE and COMMAND_WRITE_TIMEOUT are worded for a write; a gateway's HTML page parses as
+ *  UNEXPECTED_RESPONSE). Callers say what could not load and offer Retry. */
 const READ_PLAIN:Record<string,string>={DATABASE_UNAVAILABLE:'The system is unavailable right now. Try again in a moment.',
+  COMMAND_WRITE_TIMEOUT:'The system is busy; try again in a moment.',
   UNEXPECTED_RESPONSE:'The server is not answering properly right now. Try again in a moment.'};
 const PLAIN:Record<string,string>={
   WITHDRAWAL_ALREADY_STARTED:'This record has started; end it instead.',

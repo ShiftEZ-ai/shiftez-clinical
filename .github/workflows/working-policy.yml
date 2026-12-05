@@ -6,9 +6,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   policy:
+    environment: ${{ github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch && 'pr-capacity' || null }}
     name: Working policy
     runs-on: ubuntu-24.04
-    timeout-minutes: 1
+    timeout-minutes: 6
     outputs:
       bootstrap: ${{ steps.bootstrap.outputs.bootstrap }}
     steps:
@@ -55,6 +56,7 @@ jobs:
         printf 'POLICY_YAML_PATH=%s\n' "$RUNNER_TEMP/policy-yaml" >> "$GITHUB_ENV"
     - name: Enforce target policy without executing PR code
       env:
+        POLICY_CHECK_PR_BODY: 'true'
         POLICY_WORKFLOW_SHA: ${{ github.workflow_sha }}
         GITHUB_TOKEN: ${{ github.token }}
       run: python -I .github/scripts/working_policy.py guard
@@ -68,5 +70,6 @@ jobs:
         if-no-files-found: warn
         retention-days: 7
 'on':
-  pull_request: null
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
   merge_group: null
