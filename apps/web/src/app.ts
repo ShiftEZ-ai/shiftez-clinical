@@ -1524,7 +1524,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       if(me===account&&run===badgesRun&&view!=='home')setScheduleReviews(reviewAttention(r)?.count??0);
     }).catch(()=>{}));
     // The dot on Requests counts what waits on you (requests to decide, weekly availability to approve, swaps to answer or prepare).
-    if(reads('requests')&&permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))jobs.push(background<RequestListPage>('/api/requests/all?status=waiting&limit=1').then(r=>{const n=r.counts.to_decide;if(n)next.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};}).catch(()=>{}));
+    if(reads('requests')&&(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)||(!!account.person_id&&permits(CAPABILITY.STAFF))))jobs.push(background<RequestListPage>('/api/requests/all?status=waiting&limit=1').then(r=>{const n=r.counts.to_decide;if(n)next.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};}).catch(()=>{}));
     // The live pulse already carries the unread count; before the first pulse (or after marking read) the server's total.
     const unreadNow=seenUnread!==null?Promise.resolve(seenUnread):background<NotificationList>('/api/notifications?limit=1').then(r=>r.unread_total??0);
     jobs.push(unreadNow.then(n=>{if(n)next.inbox=unreadCount(n);}).catch(()=>{}));

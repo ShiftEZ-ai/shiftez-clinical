@@ -2,7 +2,7 @@
 import ast
 from pathlib import Path
 
-from packages.contracts.schemas import UNAVAILABLE_OUTCOME
+from packages.contracts import schemas as s
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,13 +53,18 @@ def _503_codes():
             code = _argument(node, 1, 'code')
             if isinstance(code, ast.Constant) and isinstance(code.value, str):
                 codes.add(code.value)
-            else:
-                dynamic.append((path.relative_to(ROOT).as_posix(), node.lineno, ast.unparse(code)))
+                continue
+            if isinstance(code, ast.Attribute) and isinstance(code.value, ast.Name) and code.value.id == 's':
+                value = getattr(s, code.attr, None)
+                if isinstance(value, str):
+                    codes.add(value)
+                    continue
+            dynamic.append((path.relative_to(ROOT).as_posix(), node.lineno, ast.unparse(code)))
     assert not dynamic, dynamic
     return codes
 
 
 def test_every_api_503_error_code_has_one_outcome_classification():
     codes = _503_codes()
-    assert set(UNAVAILABLE_OUTCOME) == codes
-    assert set(UNAVAILABLE_OUTCOME.values()) == {'definite', 'unknown'}
+    assert set(s.UNAVAILABLE_OUTCOME) == codes
+    assert set(s.UNAVAILABLE_OUTCOME.values()) == {'definite', 'unknown'}
