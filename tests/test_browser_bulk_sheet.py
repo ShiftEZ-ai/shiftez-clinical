@@ -1661,6 +1661,7 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
             expect(panel.get_by_role('heading', name='Results', exact=True)).to_be_visible()
             toast = page.locator('#toast-tray .toast').filter(has_text=f'Rows added: {count}')
             expect(toast).to_be_visible()
+            return toast
 
         choose_workbook()
         expect(dialog.get_by_label('Rows are')).to_have_value('rows')
@@ -1675,7 +1676,9 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         dialog.get_by_role('button', name='Show matched').click()
         expect(lines.get_by_text('New', exact=True)).to_have_count(2)
         assert not active_leave(h, (first, second))
-        apply_rows(3)
+        # The day grid adds the same number of rows and must show its own success message.
+        first_toast = apply_rows(3)
+        first_toast.get_by_role('button', name='Dismiss message', exact=True).click()
         assert len(active_leave(h, (third,))) == 2
         rows = {row['person_id']: row for row in active_leave(h, (first, second))}
         assert rows[first]['start'].startswith('2027-04-03T21:00')
