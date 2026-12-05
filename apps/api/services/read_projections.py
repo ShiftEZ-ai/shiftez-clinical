@@ -60,6 +60,13 @@ def _store(db, audience, kind, values, stamps, *, insert_only=False):
         from sqlalchemy.dialects.sqlite import insert
         statement = insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
                                        'value': values[wid], 'stamp': stamps[wid]} for wid in values])
+        key = ['workspace_id', 'audience', 'kind']
+        if insert_only:
+            statement = statement.on_conflict_do_nothing(index_elements=key)
+        else:
+            statement = statement.on_conflict_do_update(
+                index_elements=key,
+                set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp})
         connection = db.connection()
         raw = connection.connection.driver_connection
         try:
@@ -72,12 +79,7 @@ def _store(db, audience, kind, values, stamps, *, insert_only=False):
                 cursor.execute('PRAGMA busy_timeout=0')
                 try:
                     with connection.begin_nested():
-                        key = ['workspace_id', 'audience', 'kind']
-                        conflict = (statement.on_conflict_do_nothing(index_elements=key) if insert_only
-                                    else statement.on_conflict_do_update(
-                                        index_elements=key,
-                                        set_={'value': statement.excluded.value, 'stamp': statement.excluded.stamp}))
-                        connection.execute(conflict)
+                        connection.execute(statement)
                 finally:
                     cursor.execute(f'PRAGMA busy_timeout={timeout}')
         except OperationalError as exc:
