@@ -16,7 +16,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import add_department_people, developer, identity
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, fonts_ready, wait_held, wait_until  # noqa: F401
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
@@ -831,5 +831,45 @@ def test_person_schedule_reads_rotations_older_than_the_catalogue(browser, live_
             panel.get_by_role('tab', name='Schedule', exact=True).click()
             work_dates(panel, '2024-01-01', '2024-01-31')
             expect(section(panel, 'Rotations')).to_contain_text(text)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}],
+                         ids=['desktop-1440', 'phone-390'])
+def test_person_overview_add_contact_and_more_share_one_compact_row(browser, live_server, h, viewport):
+    """Person profile Overview (#people?open=...): Add contact and More sit side by side on one compact horizontal
+    action row at both 1440px and 390px without horizontal overflow."""
+    p = person(h)
+    context, page = sign_in(browser, live_server, 'admin', viewport=viewport)
+    try:
+        navigate(page, f"people?open={p['id']}")
+        panel = page.get_by_role('region', name=p['display_name'], exact=True)
+        expect(panel).to_be_visible()
+        expect(panel.locator('.pc .loading')).to_have_count(0)
+        add_btn = panel.get_by_role('button', name='Add contact', exact=True)
+        more_btn = panel.get_by_role('button', name='More', exact=True)
+        expect(add_btn).to_be_visible()
+        expect(more_btn).to_be_visible()
+        fonts_ready(page)
+
+        add_box = add_btn.bounding_box()
+        more_box = more_btn.bounding_box()
+        assert add_box and more_box
+        add_mid_y = add_box['y'] + add_box['height'] / 2
+        more_mid_y = more_box['y'] + more_box['height'] / 2
+        assert abs(add_mid_y - more_mid_y) <= 4, (add_box, more_box)
+        assert add_box['y'] < more_box['y'] + more_box['height'] and more_box['y'] < add_box['y'] + add_box['height']
+        assert add_box['x'] + add_box['width'] < more_box['x'], (add_box, more_box)
+        if viewport['width'] <= 720:
+            assert add_box['height'] >= 43.5 and more_box['height'] >= 43.5, (add_box, more_box)
+        no_page_overflow(page)
+
+        more_btn.click()
+        body = panel.locator('.pc-more-body')
+        expect(body).to_be_visible()
+        body_box = body.bounding_box()
+        assert body_box and body_box['y'] >= max(add_box['y'] + add_box['height'], more_box['y'] + more_box['height']) - 1
+        no_page_overflow(page)
     finally:
         context.close()

@@ -1996,7 +1996,7 @@ button.tag-chip.suggest:hover{border-color:var(--accent)}
 .rc-issue .issue-text{min-width:0;overflow-wrap:anywhere}
 /* every page uses the full width; long text stays readable */
 .page{max-width:none}
-.page p{max-width:110ch}
+.page p:not(.panel){max-width:110ch}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 tr.empty-row td{color:var(--muted);text-align:center;padding:18px 12px}
 /* page-level filter bars: compact inline fields instead of full-width stacks */
@@ -2647,10 +2647,9 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* Phone: the checkbox sits beside the title; everything else stacks under it at full width */
 /* Phone: page actions wrap under the title (nothing hidden off either edge); pickers take a full row */
 @media(max-width:720px){
-  /* Buttons stay on one row and turn icon-only when they do not fit (fitRow); only pickers wrap onto their own rows. */
-  .topbar .page-actions:not(:empty){flex-wrap:nowrap;justify-content:flex-start;overflow:visible}
+  /* Buttons wrap cleanly on their second row instead of folding secondary actions into unlabeled icons; pickers take a full row. */
+  .topbar .page-actions:not(:empty){flex-wrap:wrap;justify-content:flex-start;overflow:visible}
   .topbar .page-actions:not(:empty):not(:has(>:not(.icon-button))){justify-content:flex-end}  /* icons only: beside the bell */
-  .topbar .page-actions:has(.field){flex-wrap:wrap}
   .topbar .page-actions .field{flex:1 1 100%;min-width:0}
   .topbar .page-actions .field select,.topbar .page-actions .field input{width:100%;max-width:none}
   .topbar .planner-bar .resolve-button{order:6}
@@ -2663,7 +2662,9 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   /* Every collection toolbar (DL-047): row 1 is the saved view (its name shrinks with an ellipsis, never wraps) and
      the tools as icons (Filter, Group, Sort, View settings: names and tooltips kept); row 2 is Search alone, full width.
      Two rows, not three, so a phone keeps its height for the collection. */
-  .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0}  /* a zero basis: the icons decide the row, the name takes what is left */
+  .dt-toolbar{column-gap:2px}
+  .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 6px;gap:4px;justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
+  .dt-toolbar>.dt-saved>.icon{flex:none}
   .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
   .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
@@ -3132,6 +3133,11 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .auto-decides{grid-column:1/-1;margin:0;padding-left:20px;display:grid;gap:4px;font-size:13px;color:var(--ink-2)}
 .page-tabs-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .page-tabs{width:max-content;max-width:100%;overflow-x:auto;scrollbar-width:none}
+@media(max-width:720px){
+  .page-tabs{padding:2px}
+  .page-tabs [role=tab]{padding:0 6px;gap:4px;font-size:12px}
+  .page-tabs .tab-count{padding:0 5px}
+}
 /* Tabs inside a page's own tabs: an underline row, lighter than the page tabs above them (SY-03). */
 .tabs-inner>.rule-tabs{padding:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;width:100%;gap:4px}
 .tabs-inner>.rule-tabs [role=tab]{border-radius:0;height:32px;border-bottom:2px solid transparent;margin-bottom:-1px}
@@ -4102,7 +4108,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Saved view (first in every collection toolbar) and the icon-only View settings button. */
 .dt-saved{font-weight:600}.dt-saved>.icon:last-child{width:14px;height:14px}
 .dt-tool.dt-glyph,.dt-tool:not(:has(>.dt-tool-label)){padding:0;width:32px;justify-content:center}
-@media(max-width:700px){.dt-tool.dt-saved .dt-tool-label{max-width:120px}}
 /* The Schedule's View settings popover and its pages (ViewSettings / ViewProps mockups). */
 .dt-pop.vs-pop{width:340px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
 .vs-name,.vs-back{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
@@ -6316,10 +6321,10 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .pc-quiet.icon-button{background:none;color:var(--muted)}
 .pc-dial.icon-button{background:var(--accent);color:var(--accent-ink)}
 .pc-dial.icon-button:hover{background:var(--accent-hover);color:var(--accent-ink)}
-.pc-contacts-box{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-.pc-contacts-box>.pc-contacts{align-self:stretch}
-.pc-more{min-height:24px;font-size:13px}
-.pc-more-body{margin-top:8px}
+.pc-contacts-box{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.pc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
+.pc-actions .link-button,.pc-more{min-height:24px;font-size:13px}
+.pc-more-body{margin-top:2px}
 .pc-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 20px;margin:0;font-size:13px}
 .pc-facts dt{color:var(--muted)}
 .pc-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
@@ -6356,7 +6361,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
-  :root :is(.dt-tool,.pv-tab){justify-content:center}
+  :root :is(.dt-tool:not(.dt-saved),.pv-tab){justify-content:center}
   :root .mobile-account{align-items:center;justify-content:center}
   :root .dt-search{align-self:stretch;height:auto;margin-block:-1px}  /* the field's whole box, its 1 px borders too, takes the tap: 44 px */
   :root label:has(>input:is([type=checkbox],[type=radio])):not(.wk-check-hit){min-width:var(--target);min-height:var(--target)}
