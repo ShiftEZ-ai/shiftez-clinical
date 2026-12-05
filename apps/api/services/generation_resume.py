@@ -44,6 +44,9 @@ def generation_resume_available(db, job, *, days, error=None, expired=None, comp
     """Whether this job still owns private preparation that its requester may continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
         return False
+    from .generation_sequence import BINDING
+    if job.input_snapshot.get(BINDING):
+        return False
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
         return False
