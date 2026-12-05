@@ -45,6 +45,31 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
   if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
   return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
 }
+/** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
+ *  Never exposes a raw SCREAMING_SNAKE_CASE code. */
+export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
+  STALE_INPUTS:'Inputs changed while it ran — run again',
+  ISSUE_GONE:'Issue is no longer open',
+  SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
+  ACCESS_REVOKED:'Access changed while it ran',
+  FORBIDDEN:'Access was denied',
+  WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
+  WORKER_LOST:'Interrupted before it finished — run again',
+  STALE_SCHEDULER:'Updated while it ran — run again',
+  MERGE_CONFLICT:'Would add a must-fix — preview again',
+  MERGE_RULE_CHANGED:'Rules changed during the merge — preview again',
+  MERGE_STALE:'Rota changed during the merge — preview again',
+  NOT_FOUND:'Record is no longer available',
+  WORKFLOW_STATE:'Rota state changed while it ran',
+  DATABASE_UNAVAILABLE:'Temporarily unavailable — run again',
+  INTERNAL_ERROR:'Stopped unexpectedly — run again',
+  SCORE_READING_INTERRUPTED:'Interrupted before it finished — run again',
+};
+export function jobErrorWords(code:unknown):string{
+  const key=String(code||'').trim();
+  if(!key)return '';
+  return JOB_ERROR_WORDS[key]||'Stopped before it finished — run again';
+}
 // shortcut: the server's generic refusal sentences, matched at the end of its message (planning.py, swaps.py); a reworded
 // one is kept as a prefix, only longer. The patterns are only ever removed, never shown; each one's words say what was not done.
 const GENERIC:[RegExp,string][]=[[/This edit introduces a conflict that a manual reason cannot override$/,'Not saved'],

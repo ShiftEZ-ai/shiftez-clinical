@@ -280,3 +280,66 @@ console.log(JSON.stringify(results));""")
             assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
         else:
             assert entry['badge'] is None, (name, entry)
+
+
+def test_audit_words_account_and_invitation_sentences_are_grammatical(client_modules):
+    """Invitation and account audit actions produce natural sentences without appending 'an account' awkwardly."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    audit_noun = cut(source, r'\n(const AUDIT_NOUN = \{.*?\};)\n')
+    audit_verb = cut(source, r'\n(const AUDIT_VERB = \{.*?\};)\n')
+    audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
+    got = node(
+        f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + r"""
+const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined;
+""" + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
+const line=(actor,action,n,e)=>{const w=auditWords(action,n,e);return `${actor} ${w.verb}${w.what?` ${w.what}`:''}`;};
+console.log(JSON.stringify({
+  accepted_self: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01'}),
+  accepted_other: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01 · Staff'}),
+  accepted_no_row: line('Staff 01', 'account.invite_accepted', 1),
+  accepted_many: line('Staff 01', 'account.invite_accepted', 2),
+  invite_named: line('Admin', 'account.invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test) · Staff'}),
+  invite_unnamed: line('Admin', 'account.invite', 1),
+  invite_many: line('Admin', 'account.invite', 3),
+  resend_named: line('Admin', 'account.resend', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+  resend_unnamed: line('Admin', 'account.resend', 1),
+  revoke_named: line('Admin', 'account.revoke_invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+}));""")
+    assert got == {
+        'accepted_self': 'Staff 01 accepted their invitation',
+        'accepted_other': 'Staff 01 accepted their invitation for “Staff 01 · Staff”',
+        'accepted_no_row': 'Staff 01 accepted their invitation',
+        'accepted_many': 'Staff 01 accepted their invitation 2 times',
+        'invite_named': 'Admin invited “Invited Person (test) · Staff”',
+        'invite_unnamed': 'Admin invited a person',
+        'invite_many': 'Admin invited 3 people',
+        'resend_named': 'Admin resent an invitation for “Invited Person (test)”',
+        'resend_unnamed': 'Admin resent an invitation for an account',
+        'revoke_named': 'Admin revoked an invitation for “Invited Person (test)”',
+    }, got
+
+
+def test_reveal_selected_tab_scrolls_horizontally_to_keep_selected_tab_in_view(client_modules):
+    """revealSelectedTab adjusts strip.scrollLeft to bring a clipped right or left tab fully inside the strip."""
+    got = node(
+        f"globalThis.document={{cookie:''}};globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});"
+        f"globalThis.getComputedStyle=()=>({{paddingLeft:'3px',paddingRight:'3px'}});"
+        f"const {{revealSelectedTab}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        r"""
+function fakeStrip(tabRect, scrollLeft){
+  const tab={getBoundingClientRect:()=>tabRect};
+  const strip={
+    isConnected:true,scrollWidth:420,clientLeft:1,clientWidth:354,scrollLeft,
+    querySelector:()=>tab,
+    getBoundingClientRect:()=>({left:17,right:373,top:0,bottom:36,width:356,height:36}),
+  };
+  revealSelectedTab(strip);
+  return strip.scrollLeft;
+}
+console.log(JSON.stringify({
+  rightClipped: fakeStrip({left:345,right:433}, 0),
+  leftClipped: fakeStrip({left:5,right:80}, 60),
+  alreadyVisible: fakeStrip({left:50,right:130}, 20),
+}));""")
+    assert got == {'rightClipped': 64, 'leftClipped': 44, 'alreadyVisible': 20}, got
