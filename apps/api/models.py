@@ -1874,51 +1874,60 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
 
         @event.listens_for(cls, 'before_update')
         def update_read_projections(_mapper, _connection, job):
-            from .serialization import (JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
-                                        refresh_job_result_projection, job_result_with_reconciliation)
-            from packages.domain.generation_outcome import unvalidated_checkpoint
             if job.kind == 'generation' and job.supersedes is None:
                 clear_supersession_done_marker(_connection)
-            state = inspect(job)
-            metadata = job.read_metadata
-            frozen = None
-            if metadata is None:
-                frozen = job.input_snapshot or {}
-                metadata = job_read_metadata(frozen, job.result)
+            if not inspect(job).info.pop('read_projections_prepared', False):
+                job.prepare_read_projections()
+
+    def prepare_read_projections(job, *, result_projections=None):
+        from .serialization import (JOB_RESULT_VISIBILITY, job_read_metadata, job_result_metadata,
+                                    refresh_job_result_projection, job_result_with_reconciliation)
+        from packages.domain.generation_outcome import unvalidated_checkpoint
+
+        state = inspect(job)
+        metadata = job.read_metadata
+        frozen = None
+        if metadata is None:
+            frozen = job.input_snapshot or {}
+            metadata = job_read_metadata(frozen, job.result if result_projections is None else None)
+            if result_projections is None:
                 job.result_summary = refresh_job_result_projection(job)
-            if state.attrs.input_snapshot.history.has_changes():
-                frozen = job.input_snapshot
-                refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
-                metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
-                            **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
-                               if frozen.get('generation_manifest') else {})}
-                if refreshed.get('_generation_authority_pending'):
-                    metadata['_generation_authority_pending'] = True
-                else:
-                    metadata.pop('_generation_authority_pending', None)
-            if state.attrs.input_fingerprint.history.has_changes():
-                metadata = {**metadata, 'input_fingerprint': job.input_fingerprint}
-            if state.attrs.result.history.has_changes() or state.attrs.kind.history.has_changes():
+        if state.attrs.input_snapshot.history.has_changes():
+            frozen = job.input_snapshot
+            refreshed = job_read_metadata(frozen, job_result_with_reconciliation(job, job.result))
+            metadata = {**metadata, 'input_snapshot': refreshed['input_snapshot'],
+                        **({'result': refreshed['result'], JOB_RESULT_VISIBILITY: refreshed.get(JOB_RESULT_VISIBILITY, True)}
+                           if frozen.get('generation_manifest') else {})}
+            if refreshed.get('_generation_authority_pending'):
+                metadata['_generation_authority_pending'] = True
+            else:
+                metadata.pop('_generation_authority_pending', None)
+        if state.attrs.input_fingerprint.history.has_changes():
+            metadata = {**metadata, 'input_fingerprint': job.input_fingerprint}
+        if state.attrs.result.history.has_changes() or state.attrs.kind.history.has_changes():
+            if result_projections is None:
                 result_metadata = job_result_metadata(job.result, include_error_detail=True)
-                stored_result = metadata.get('result') or {}
-                if 'generation_manifest' in stored_result:
-                    manifest = stored_result['generation_manifest']
-                elif frozen is not None:
-                    manifest = frozen.get('generation_manifest')
-                elif 'run_context' in (metadata.get('input_snapshot') or {}):
-                    # Modern metadata records missing manifests; reuse loaded input without a deferred read.
-                    manifest = (state.dict.get('input_snapshot') or {}).get('generation_manifest')
-                else:
-                    # Legacy metadata lacks the input marker; recover the manifest once from the frozen input.
-                    manifest = (job.input_snapshot or {}).get('generation_manifest')
-                if manifest:
-                    result_metadata = {**(result_metadata or {}),
-                                       'generation_manifest': manifest}
-                metadata = {**metadata, 'result': result_metadata,
-                            JOB_RESULT_VISIBILITY: not unvalidated_checkpoint(job.result)}
                 job.result_summary = refresh_job_result_projection(job)
-            if metadata != job.read_metadata:
-                job.read_metadata = metadata
+                result_visible = not unvalidated_checkpoint(job.result)
+            else:
+                result_metadata, job.result_summary, result_visible = result_projections
+            stored_result = metadata.get('result') or {}
+            if 'generation_manifest' in stored_result:
+                manifest = stored_result['generation_manifest']
+            elif frozen is not None:
+                manifest = frozen.get('generation_manifest')
+            elif 'run_context' in (metadata.get('input_snapshot') or {}):
+                # Modern metadata records missing manifests; reuse loaded input without a deferred read.
+                manifest = (state.dict.get('input_snapshot') or {}).get('generation_manifest')
+            else:
+                # Legacy metadata lacks the input marker; recover the manifest once from the frozen input.
+                manifest = (job.input_snapshot or {}).get('generation_manifest')
+            if manifest:
+                result_metadata = {**(result_metadata or {}),
+                                   'generation_manifest': manifest}
+            metadata = {**metadata, 'result': result_metadata, JOB_RESULT_VISIBILITY: result_visible}
+        if metadata != job.read_metadata:
+            job.read_metadata = metadata
 
 
 class JobFeasibilityResult(Base):
