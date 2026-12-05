@@ -1,9 +1,13 @@
 """Bulk composition exercises the public command boundary and original handlers."""
+from collections import Counter
 import uuid
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import contacts
+from packages.contracts import schemas as s
 from .test_bulk_single_commands import relationship
 
 
@@ -50,6 +54,145 @@ def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
         assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(m.AuditEvent.action == "bulk.apply")) == 2
         history = list(db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.batch_id == reply["batch_id"])))
         assert len(history) == 2
+
+
+def test_bulk_people_updates_batch_contact_and_tag_reads(h):
+    department = h.seed['department_id']
+    phone_type = next(typ['id'] for typ in s.DEFAULT_CONTACT_TYPES if typ['legacy_field'] == 'work_phone')
+    tag = h.configure('tags', {'name': 'Original team', 'labels': ['people']})['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        other_dept = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic second department')
+        db.add(other_dept)
+        db.flush()
+        other = other_dept.id
+        contacts.seed(db, other)
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic batch person {index}',
+                           short_code=f'BULK{index:02}') for index in range(12)]
+        people[0].tags = [tag['name']]
+        for person in people[:2]:
+            person.work_phone = '5550101'
+        db.add_all(people)
+        db.flush()
+        for person in people[:2]:
+            db.add_all(m.PersonContact(department_id=dept, person_id=person.id, contact_type_id=phone_type, value='5550101')
+                       for dept in (department, other))
+        db.add(m.TagMember(department_id=department, tag_id=tag['id'], kind='people', member_id=people[0].id))
+        ids = [person.id for person in people]
+        items = [{'target_id': person.id, 'expected_revision': person.revision,
+                  'changes': [{'field': 'work_phone', 'value': '5550104'}] if index else []}
+                 for index, person in enumerate(people)]
+    items.append({**items[-1], 'changes': [{'field': 'work_phone', 'value': '5550105'}]})
+    h.client('admin')
+    payload = {'item_kind': 'catalogue.update', 'common': {'catalogue': 'people'}, 'items': items,
+               'changes': [{'field': 'active', 'value': False}, {'field': 'tags', 'value': ['New team']}],
+               'reason': REASON}
+    tables, flushes = Counter(), []
+
+    def read(_connection, _cursor, statement, _parameters, _context, _many):
+        sql = ' '.join(statement.casefold().split())
+        if sql.startswith('select '):
+            tables[sql.partition(' from ')[2].partition(' ')[0]] += 1
+
+    def flushed(session, _context):
+        if session.info.get('bulk'):
+            flushes.append(1)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    event.listen(Session, 'after_flush', flushed)
+    try:
+        checked = preview(h, 'admin', payload)
+        assert len(flushes) == 1
+        assert all(tables[table] <= 4 for table in ('contact_types', 'person_contacts', 'tags', 'tag_members')), tables
+        assert checked['counts']['ready'] == len(items)
+        assert checked['items'][0]['record']['work_phone'] == '5550101'
+        with transaction(h.app.state.engine) as db:
+            assert all(db.get(m.Person, person_id).active for person_id in ids)
+            assert db.scalar(select(func.count()).select_from(m.PersonContact).where(
+                m.PersonContact.person_id.in_(ids))) == 4
+        flushes.clear()
+        tables.clear()
+
+        applied = h.command('admin', 'bulk.apply', payload)
+        assert len(flushes) == 2
+        assert all(tables[table] <= 7 for table in ('contact_types', 'person_contacts', 'tags', 'tag_members')), tables
+        assert applied['counts']['changed'] == len(items)
+        assert applied['items'][1]['before']['work_phone'] == '5550101'
+        assert applied['items'][1]['after']['work_phone'] == '5550104'
+        assert applied['items'][-1]['before']['work_phone'] == '5550104'
+        assert applied['items'][-1]['after']['work_phone'] == '5550105'
+        with transaction(h.app.state.engine) as db:
+            assert [db.get(m.Person, person_id).work_phone for person_id in ids[:3]] == ['5550101', '5550104', '5550104']
+            assert db.get(m.Person, ids[-1]).work_phone == '5550105'
+            contact_values = {(contact.department_id, contact.person_id): contact.value for contact in db.scalars(
+                select(m.PersonContact).where(m.PersonContact.person_id.in_(ids)))}
+            assert contact_values[department, ids[0]] == '5550101'
+            assert contact_values[other, ids[0]] == '5550101'
+            assert contact_values[department, ids[1]] == '5550104'
+            assert contact_values[other, ids[1]] == '5550104'
+            assert contact_values[department, ids[-1]] == '5550105'
+            assert contact_values[other, ids[-1]] == '5550105'
+            versions = list(db.scalars(select(m.DefinitionHistory).where(
+                m.DefinitionHistory.batch_id == applied['batch_id'], m.DefinitionHistory.kind == 'person_contacts')))
+            assert len(versions) == 2 * (len(items) - 1)
+            assert Counter(version.snapshot['value'] for version in versions) == {'5550104': 2 * (len(ids) - 1), '5550105': 2}
+        flushes.clear()
+        tables.clear()
+
+        undone = h.command('admin', **applied['undo'])
+        assert len(flushes) == 1
+        assert all(tables[table] <= 4 for table in ('contact_types', 'person_contacts', 'tags', 'tag_members')), tables
+        assert undone['counts']['changed'] == len(items)
+    finally:
+        event.remove(Session, 'after_flush', flushed)
+        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+    with transaction(h.app.state.engine) as db:
+        restored = [db.get(m.Person, person_id) for person_id in ids]
+        assert all(person.active and person.inactive_from is None for person in restored)
+        assert [person.short_code for person in restored] == [f'BULK{index:02}' for index in range(len(ids))]
+        assert [person.work_phone for person in restored] == ['5550101', '5550101', *([''] * (len(ids) - 2))]
+        assert [(member.tag_id, member.member_id) for member in db.scalars(select(m.TagMember).where(
+            m.TagMember.member_id.in_(ids)))] == [(tag['id'], ids[0])]
+        contact_values = {(contact.department_id, contact.person_id): contact.value for contact in db.scalars(
+            select(m.PersonContact).where(m.PersonContact.person_id.in_(ids)))}
+        assert all(contact_values[other, person_id] == '5550101' for person_id in ids[:2])
+        assert all(contact_values[department, person_id] == '5550101' for person_id in ids[:2])
+        assert all(contact_values[department, person_id] == '' for person_id in ids[2:])
+        assert all(contact_values[other, person_id] == '' for person_id in ids[2:])
+
+
+def test_bulk_people_tag_remove_and_readd_in_one_batch_round_trips(h):
+    department = h.seed['department_id']
+    tag = h.configure('tags', {'name': 'Synthetic keep tag', 'labels': ['people']})['record']
+    with transaction(h.app.state.engine, write=True) as db:
+        person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Synthetic tag roundtrip person',
+                          short_code='TAGRT1', tags=[tag['name']])
+        db.add(person)
+        db.flush()
+        db.add(m.TagMember(department_id=department, tag_id=tag['id'], kind='people', member_id=person.id))
+        person_id, revision = person.id, person.revision
+    payload = {
+        'item_kind': 'catalogue.update',
+        'common': {'catalogue': 'people'},
+        'items': [
+            {'target_id': person_id, 'expected_revision': revision, 'changes': [{'field': 'tags', 'value': []}]},
+            {'target_id': person_id, 'expected_revision': revision, 'changes': [{'field': 'tags', 'value': [tag['name']]}]},
+        ],
+        'reason': REASON,
+    }
+    checked = preview(h, 'admin', payload)
+    assert checked['counts']['ready'] == 2
+    applied = h.command('admin', 'bulk.apply', payload)
+    assert applied['counts']['changed'] == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person_id).tags == [tag['name']]
+        assert [(row.tag_id, row.member_id) for row in db.scalars(
+            select(m.TagMember).where(m.TagMember.member_id == person_id))] == [(tag['id'], person_id)]
+    undone = h.command('admin', **applied['undo'])
+    assert undone['counts']['changed'] == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Person, person_id).tags == [tag['name']]
+        assert [(row.tag_id, row.member_id) for row in db.scalars(
+            select(m.TagMember).where(m.TagMember.member_id == person_id))] == [(tag['id'], person_id)]
 
 
 def test_bulk_failure_is_atomic_and_has_index(h):

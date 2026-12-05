@@ -5,7 +5,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from pydantic import StringConstraints, TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import event, inspect, select
 
 from apps.api import models as m
 from apps.api.auth import person_access
@@ -125,15 +125,74 @@ def validate_value(typ, value):
         require(len(value) <= limit, 'CONTACT_FORMAT', 'This value exceeds the legacy contact field capacity', 422)
 
 
+def _clear_batch_contacts(db, *_):
+    if bulk := db.info.get('bulk'):
+        bulk.pop('legacy_contacts', None)
+
+
+def _batch_legacy_state(db, actor, person_id):
+    bulk = db.info.get('bulk')
+    if bulk is None or any(isinstance(obj, m.ContactType) for obj in (*db.new, *db.dirty, *db.deleted)):
+        return None
+    refs = bulk.get('relationship_references') or db.info.get('bulk_relationship_references', {})
+    targets = set()
+    for (cls, pid), row in refs.items():
+        if cls is not m.Person:
+            continue
+        state = inspect(row)
+        if state.session is db and not state.deleted and row.organisation_id == actor.organisation_id:
+            targets.add(pid)
+    if person_id not in targets:
+        return None
+    if not db.info.get('legacy_contact_events'):
+        event.listen(db, 'after_flush', _clear_batch_contacts)
+        event.listen(db, 'after_soft_rollback', _clear_batch_contacts)
+        db.info['legacy_contact_events'] = True
+    states = bulk.setdefault('legacy_contacts', {})
+    key = actor.organisation_id
+    if key not in states:
+        with db.no_autoflush:
+            configured = list(db.scalars(select(m.ContactType).join(
+                m.Department, m.Department.id == m.ContactType.department_id).where(
+                    m.Department.organisation_id == actor.organisation_id,
+                    m.ContactType.legacy_field.in_(LEGACY_FIELDS))))
+            dept_ids = {t.department_id for t in configured}
+            type_ids = {t.id for t in configured}
+            existing = ({(r.person_id, r.department_id, r.contact_type_id): r for r in db.scalars(
+                select(m.PersonContact).where(
+                    m.PersonContact.person_id.in_(targets),
+                    m.PersonContact.department_id.in_(dept_ids),
+                    m.PersonContact.contact_type_id.in_(type_ids)))} if type_ids else {})
+            for obj in (*db.new, *db.dirty):
+                if (isinstance(obj, m.PersonContact) and obj not in db.deleted and obj.person_id in targets
+                        and obj.department_id in dept_ids and obj.contact_type_id in type_ids):
+                    existing[obj.person_id, obj.department_id, obj.contact_type_id] = obj
+            for obj in db.deleted:
+                if isinstance(obj, m.PersonContact):
+                    existing.pop((obj.person_id, obj.department_id, obj.contact_type_id), None)
+        states[key] = (configured, existing)
+    return states[key]
+
+
 def sync_legacy(db, actor, person, fields, reason):
     """Legacy columns are write-through mirrors; copy changes across the organisation's department mappings."""
-    configured = list(db.scalars(select(m.ContactType).join(m.Department, m.Department.id == m.ContactType.department_id).where(
-        m.Department.organisation_id == actor.organisation_id, m.ContactType.legacy_field.in_(fields))))
-    existing = {(r.department_id, r.contact_type_id): r for r in db.scalars(select(m.PersonContact).where(
-        m.PersonContact.person_id == person.id, m.PersonContact.contact_type_id.in_([t.id for t in configured])))}
+    if not fields:
+        return
+    batch = _batch_legacy_state(db, actor, person.id)
+    if batch is not None:
+        configured_all, existing = batch
+        configured = [typ for typ in configured_all if typ.legacy_field in fields]
+    else:
+        if db.info.get('bulk'):
+            db.flush()
+        configured = list(db.scalars(select(m.ContactType).join(m.Department, m.Department.id == m.ContactType.department_id).where(
+            m.Department.organisation_id == actor.organisation_id, m.ContactType.legacy_field.in_(fields))))
+        type_ids = [t.id for t in configured]
+        existing = ({(person.id, r.department_id, r.contact_type_id): r for r in db.scalars(select(m.PersonContact).where(
+            m.PersonContact.person_id == person.id, m.PersonContact.contact_type_id.in_(type_ids)))} if type_ids else {})
     for typ in configured:
         value = getattr(person, typ.legacy_field)
-        row = existing.get((typ.department_id, typ.id))
+        row = existing.get((person.id, typ.department_id, typ.id))
         if row and row.value == value or row is None and not value:
             continue
         if typ.department_id == actor.department_id:
@@ -143,6 +202,7 @@ def sync_legacy(db, actor, person, fields, reason):
         else:
             row = m.PersonContact(person_id=person.id, department_id=typ.department_id, contact_type_id=typ.id, value=value)
             db.add(row)
+            existing[person.id, typ.department_id, typ.id] = row
         from dataclasses import replace
         history(db, replace(actor, department_id=typ.department_id), 'person_contacts', row, reason)
 
@@ -174,6 +234,7 @@ def set_contact(db, actor, command):
         db.add(row)
     row.value = value.value
     row.visibility_override = value.visibility_override.model_dump() if value.visibility_override else None
+    _clear_batch_contacts(db)
     history(db, actor, 'person_contacts', row, value.reason)
     if typ.legacy_field and getattr(person, typ.legacy_field) != row.value:
         setattr(person, typ.legacy_field, row.value)
