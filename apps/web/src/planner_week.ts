@@ -103,6 +103,8 @@ export interface WeekHooks {
   nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
   tallies?:boolean;
+  /** false: planner check findings are withheld from this reader (e.g. staff published duties). */
+  checks?:boolean;
   /** The draft drawn from its window (its whole rota read on demand): no rota-wide hours or rest on a name's card. */
   windowOnly?:boolean;
   /** Schedule: a published session shown around (or under) the draft opens read-only with this. */
@@ -249,7 +251,8 @@ export function openAssignment(shift:Row,assignment:string):boolean{
 export const spells=(code:string,name:string)=>{const words=new Set(name.toLowerCase().split(/[^\p{L}\p{N}]+/u)),own=code.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>1);
   return own.length>0&&own.every(w=>words.has(w));};
 export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;name:(id:string)=>string;code?:(id:string)=>string;refresh:()=>unknown;fresh?:boolean;kept?:boolean;person?:(p:Row)=>Node|null;
-  /** false: the panel around it already says the double bookings. */clash?:boolean}){
+  /** false: the panel around it already says the double bookings. */clash?:boolean;
+  /** false: planner check findings are withheld from this reader (e.g. staff published duties). */checks?:boolean}){
   const box=el('div',{class:'wk-session'}),zone=ctx.me.organisation.timezone;
   const marks=[isClosed(shift)?statusChip('Closed'):'',shift.locked?statusChip('Locked'):''].filter(Boolean);
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
@@ -259,7 +262,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
-  const errs=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
+  const errs=o.checks===false?[]:((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
   // The panel's own key (the shared legend): its pills' duty hue and its team boxes, as drawn (every mark has one).
   const key=legend('Key');
   hostLegend(box,key);  // and the rule map's exception marks drawn in it
@@ -273,12 +276,14 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
       'c:t:'+shift.assignment_type_id,'duty-'+dutyColour(shift),shift.type_snapshot.name,0);
     return [el('div',{},pill,o.code&&!spells(o.code(p.person_id),o.name(p.person_id))?el('span',{class:'code-chip wk-code'},o.code(p.person_id)):'',facts.length?el('span',{class:'tag-row'},...facts.map(f=>statusChip(f))):'',
         partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'),key.root);
-  // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
-  const found=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id);
-  // While only the window is in (kept), the last check's findings show as such: nothing changed, the rest is loading.
-  box.append(el('h3',{class:'wk-h3'},'Checks'),!o.validation?el('p',{class:'muted'},'Not checked yet'):o.kept?el('div',{},el('p',{class:'muted'},'From the last check'),
-      found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
-    found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):el('p',{class:'muted'},'Passes every check'));
+  if(o.checks!==false){
+    // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
+    const found=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id);
+    // While only the window is in (kept), the last check's findings show as such: nothing changed, the rest is loading.
+    box.append(el('h3',{class:'wk-h3'},'Checks'),!o.validation?el('p',{class:'muted'},'Not checked yet'):o.kept?el('div',{},el('p',{class:'muted'},'From the last check'),
+        found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
+      found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):el('p',{class:'muted'},'Passes every check'));
+  }
   return box;
 }
 const statusChip=(text:string)=>el('span',{class:'tag'},text);
@@ -745,7 +750,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
   return {hue,seen,seenChip,heldTags,codeMark};
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -948,26 +953,26 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const pub=inForce(day);
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
     const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',pct+'%');
-    const label=(checked?`${t.have} of ${t.need} places filled`:plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
+    const label=(checked&&checks?`${t.have} of ${t.need} places filled`:plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
       el('div',{class:'wk-day-top'},el('strong',{},dayName(day)),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
-    tag(cell,{kind:'day',label:dayTitle(day),sub:checked?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
+    tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
     // Staff wishes on this day: a quiet count; the day's hover card lists them.
     const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
     if(wished.length)cell.querySelector('.wk-day-top')!.append(key.mark(el('span',{class:'wk-wish','aria-label':`${wished.length} staff wish${wished.length>1?'es':''}`},String(wished.length)),
       'wish',el('span',{class:'wk-wish lg-mark','aria-hidden':'true'},'2'),'Staff wishes on the day'));
     hoverCard(cell,()=>{
       const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
-      const errs=findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)),warns=findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id));
+      const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
-      const lines=[!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.open?line('warn','Session staffing',`${t.open} place${t.open>1?'s':''} still open`):line('ok','Session staffing','Every session meets its minimum'),
+      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.open?line('warn','Session staffing',`${t.open} place${t.open>1?'s':''} still open`):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
-      return [hcHead(dayName(day),formatDate(day,zone),checked?label+` · ${t.sessions} sessions`:label),el('ul',{class:'hc-lines'},...lines),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
+      return [hcHead(dayName(day),formatDate(day,zone),checked&&checks?label+` · ${t.sessions} sessions`:label),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
     },400);
     return withMenu(cell,{day,shifts:onDay(day).filter(s=>!isClosed(s))},'Actions for '+formatDate(day,zone));
   }
@@ -1193,17 +1198,18 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A name's card (SI-03): who, why here, what else today and their hours first, the rules in one line; nothing is read
    *  from the server to show it. Short, so it never covers the grid (SI-02). */
   function nameCard(s:Row,p:Row):Node[]{
-    const person=people.get(p.person_id),errs=errorsFor(s.id,p.person_id),warns=warningsFor(s.id,p.person_id);
+    const person=people.get(p.person_id),errs=checks?errorsFor(s.id,p.person_id):[],warns=checks?warningsFor(s.id,p.person_id):[];
     const tagText=((person?.tags||[]) as string[]).join(' · ');
-    const rules=errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
+    const rules=!checks?null:errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
       :!checked?line('na',hooks.checking?'Rules: checking…':'Rules: not checked yet')
       :hooks.kept?line('na',warns.length?`${warns.length} warning${warns.length>1?'s':''} · from the last check`:'Rules: from the last check')
       :warns.length?line('warn',`Rules pass · ${warns.length} warning${warns.length>1?'s':''}`,warns[0].message):line('ok','Rules: all pass');
     // A double booking leads (both sides say it, S-07): rule checks of this one session cannot show it.
     const booked=clashesOf(s,p.person_id).map(c=>line('err','Double-booked',`also in ${c.other_session_name}`));
+    const lines=[...booked,...(hooks.open?[]:personFacts(s,p.person_id)),...(rules?[rules]:[])];
     const drag=hooks.editable&&!hooks.open&&!s.locked;
     return [hcHead(hooks.code(person),fullNameOf(person),`${s.type_snapshot.name} · ${dayLabel(dayOf(s))} · ${time(s)}${tagText?' · '+tagText:''}`,`duty-${hue(s)}`),
-      el('ul',{class:'hc-lines'},...booked,...(hooks.open?[]:personFacts(s,p.person_id)),rules),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
+      ...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
       el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to exchange':''}`)];
   }
   /** Open places on a session as drawn (with a proposal shown, as it would leave them). */
