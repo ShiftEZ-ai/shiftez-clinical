@@ -1808,6 +1808,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
+    from .fill_priority import trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    place_shifts = {}
+    place_rows = []
+    if not feasibility_only and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules):
+        place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+        place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
+        place_rows = trainee_place_rows(data, place_shifts,
+            trainee_place_pairs(data, place_shifts, place_pairs, editable), order_rules, model)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None):
@@ -1815,6 +1823,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         from .cp_sat_goals import add_score_goals
         q = ScoreModel(target_model, target_options.scoring.model_dump())
         levels = target_options.scoring.strengths.model_dump()
+        scored_places = weighted_trainee_place_rows(target_data, place_shifts, order_rules, place_rows,
+                                                   target_options.allocation_order, choices, participants)
+        place_items = []
+        for policy, available, filled in scored_places:
+            loss = q.ratio(q.maximum([0, available - filled]), available)
+            place_items.append((levels[policy['definition'].get('strength', 'medium')], loss, q.positive(available)))
         parts = {'coverage': coverage_component(target_model, coverage_score_rows,
                     target_options.scoring.desired_cover_factor, check=control.check),
                  'rules': rule_component(target_model, target_data, choices, participants, score_breaches,
@@ -1843,7 +1857,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             fairness_denominator += weight * present
         parts['fairness'] = q.divide(fairness_numerator, fairness_denominator), q.positive(fairness_denominator)
         parts['preferences'] = add_score_preferences(target_model, target_data, choices, participants, pairings,
-                                                     overtime_choices, by_person, levels, leads=lead_terms)
+                                                     overtime_choices, by_person, levels, leads=lead_terms,
+                                                     place_items=place_items)
         baseline = {}
         if stability:
             loss, present, baseline = stability_component(target_model, {**snapshot, '_check_budget': control.check},
@@ -1889,14 +1904,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     tier_list = [tier for stage in STAGE_ORDER for tier in stage_tiers[stage]]
     # Fix demand before choosing who fills it, so minimum-seat credits cannot block requested extra seats.
     tier_list.extend(fill_priority.objectives())
+    if staffing_choices and staffing_targets:
+        tier_list.append(('staffing_targets', staffing_targets, 0))
+    tier_list.extend(first_trainee_place_objectives(place_rows, options.allocation_order, model, editable))
     if staffing_choices:
-        if staffing_targets:
-            tier_list.append(('staffing_targets', staffing_targets, 0))
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
-    tier_list.extend(first_trainee_place_objectives(
-        model, data, shift_lookup, choices, pairings, editable, order_rules, control.check))
     # Cost each movable placement once, even if it conflicts with more than one protected duty.
     protection = list(transition_costs.values())
     if protection:
@@ -1973,6 +1987,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         footer_options = GenerationOptions.model_validate(scoring)
         score_model, footer_components, footer_assigned = model, components, any_assignment
         if context_changed or (footer_options.scoring != options.scoring
+                               or footer_options.allocation_order != options.allocation_order
                                or footer_options.balance_measure != options.balance_measure):
             # Footer settings/history can differ from the search objective; record them without changing its model.
             score_model = model.clone()

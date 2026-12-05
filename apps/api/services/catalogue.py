@@ -948,7 +948,7 @@ def _relationship_value(db, actor, kind, payload, existing_id=None, reason=None,
     return cls, value
 
 
-def relationship(db, actor, command):
+def _create_relationship(db, actor, command):
     cls, value = _relationship_value(db, actor, command.kind.split('.')[0], command.payload)
     values = value.model_dump()
     if cls is m.CapabilityGrant:
@@ -959,7 +959,16 @@ def relationship(db, actor, command):
         db.flush()
     history(db, actor, command.kind, row, getattr(value, "evidence", "Authorised relationship creation"))
     bump_inputs(db, actor)
-    return {"record": record(row)}
+    return row
+
+
+def relationship(db, actor, command, *, report_grant_impact=False):
+    row = _create_relationship(db, actor, command)
+    result = {"record": record(row)}
+    if report_grant_impact:
+        from .credential_impact import grant_activations
+        result['published_impact'] = grant_activations(db, actor, [row])
+    return result
 
 
 def update_relationship_dates(db, actor, command):
@@ -1021,6 +1030,7 @@ def bulk_access(db, actor, command):
     for item in items:
         scoped(db, m.Service if clinics else m.Capability, item, actor)
     created, covered, overlapping, own = [], 0, [], []
+    grants = []
     for person_id in value.person_ids:
         person_access(db, actor, person_id)
     _, states = _relationship_state(db, actor, cls, value.person_ids, key, items, value.starts_on, value.ends_on)
@@ -1040,13 +1050,20 @@ def bulk_access(db, actor, command):
                        "ends_on": value.ends_on.isoformat() if value.ends_on else None}
             if not clinics:
                 payload["evidence"] = value.evidence
-            row = relationship(db, actor, SimpleNamespace(kind="eligibility.create" if clinics else "grant.create", payload=payload))["record"]
-            created.append({"id": row["id"], "revision": row["revision"]})
+            row = _create_relationship(db, actor, SimpleNamespace(
+                kind="eligibility.create" if clinics else "grant.create", payload=payload))
+            created.append({"id": row.id, "revision": row.revision})
+            if not clinics:
+                grants.append(row)
     noun = ("clinic permission", "clinic permissions") if clinics else ("skill", "skills")
-    return {"created": created, "already_current": covered, "overlapping": overlapping, "own_person_ids": own,
-            "message": f"{len(created)} {noun[len(created) != 1]} added" + (f"; {covered} already current" if covered else "")
-                       + (f"; {len(overlapping)} overlap an existing record (left unchanged)" if overlapping else "")
-                       + ("; your own need another credentialer" if own else "") + "."}
+    result = {"created": created, "already_current": covered, "overlapping": overlapping, "own_person_ids": own,
+              "message": f"{len(created)} {noun[len(created) != 1]} added" + (f"; {covered} already current" if covered else "")
+                         + (f"; {len(overlapping)} overlap an existing record (left unchanged)" if overlapping else "")
+                         + ("; your own need another credentialer" if own else "") + "."}
+    if grants:
+        from .credential_impact import grant_activations
+        result['published_impact'] = grant_activations(db, actor, grants)
+    return result
 
 
 def remove_created(db, actor, cls, kind, items, reason, own=True, *, removed_ids=None, affected_counts=None):
@@ -1498,6 +1515,8 @@ def withdraw_relationship(db, actor, command):
 
 
 def restore_grant(db, actor, command):
+    from .credential_impact import grant_activations
+
     require_role(actor, 'credentialer')
     row = scoped(db, m.CapabilityGrant, command.target_id, actor)
     expected(row, command.expected_revision)
@@ -1507,11 +1526,13 @@ def restore_grant(db, actor, command):
     _, value = _relationship_value(db, actor, 'grant',
         {**values, **patch.model_dump(include={'starts_on', 'ends_on'}, exclude_unset=True)}, row.id, patch.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row)
     row.starts_on, row.ends_on, row.revoked = value.starts_on, value.ends_on, False
     row.revision += 1
     history(db, actor, command.kind, row, patch.reason)
     bump_inputs(db, actor)
     return {'record': record(row), 'previous_value': previous,
+            'published_impact': grant_activations(db, actor, [row], previous_grant=grant),
             'undo': {'kind': 'grant.revoke', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {**previous, 'reason': patch.reason}}}
 

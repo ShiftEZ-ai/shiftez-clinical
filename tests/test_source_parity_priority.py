@@ -77,13 +77,14 @@ def test_fill_stage_objective_never_improves_by_adding_surplus(extra):
     choices = {('duty', 'first'): first, ('duty', 'kept'): kept}
     priorities = FillPriority(model, {('duty', 'first'): 1, ('duty', 'kept'): 0}, include_unranked=True)
     priorities.target([(1, value, [(key, value)]) for key, value in choices.items()], 1)
-    _, objective, _ = priorities.objectives()[0]
+    ranked, unranked = (sum(terms) for _, terms, _ in priorities.objectives())
     model.add(first == extra)
-    model.minimize(sum(objective))
+    model.minimize(ranked + unranked)
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1
     assert solver.solve(model) == cp_model.OPTIMAL
-    assert solver.objective_value == 1000  # The kept person already meets the single required place.
+    assert solver.value(ranked) == 1000  # The kept person already meets the single required place.
+    assert solver.value(unranked) == 0
 
 
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
