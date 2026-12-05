@@ -36,7 +36,9 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: invalidate warning-only checks for mandatory session supervision spread.
-ENGINE_VERSION = "manual-core-56"
+# 60: invalidate checks from before quota comparisons used complete catalogues and distinct overlaid bounds,
+# preserved unresolved global quota findings in scoped checks, and retained ordinary quota counting scopes.
+ENGINE_VERSION = "manual-core-60"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1952,7 +1954,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
-             trial_cache=None, workload_hours_cache=None) -> dict:
+             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -1962,7 +1964,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     mandatory personal rules, because advisory workload observations do not guide placements.
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
-    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
+    Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together."""
     from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
@@ -2199,6 +2202,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
         quota_report = evaluate_quotas(data, add, ancestor_ids, exception_for, explain=causes.quota if causes else None, contribution_cache=contribution_cache)
+        include_goals = data.get('_include_staffing_goals', False)
+        if quota_goals and (quota_report is not None or include_goals):
+            from .fairness import evaluate_goals
+            evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
         return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 
@@ -2926,7 +2933,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy_parts:
             personal_parts[str(policy_index)] = policy_parts
 
-    from .quotas import evaluate_quotas, METRIC_VERSION
+    from .quotas import evaluate_quotas, global_quota_error, METRIC_VERSION
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
@@ -2947,13 +2954,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     quota_report = (None if data.get('_skip_staffing_quota') else
-                    evaluate_quotas(data, add, ancestor_ids, exception_for,
+                    evaluate_quotas({**data, **quota_source} if quota_source is not None else data,
+                                    add, ancestor_ids, exception_for,
                                     explain=causes.quota if causes else None,
                                     contribution_cache=contribution_cache))
     check()
 
     from .fairness import evaluate_goals
-    goals = (evaluate_goals(data, add, quota_report=quota_report)
+    goals = (evaluate_goals(data if goal_source is None else {**data, **goal_source}, add, quota_report=quota_report or {})
              if data.get("workspace") and not data.get('_skip_staffing_quota') else [])
     if data.get('workspace') and not data.get('_skip_staffing_quota'):
         from .allocation_score import least_used_lead_items
@@ -2977,8 +2985,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']
         people = data['person_rule_subjects']
+        quota_incomplete = quota_report is not None and not quota_report['complete']
+        # Quotas already use the amendment's people and dates. A global failure still leaves those duties unchecked.
         findings = [f for f in findings if f['shift_id'] in checked or f['person_id'] in people
-                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))]
+                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))
+                    or (quota_incomplete and global_quota_error(f))]
     from .generation_scope import population_info
     population = population_info(data)
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),
