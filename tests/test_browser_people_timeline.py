@@ -221,9 +221,9 @@ def test_a_persons_schedule_shows_their_own_timeline(browser, live_server, all_r
 
 
 @pytest.mark.parametrize("zone,start,end,days", [
-    ("Etc/GMT-2", "2026-10-21T22:30:00+00:00", "2026-10-22T00:00:00+00:00", [22]),        # 00:30–02:00 on 22 Oct in department-local
+    ("Asia/Riyadh", "2026-10-21T21:30:00+00:00", "2026-10-21T23:00:00+00:00", [22]),        # 00:30–02:00 on 22 Oct in department-local
     ("America/New_York", "2026-10-22T04:00:00+00:00", "2026-10-23T04:00:00+00:00", [22]),  # local midnight to midnight (EDT)
-    ("Etc/GMT-2", "2026-10-21T18:00:30+00:00", "2026-10-21T22:00:30+00:00", [21, 22])])  # 20:00:30 to 00:00:30: the next day too
+    ("Asia/Riyadh", "2026-10-21T17:00:30+00:00", "2026-10-21T21:00:30+00:00", [21, 22])])  # 20:00:30 to 00:00:30: the next day too
 def test_a_conflict_is_drawn_on_the_departments_day(browser, live_server, h, zone, start, end, days):
     """The server sends conflict instants in UTC; their days are the department's (the response's timezone)."""
     context, page = sign_in(browser, live_server, "coordinator", {"width": 1440, "height": 900})

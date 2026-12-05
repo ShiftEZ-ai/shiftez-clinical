@@ -43,16 +43,6 @@
       "reason": "The same test now runs as its PostgreSQL case, so the live inbox signal reaches the server process the way it does in production; the unparametrized id is replaced by the [postgresql] case with the same assertions, plus a check that another rota's message still shows."
     },
     {
-      "node": "tests/test_browser_people_timeline.py::test_a_conflict_is_drawn_on_the_departments_day[case-ieaclcnleecjnpkcignolloliaepfclecebaplfepncmiocpkcjhdgfjkibihpef]",
-      "owner": "maintainer",
-      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-eakjllhhigcakdgcloadihbnbpljnhgampmcanmkmnlnjkmghlnmomjkklpbbchd]."
-    },
-    {
-      "node": "tests/test_browser_people_timeline.py::test_a_conflict_is_drawn_on_the_departments_day[case-pkphibpglmmgbffpgmiedbekkjnkfjoenjbkingpbanbinjlcobkmpjppaooidaj]",
-      "owner": "maintainer",
-      "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-facaiblblccmbcpdjfjgommggceblblghcobfoniihapnimgkfelfbpjdigiaken]."
-    },
-    {
       "node": "tests/test_browser_rule_balance.py::test_read_only_roles_read_balance_as_a_fact[case-hebibgoofehanmlbhoebkjkhpkfblijoondplpmlkaebljfgmegkdmlommhlging]",
       "owner": "maintainer",
       "reason": "The credentialer no longer holds the rules read permission, so it cannot read the Rules page; the readers now come from the permission itself, and a separate test asserts that the credentialer is refused the Rules page."
