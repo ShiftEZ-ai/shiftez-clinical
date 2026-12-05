@@ -10,7 +10,6 @@ from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
-from apps.api.services.leave_types import seed as seed_leave_types
 from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
@@ -69,6 +68,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     (tmp_path / 'index.html').write_bytes(SHELL)
     (tmp_path / 'sw.js').write_bytes(SCRIPT)
     monkeypatch.setattr(main, 'WEB', tmp_path)
+    monkeypatch.delenv('ROTA_BUILD_COMMIT', raising=False)
     app = main.create_app(h.settings, engine=h.app.state.engine)
 
     workspace = h.shift(h.workspace())['workspace']
@@ -137,7 +137,16 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             elif template in {'/assets', '/sw.js'}:
                 assert response.status_code == 200 and response.content == SCRIPT, template
             elif template == '/health/live':
-                assert response.status_code == 200 and response.json() == {'status': 'alive', 'version': main.__version__}
+                assert response.status_code == 200 and response.json() == {
+                    'status': 'alive', 'version': main.__version__, 'release': main.__version__,
+                }
+                with monkeypatch.context() as build_env:
+                    build_env.setenv('ROTA_BUILD_COMMIT', '0123456789abcdef')
+                    build_env.setenv('ROTA_IMAGE_DIGEST', 'sha256:' + 'ab' * 32)
+                    response = client.get(path)
+                assert response.status_code == 200 and response.json() == {
+                    'status': 'alive', 'version': main.__version__, 'release': main.__version__ + '+0123456',
+                }
             elif template == '/health/ready':
                 assert response.status_code == 200 and response.json() == {'status': 'ready'}
             elif template == '/health/service':
@@ -184,7 +193,6 @@ def scope_data(request):
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == member_id)).revoked = True
         db.get(m.Department, h.seed['department_id']).leave_reason_display = 'details'
         db.get(m.Department, sibling['id']).leave_reason_display = 'details'
-        seed_leave_types(db, sibling['id'])
 
     workspace = h.shift(h.workspace('Synthetic local rota'), people=[person])['workspace']
     publication_id = h.publish(workspace)['publication_id']

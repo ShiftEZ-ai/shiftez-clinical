@@ -16,7 +16,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(TRUSTED / "ci")]
 import hosted_ci as hosted
 from quarantine_registry import validate_allowance_date
 import stale_evidence as evidence
-from trusted_ci import output
+from trusted_ci import output, verify_nightly_selection
 from trusted_verdict import assert_inventory
 import working_policy as policy
 
@@ -194,9 +194,10 @@ def verified_reports(push_plan, required_run=None):
         raise ValueError("Queue plan seal or planner inputs differ")
     if queue_plan.get("allowance_date") != allowance_date:
         raise ValueError("Queue and push plans have different allowance dates")
+    verify_nightly_selection(queue_plan, merge_group=True)
     inventory = git("ls-tree", "-r", "-z", sha, "--", "tests")
     for plan in (queue_plan, push_plan):
-        # Both plans cover the committed files, with event-specific shard widths.
+        # Both plans cover all committed files. The queue also binds its reviewed nightly selection.
         assert_inventory(plan, inventory, {suite: len(row["shards"]) for suite, row in plan["suites"].items()})
     current = policy.decode(evidence.github_get(repository, f"runs/{run_id}"))
     qualified_run(current, sha)

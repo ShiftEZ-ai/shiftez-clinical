@@ -1129,6 +1129,25 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
 
 
+def supervisor_condition(rule):
+    """Read stored names and authored supervisor conditions as the same person selector."""
+    tree = rule.get('supervisor_conditions')
+    if tree is not None:
+        return tree
+    names = rule.get('supervisor_ids')
+    return {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': names}]} if names else None
+
+
+def eligible_supervisors(data, rule, shift, supervisors):
+    """Select eligible members of the supplied supervisor pool throughout the duty."""
+    tree = supervisor_condition(rule)
+    if tree is None:
+        return set(supervisors)
+    scope = {'conditions': tree}
+    a, b = aware(shift['start']), aware(shift['end'])
+    return {pid for pid in supervisors if scope_matches_throughout(data, scope, pid, shift, a, b)}
+
+
 def scope_applies(data, scope, person_id, shift, a, b):
     """An obligation applies if its complete scope holds at any moment (None shift: person-side reach)."""
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
@@ -1517,6 +1536,11 @@ def resolved_rule_context(data):
 def effective_severity(kind, severity, *, advisory_slot=False):
     """Hard safety obligations bind regardless of the stored severity or strength."""
     return 'mandatory' if kind in ALWAYS_MANDATORY_KINDS and not advisory_slot else severity
+
+
+def trainee_place_placement(policy, allocation_order):
+    severity = effective_severity('allocation_preference', policy['definition']['severity'])
+    return 'tier' if allocation_order == 'tiered' or severity == 'mandatory' else 'weighted'
 
 
 def active_rules(policies, overrides=True, context=None, *, read_quality=None):

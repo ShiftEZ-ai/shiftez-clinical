@@ -1,5 +1,5 @@
 """Contention aborts whole writes within a bound, with a safe error and usable reads."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
@@ -8,16 +8,18 @@ import sqlite3
 from threading import Event
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 import uuid
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import create_engine, event, func, select, text
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
-from apps.api import db
+from apps.api import db, models as m, session_activity
 from apps.api.main import create_app
 from apps.api.settings import Settings
+from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 
 
@@ -32,6 +34,161 @@ def bounded(pg,monkeypatch):
     monkeypatch.setattr(db,"_lock_diagnostic_suppressed",0)
     yield settings,engine
     engine.dispose()
+
+
+@pytest.mark.postgres
+def test_session_table_lock_reports_the_request_kind(pg, bounded):
+    settings, engine = bounded
+    client = TestClient(create_app(settings, engine), base_url=settings.public_origin)
+    try:
+        client.cookies.update(pg.client("coordinator").cookies)
+        client.headers.update({"origin": settings.public_origin, "x-csrf-token": client.cookies["rota_csrf"]})
+        with engine.begin() as holder:
+            holder.exec_driver_sql("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
+            read = client.get("/api/requests/all")
+            question = client.post("/api/time/resolve", json={"locals": ["2026-10-04T08:00"]})
+            command = client.post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
+                                  json={"kind": "notification.ack_all", "payload": {}})
+            # Refreshing a score check materializes data for a read.
+            refresh = client.get(f"/api/score-imports/{uuid.uuid4()}/check")
+        for response, code in [(read, s.DATABASE_READ_TIMEOUT), (question, s.DATABASE_READ_TIMEOUT),
+                               (command, s.COMMAND_WRITE_TIMEOUT), (refresh, s.DATABASE_READ_TIMEOUT)]:
+            assert response.status_code == 503, response.text
+            reply = response.json()
+            assert reply["error"] == {"code": code, "message": s.DATABASE_TIMEOUT_MESSAGES[code], "details": None}
+            assert reply["correlation_id"] == response.headers["x-correlation-id"]
+    finally:
+        client.close()
+
+
+def test_foreground_read_spends_one_pool_wait(h, monkeypatch):
+    client = h.client('staff')
+    attempts = []
+
+    def exhausted():
+        attempts.append(1)
+        raise PoolTimeout('Synthetic exhausted pool')
+
+    monkeypatch.setattr(h.app.state.engine.pool, '_do_get', exhausted)
+    response = client.get('/api/requests/all')
+    assert attempts == [1]
+    assert response.status_code == 503
+    assert response.json()['error']['code'] == s.DATABASE_READ_TIMEOUT
+
+
+@pytest.mark.parametrize(('method', 'path', 'statement_prefix', 'code'), [
+    ('POST', 'account/password', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'account/password', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'account-links/synthetic-link', 'INSERT INTO rate_limits', s.COMMAND_WRITE_TIMEOUT),
+    ('PUT', 'system/monitor-integration', 'SELECT sessions.identity_id', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'planner/issues/replace-preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'planner/preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'planner/preview?async_preview=1', 'BEGIN IMMEDIATE', s.COMMAND_WRITE_TIMEOUT),
+    ('POST', 'timeline/preview', 'BEGIN IMMEDIATE', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'commands/preview', 'INSERT INTO rate_limits', s.DATABASE_READ_TIMEOUT),
+    ('POST', 'catalogue/preview', 'SAVEPOINT', s.DATABASE_READ_TIMEOUT),
+])
+def test_timeout_reply_follows_operation_through_its_database_phases(h, method, path, statement_prefix, code):
+    client = h.client('admin')
+    engine = h.app.state.engine
+    synthetic_id = str(uuid.uuid4())
+    payloads = {
+        'account/password': {'current_password': TEST_PASSWORD, 'new_password': 'New synthetic passphrase'},
+        'account-links/synthetic-link': {'password': 'New synthetic passphrase'},
+        'system/monitor-integration': {'rotate': True, 'reason': 'Rotate a synthetic token'},
+        'planner/issues/replace-preview': {'workspace_id': synthetic_id, 'expected_revision': 1, 'keys': ['issue']},
+        'planner/preview': {'kind': 'shift.action'},
+        'timeline/preview': {'action': 'create', 'person_id': synthetic_id, 'cohort_id': synthetic_id,
+            'service_id': synthetic_id, 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'Trial rotation'},
+        'commands/preview': {'kind': 'bulk.apply'},
+        'catalogue/preview': {'kind': 'catalogue.create', 'payload': {'catalogue': 'resource_pools',
+            'value': {'name': 'Trial capacity', 'starts_on': '2026-10-04', 'capacity': 1}, 'reason': 'Check capacity'}},
+    }
+    reached = []
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith(statement_prefix):
+            reached.append(statement_prefix)
+            raise PoolTimeout('Synthetic database timeout')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        response = client.request(method, f'/api/{path}', json=payloads.get(path.partition('?')[0]))
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+    assert reached == [statement_prefix]
+    assert response.status_code == 503, response.text
+    assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
+    assert response.json()['correlation_id'] == response.headers['x-correlation-id']
+
+
+def test_sqlite_idle_probe_stays_nonwaiting_as_the_writer_budget_shrinks(h, monkeypatch):
+    engine = h.app.state.engine
+    settings = engine.get_execution_options()['rota_write_settings']
+    clock = [1.0]
+    deadline = 2.0
+    monkeypatch.setattr(db, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    seen = []
+
+    def capture(connection, cursor, statement, *_args):
+        if statement.startswith('UPDATE activity_store.session_activity '):
+            with closing(cursor.connection.execute('PRAGMA busy_timeout')) as setting:
+                seen.append((setting.fetchone()[0], connection.info['rota_write']['statement_deadline']))
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with db.transaction(engine, write=True, deadline=deadline) as session:
+            connection = session.connection()
+            assert connection.scalar(text('PRAGMA busy_timeout')) == 1000
+            raw = connection.connection.driver_connection
+            clock[0] = 1.75
+            session_activity.lock_idle_check(connection, h.seed['department_id'], 'synthetic-session')
+            with closing(raw.execute('PRAGMA busy_timeout')) as setting:
+                assert setting.fetchone()[0] == 1000
+            assert connection.scalar(text('PRAGMA busy_timeout')) == 250
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+    assert seen == [(0, deadline)]
+    with engine.connect() as connection:
+        assert connection.scalar(text('PRAGMA busy_timeout')) == settings.command_lock_timeout_ms
+        assert 'rota_write' not in connection.info
+
+
+@pytest.mark.parametrize('committed', [False, True])
+def test_command_preflight_timeout_keeps_the_existing_receipt_outcome(h, committed):
+    key = str(uuid.uuid4())
+    engine = h.app.state.engine
+    client = h.client('coordinator')
+    name = 'Synthetic receipt workspace'
+    command = {'kind': 'workspace.create', 'payload': {
+        'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}}
+    headers = {'idempotency-key': key}
+    if committed:
+        original = client.post('/api/commands', headers=headers, json=command)
+        assert original.status_code == 200, original.text
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith('INSERT INTO rate_limits'):
+            raise PoolTimeout('Synthetic timeout before receipt lookup')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        response = client.post('/api/commands', headers=headers, json=command)
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+    assert response.status_code == 503
+    assert response.json()['error'] == {'code': s.COMMAND_WRITE_TIMEOUT,
+        'message': 'The system is busy. We could not confirm whether this change was saved.', 'details': None}
+    receipt = client.get(f'/api/commands/{key}')
+    assert receipt.status_code == (200 if committed else 404)
+    if committed:
+        assert receipt.json()['result'] == original.json()
+        replay = client.post('/api/commands', headers=headers, json=command)
+        assert replay.status_code == 200 and replay.json() == original.json()
+    with db.transaction(engine) as session:
+        assert session.scalar(select(func.count()).select_from(m.CommandReceipt).where(m.CommandReceipt.key == key)) == int(committed)
+        assert session.scalar(select(func.count()).select_from(m.Workspace).where(m.Workspace.name == name)) == int(committed)
 
 
 @pytest.fixture
@@ -76,7 +233,7 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
     assert before.status_code==200
     assert response.status_code==503,response.text
     assert response.json()["error"]["code"]=="COMMAND_WRITE_TIMEOUT"
-    assert response.json()["error"]["message"]=="The system is busy, so this change was not saved. Try again."
+    assert response.json()["error"]["message"]=="The system is busy. We could not confirm whether this change was saved."
     assert after.status_code==200
     assert receipts==0
     assert workspaces==0
@@ -92,6 +249,56 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
 @pytest.mark.wall_benchmark
 def test_command_advisory_lock_timeout_cpu_budget(advisory_lock_timeout):
     assert advisory_lock_timeout[-1]<2
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("stage", ["savepoint", "query"])
+def test_command_cancelled_in_lock_diagnostic_is_retryable(pg, monkeypatch, caplog, stage):
+    pg.client("coordinator")
+    engine = pg.app.state.engine
+    engine.update_execution_options(rota_write_settings=replace(pg.settings, command_write_budget_ms=5000))
+    monkeypatch.setattr(db, "_lock_diagnostic_last_at", None)
+
+    def cancel_diagnostic(connection, cursor, statement, parameters, context, executemany):
+        target = statement.startswith("SAVEPOINT ") if stage == "savepoint" else "WITH blockers AS" in statement
+        if target and connection.info.get("rota_write", {}).get("serializing"):
+            cursor.execute("SET LOCAL lock_timeout = 0")
+            cursor.execute("SET LOCAL statement_timeout = '25ms'")
+            return "SELECT pg_advisory_xact_lock(%s)", (db.WRITE_LOCK_KEY,)
+        return statement, parameters
+
+    key = str(uuid.uuid4())
+    name = "Cancelled lock diagnostic fixture"
+    payload = {"name": name, "starts_on": "2026-10-04", "ends_on": "2026-10-11"}
+    with engine.begin() as holder:
+        holder.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": db.WRITE_LOCK_KEY})
+        event.listen(engine, "before_cursor_execute", cancel_diagnostic, retval=True)
+        try:
+            failure = pg.command("coordinator", "workspace.create", payload, key=key, status=503)
+        finally:
+            event.remove(engine, "before_cursor_execute", cancel_diagnostic)
+    assert failure["error"]["code"] == "COMMAND_WRITE_TIMEOUT"
+    assert any(record.message == "write_attempt_failed" and record.error_code == "57014" for record in caplog.records)
+    assert pg.committed("coordinator", key) is None
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM workspaces WHERE name=:name"), {"name": name}) == 0
+
+    saved = pg.command("coordinator", "workspace.create", payload, key=key)
+    replay = pg.command("coordinator", "workspace.create", payload, key=key)
+    assert replay["receipt_id"] == saved["receipt_id"]
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM workspaces WHERE name=:name"), {"name": name}) == 1
+
+
+def test_lock_diagnostic_rolls_back_and_propagates_statement_cancellation(monkeypatch):
+    monkeypatch.setattr(db, "_allow_lock_diagnostic", lambda _settings: (True, 0))
+    session = MagicMock()
+    cancelled = OperationalError("SELECT 1", {}, SimpleNamespace(sqlstate="57014"))
+    session.execute.side_effect = cancelled
+    with pytest.raises(OperationalError) as failure:
+        db._advisory_blockers(session, Settings())
+    assert failure.value is cancelled
+    session.begin_nested.return_value.__enter__.return_value.rollback.assert_called_once_with()
 
 
 @pytest.fixture(scope="module",params=[pytest.param("postgresql",marks=pytest.mark.postgres),"sqlite"])
@@ -237,6 +444,30 @@ def test_statement_timeout_rolls_back_and_does_not_leak_into_reads(statement_tim
 def test_statement_timeout_cpu_budget(statement_timeout):
     *_,elapsed=statement_timeout
     assert elapsed<2
+
+
+@pytest.mark.postgres
+def test_caught_statement_timeout_still_rolls_back_prior_writes(pg):
+    engine = pg.app.state.engine
+    engine.update_execution_options(rota_write_settings=replace(
+        pg.settings, command_statement_timeout_ms=50, command_lock_timeout_ms=1000, command_write_budget_ms=5000))
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE command_timeout_probe (id integer PRIMARY KEY)"))
+    lock = text("SELECT pg_advisory_xact_lock(:key)")
+    parameters = {"key": -db.WRITE_LOCK_KEY}
+
+    def operation(session):
+        session.execute(text("INSERT INTO command_timeout_probe VALUES (1)"))
+        with pytest.raises(OperationalError) as failure:
+            session.execute(lock, parameters)
+        assert failure.value.orig.sqlstate == "57014"
+
+    with engine.begin() as holder:
+        holder.execute(lock, parameters)
+        with pytest.raises(db.DatabaseWriteTimeout):
+            db.retry_write(engine, operation)
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM command_timeout_probe")) == 0
 
 
 @pytest.fixture

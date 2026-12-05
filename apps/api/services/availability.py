@@ -15,6 +15,7 @@ from apps.api.serialization import json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
+from .audit_log import ABSENCE_WITHDRAWAL_REASON, REQUEST_WITHDRAWAL_REASON, hidden_bulk_withdrawal_reason
 from .leave_disclosure import leave_wording
 from . import collection_filters
 from apps.api.services.common import neutral_rota_name
@@ -554,8 +555,21 @@ def readable_request_balance_ids(db, actor, request_ids):
 
 def owns_request(actor, row):
     """Current submitter or subject ownership, including after an identity is relinked."""
-    return (row.created_by == actor.identity_id
-            or actor.person_id is not None and row.person_id == actor.person_id)
+    submitter = row.created_by == actor.identity_id
+    return submitter if actor.person_id is None else submitter | (row.person_id == actor.person_id)
+
+
+def request_decision_reason(actor, row):
+    """Use the same visible reason for record reads and for SQL filters and search."""
+    reason = row.decision_reason
+    visible = (row.status != "withdrawn") | (reason == ABSENCE_WITHDRAWAL_REASON) | (reason == REQUEST_WITHDRAWAL_REASON)
+    if actor is not None:
+        author = (row.details['withdrawn_by'].as_string() if row is m.RequestRecord
+                  else (row.details or {}).get('withdrawn_by'))
+        visible |= author == actor.identity_id
+    if row is m.RequestRecord:
+        return case((visible, reason), else_=None).label("decision_reason")
+    return reason if visible else None
 
 
 def _leave_has_started(row):
@@ -630,10 +644,12 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
     affected = 1
     self_approval = None
     overdrawn = False
+    reason = value.reason
     if value.decision == "withdraw":
+        reason = ABSENCE_WITHDRAWAL_REASON if row.kind == "absence_report" else REQUEST_WITHDRAWAL_REASON
         if overtime:
             overtime_availability.require_unlocked(db, actor, row)
-            retired = overtime_availability.retire(db, actor, row, value.reason)
+            retired = overtime_availability.retire(db, actor, row, reason)
             affected += len(retired)
             row.overtime = {**row.overtime, "withdrawn_from": row.status, "withdrawn_facts": retired,
                             "previous_decision_reason": row.decision_reason,
@@ -652,6 +668,7 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                 absence.revision += 1
             row.details = {**(row.details or {}), "withdrawn_approval": {
                 "at": json_value(row.decided_at),
+                "decision_reason": row.decision_reason,
                 "absences": [{"id": absence.id, "revision": absence.revision} for absence in absences]}}
             affected += len(absences)
             inputs_changed = bool(absences)
@@ -697,8 +714,7 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                 bump_inputs(db, actor, availability=True)
     if overtime and inputs_changed and not batch:
         bump_inputs(db, actor, availability=True)
-    if not withdraw_approved_leave:
-        row.decision_reason = value.reason
+    row.decision_reason = reason
     row.decided_at = m.now()
     row.private_undo_note = None
     row.revision += 1
@@ -829,6 +845,7 @@ def undo_decision(db, actor, command, *, batch=False):
             inputs_changed = True
         row.status = "approved"
         row.decided_at = aware(withdrawn_approval["at"]) if withdrawn_approval["at"] else None
+        row.decision_reason = withdrawn_approval.get("decision_reason", row.decision_reason)
         if inputs_changed and not batch:
             bump_inputs(db, actor, availability=True)
     elif not overtime:
@@ -866,7 +883,7 @@ def link_request_rota(db, actor, command):
     row.workspace_id = value.workspace_id
     row.revision += 1
     # This is traceability, not approval or proof that the requested change was fulfilled.
-    return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0], "message": "Rota link saved. Review and publication remain separate."}
+    return {"record": leave_types.names(db, actor.department_id, [absence_report_record(row, actor, db)])[0], "message": "Rota link saved. Review and publication remain separate."}
 
 
 def request_read_scope(db, actor):
@@ -887,7 +904,7 @@ def list_requests(db, actor, status=None):
         query = query.where(m.RequestRecord.status == status)
     result = []
     for row, rota_status in db.execute(query.order_by(_stage_order("request"), m.RequestRecord.created_at.desc(), m.RequestRecord.seq.desc()).limit(200)):
-        item = absence_report_record(row, actor, db) if row.kind == "absence_report" else record(row)
+        item = absence_report_record(row, actor, db, include_private_reason=True)
         item["rota_status"] = rota_status
         # Staff may see progress on their request, never a colleague's draft or its identifier.
         if not team:
@@ -906,7 +923,7 @@ SWAP_STAGE = {"offered": "reply", "counteroffered": "reply", "accepted": "accept
 WISH_STAGE = {"granted": "approved", "partly": "approved", "declined": "declined"}
 LEAVE_KINDS = leave_types.LEAVE_KINDS
 TYPES = ("leave", "weekly", "wish", "swap", "other")
-STAGES = ("waiting", "reply", "accepted", "open", "approved", "declined", "withdrawn", "expired")
+STAGES = s.REQUEST_LIST_STAGES
 
 
 def requests_etag(db, actor, representation):
@@ -930,6 +947,9 @@ def requests_etag(db, actor, representation):
                   for position, (cls, scope) in enumerate(scopes)]
     stamp.extend((revision, created_at) for _, revision, created_at in db.execute(
         union_all(*aggregates).order_by("stamp_order")))
+    if actor.permits("programme_lead"):
+        # Programme visibility can change at local midnight without a database write.
+        stamp.append(independence.today(db, actor.department_id).isoformat())
     now = clock_now()
     expiry_count, next_expiry = db.execute(select(
         func.count(m.SwapRequest.id).filter(m.SwapRequest.expires_at <= now),
@@ -943,8 +963,8 @@ def requests_etag(db, actor, representation):
     # outbox payload; its revision changes when the worker freezes that payload.
     stamp.append(tuple(db.execute(select(func.count(), func.sum(m.Outbox.revision), func.max(m.Outbox.created_at))
         .where(m.Outbox.department_id == actor.department_id, m.Outbox.event_key.like('swap:%'))).one()))
-    # Expire durable projections built before swap refusal privacy was applied.
-    return revision_etag("requests-v2", actor.department_id, actor.identity_id, actor.person_id,
+    # Expire durable projections built before withdrawal privacy was applied.
+    return revision_etag("requests-v3", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation, stamp)
 
 
@@ -1173,8 +1193,9 @@ def _decidable(db, actor, rows, pending=()):
     return result
 
 
-def absence_report_record(row, actor=None, db=None):
-    item = record(row, exclude=('private_reason',))
+def absence_report_record(row, actor=None, db=None, *, include_private_reason=False):
+    item = record(row, exclude=() if include_private_reason and row.kind != 'absence_report' else ('private_reason',))
+    item['decision_reason'] = request_decision_reason(actor, row)
     if row.kind == 'absence_report':
         department = current_request_parent(db, m.Department, actor.department_id) if actor and db else None
         item['details'] = _absence_report_details(department, actor, row, row.details)
@@ -1190,7 +1211,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
         return scheduling_facts.approval_item(db, actor, row, names)
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
-        item = {**(absence_report_record(row, actor, db) if row.kind == "absence_report" else record(row)), "type": "leave" if row.kind == "leave" else "other", "stage": REQUEST_STAGE[row.status]}
+        item = {**absence_report_record(row, actor, db, include_private_reason=True),
+                "type": "leave" if row.kind == "leave" else "other", "stage": REQUEST_STAGE[row.status]}
         if row.kind == "absence_report":
             from .published_changes import own_absence_summary
             item.update(own_absence_summary(row, actor))
@@ -1811,12 +1833,13 @@ def _history(db, actor, source, row, item):
         linked = or_(linked, m.AuditEvent.id.in_(
             _untargeted_recording_events(row.department_id, [row.id]).with_only_columns(m.AuditEvent.id)))
     # Refused commands stay in the audit trail, outside the request's decision history.
-    recorded = list(db.scalars(select(m.AuditEvent).where(m.AuditEvent.department_id == row.department_id, linked,
-                                                         m.AuditEvent.action != 'command.refused')
-                              .order_by(m.AuditEvent.created_at, m.AuditEvent.seq)))
-    show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e in recorded)
+    event = m.AuditEvent
+    reason = func.coalesce(hidden_bulk_withdrawal_reason(db, actor, event), event.reason)
+    recorded = list(db.execute(select(event, reason).where(event.department_id == row.department_id, linked,
+        event.action != 'command.refused').order_by(event.created_at, event.seq)))
+    show_balance = (source == 'request' and any((e.detail or {}).get('leave_balance_overdrawn') for e, _ in recorded)
                     and row.id in readable_request_balance_ids(db, actor, [row.id]))
-    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if e.reason == e.action else e.reason,
+    return events + [{"action": e.action, "at": json_value(e.created_at), "actor": by(e.actor_id), "reason": "" if text == e.action else text,
                       **({"self_approved": True} if (e.detail or {}).get("self_approved") else {}),
                       **({"leave_balance_overdrawn": True} if show_balance and (e.detail or {}).get("leave_balance_overdrawn") else {})}
-                     for e in recorded]
+                     for e, text in recorded]

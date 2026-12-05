@@ -26,16 +26,17 @@ def test_chosen_dates_clip_each_week_chunk(client_modules):
 
 def test_a_long_sessions_read_comes_in_pieces_kept_once(client_modules):
     pieces, whole, joined = node(client_modules, 'schedule.js',
-        "(()=>{const w=(a,b,ids,people)=>({starts_on:a,ends_on:b,sources:[{id:'v1'}],shifts:ids.map(id=>({id})),"
-        "coverage:ids.map(id=>({shift_id:id})),findings:[],people,locations:{},services:{},summary:{blocking:1}});"
+        "(()=>{const w=(a,b,ids,people)=>({starts_on:a,ends_on:b,timezone:'UTC',sources:[{id:'v1'}],shifts:ids.map(id=>({id})),"
+        "coverage:ids.map(id=>({shift_id:id})),findings:[],events:[{id:'shared'},{id:a}],people,locations:{},services:{},summary:{blocking:1}});"
         "const j=m.joinWindows([w('2026-10-05','2027-01-05',['s1','s2'],{p:{id:'p'}}),w('2027-01-05','2027-02-02',['s2','s3'],{q:{id:'q'}})]);"
         "return [m.sessionPieces('2026-10-05','2027-02-02',92),m.sessionPieces('2026-10-05','2027-01-05',92),"
-        "[j.starts_on,j.ends_on,j.sources.length,j.shifts.map(s=>s.id),j.coverage.length,Object.keys(j.people),'summary' in j]];})()")
+        "[j.starts_on,j.ends_on,j.sources.length,j.shifts.map(s=>s.id),j.coverage.length,Object.keys(j.people),'summary' in j,j.timezone,j.events.map(e=>e.id)]];})()")
     # 120 days: 92, then the rest; exactly 92 days is one read.
     assert pieces == [['2026-10-05', '2027-01-05'], ['2027-01-05', '2027-02-02']]
     assert whole == [['2026-10-05', '2027-01-05']]
     # A session across the cut, its coverage and the shared source are kept once; the counts of the pieces are not added.
-    assert joined == ['2026-10-05', '2027-02-02', 1, ['s1', 's2', 's3'], 3, ['p', 'q'], False]
+    assert joined == ['2026-10-05', '2027-02-02', 1, ['s1', 's2', 's3'], 3, ['p', 'q'], False, 'UTC',
+                      ['shared', '2026-10-05', '2027-01-05']]
 
 
 def test_every_day_asked_is_accounted_for(client_modules):

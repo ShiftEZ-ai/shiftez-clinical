@@ -12,7 +12,7 @@ from packages.domain.recurrence import expand
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
-from apps.api.serialization import record, json_value
+from apps.api.serialization import json_strings, record, json_value
 from .common import (CATALOGUES, PROGRAMME_CATALOGUES, scoped, expected, bump_inputs, history, history_many,
                      range_overlaps, batch_input_invalidations, omitted_update_fields)
 from . import independence, announcements, tags
@@ -716,7 +716,12 @@ def undo_programme_create(db, actor, item, reason):
         query = select(cls.id).where(cast(column, Text).contains(row.id))
         if cls is m.DefinitionHistory:
             query = query.where(or_(cls.kind != "programmes", cls.object_id != row.id))
-        require(db.scalar(query.limit(1)) is None, "PROGRAMME_IN_USE",
+        if cls is m.Publication:
+            found = any(row.id in _publication_reference_strings(snapshot)
+                        for snapshot in db.scalars(query.with_only_columns(column)))
+        else:
+            found = db.scalar(query.limit(1)) is not None
+        require(not found, "PROGRAMME_IN_USE",
                 "This programme is referenced by configuration or evidence; its creation cannot be undone", 409)
     removed_ids = []
     removed, kept = remove_created(db, actor, m.Programme, "programmes", [item.model_dump()], reason, removed_ids=removed_ids)
@@ -943,7 +948,7 @@ def _relationship_value(db, actor, kind, payload, existing_id=None, reason=None,
     return cls, value
 
 
-def relationship(db, actor, command):
+def _create_relationship(db, actor, command):
     cls, value = _relationship_value(db, actor, command.kind.split('.')[0], command.payload)
     values = value.model_dump()
     if cls is m.CapabilityGrant:
@@ -954,7 +959,16 @@ def relationship(db, actor, command):
         db.flush()
     history(db, actor, command.kind, row, getattr(value, "evidence", "Authorised relationship creation"))
     bump_inputs(db, actor)
-    return {"record": record(row)}
+    return row
+
+
+def relationship(db, actor, command, *, report_grant_impact=False):
+    row = _create_relationship(db, actor, command)
+    result = {"record": record(row)}
+    if report_grant_impact:
+        from .credential_impact import grant_activations
+        result['published_impact'] = grant_activations(db, actor, [row])
+    return result
 
 
 def update_relationship_dates(db, actor, command):
@@ -972,13 +986,15 @@ def update_relationship_dates(db, actor, command):
     values = {key: getattr(row, key) for key in schema.model_fields}
     _, value = _relationship_value(db, actor, kind, {**values, **changes}, row.id, patch.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row) if cls is m.CapabilityGrant else None
     if value.starts_on != row.starts_on or value.ends_on != row.ends_on:
         row.starts_on, row.ends_on = value.starts_on, value.ends_on
         row.revision += 1
         history(db, actor, command.kind, row, patch.reason)
         bump_inputs(db, actor)
     from .credential_impact import affected
-    impact = affected(db, actor, row, notify=True) if cls is m.Eligibility else None
+    impact = (affected(db, actor, row, notify=True, previous_grant=grant)
+              if cls is m.Eligibility or grant is not None and row.revision != command.expected_revision else None)
     return {'record': record(row), 'previous_value': previous,
             **({'published_impact': impact} if impact is not None else {}),
             'undo': {'kind': command.kind, 'target_id': row.id, 'expected_revision': row.revision,
@@ -1014,6 +1030,7 @@ def bulk_access(db, actor, command):
     for item in items:
         scoped(db, m.Service if clinics else m.Capability, item, actor)
     created, covered, overlapping, own = [], 0, [], []
+    grants = []
     for person_id in value.person_ids:
         person_access(db, actor, person_id)
     _, states = _relationship_state(db, actor, cls, value.person_ids, key, items, value.starts_on, value.ends_on)
@@ -1033,13 +1050,20 @@ def bulk_access(db, actor, command):
                        "ends_on": value.ends_on.isoformat() if value.ends_on else None}
             if not clinics:
                 payload["evidence"] = value.evidence
-            row = relationship(db, actor, SimpleNamespace(kind="eligibility.create" if clinics else "grant.create", payload=payload))["record"]
-            created.append({"id": row["id"], "revision": row["revision"]})
+            row = _create_relationship(db, actor, SimpleNamespace(
+                kind="eligibility.create" if clinics else "grant.create", payload=payload))
+            created.append({"id": row.id, "revision": row.revision})
+            if not clinics:
+                grants.append(row)
     noun = ("clinic permission", "clinic permissions") if clinics else ("skill", "skills")
-    return {"created": created, "already_current": covered, "overlapping": overlapping, "own_person_ids": own,
-            "message": f"{len(created)} {noun[len(created) != 1]} added" + (f"; {covered} already current" if covered else "")
-                       + (f"; {len(overlapping)} overlap an existing record (left unchanged)" if overlapping else "")
-                       + ("; your own need another credentialer" if own else "") + "."}
+    result = {"created": created, "already_current": covered, "overlapping": overlapping, "own_person_ids": own,
+              "message": f"{len(created)} {noun[len(created) != 1]} added" + (f"; {covered} already current" if covered else "")
+                         + (f"; {len(overlapping)} overlap an existing record (left unchanged)" if overlapping else "")
+                         + ("; your own need another credentialer" if own else "") + "."}
+    if grants:
+        from .credential_impact import grant_activations
+        result['published_impact'] = grant_activations(db, actor, grants)
+    return result
 
 
 def remove_created(db, actor, cls, kind, items, reason, own=True, *, removed_ids=None, affected_counts=None):
@@ -1159,18 +1183,19 @@ def _json_reference_columns():
             if any(isinstance(column.type, JSON) for column in cls.__table__.columns)}
 
 
-def _json_strings(value):
-    todo, found = [value], set()
-    while todo:
-        part = todo.pop()
-        if isinstance(part, dict):
-            todo.extend(part.keys())
-            todo.extend(part.values())
-        elif isinstance(part, list):
-            todo.extend(part)
-        elif isinstance(part, str):
-            found.add(part)
-    return found
+def _publication_reference_strings(snapshot):
+    from apps.api.snapshots import COVER_CATALOGUE_KEYS
+
+    qualifications = (snapshot.get('fairness_qualification') or {}) if isinstance(snapshot, dict) else {}
+    cover = qualifications.get('cover')
+    if not isinstance(cover, dict) or 'format' in cover:
+        return json_strings(snapshot)
+    # Older cover snapshots copied the whole catalogue. Keep real references and the parent of any used cohort.
+    scoped_cover = {key: value for key, value in cover.items() if key not in COVER_CATALOGUE_KEYS}
+    references = json_strings({**snapshot, 'fairness_qualification': {**qualifications, 'cover': scoped_cover}})
+    references.update(row['programme_id'] for ident, row in cover.get('cohorts', {}).items()
+                      if ident in references and row.get('programme_id'))
+    return references
 
 
 def _require_json_unreferenced(db, row, reference_cache=None):
@@ -1197,12 +1222,14 @@ def _require_json_unreferenced(db, row, reference_cache=None):
         with db.no_autoflush, db.execute(union_all(*queries).execution_options(
                 yield_per=25, include_withdrawn=True)) as result:
             for table, ident, value in result:
-                for target in _json_strings(value) & ids:
+                strings = _publication_reference_strings(value) if table == m.Publication.__tablename__ else json_strings(value)
+                for target in strings & ids:
                     references[target].add((table, ident))
     changed = [obj for obj in set(db.new) | set(db.dirty) | set(db.deleted) if type(obj) in columns]
     changed_keys = {(obj.__tablename__, obj.id) for obj in changed}
     require(not references.get(row.id, set()) - changed_keys, 'INTEGRITY_CONFLICT', INTEGRITY_CONFLICT_MESSAGE, 409)
-    require(not any(row.id in _json_strings(getattr(obj, column.key))
+    require(not any(row.id in (_publication_reference_strings if isinstance(obj, m.Publication) else json_strings)(
+                        getattr(obj, column.key))
                     for obj in changed if obj not in db.deleted for column in columns[type(obj)]),
             'INTEGRITY_CONFLICT', INTEGRITY_CONFLICT_MESSAGE, 409)
 
@@ -1421,6 +1448,7 @@ def end_relationship(db, actor, command):
         _relationship_value(db, actor, command.kind.split('.')[0],
             {**{key: getattr(row, key) for key in schema.model_fields}, 'ends_on': value.ends_on}, row.id, value.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row) if cls is m.CapabilityGrant else None
     row.ends_on = value.ends_on
     if cls is m.CapabilityGrant:
         # Revocation records known invalid evidence immediately; it is not a future expiry.
@@ -1431,7 +1459,8 @@ def end_relationship(db, actor, command):
     bump_inputs(db, actor)
     reverse = 'grant.restore' if cls is m.CapabilityGrant else command.kind.split('.')[0] + '.update_dates'
     from .credential_impact import affected
-    impact = affected(db, actor, row, notify=True) if cls is m.Eligibility else None
+    impact = (affected(db, actor, row, notify=True, previous_grant=grant)
+              if cls in {m.Eligibility, m.CapabilityGrant} else None)
     return {"record": record(row), 'previous_value': previous,
             **({'published_impact': impact} if impact is not None else {}),
             'undo': {'kind': reverse, 'target_id': row.id, 'expected_revision': row.revision,
@@ -1486,6 +1515,8 @@ def withdraw_relationship(db, actor, command):
 
 
 def restore_grant(db, actor, command):
+    from .credential_impact import grant_activations
+
     require_role(actor, 'credentialer')
     row = scoped(db, m.CapabilityGrant, command.target_id, actor)
     expected(row, command.expected_revision)
@@ -1495,11 +1526,13 @@ def restore_grant(db, actor, command):
     _, value = _relationship_value(db, actor, 'grant',
         {**values, **patch.model_dump(include={'starts_on', 'ends_on'}, exclude_unset=True)}, row.id, patch.reason)
     previous = json_value({'starts_on': row.starts_on, 'ends_on': row.ends_on})
+    grant = record(row)
     row.starts_on, row.ends_on, row.revoked = value.starts_on, value.ends_on, False
     row.revision += 1
     history(db, actor, command.kind, row, patch.reason)
     bump_inputs(db, actor)
     return {'record': record(row), 'previous_value': previous,
+            'published_impact': grant_activations(db, actor, [row], previous_grant=grant),
             'undo': {'kind': 'grant.revoke', 'target_id': row.id, 'expected_revision': row.revision,
                      'payload': {**previous, 'reason': patch.reason}}}
 

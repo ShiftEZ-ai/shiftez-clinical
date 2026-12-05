@@ -68,7 +68,10 @@ def screenshot(page, name):
     ('auditor', 1440, 'dark'), ('coordinator', 390, 'light'),
 ])
 def test_people_four_history_kinds_keep_finite_and_open_dates_whole_after_reload(browser, live_server, h, role, width, theme):
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Date history colleague'})['record']
+    add_current_rank(h, person['id'])
     definitions = [
         ('services', 'service_id', 'eligibility.create', 'credentialer', 'Clinical continuity and urgent care eligibility'),
         ('capabilities', 'capability_id', 'grant.create', 'credentialer', 'Comprehensive clinical assessment capability'),
@@ -94,8 +97,12 @@ def test_people_four_history_kinds_keep_finite_and_open_dates_whole_after_reload
             expected.append((catalogue, name, words))
     # The browser reads persisted records, including the exclusive end boundary.
     before = h.get('credentialer', '/api/catalogues')
-    owned = {kind: [r for r in before[kind] if r['person_id'] == person['id']]
-             for kind in ('eligibilities', 'grants', 'memberships', 'programme_memberships')}
+    def histories(catalogues):
+        return {kind: [r for r in catalogues[kind] if r['person_id'] == person['id']
+                       and (kind != 'memberships' or r['category_id'] != h.seed['category'])]
+                for kind in ('eligibilities', 'grants', 'memberships', 'programme_memberships')}
+
+    owned = histories(before)
     assert all(len(records) == 2 for records in owned.values())
     context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 844})
     try:
@@ -115,7 +122,7 @@ def test_people_four_history_kinds_keep_finite_and_open_dates_whole_after_reload
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         screenshot(page, f'people-{role}-{width}-{theme}')
         after = h.get('credentialer', '/api/catalogues')
-        assert {kind: [r for r in after[kind] if r['person_id'] == person['id']] for kind in owned} == owned
+        assert histories(after) == owned
     finally:
         context.close()
 
@@ -244,7 +251,7 @@ def test_resolve_dates_keep_session_leave_and_finding_fallback_whole(browser, li
             contained_date_fragments(unavailable.locator('td[data-col="session"]'), ['Sun 4 Oct 2026', '08:00–12:00'])
         # Plain session wording is still indexed, including the no-session finding's dates: since  (F5) a
         # period issue names the whole days it counts over, 4 to 10 Oct (its end is the exclusive 11 Oct midnight).
-        search = main.get_by_role('searchbox', name='Search issues', exact=True)
+        search = main.get_by_role('searchbox', name='Search checks', exact=True)
         search.fill('4 Oct 2026')
         expect(records.filter(has_text='Annual')).to_have_count(1)
         key = '|'.join(str(fallback.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start'))

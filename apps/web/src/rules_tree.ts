@@ -15,7 +15,7 @@ import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
-import {issueGlyph} from './issue_marker.js';
+import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
 import {simplifyButton} from './rule_simplify.js';
@@ -82,17 +82,19 @@ export function restoreRulesViews(done:Undone){
 }
 const ISSUE_COLS=[{key:'issue-rule',label:'Rule'},{key:'issue-lines',label:'Lines'},{key:'issue-what',label:'What happens'},{key:'issue-recommendation',label:'Recommendation'}];
 /** Issue kinds, in the order the server sorts them, with their words. */
-export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string}>={
-  inherits:{label:'Inherits a conflict',tone:'err',about:'a blank number taken from a broader line contradicts the line’s own'},
-  shadowed:{label:'Applies to no one',tone:'warn',about:'more specific lines replace every number it sets, for all its people today'},
-  both:{label:'Both apply',tone:'warn',about:'equally specific lines both count; the stricter number binds'},
-  duplicate:{label:'Duplicate',tone:'err',about:'the same who, where and days twice'},
-  ending:{label:'Ending soon',tone:'info',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
-  counting_ends:{label:'Counting ends early',tone:'warn',about:'a counting period ends before the line stops applying'},
-  nobody:{label:'Reaches nobody',tone:'',about:'no active person matches today'},
-  blocks:{label:'Blocks a draft',tone:'err',about:'a mandatory line causes schedule issues'}};
+/** `level`: the Fix list level each kind counts as (the footer's words). An issue carries facts only, no level of its own
+ *  (rule_lines.attention), so this map is its one source; the tone only colours the badge. */
+export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level:'must'|'could'}>={
+  inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
+  shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
+  both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
+  duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
+  ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
+  counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
+  nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
+  blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
-const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:''};
+const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** Older-kind proposals are rows of Waiting for approval: their one property is that they wait, so they show when the
  *  Filter asks for waiting rules and nothing else in it excludes them; a search matches their name. */
 export const olderShown=(older:Row[],t:Conditions|null,name?:(text:string)=>boolean):Row[]=>
@@ -640,7 +642,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         el('td',{colspan:'4'},badge(`${kindOf(g.kind).label} ${g.items.length}`,kindOf(g.kind).tone,'',{tip:cap(kindOf(g.kind).about)}))));  // each row says what happens
       for(const x of g.items)tbody.append(issueRow(x,pick));
     }
-    count.textContent=plural(list.length,'issue')+(sourceLabel?` · ${sourceLabel}`:'');toolbar.shown(list.length,shown.length,['issue','issues']);
+    // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
+    const must=list.filter(x=>kindOf(x.kind).level==='must').length;
+    count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
     body.replaceChildren(list.length?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Issues'},el('table',{class:'dt-table rt-table rt-issues'},
       el('thead',{},el('tr',{},el('th',{class:'dt-check'},canEdit?pick('Select every issue shown',list.map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
         const button=columnHeader({label:c.label,wrap:{on:s.wrap.includes(c.key),set:on=>setWrapped(c.key,on)},wrapAll:{on:allWrapped(),set:setWrapAll},

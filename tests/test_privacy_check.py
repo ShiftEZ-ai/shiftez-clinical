@@ -1,4 +1,5 @@
 """Pipeline regression: the public-pattern privacy check finds every shape it names and never prints a value."""
+import ipaddress
 import json
 import re
 import subprocess
@@ -58,6 +59,30 @@ def run(*args, cwd=ROOT, script=SCRIPT):
                           timeout=120)
 
 
+def test_pre_push_hook(repo):
+    remote = repo / "destination"
+    git(repo, "init", "-q", "--bare", str(remote))
+    git(repo, "config", "--local", "core.hooksPath", str(ROOT / ".githooks"))
+    git(repo, "remote", "add", "origin", str(remote))
+    checker = repo / "checker file.py"
+    checker.write_text(
+        "_, head, remote, old = open(0).read().split()\n"
+        "assert remote == 'refs/heads/topic' and len(head) == 40 and old == '0' * len(head)\n"
+        "raise SystemExit('checked ref refused')\n",
+        encoding="utf-8",
+    )
+    command = ["git", "push", "origin", "HEAD:refs/heads/topic"]
+    for path in (None, checker.name, str(repo / "missing.py"), str(checker)):
+        if path is not None:
+            git(repo, "config", "--local", "shiftez.privateChecker", path)
+        result = subprocess.run(command, cwd=repo, text=True, capture_output=True, timeout=10)
+        assert result.returncode == 1
+        if path == str(checker):
+            assert "checked ref refused" in result.stderr
+        else:
+            assert "configure shiftez.privateChecker" in result.stderr
+
+
 @pytest.mark.parametrize("pattern_id", sorted(PLANTED))
 def test_every_pattern_finds_its_planted_shape(pattern_id):
     assert set(PLANTED) == set(privacy_check.PATTERNS)
@@ -72,6 +97,22 @@ def test_clean_samples_pass(line):
 
 
 HOST = "10." + "4.5.6"
+
+
+@pytest.mark.parametrize("cidr", sorted(privacy_check.IANA_IPV4_CIDRS))
+def test_exact_iana_ipv4_cidrs_pass(cidr):
+    assert ids(cidr) == []
+    assert ids(f"networks = [{cidr!r}]") == []
+
+
+def test_iana_ipv4_exception_requires_a_complete_registry_cidr():
+    private_network = ipaddress.ip_network(f"{HOST}/8", strict=False)
+    unlisted_subnet = ipaddress.ip_network(f"{HOST}/24", strict=False)
+    for value in (HOST, private_network.network_address, unlisted_subnet, private_network.supernet(),
+                  f"https://{private_network}", f"{private_network}/path", f"{private_network}.1"):
+        assert ids(str(value)) == ["ipv4"]
+
+
 TOOL_WORD_HITS = ["postgres:" + HOST, "POSTGRES=" + HOST, "node: " + HOST, "python " + HOST, "release " + HOST,
                   "Upstream/" + HOST, "~" + HOST, "^" + HOST, "x-" + HOST, HOST + "-host", "backup-" + HOST + ".tar",
                   "curl -v " + HOST + ":8080", "nc -v " + HOST, 'if host == "' + HOST + '"', "assert addr == '" + HOST + "'"]
