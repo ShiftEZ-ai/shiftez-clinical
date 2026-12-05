@@ -11,6 +11,7 @@ APP = Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts'
 
 # A fake clock (the timeout fires on demand), a cached read to forget and a logout the test answers when it chooses.
 SETUP = ("globalThis.document={cookie:''};globalThis.window=globalThis;const timers=[];const realSet=setTimeout;"
+         "Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});"
          "globalThis.setTimeout=(f,ms)=>{if(ms===m.SIGN_OUT_TIMEOUT_MS){timers.push(f);return 0;}return realSet(f,ms);};"
          "const sent=[];let answer=null;"
          "globalThis.fetch=(p,o)=>{const h=new Headers(o.headers),tag=h.get('If-None-Match');sent.push({p,method:o.method||'GET',tag,csrf:h.get('X-CSRF-Token')});"
@@ -100,6 +101,22 @@ def test_a_stale_csrf_token_is_renewed_and_the_sign_out_sent_again(client_module
                               "return {first,after,second:await q,csrf:csrf(),renewals:sent.filter(s=>s.p==='/auth/refresh').length};")
     assert got == {'first': {'ended': False}, 'after': ['stale'], 'second': {'ended': True},
                    'csrf': ['stale', 'fresh'], 'renewals': 0}
+
+
+def test_a_failed_renewal_says_not_signed_out_and_try_again_renews_first(client_modules):
+    got = run(client_modules, STALE + """
+      let locks=0,release;
+      Object.defineProperty(globalThis,'navigator',{value:{locks:{request:(name,options,run)=>{
+        if(++locks===1)return Promise.reject(new DOMException('aborted','AbortError'));
+        return new Promise(ok=>{release=()=>ok(run());});
+      }}}});
+      const first=await m.logout(),retry=m.logout(),before=csrf();
+      document.cookie='rota_csrf=fresh';release();
+      answer(new Response('{}',{status:200}));
+      return {first,before,second:await retry,csrf:csrf(),locks};
+    """)
+    assert got == {'first': {'ended': False}, 'before': [], 'second': {'ended': True},
+                   'csrf': ['fresh'], 'locks': 2}
 
 
 def test_the_time_limit_covers_a_renewal_that_never_answers(client_modules):
