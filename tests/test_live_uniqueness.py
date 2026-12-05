@@ -1,5 +1,8 @@
 """Database and application guarantees for live records."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -15,7 +18,7 @@ from apps.api.errors import integrity_problem, unique_violation
 from apps.api.services import jobs
 from apps.worker import main as worker
 from scripts import manage
-from .conftest import ROLES, TEST_PASSWORD
+from .migration_support import historical_seed
 from .test_accounts import invite, users_file, with_users_file
 from .test_data_safety import session_limits_database  # noqa: F401
 
@@ -54,7 +57,7 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
     read_rows = select(table).order_by(table.c.id)
     try:
         with transaction(engine, write=True) as db:
-            seed = manage.demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+            seed = historical_seed(db)  # reads the 0161 schema; current models may have later columns
             distinct = {'short_code': ''} if model is m.Person else {'status': 'retired'}
             db.execute(table.insert(), [row(seed), row(seed, **distinct)])
             if duplicate:
@@ -65,7 +68,7 @@ def test_catalogue_uniqueness_preflight_preserves_retained_rows(session_limits_d
             with pytest.raises(SystemExit, match=revision + '.*duplicate rows'):
                 manage.check_migrations(url)
         else:
-            assert manage.check_migrations(url) == [revision]
+            assert manage.check_migrations(url)[0] == revision
             command.upgrade(config, revision)
         with engine.connect() as db:
             assert MigrationContext.configure(db).get_current_revision() == (previous if duplicate else revision)
@@ -153,7 +156,7 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
     engine = make_engine(url)
     try:
         with transaction(engine, write=True) as db:
-            seed = manage.demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+            seed = historical_seed(db)  # reads the 0157 schema; current models may have later columns
             owner = seed['identities']['coordinator']
             workspace_id = m.uid()
             workspaces = Table('workspaces', MetaData(), autoload_with=db.connection())
@@ -311,8 +314,41 @@ def test_live_heavy_slot_leaves_another_kind_queued(pg):
         db.execute(update(m.Job).where(m.Job.workspace_id == workspace, m.Job.kind == 'validation')
                    .values(status='cancelled'))
         db.execute(m.Job.__table__.insert().values(
-            **job_row(pg.seed, workspace, 'fill_options', status='running', started_at=m.now())))
-        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'feasibility', id=pending)))
+            **job_row(pg.seed, workspace, 'catalogue_proof', status='running', started_at=m.now())))
+        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'generation', id=pending)))
     assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         assert (db.get(m.Job, pending).status, db.get(m.Job, pending).attempts) == ('queued', 0)
+
+
+@pytest.mark.postgres
+def test_competing_interactive_claims_share_the_last_cpu_slot(pg):
+    settings = replace(pg.settings, worker_interactive_slots=1, worker_long_solve_slots=1, worker_cpu_cap=2)
+    engine = pg.app.state.engine.execution_options(rota_write_settings=settings)
+    workspace = pg.workspace()['id']
+    now = m.now()
+    with engine.begin() as db:
+        db.execute(update(m.Job).where(m.Job.workspace_id == workspace).values(status='cancelled'))
+        db.execute(m.Job.__table__.insert(), [
+            job_row(pg.seed, workspace, 'generation', status='running', started_at=now),
+            job_row(pg.seed, workspace, 'fill_options', status='queued', started_at=None),
+            job_row(pg.seed, workspace, 'feasibility', status='queued', started_at=None),
+        ])
+    contenders = Barrier(2)
+
+    def claim(kinds):
+        contenders.wait(timeout=30)
+        return worker.claim_pending(engine, kinds=kinds)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        fill = workers.submit(claim, worker.INTERACTIVE_KINDS)
+        check = workers.submit(claim, worker.CHECK_KINDS)
+        winner, = [value for value in (fill.result(timeout=30), check.result(timeout=30)) if value]
+    assert worker.claim_pending(engine) is None
+    usage = pg.get('auditor', '/api/operations')['metrics']['worker_slots']
+    assert (usage['department_interactive_in_use'], usage['department_long_solve_in_use']) == (1, 1)
+    with transaction(engine, write=True) as db:
+        running = set(db.scalars(select(m.Job.kind).where(m.Job.status == 'running')))
+        assert running == {'generation', winner['kind']}
+        db.get(m.Job, winner['id']).status = 'succeeded'
+    assert worker.claim_pending(engine)['kind'] == ({'feasibility', 'fill_options'} - {winner['kind']}).pop()

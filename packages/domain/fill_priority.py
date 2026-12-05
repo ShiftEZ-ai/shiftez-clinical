@@ -48,14 +48,14 @@ def allocation_order_rules(policies):
 
 def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
     """A matching place contributes its position once. The first matching place wins."""
-    from .generation import allocation_policy_matches, allocation_supervisor_present, preferred_supervisors
+    from .generation import allocation_policy_matches, allocation_supervisor_present, has_supervisor_preference, preferred_supervisors
     ranks = []
     present = None
     for policy in allocation_order_rules(data['policies']) if rules is None else rules:
         if not allocation_policy_matches(data, policy, shift, person_id):
             continue
         rule = policy['definition']['rule']
-        if rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor':
+        if has_supervisor_preference(rule):
             if present is None:
                 a, b = aware(shift['start']), aware(shift['end'])
                 present = {p['person_id'] for p in shift['participants']
@@ -69,7 +69,7 @@ def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
 
 def trainee_place_policy(data, shift, person_id, supervisor_ids, rules):
     """Resolve the first-place line belonging to the highest rank that applies to this pair."""
-    from .generation import allocation_policy_matches, preferred_supervisors
+    from .generation import allocation_policy_matches, has_supervisor_preference, preferred_supervisors
 
     rank = None
     first = None
@@ -78,8 +78,7 @@ def trainee_place_policy(data, shift, person_id, supervisor_ids, rules):
         value = rule['session_priority']
         if (rank is not None and value < rank) or not allocation_policy_matches(data, policy, shift, person_id):
             continue
-        names_supervisor = rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor'
-        if names_supervisor and not preferred_supervisors(data, rule, shift, person_id, supervisor_ids):
+        if has_supervisor_preference(rule) and not preferred_supervisors(data, rule, shift, person_id, supervisor_ids):
             continue
         if value != rank:
             first = None
@@ -479,7 +478,7 @@ def mandatory_order_groups(data, shifts, focus):
         coverage_rules = [
             (policy, lo, hi) for policy in minimum_cover
             if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
-            and within_dates(policy, start, end, zone.key)
+            and within_dates(policy, start, end, data['organisation']['timezone'])
             for lo, hi in scope_intervals(data, session_scope(policy['definition']['scope']), None, start, end)]
         places = {(lo, hi): 0 for _, lo, hi in coverage_rules}
         for requirement in definition.get('requirements', ()):
@@ -544,6 +543,16 @@ class FillPriority:
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
         if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
+
+        def fixed_presence(choice):
+            return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
+
+        # Fixed work already fills this target. Later objectives can request
+        # additional assignments without altering its credit or excess.
+        if sum(quantity for quantity, chosen, _ in terms if fixed_presence(chosen)) >= amount:
+            terms = [(quantity, fixed_presence(chosen), [(key, fixed_presence(source)) for key, source in sources])
+                     for quantity, chosen, sources in terms]
+
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]

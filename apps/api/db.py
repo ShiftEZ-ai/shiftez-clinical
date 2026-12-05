@@ -8,15 +8,20 @@ SQLite: BEGIN IMMEDIATE is a tested local-development analogue, not production.
 """
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 import logging
 import os
 from pathlib import Path
 from threading import Lock, get_native_id
 import time
+from typing import Callable
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, load_only, with_loader_criteria
+from sqlalchemy.sql.expression import RollbackToSavepointClause
+from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
 
@@ -24,10 +29,18 @@ from .settings import Settings
 WRITE_LOCK_KEY = 704391602
 log = logging.getLogger("rota.db")
 
-# Set by the HTTP middleware for the lifetime of one request.  SQLAlchemy's
-# event hooks run in the same context as sync FastAPI handlers, so this keeps
-# DB time out of request handlers and never carries SQL text or parameters.
-request_db_time_ms: ContextVar[dict | None] = ContextVar("request_db_time_ms", default=None)
+@dataclass
+class RequestDatabase:
+    after_response: Callable[..., None]
+    ms: float = 0.0
+    # The handler declares whether the user asked to save, independent of its SQL transactions.
+    write_intent: bool = False
+    activity_at: datetime | None = None
+    has_session_cookie: bool = False
+
+
+# The HTTP middleware and its SQL hooks share request state across sync handlers.
+request_database: ContextVar[RequestDatabase | None] = ContextVar("request_database", default=None)
 _lock_diagnostic_guard = Lock()
 _lock_diagnostic_last_at = None
 _lock_diagnostic_suppressed = 0
@@ -280,29 +293,38 @@ def _wish_budget_has_no_readers(session, row, *, include_archived=False):
     from types import SimpleNamespace
     from . import models as m
     from .services.wishes import period_of, scoring
-    from .workspace_baselines import latest_many
-    W = m.Workspace.__table__.c if include_archived else m.Workspace
-    B = m.WorkspaceBaseline
+    from .workspace_baselines import ranked_baseline_keys
+    W = m.Workspace.__table__.c
+    B = m.WorkspaceBaseline.__table__
     reach = timedelta(days=92)  # A wish period is at most a quarter, so no window reaches further.
     with session.no_autoflush:
-        readers = session.execute(select(W.id, W.starts_on, W.ends_on).where(
+        candidates = select(W.id, W.starts_on, W.ends_on).where(
             W.department_id == row.department_id, W.id != row.id,
-            *(() if include_archived else (W.archived_at.is_(None),)),
-            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)).all()
+            W.starts_on < row.ends_on + reach, W.ends_on > row.starts_on - reach)
+        if not include_archived:
+            candidates = candidates.where(W.archived_at.is_(None))
+        candidates = candidates.cte()
+        ranked = ranked_baseline_keys(select(B.c.id).join(candidates, B.c.workspace_id == candidates.c.id))
+        latest = candidates.outerjoin(ranked, and_(ranked.c.workspace_id == candidates.c.id, ranked.c.position == 1))
+        source = latest.outerjoin(B, B.c.id == ranked.c.id)
+        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
+        query = select(candidates.c.starts_on, candidates.c.ends_on, ranked.c.id.label('baseline_id'),
+                       B.c.canonical_payload[path].as_string().label('frozen_period')).select_from(source)
+        # The department-wide stamp needs private reader periods from this same write transaction.
+        readers = session.connection().execute(query).all()
         if not readers:
             return True
+        if include_archived and any(reader.baseline_id is None for reader in readers):
+            return False  # Missing evidence cannot rule out a longer frozen budget window.
         department = session.get(m.Department, row.department_id)
         week_start = session.get(m.Organisation, department.organisation_id).week_start
         current = scoring(session, row.department_id).wish_period
-        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
-        baselines = latest_many(session, [reader.id for reader in readers])
-        if include_archived and len(baselines) != len(readers):
-            return False  # Missing evidence cannot rule out a longer frozen budget window.
-        path = ('departments', row.department_id, 'generation_defaults', 'scoring', 'wish_period')
-        frozen = dict(session.execute(select(B.workspace_id, B.canonical_payload[path].as_string()).where(
-            B.id.in_([baseline.id for baseline in baselines.values()]))).all()) if baselines else {}
     for reader in readers:
-        for period in {current, *([frozen.get(reader.id) or 'month'] if reader.id in baselines else [])}:
+        # A rota's baseline may freeze older scoring settings; an absent period there means the default month.
+        periods = {current}
+        if reader.baseline_id is not None:
+            periods.add(reader.frozen_period or 'month')
+        for period in periods:
             settings = SimpleNamespace(wish_period=period)
             lo = period_of(reader.starts_on, settings, week_start)[0]
             hi = period_of(reader.ends_on - timedelta(days=1), settings, week_start)[1]
@@ -315,32 +337,36 @@ def isolated_publication(session, workspace, inputs):
     """Prove that a new publication cannot enter another rota's check inputs."""
     from datetime import timedelta
     from . import models as m
-    from .snapshots import snapshot_department_ids, snapshot_window
+    from .snapshots import SNAPSHOT_WINDOW_PADDING, snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
-    from packages.domain.overlap import overlap_dates
+    from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
+    W = m.Workspace.__table__.c
+    # Later rotas in this department can read the publication or its ledgers as history, regardless of distance.
+    if session.scalar(select(exists().where(W.department_id == workspace.department_id,
+            W.id != workspace.id, W.starts_on >= workspace.starts_on))):
+        return False
     department = session.get(m.Department, workspace.department_id)
     organisation = session.get(m.Organisation, department.organisation_id)
-    W = m.Workspace.__table__.c
-    # Include private and archived rotas whose checks may be read later.
-    readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
-        W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id)).all()
-    if not readers:
-        return True
-    if any(reader.department_id == workspace.department_id and reader.starts_on >= workspace.starts_on
-           for reader in readers):
-        return False  # Later rotas can read the publication or its ledgers as history.
 
     def reaches_publication(lo, hi):
         first, last = overlap_dates(lo, hi, organisation.timezone)
         return workspace.starts_on < last and first < workspace.ends_on
 
     quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
+    # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
+    reach = timedelta(days=(SNAPSHOT_WINDOW_PADDING + quota_reach + MAX_DUTY_DURATION).days + 3)
     quota_readers = set()
     try:
+        # The access-filtered workspace view omits private and archived readers.
+        readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
+            W.department_id.in_(snapshot_department_ids(session, organisation.id)), W.id != workspace.id,
+            W.starts_on < workspace.ends_on + reach, W.ends_on > workspace.starts_on - reach)).all()
+        if not readers:
+            return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone)
             if reaches_publication(lo, hi):
@@ -369,13 +395,17 @@ def isolated_publication(session, workspace, inputs):
     def fact_may_set_quota(data):
         return or_(quota_catalogue(data['catalogue_id']), data['overtime_duty_cap'].as_string().is_not(None))
 
-    # Captured definitions and saved proposals can still be checked.
+    # Captured versions are resolved by retained object ID, and saved proposals can still be checked.
+    policies = P.department_id.in_(quota_readers)
+    facts = F.department_id.in_(quota_readers)
+    history = H.department_id.in_(quota_readers)
     return not session.scalar(select(or_(
-        exists().where(P.department_id.in_(quota_readers), rule_may_set_quota(P.definition['rule'])),
-        exists().where(H.department_id.in_(quota_readers), or_(
-            and_(H.kind == 'policy', rule_may_set_quota(H.snapshot['definition']['rule'])),
-            and_(H.kind == 'scheduling_fact', fact_may_set_quota(H.snapshot['data'])))),
-        exists().where(F.department_id.in_(quota_readers), fact_may_set_quota(F.data)))))
+        exists().where(policies, rule_may_set_quota(P.definition['rule'])),
+        exists().where(facts, fact_may_set_quota(F.data)),
+        exists().where(history, H.kind == 'policy', H.object_id.in_(select(P.id).where(policies)),
+                       rule_may_set_quota(H.snapshot['definition']['rule'])),
+        exists().where(history, H.kind == 'scheduling_fact', H.object_id.in_(select(F.id).where(facts)),
+                       fact_may_set_quota(H.snapshot['data'])))))
 
 
 def _event_audience_input_organisations(session, organisation_ids):
@@ -594,8 +624,12 @@ def stamp_snapshot_input_statement(execution):
 
 class DatabaseWriteTimeout(Problem):
     def __init__(self):
-        super().__init__(503, "COMMAND_WRITE_TIMEOUT",
-                         "The system is busy, so this change was not saved. Try again.")
+        super().__init__(503, s.COMMAND_WRITE_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.COMMAND_WRITE_TIMEOUT])
+
+
+class DatabaseReadTimeout(Problem):
+    def __init__(self):
+        super().__init__(503, s.DATABASE_READ_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_READ_TIMEOUT])
 
 
 class DatabaseWriteDeferred(Exception):
@@ -626,6 +660,9 @@ def is_transient_database_error(exc):
 
 
 def _write_timeouts(connection, cursor, state):
+    # A caught cancellation must not let this write continue or report a successful commit.
+    if state.get("statement_cancelled"):
+        raise DatabaseWriteTimeout()
     settings = state["settings"]
     if state["serializing"]:
         remaining = _remaining(state["deadline"] if state["deadline"] is not None else state["lock_deadline"])
@@ -633,6 +670,8 @@ def _write_timeouts(connection, cursor, state):
     else:
         remaining = _remaining(state["deadline"]) if state["deadline"] is not None else settings.command_statement_timeout_ms
         limits = (min(settings.command_lock_timeout_ms, remaining), min(settings.command_statement_timeout_ms, remaining))
+    if state.get("sqlite_no_busy_wait"):
+        limits = (0, limits[1])
     if state.get("limits") == limits:
         return
     if connection.dialect.name == "postgresql":
@@ -671,8 +710,10 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
         return []
     if suppressed:
         log.warning("write_lock_diagnostic_suppressed", extra={"diagnostic": diagnostic, "count": suppressed})
-    try:
-        with db.begin_nested() as savepoint:
+    with db.begin_nested() as savepoint:
+        # SQLAlchemy opens the database savepoint on first use, which can itself fail.
+        db.connection()
+        try:
             timeout_ms = settings.command_lock_diagnostic_timeout_ms
             db.execute(text(f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"))
             blockers = [dict(row) for row in db.execute(text("""
@@ -687,11 +728,14 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
         ORDER BY a.xact_start ASC NULLS LAST, b.pid, b.relation
         LIMIT 8
                 """.format(source=source)), parameters).mappings()]
-            savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
             return blockers
-    except SQLAlchemyError as exc:
-        log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
-        return []
+        except SQLAlchemyError as exc:
+            if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
+                raise
+            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
+            return []
+        finally:
+            savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
 
 def _advisory_blockers(db, settings=None):
@@ -752,6 +796,7 @@ def make_engine(url: str, *, settings: Settings | None = None):
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def sqlite_pragmas(connection, _record):
+            from .session_activity import initialize_sqlite
             from .services.search import register_sqlite
             register_sqlite(connection)
             connection.execute("PRAGMA foreign_keys=ON")
@@ -759,33 +804,49 @@ def make_engine(url: str, *, settings: Settings | None = None):
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute({"FULL": "PRAGMA synchronous=FULL", "NORMAL": "PRAGMA synchronous=NORMAL",
                                 "OFF": "PRAGMA synchronous=OFF"}[settings.sqlite_synchronous])
+            initialize_sqlite(connection, engine.dialect)
     else:
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, _record):
-            # Includes the short keep-alive and rate-limit writes before command dispatch.
+            # Also bounds session activity and rate-limit writes outside the command transaction.
             with connection.cursor() as cursor:
                 cursor.execute("SELECT set_config('lock_timeout', %s, false)", (str(settings.command_lock_timeout_ms) + "ms",))
                 cursor.execute(f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'")
             connection.commit()
 
+        @event.listens_for(engine, "handle_error")
+        def remember_write_cancellation(context):
+            if getattr(context.original_exception, "sqlstate", None) == "57014" and context.connection is not None:
+                if state := context.connection.info.get("rota_write"):
+                    state["statement_cancelled"] = True
+
     @event.listens_for(engine, "before_cursor_execute")
     def bound_statement(connection, cursor, statement, parameters, context, executemany):
         context._rota_started = time.monotonic()
+        if statement == 'BEGIN IMMEDIATE' and connection.dialect.name == 'sqlite':
+            from .session_activity import detach_before_write
+            detach_before_write(connection)
         if state := connection.info.get("rota_write"):
-            _write_timeouts(connection, cursor, state)
+            if (connection.dialect.name == "postgresql"
+                    and isinstance(getattr(context.compiled, "statement", None), RollbackToSavepointClause)):
+                # An aborted transaction can roll back, but cannot run set_config first.
+                state.pop("limits", None)
+            else:
+                _write_timeouts(connection, cursor, state)
             kind = statement.lstrip().split(None, 1)[0].upper()
             state["statement_kind"] = kind if kind in {"SELECT", "INSERT", "UPDATE", "DELETE", "WITH"} else "OTHER"
             if kind in {"INSERT", "UPDATE", "DELETE", "WITH"}:
                 state["snapshot_epoch"] = state.get("snapshot_epoch", 0) + 1
             state["statement_started"] = time.monotonic()
-            state["statement_deadline"] = state["statement_started"] + state["limits"][1] / 1000
+            if limits := state.get("limits"):
+                state["statement_deadline"] = state["statement_started"] + limits[1] / 1000
 
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
         elapsed = (time.monotonic() - getattr(context, "_rota_started", time.monotonic())) * 1000
-        metrics = request_db_time_ms.get()
-        if metrics is not None:
-            metrics["ms"] += elapsed
+        request_db = request_database.get()
+        if request_db is not None:
+            request_db.ms += elapsed
         if state := connection.info.get("rota_write"):
             write_elapsed = (time.monotonic() - state["statement_started"]) * 1000
             if write_elapsed >= 250:
@@ -842,6 +903,49 @@ def allow_long_idle(db, minutes: int):
 
 
 @contextmanager
+def sqlite_no_busy_wait(connection):
+    """Skip contended side writes and restore the pooled connection's timeout."""
+    state = connection.info.get("rota_write")
+    already_no_wait = state is not None and state.get("sqlite_no_busy_wait", False)
+    with closing(connection.connection.driver_connection.cursor()) as cursor:
+        timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
+        cursor.execute('PRAGMA busy_timeout=0')
+        if state is not None:
+            state["sqlite_no_busy_wait"] = True
+        try:
+            yield
+        finally:
+            if state is not None:
+                if not already_no_wait:
+                    state.pop("sqlite_no_busy_wait")
+                # The cached writer limits no longer describe the restored connection.
+                state.pop("limits", None)
+            cursor.execute(f'PRAGMA busy_timeout={timeout}')
+
+
+def between_read_snapshots(db, operation):
+    """Run a short session-state transaction on the same checkout before the response snapshot."""
+    connection = db.connection()
+    postgres = connection.dialect.name == 'postgresql'
+    options = connection.get_execution_options()
+    snapshot = options.get('isolation_level') == 'REPEATABLE READ'
+    explicit_sqlite = not postgres and connection.connection.driver_connection.in_transaction
+    db.commit()
+    if snapshot:
+        connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+    try:
+        with connection.begin():
+            result = operation(connection)
+    finally:
+        if snapshot:
+            connection.execution_options(isolation_level='REPEATABLE READ',
+                                         postgresql_readonly=options.get('postgresql_readonly', False))
+    if explicit_sqlite:
+        db.execute(text('BEGIN'))
+    return result
+
+
+@contextmanager
 def _write_phase(state, phase):
     state["phase"], state["phase_started"] = phase, time.monotonic()
     fields = {**state["context"], "phase": phase, "pid": os.getpid(), "native_thread_id": get_native_id()}
@@ -868,14 +972,18 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
-    if request_db_time_ms.get() is not None:
+    request_db = request_database.get()
+    if request_db is not None:
         session.info['_request_workspace_criteria'] = {}
     if deadline is not None:
         session.info['_check_budget'] = lambda: _remaining(deadline)
     try:
-        if write:
+        if write or (request_db is not None and request_db.has_session_cookie):
             connection = engine.connect()
             session.bind = connection
+            if not write:
+                session.info['_restart_auth_read'] = True
+        if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
             connection.info["rota_write"] = state
@@ -909,7 +1017,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
             state["serializing"] = False
             if serialize:
-                if request_db_time_ms.get() is not None:
+                if request_db is not None:
                     # Application writes to these rows hold this lock until transaction end.
                     session.info['_request_parents'] = {}
                     session.info['_request_authority'] = {}
@@ -920,6 +1028,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 state["lock_diagnostic_savepoint"] = session.begin_nested()
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
+        activity = session.info.get('_session_activity')
+        snapshot = engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
         if write:
             with _write_phase(state, "flush"):
                 session.flush()
@@ -927,6 +1037,15 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     _write_timeouts(connection, cursor, state)
         with _write_phase(state, "commit") if write else nullcontext():
             session.commit()
+        if activity is not None:
+            # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
+            try:
+                if snapshot:
+                    connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
+                with connection.begin():
+                    activity(connection)
+            except Exception as exc:
+                log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})
         if pending := session.info.pop('_live_changes', []):
             from . import live
             for topic, change in pending:
@@ -945,7 +1064,12 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                         "duration_ms": round((time.monotonic() - started) * 1000, 2),
                         "error_code": getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__})
         elif isinstance(exc, DatabaseWriteTimeout) and engine.dialect.name == "postgresql":
-            log.warning("write_timeout_diagnostic", extra={**state["context"], "blockers": _advisory_blockers(session, settings)})
+            try:
+                blockers = _advisory_blockers(session, settings)
+            except SQLAlchemyError as diagnostic_error:
+                log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(diagnostic_error).__name__})
+                blockers = []
+            log.warning("write_timeout_diagnostic", extra={**state["context"], "blockers": blockers})
         session.rollback()
         raise
     finally:

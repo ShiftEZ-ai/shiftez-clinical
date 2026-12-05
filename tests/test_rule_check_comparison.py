@@ -4,6 +4,7 @@ import copy
 import pytest
 
 from packages.domain.feasibility import compare_findings
+from packages.domain.input_manifest import digest
 
 
 START = '2026-10-04T08:00:00+03:00'
@@ -15,6 +16,82 @@ def finding(**changes):
             'person_id': 'person', 'rule_id': 'rest-rule', 'start': START, 'end': END,
             'detail': {'required_hours': 24, 'actual_hours': 16, 'rule_severity': 'mandatory'},
             'message': 'Requires 24 hours of rest', **changes}
+
+
+def supervision_caps():
+    shared = {'shift_id': 'duty', 'person_id': 'supervisor', 'start': START, 'end': END,
+              'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-c'])}
+    duty = finding(**shared, code='SUPERVISOR_CAPACITY', rule_id=None,
+                   detail={'maximum': 2, 'scheduled': 3})
+    scoped = finding(**shared, code='SUPERVISOR_SCOPED_CAPACITY', rule_id='scope',
+                     detail={'maximum': 2, 'scheduled': 3, 'rule_severity': 'mandatory',
+                             'rule_strength': 'medium', 'slot': 'max', 'line': 0, 'line_id': 'scope-line'})
+    return duty, scoped
+
+
+@pytest.mark.parametrize('protect_intervals', [False, True])
+@pytest.mark.parametrize('retain_duty_cap', [False, True])
+def test_equivalent_supervision_caps_match_with_both_citations(protect_intervals, retain_duty_cap):
+    duty, scoped = supervision_caps()
+    baseline = phase(findings=[duty])
+    proposed = phase(findings=[duty, scoped] if retain_duty_cap else [scoped])
+    original = copy.deepcopy((baseline, proposed))
+
+    result = compare_findings(baseline, proposed, protect_intervals=protect_intervals)
+
+    assert result['comparison_complete'] and result['no_new_problems']
+    assert result['new_or_worse_findings'] == []
+    assert result['unchanged_existing_count'] == 1 + retain_duty_cap
+    [citation] = result['recited']
+    assert (citation['code'], citation['rule_id_before'], citation['rule_id_after']) == (
+        'SUPERVISOR_CAPACITY', None, 'scope')
+    assert citation['shift_id'] == 'duty' and citation['line_id_after'] == 'scope-line'
+    assert (baseline, proposed) == original
+
+
+@pytest.mark.parametrize('protect_intervals', [False, True])
+@pytest.mark.parametrize('changes,detail', [
+    ({}, {'maximum': 1}),
+    ({}, {'scheduled': 4}),
+    ({'shift_id': 'other-duty'}, {}),
+    ({'person_id': 'other-supervisor'}, {}),
+    ({'start': '2026-10-04T09:00:00+03:00'}, {}),
+    ({'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-d'])}, {}),
+    ({'supervision_population': None}, {}),
+    ({}, {'count_bucket': [['rank', 'synthetic-rank']]}),
+], ids=['stricter-cap', 'changed-load', 'different-duty', 'different-supervisor',
+        'different-window', 'different-population', 'missing-population', 'different-scope'])
+def test_different_supervision_caps_remain_new(changes, detail, protect_intervals):
+    duty, scoped = supervision_caps()
+    scoped = {**scoped, **changes, 'detail': {**scoped['detail'], **detail}}
+    result = compare_findings(phase(findings=[duty]), phase(findings=[duty, scoped]),
+                              protect_intervals=protect_intervals)
+
+    assert result['comparison_complete'] and not result['no_new_problems']
+    assert result['new_or_worse_findings'] == [{**scoped, 'change': 'new'}]
+    assert result['unchanged_existing_count'] == 1 and result['recited'] == []
+
+
+def test_supervision_cap_equivalence_uses_the_permitted_maximum():
+    duty, scoped = supervision_caps()
+    scoped['detail'].update(maximum=1, permitted_extra=1, permitted_maximum=2, supervisor_person_id='supervisor')
+    result = compare_findings(phase(findings=[duty]), phase(findings=[scoped]))
+    assert result['no_new_problems'] and len(result['recited']) == 1
+
+    scoped['detail'].update(permitted_extra=0, permitted_maximum=1)
+    result = compare_findings(phase(findings=[duty]), phase(findings=[scoped]))
+    assert result['new_or_worse_findings'] == [{**scoped, 'change': 'new'}]
+
+
+def test_same_source_supervision_comparison_keeps_improvements_and_distinct_rules():
+    _, scoped = supervision_caps()
+    baseline = phase(findings=[scoped])
+    deeper = {**scoped, 'detail': {**scoped['detail'], 'scheduled': 4}}
+    assert compare_findings(phase(findings=[deeper]), baseline)['no_new_problems']
+
+    another = {**scoped, 'rule_id': 'other-rule'}
+    result = compare_findings(baseline, phase(findings=[scoped, another]))
+    assert result['new_or_worse_findings'] == [{**another, 'change': 'new'}]
 
 
 def shortage(**changes):
@@ -120,6 +197,51 @@ def test_unsuccessful_rule_check_does_not_repeat_full_validation(monkeypatch, st
 
     assert not result['full_feasibility_established']
     assert not result['comparison_complete'] and not result['no_new_problems']
+
+
+@pytest.mark.parametrize('defect', [None, 'validation', 'quota', 'measure', 'candidates', 'findings',
+                                    'safety', 'contradiction', 'proposed_timeout'])
+def test_infeasible_baseline_repair_needs_complete_safe_evidence(monkeypatch, defect):
+    from packages.domain import feasibility
+
+    before = {'workspace': {'status': 'draft'}, 'shifts': [], 'focus_ids': [], 'people': {}, 'policies': []}
+    after = copy.deepcopy(before)
+    baseline = phase(diagnostics=[{'code': 'CONFLICT_EXPLANATION_UNRESOLVED', 'strict_status': 'INFEASIBLE',
+                                   'solver_status': 'UNKNOWN', 'proven': False}])
+    baseline.update(solver_status='INFEASIBLE', candidate_evidence=[])
+    proposed = phase(status='candidate_feasible')
+    proposed.update(solver_status='FEASIBLE', candidate_evidence=[],
+                    validation={'valid': True, 'error_count': 0, 'findings': []})
+    before_findings, after_findings = [], []
+    if defect == 'validation':
+        proposed['validation'].pop('findings')
+    elif defect == 'quota':
+        proposed['validation']['quota_report'] = {'complete': False}
+    elif defect == 'measure':
+        before_findings.append(finding(code='MAXIMUM_PARTICIPANTS', detail={'maximum': None, 'scheduled': 5}))
+    elif defect == 'candidates':
+        proposed.pop('candidate_evidence')
+    elif defect == 'findings':
+        after_findings.append(finding(severity='warning'))
+    elif defect == 'safety':
+        before['policies'].append({'id': 'rest', 'status': 'active', 'active': True,
+            'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 24},
+                                                    'scope': {}, 'severity': 'mandatory'}})
+    elif defect == 'contradiction':
+        proposed['diagnostics'] = [shortage()]
+    elif defect == 'proposed_timeout':
+        proposed.update(status='unknown_time_limit', solver_status='UNKNOWN')
+    phases = iter((baseline, proposed))
+    evaluations = iter((before_findings, after_findings))
+    monkeypatch.setattr(feasibility, 'generate', lambda *args, **kwargs: next(phases))
+    monkeypatch.setattr(feasibility, 'evaluate', lambda *args: {'findings': next(evaluations)})
+
+    result = feasibility.check({'baseline': before, 'proposed': after,
+        'bindings': [{'policy_id': 'rule'}], 'fingerprint': 'same-inputs', 'check_seconds': 1})
+
+    assert result['checks']['baseline']['diagnostics'][0]['proven'] is False
+    assert ('repair_evidence' in result) is (defect is None)
+    assert result['no_new_problems'] is (defect is None)
 
 
 def test_unchanged_problems_ignore_display_text_receipt_metadata_and_order():

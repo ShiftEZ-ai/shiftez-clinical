@@ -18,13 +18,14 @@ from .time import configured_duration_matches, aware, duration_hours, local_midn
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
+from .input_manifest import digest
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, scope_applies, scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps
-from .supervision_levelling import levelled_finding, session_spread_policies, spread_gap, spread_policy_key
+from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
 
 # 47: bind rotation leave policies and actual-absence conflicts to validation results.
@@ -33,7 +34,11 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 50: bind conflict-aware supervision and its trial-cache dependencies to validation results.
 # 53: invalidate checks made without both parent capacity chains.
 # 54: invalidate checks made without overtime permission for extra-cover placements.
-ENGINE_VERSION = "manual-core-54"
+# 55: invalidate checks without the counted population of supervision capacity findings.
+# 56: invalidate warning-only checks for mandatory session supervision spread.
+ENGINE_VERSION = "manual-core-56"
+STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
+LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
@@ -54,7 +59,7 @@ class PersonRowsIndex(dict):
 
 
 def finding_observations(validation):
-    """Every checked constraint behind the visible issues, with the parent's finding context."""
+    """Every checked constraint behind the visible issues."""
     findings = validation.get('findings', [])
     if validation.get('_plain_findings'):
         return iter(findings)
@@ -64,7 +69,9 @@ def finding_observations(validation):
         children = detail.get('derived_findings', [])
         yield {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None} if children else finding
         for child in children:
-            yield from unpack({**finding, **child})
+            # Only abbreviated children need the parent's context.
+            context = {} if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else finding
+            yield from unpack({**context, **child})
 
     return (observation for finding in findings for observation in unpack(finding))
 
@@ -838,6 +845,13 @@ def rotation_blocks(data, pid, a, b):
     return bool(rotation_block_rows(data, pid, a, b))
 
 
+def unavailability_overlaps(data, pid, a, b):
+    for row in person_rows(data, 'availability', pid):
+        start, end = aware(row['start']), aware(row['end'])
+        if overlaps(a, b, start, end):
+            yield row, max(a, start), min(b, end)
+
+
 def available_for_coverage(data, pid, a, b):
     cache = data.get('_coverage_availability_cache')
     key = pid, a, b
@@ -847,10 +861,9 @@ def available_for_coverage(data, pid, a, b):
     for row in rotation_block_rows(data, pid, a, b):
         facts.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
                       ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
-    for row in person_rows(data, 'availability', pid):
-        if overlaps(a, b, aware(row['start']), aware(row['end'])):
-            facts.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
-                          ('start', row['start']), ('end', row['end'])))
+    for row, _, _ in unavailability_overlaps(data, pid, a, b):
+        facts.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
+                      ('start', row['start']), ('end', row['end'])))
     facts = tuple(facts)
     if cache is not None:
         cache[key] = facts
@@ -939,7 +952,7 @@ def restricted_intervals(data, policy, start, end, person_id=None):
     leave_dates = [(aware(r['start']).astimezone(ZoneInfo(zone)).date(),
                    (aware(r['end']) - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date())
                   for r in person_rows(data, 'availability', person_id)
-                  if r['kind'] in {'approved_leave', 'recorded_leave'}] if buffer_days else []
+                  if r.get('leave_buffer', r.get('kind') in LEAVE_BUFFER_KINDS)] if buffer_days else []
     found = []
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
@@ -1007,8 +1020,8 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
     yield from found
 
 
-def blocking_restrictions(data, pid, shift, a, b):
-    policies = data['policies']
+def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
+    policies = data['policies'] if policies is None else policies
     cache = data.get('_restriction_index_cache')
     if cache is None and data.get('_line_index_cache') is not None:
         cache = data['_line_index_cache'].setdefault('blocking_restrictions', {})
@@ -1282,15 +1295,20 @@ def coverage_boundary_inputs(data):
     return authority_bounds, boundary_clocks
 
 
+def requirement_window(shift, requirement):
+    start = aware(shift['start'])
+    stop = requirement.get('to_minute')
+    return (start + timedelta(minutes=requirement['from_minute']),
+            aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
+
+
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
     authority, clocks = coverage_boundary_inputs(data) if inputs is None else inputs
     points = {a, b, *(t for t in authority if a < t < b)}
-    start = aware(shift['start'])
     for req in effective_type_definition(data, shift)['requirements']:
-        points.update(t for t in (start + timedelta(minutes=req['from_minute']),
-            start + timedelta(minutes=req['to_minute']) if req.get('to_minute') is not None else aware(shift['end'])) if a < t < b)
+        points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
         pid = participant['person_id']
         points.update(t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b)
@@ -1315,9 +1333,85 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
 
 
 def coverage_eligible(data, shift, definition, person_id, a, b):
-    return (available_for_coverage(data, person_id, a, b)
-            and qualified(data, person_id, shift, definition, a, b)
+    if not available_for_coverage(data, person_id, a, b):
+        return False
+    if definition is None:
+        definition = effective_type_definition(data, shift)
+    return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+def cover_role_context(data, policies, *, grants=None, commitments=None):
+    """Isolate qualification caches when comparing two versions of the same duty."""
+    context = {**data, 'policies': policies, '_active_policies': policies,
+               **{key: {} for key in ('_scope_interval_cache', '_scope_matches_cache', '_policy_applies_cache',
+                                      '_line_index_cache', '_person_dates_cache', '_categories_cache',
+                                      '_capabilities_cache', '_qualification_cache', '_coverage_availability_cache',
+                                      '_restriction_index_cache', '_bucket_keys_cache', '_resolver_clock_cache')}}
+    if grants is not None:
+        context['grants'] = grants
+        context['_person_rows'] = index_person_rows(context)
+    context.pop('_scope_membership_index', None)
+    context['_supervision_commitments'] = supervision_commitments(context) if commitments is None else commitments
+    leadership.prepare(context)
+    if any(p['definition']['rule'].get('selection_order') for p in context['_leadership_policies']):
+        context['_cover_role_boundaries'] = coverage_boundary_inputs(context)
+    return context
+
+
+def cover_role_changed(data, previous, shift, participant, definition, *, loss_only=False, previous_shift=None):
+    """Compare the scheduled person's skill seats, supervision and named lead qualification."""
+    pid = participant['person_id']
+    seats = [(requirement_window(shift, req), {c['capability_id'] for c in req['capabilities']})
+             for req in definition['requirements'] if req.get('capabilities')]
+    supervision = definition.get('supervision')
+    leads = bool(participant.get('team_lead'))
+    if not (seats or supervision or leads):
+        return False
+    if previous is None:  # A legacy publication has no frozen qualifications to compare.
+        return True
+
+    previous_shift = shift if previous_shift is None else previous_shift
+
+    def roles(context, duty, a, b):
+        required = set().union(*(ids for (lo, hi), ids in seats if lo <= a and b <= hi))
+        skills = capabilities_for(context, pid, duty, a, b) & required if required else set()
+        supervisor = bool(supervision) and qualified_supervisor(context, duty, participant, a, b, definition=definition)
+        lead = leads and leadership.coverage_qualified(context, pid, duty, a, b)
+        if loss_only:
+            return skills, supervisor, lead
+        # Rank determines trainee demand and the validator's rank-specific pairing and capacity limits.
+        trainee = bool(supervision) and is_trainee(context, supervision, participant, a, b)
+        ranks = categories_for(context, pid, a, b) if supervision else set()
+        # A lead can fail one Who and newly meet another without changing the aggregate result.
+        matches = tuple(leadership.matches(context, pid, duty, r, a, b)
+                        for r in leadership.requirements(context, duty, a, b)) if leads else ()
+        return skills, supervisor, lead, trainee, ranks, matches
+
+    try:
+        presence = presence_intervals(participant)
+    except ValueError:
+        # Keep malformed issued presence in scope so the validator can report it.
+        return not loss_only
+    for start, end in presence:
+        points = {t for context in (data, previous)
+                  for span in authority_intervals(context, start, end) for t in span}
+        points.update(t for bounds, _ in seats for t in bounds if start < t < end)
+        if leads:
+            for context, duty in ((data, shift), (previous, previous_shift)):
+                points.update(t for a, b, _ in leadership.segments(context, duty, start, end, people=[pid])
+                              for t in (a, b))
+        points = sorted(points)
+        for a, b in zip(points, points[1:]):
+            old, new = roles(previous, previous_shift, a, b), roles(data, shift, a, b)
+            if loss_only:
+                old_skills, old_supervisor, old_lead = old
+                skills, supervisor, lead = new
+                if old_skills - skills or old_supervisor and not supervisor or old_lead and not lead:
+                    return True
+            elif old != new:
+                return True
+    return False
 
 
 def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
@@ -1671,7 +1765,7 @@ def workload_gaps(data, rule, selected, targets):
 
 
 def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
-    """Named trainee load and permitted capacity, including explicitly configured rank-limited overflow."""
+    """Named trainee counts, permitted overflow and the exact trainee rows that counted."""
     selected = set(rule['trainee_category_ids'])
     counted = [p for p in paired if not selected or selected.intersection(categories_for(data, p['person_id'], a, b))]
     overflow_ranks = set(rule.get('overflow_category_ids', []))
@@ -1680,7 +1774,7 @@ def supervision_capacity(data, rule, paired, a, b, *, supervisor_id):
     detail = {'maximum': rule['maximum'], 'scheduled': len(counted)}
     if rule.get('overflow_maximum', 0):
         detail.update(supervisor_person_id=supervisor_id, permitted_extra=extra, permitted_maximum=rule['maximum'] + extra)
-    return detail
+    return detail, counted
 
 
 def supervision_counts(data, policy, shift, a, b, *, available=None):
@@ -1695,8 +1789,8 @@ def supervision_counts(data, policy, shift, a, b, *, available=None):
     for supervisor in available:
         pid = supervisor['person_id']
         if qualified_supervisor(data, shift, supervisor, a, b, definition=definition) and policy_applies(data, policy, pid, shift, a, b):
-            detail = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid], a, b,
-                                          supervisor_id=pid)
+            detail, _ = supervision_capacity(data, rule, [p for p in trainees if p.get('supervisor_person_id') == pid],
+                                             a, b, supervisor_id=pid)
             rows.append((pid, detail))
     return rows
 
@@ -2034,7 +2128,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return True
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None):
+            explanation=None, counted_trainees=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
@@ -2054,7 +2148,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
-        key = (code, shift, person, str(a), str(b), rule, str(extra))
+        # Keep a comparable population without copying trainee identities into the finding.
+        population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
+        key = (code, shift, person, str(a), str(b), rule, str(extra), population)
         if key in seen:
             return
         seen.add(key)
@@ -2073,6 +2169,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "shift_id": shift, "person_id": person, "start": a.isoformat() if a else None,
                          "end": b.isoformat() if b else None, "rule_id": rule, "detail": extra,
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
+                         **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
 
     if data.get('operational'):
@@ -2247,7 +2344,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Restrictions in rule order, each with the only people it can apply to (most name one person): asked per participant.
     restrictions = [(p, named_people(p["definition"]["scope"])) for p in data["policies"]
                     if p["definition"]["rule"]["kind"] == "restriction"]
-    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in {'minimum_cover', 'maximum_participants'}]
+    staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
 
     def cover_peers(policy, a, b):
         key = (policy['id'], (policy.get('template_line') or {}).get('line'), counting_key(policy), a, b)
@@ -2368,10 +2465,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("NOT_ELIGIBLE", "Active membership, allowed category and service eligibility must cover the full participation interval", sid, pid, a, b)
             if rotation_blocks(data, pid, a, b):
                 add("EXTERNAL_ROTATION", "An away rotation makes this person unavailable to the department", sid, pid, a, b)
-            for absence in person_rows(data, "availability", pid):
-                if overlaps(a, b, aware(absence["start"]), aware(absence["end"])):
-                    lo, hi = max(a, aware(absence["start"])), min(b, aware(absence["end"]))
-                    add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
+            for _, lo, hi in unavailability_overlaps(data, pid, a, b):
+                add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):
@@ -2385,13 +2480,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         for group in leadership.concurrent_groups(data, shift, start, end):
             bounds.update((group['start'], group['end']))
         bounds = sorted(t for t in bounds if start <= t <= end)
+        requirement_windows = [(r, requirement_window(shift, r)) for r in definition['requirements']]
         for a, b in zip(bounds, bounds[1:]):
             scheduled = [p for p in shift["participants"]
                          if any(lo <= a and b <= hi for lo, hi in presence[(sid, p["person_id"])])]
             available = coverage_people(shift, a, b)
             caps = {p["person_id"]: capabilities_for(data, p["person_id"], shift, a, b) for p in available}
-            applicable = [r for r in definition["requirements"] if start + timedelta(minutes=r["from_minute"]) <= a
-                          and b <= (start + timedelta(minutes=r["to_minute"]) if r.get("to_minute") is not None else end)]
+            applicable = [r for r, (lo, hi) in requirement_windows if lo <= a and b <= hi]
             empty_open_extra = is_open_extra_cover(definition) and not shift['participants']
             headcount_gap = any(len(available) < r["minimum"] for r in applicable)
             derived_findings = []
@@ -2488,8 +2583,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
                 supervisor_ids = {p['person_id'] for p in supervisors}
+                paired_by_supervisor = defaultdict(list)
                 for trainee in trainees:
                     pair = trainee.get('supervisor_person_id')
+                    if pair in supervisor_ids:
+                        paired_by_supervisor[pair].append(trainee)
                     for message, policy in pairing_obligations(data, shift, trainee, supervisor_ids, a, b, counted_policies):
                         add('SUPERVISION_PAIRING', message, sid, trainee['person_id'], a, b, rule=policy)
                     # A required attachment: with the consultant here and able to supervise, the trainee is theirs.
@@ -2500,15 +2598,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             sid, trainee['person_id'], a, b, extra={'supervisor_person_id': required[0]})
                 cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
                 for supervisor_id in supervisor_ids:
-                    paired = sum(p.get('supervisor_person_id') == supervisor_id for p in trainees)
-                    if paired > cap:
+                    paired = paired_by_supervisor[supervisor_id]
+                    if len(paired) > cap:
                         add('SUPERVISOR_CAPACITY', 'Named supervision exceeds this supervisor’s configured capacity',
-                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': paired})
+                            sid, supervisor_id, a, b, extra={'maximum': cap, 'scheduled': len(paired)},
+                            counted_trainees=paired)
                 for supervisor_id in supervisor_ids:
                     limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
+                    paired = paired_by_supervisor[supervisor_id]
                     for policy in limits:
                         rule = policy['definition']['rule']
-                        paired = [p for p in trainees if p.get('supervisor_person_id') == supervisor_id]
                         selected = set(rule['trainee_category_ids'])
                         if rule['mode'] == 'allowed_ranks':
                             for trainee in paired:
@@ -2516,63 +2615,43 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     add('SUPERVISION_RANK', 'This supervisor is restricted from supervising the trainee rank',
                                         sid, trainee['person_id'], a, b, rule=policy, extra={'supervisor_person_id': supervisor_id})
                         else:
-                            detail = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
-                            count, extra = detail['scheduled'], detail.get('permitted_extra', 0)
-                            if count > rule['maximum'] + extra:
+                            detail, counted = supervision_capacity(data, rule, paired, a, b, supervisor_id=supervisor_id)
+                            count = detail['scheduled']
+                            if count > detail.get('permitted_maximum', detail['maximum']):
                                 add('SUPERVISOR_SCOPED_CAPACITY', 'Named supervision exceeds the configured rank-specific capacity',
-                                    sid, supervisor_id, a, b, rule=policy, extra=detail)
+                                    sid, supervisor_id, a, b, rule=policy, extra=detail, counted_trainees=counted)
                             elif count > rule['maximum']:
                                 add('CAPACITY_OVERFLOW', 'Named supervision uses explicitly permitted extra places',
                                     sid, supervisor_id, a, b, severity='warning', rule=policy, extra=detail)
-                spread_lines = {}
-                for trainee in trainees:
-                    for spread in session_spread_policies(
-                            counted_policies,
-                            lambda candidate, member, duty, lo, hi: policy_applies(data, candidate, member, duty, lo, hi),
-                            trainee['person_id'], shift, a, b):
-                        spread_lines.setdefault(spread_policy_key(spread), spread)
-                for spread in spread_lines.values():
-                    members = [trainee for trainee in trainees if spread in session_spread_policies(
-                        counted_policies,
-                        lambda candidate, member, duty, lo, hi: policy_applies(data, candidate, member, duty, lo, hi),
-                        trainee['person_id'], shift, a, b)]
-                    if not members:
-                        continue
-                    eligible = {trainee['person_id']: set(supervisor_ids) for trainee in members}
-                    capacities = dict.fromkeys(supervisor_ids, cap)
-                    for supervisor_id in supervisor_ids:
-                        all_limits = [policy for policy in counted_policies
-                                      if policy['definition']['rule']['kind'] == 'supervision_limit'
-                                      and policy_applies(data, policy, supervisor_id, shift, a, b)]
-                        capacity_limits = [policy['definition']['rule'] for policy in all_limits
-                                           if policy['definition']['rule'].get('mode') == 'capacity']
-                        if capacity_limits:
-                            capacities[supervisor_id] = min(
-                                [capacities[supervisor_id]] + [rule['maximum'] for rule in capacity_limits
-                                                               if rule.get('maximum') is not None
-                                                               and (not rule.get('trainee_category_ids')
-                                                                    or all(set(rule['trainee_category_ids']).intersection(
-                                                                        categories_for(data, trainee['person_id'], a, b))
-                                                                        for trainee in members))])
-                        for trainee in members:
-                            if any(rule['mode'] == 'allowed_ranks'
-                                   and not set(rule['trainee_category_ids']).intersection(
-                                       categories_for(data, trainee['person_id'], a, b))
-                                   for policy in all_limits
-                                   for rule in [policy['definition']['rule']]):
-                                eligible[trainee['person_id']].discard(supervisor_id)
-                    assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in members}
-                    detail = levelled_finding([p['person_id'] for p in members], sorted(supervisor_ids), assignments,
-                                              eligible=eligible, capacities=capacities, maximum_gap=spread_gap(spread))
+                assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in trainees}
+                for spread, members in session_spread_groups(
+                        counted_policies, lambda policy, member, duty, lo, hi:
+                        policy_applies(data, policy, member, duty, lo, hi), assignments, shift, a, b):
+                    mandatory = spread['definition']['severity'] == 'mandatory'
+                    gap = spread_gap(spread)
+                    if mandatory:
+                        detail = levelled_finding(members, supervisor_ids, assignments, maximum_gap=gap, mandatory=True)
+                    else:
+                        eligible = {pid: set(supervisor_ids) for pid in members}
+                        capacities = dict.fromkeys(supervisor_ids, cap)
+                        for supervisor_id in supervisor_ids:
+                            limits = supervision_limit_policies(data, shift, supervisor_id, a, b, policies=counted_policies)
+                            for policy in limits:
+                                rule = policy['definition']['rule']
+                                ranks = set(rule['trainee_category_ids'])
+                                if rule['mode'] == 'allowed_ranks':
+                                    for pid in members:
+                                        if not ranks.intersection(categories_for(data, pid, a, b)):
+                                            eligible[pid].discard(supervisor_id)
+                                elif rule.get('maximum') is not None and (
+                                        not ranks or all(ranks.intersection(categories_for(data, pid, a, b)) for pid in members)):
+                                    capacities[supervisor_id] = min(capacities[supervisor_id], rule['maximum'])
+                        detail = levelled_finding(members, supervisor_ids, assignments, eligible=eligible,
+                                                  capacities=capacities, maximum_gap=gap)
                     if detail:
-                        requested_severity = 'error' if spread['definition']['severity'] == 'mandatory' else 'warning'
-                        # A heterogeneous rank pool or cap can make a perfect level
-                        # impossible. Keep that diagnosis advisory; the supervision
-                        # safety limits still decide whether the rota is admissible.
-                        severity = ('warning' if detail['reason'] in {'eligibility', 'capacity', 'no_eligible_supervisor', 'unavoidable_gap'}
-                                    else requested_severity)
                         add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
-                            sid, a=a, b=b, severity=severity, rule=spread, extra={**detail, 'maximum_gap': spread_gap(spread)})
+                            sid, a=a, b=b, severity='error' if mandatory else 'warning', rule=spread,
+                            extra={**detail, 'maximum_gap': gap})
                 supervision_cover = {'required': ceil(len(trainees) / cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:
@@ -2582,13 +2661,18 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled)
             if lead:
-                count = lead['available']
+                for requirement, people in lead.get('_outside_selected_group', ()):
+                    for pid in sorted(people):
+                        add('LEAD_NOT_QUALIFIED', 'This team lead is outside the first eligible group on this duty',
+                            sid, pid, a, b, rule=requirement.get('policy'),
+                            extra={'lead_sources': [leadership.source(requirement)]})
                 for requirement in lead['_requirements']:
+                    count = lead['available']
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
                         continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
                         groups = [g for g in lead.get('_groups', ())
-                                  if g['key'] == leadership._requirement_key(requirement)
+                                  if g['key'] == leadership.requirement_key(requirement)
                                   and g['start'] < b and a < g['end']]
                         if not groups or not leadership.is_group_anchor(data, shift, requirement, a, b):
                             continue

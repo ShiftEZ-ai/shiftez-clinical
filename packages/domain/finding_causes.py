@@ -94,7 +94,7 @@ def quota_shortfalls(data):
             for policy in supervision_limit_policies(data, shift, pid, a, b):
                 rule = policy['definition']['rule']
                 if rule['mode'] == 'capacity':
-                    bound = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
+                    bound, _ = supervision_capacity(data, rule, paired, a, b, supervisor_id=pid)
                     if bound['scheduled'] == len(paired):
                         cap = min(cap, bound.get('permitted_maximum', bound['maximum']))
             places += cap
@@ -446,6 +446,8 @@ class FindingCauses:
                     continue
                 exclusions = self.exclusions(pid, shift)
                 if rule['metric'] == 'lead_turns':
+                    # Estimate a Who-based upper bound on capacity across rescheduling. Higher-group
+                    # attendees can move, so today's attendance cannot rule out future fallback turns.
                     lead = leadership.summary(data, shift)
                     if not lead or lead.get('maximum') == 0 or not lead_qualified(data, pid, shift, lead, aware(shift['start']), aware(shift['end'])):
                         exclusions |= {'LEAD_NOT_QUALIFIED'}

@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from apps.api import models as m
 from apps.api.db import transaction
@@ -30,6 +31,13 @@ def line(typ, people=(), minimum=1, maximum=1, continuity='whole_duty', **kw):
         'numbers': {'min': {'value': minimum, 'level': 'mandatory'},
                     **({'max': {'value': maximum, 'level': 'mandatory'}} if maximum is not None else {})},
         'settings': {'team_lead_requirement': {'continuity': continuity}}, **kw}
+
+
+def ordered_line(typ, *groups, continuity='whole_duty', count_scope='duty', **kwargs):
+    row = line(typ, continuity=continuity, **kwargs)
+    row['settings']['team_lead_requirement'].update(count_scope=count_scope, selection_order=[
+        {'conditions': [{'field': 'person_ids', 'values': list(group)}]} for group in groups])
+    return row
 
 
 def proposal(h, lines, **kw):
@@ -205,18 +213,18 @@ def test_conversion_discovery_tracks_only_unowned_legacy_sources(h):
 
 
 @pytest.mark.parametrize('conflict', ['primary_key', 'department_type'])
-def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
-    if h.app.state.engine.dialect.name != 'sqlite':
-        pytest.skip('SQLite conflict replacement semantics')
+def test_conflict_cannot_rewrite_approved_ownership(h, conflict):
     from apps.api.services.leadership import conversion_plan
     typ = legacy_type(h)
     with transaction(h.app.state.engine) as db:
         plan = conversion_plan(db, SimpleNamespace(department_id=typ['department_id']), '2026-10-04')
     activate(h, proposal(h, plan['lines'], legacy_lead_conversion=plan['legacy_lead_conversion']))
+    sqlite = h.app.state.engine.dialect.name == 'sqlite'
     with transaction(h.app.state.engine) as db:
         table = m.TypeLeadOwnership.__table__
         original = dict(db.execute(select(table)).mappings().one())
-        assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
+        if sqlite:
+            assert db.connection().exec_driver_sql('PRAGMA recursive_triggers').scalar_one() == 0
     changed = {**original, 'source_lead_hash': 'c' * 64}
     if conflict == 'primary_key':
         other = h.configure('assignment_types', {'name': 'Other provenance source',
@@ -228,9 +236,16 @@ def test_sqlite_replace_cannot_rewrite_approved_ownership(h, conflict):
         changed.update(assignment_type_id=other['id'], source_history_id=history_id, source_type_revision=other['revision'])
     else:
         changed['id'] = str(uuid.uuid4())
+    if sqlite:
+        statement = table.insert().prefix_with('OR REPLACE').values(**changed)
+    else:
+        attempt = pg_insert(table).values(**changed)
+        conflict_columns = ('id',) if conflict == 'primary_key' else ('department_id', 'assignment_type_id')
+        statement = attempt.on_conflict_do_update(
+            index_elements=conflict_columns, set_={column: attempt.excluded[column] for column in changed})
     with pytest.raises(DBAPIError, match='invalid leadership provenance'):
         with transaction(h.app.state.engine, write=True) as db:
-            db.execute(table.insert().prefix_with('OR REPLACE').values(**changed))
+            db.execute(statement)
     with transaction(h.app.state.engine) as db:
         assert dict(db.execute(select(table)).mappings().one()) == original
 
@@ -297,6 +312,46 @@ def test_read_only_context_includes_assigned_people_and_is_repeatable(h):
     assert h.client('staff').post(path, json=value.model_dump(mode='json')).status_code == 403
     foreign = value.model_dump(mode='json') | {'person_ids': [str(uuid.uuid4())]}
     assert h.client('coordinator').post(path, json=foreign).status_code == 404
+
+
+def test_planner_lead_context_and_fill_options_use_proposed_attendance(h):
+    first, fallback, _ = h.seed['people']
+    typ, workspace = prepared(h, [first])
+    requirement = ordered_line(typ['id'], [first], [fallback])
+    active = activate(h, proposal(h, [requirement]))
+    [shift] = h.snapshot(workspace)['shifts']
+    [senior] = shift['participants']
+    proposed = {key: shift[key] for key in s.ShiftInput.model_fields if key in shift}
+    senior_input = {key: senior[key] for key in s.ParticipantInput.model_fields if key in senior}
+    junior_input = {'person_id': fallback, 'start': shift['start'], 'end': shift['end']}
+    client = h.client('coordinator')
+    path = f"/api/workspaces/{workspace['id']}/lead-context"
+
+    for participants, eligible in (([senior_input], False), ([senior_input, junior_input], False), ([junior_input], True)):
+        response = client.post(path, json={'shift_id': shift['id'], 'person_ids': [fallback],
+                                          'shift': {**proposed, 'participants': participants}})
+        assert response.status_code == 200, response.text
+        [candidate] = response.json()['people']
+        assert candidate['can_lead'] is eligible
+        if not eligible:
+            [failure] = candidate['failures']
+            assert failure['code'] == 'LEAD_NOT_QUALIFIED'
+            [source] = failure['sources']
+            assert (source['policy_id'], source['line_id']) == (active['id'], requirement['id'])
+        else:
+            assert not candidate['failures']
+
+    unknown = {**senior_input, 'person_id': str(uuid.uuid4())}
+    assert client.post(path, json={'shift_id': shift['id'], 'person_ids': [fallback],
+                                   'shift': {**proposed, 'participants': [unknown]}}).status_code == 404
+
+    for replacement, eligible in (({}, False), ({'replace_assignment_id': senior['id']}, True)):
+        response = client.post('/api/planner/fill-options', json={
+            'workspace_id': workspace['id'], 'shift_id': shift['id'],
+            'expected_revision': workspace['revision'], **replacement})
+        assert response.status_code == 200, response.text
+        [candidate] = [r for r in response.json()['candidates'] if r['person_id'] == fallback]
+        assert candidate['can_lead'] is eligible
 
 
 def test_optional_and_null_only_leadership_and_conflicting_safety_lines(h):
@@ -469,6 +524,44 @@ def test_solver_concurrent_duties_can_use_one_leader(h):
     result = generate(copy.deepcopy(h.snapshot(w)), 10, workers=1)
     assert result['status'] == 'candidate_feasible', (result['status'], result.get('issues'), result.get('validation', {}).get('findings'))
     assert sum(bool(row['participant'].get('team_lead')) for row in result['additions']) == 1
+
+
+def test_concurrent_order_counts_invalid_flags_for_the_cap(h):
+    first, fallback, peer = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Ordered concurrent duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
+    w = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
+    w = h.shift(w, typ=typ['id'], people=[])['workspace']
+    requirement = ordered_line(typ['id'], [first], [fallback, peer], continuity='continuous',
+                               count_scope='concurrent_duties')
+    approved = activate(h, proposal(h, [requirement]))
+    data = h.snapshot(w)
+    from tests.golden_checks import place
+    editable, locked = sorted(data['shifts'], key=lambda row: row['id'])
+    locked['locked'] = True
+    place(data, locked['id'], [first, {'person_id': fallback, 'team_lead': True}])
+    place(data, editable['id'], [peer])
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    findings = errors(data)
+    assert any(f['code'] == 'LEAD_NOT_QUALIFIED' and f['person_id'] == fallback for f in findings)
+    [gap] = [f for f in findings if f['code'] == 'LEAD_GAP']
+    assert gap['detail']['available'] == 0
+    assert set(gap['detail']['affected_shift_ids']) == {editable['id'], locked['id']}
+
+    [peer_assignment] = editable['participants']
+    peer_assignment['team_lead'] = True
+    [gap] = [f for f in errors(data) if f['code'] == 'LEAD_GAP']
+    assert (gap['detail']['maximum'], gap['detail']['scheduled']) == (1, 2)
+    peer_assignment['team_lead'] = False
+
+    capped = generate(data, 10, workers=1, feasibility_only=True)
+    assert capped['solver_status'] == 'INFEASIBLE', capped
+    policy = next(p for p in data['policies'] if p['id'] == approved['id'])
+    policy['definition']['rule']['lines'][0]['numbers']['max']['value'] = 2
+    room = generate(data, 10, workers=1, feasibility_only=True)
+    assert room['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, room
+    assert [(row['shift_id'], row['participant']['person_id']) for row in room['additions']
+            if row['participant']['team_lead']] == [(editable['id'], peer)]
 
 
 def test_conversion_freezes_publication_and_future_cutover_then_retire(h):

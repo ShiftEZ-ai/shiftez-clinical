@@ -305,6 +305,8 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
         navigate(page, f'rules/workload_limit/{first}')
         panel = page.locator('.rc-line-panel')
         expect(panel.locator('.rc-says')).to_contain_text('at most 5 duties per calendar week')
+        expect(panel.get_by_label('Apply deficit limit', exact=True)).to_have_accessible_description(
+            re.compile('Only for advisory quota numbers'))
         choose(page, panel, 'Measure', 'Scheduled hours')
         choose(page, panel, 'Period', 'Rolling')
         panel.get_by_label('Period days', exact=True).fill('14')
@@ -313,6 +315,9 @@ def test_workload_measure_period_propose_reload_review_and_undo(browser, live_se
         shot(page, 'workload-line', width, theme)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
+        # The rule's About sits in the page's crumb: a phone's line panel is a full-screen sheet over it, so it is read
+        # once the panel closes (desktop and phone alike).
+        expect(page.get_by_role('button', name=re.compile(r'^About Workload limit:.*worst deficit on each'))).to_have_count(1)
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
         reason(page, 'Two-week hour cap', 'Propose')
         expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
@@ -721,12 +726,21 @@ def test_overtime_offer_review_survives_a_panel_rebuild_while_its_rota_read_wait
     review_overtime_offer(browser, live_server, h, redraw_during_review=True)
 
 
-def review_overtime_offer(browser, live_server, h, redraw_during_review):
+def test_overtime_approval_redraws_the_person_panel_rebuilt_while_save_waits(browser, live_server, h):
+    review_overtime_offer(browser, live_server, h, redraw_during_review=False, redraw_during_approval=True)
+
+
+def review_overtime_offer(browser, live_server, h, redraw_during_review, redraw_during_approval=False):
     flag(h, legacy=False)
     person = h.seed['people'][1]
     context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
     approver, review = themed(browser, live_server, 'approver', 390, 'dark')
     try:
+        if redraw_during_approval:
+            # The approval's own push or fallback pulse could otherwise rebuild the whole panel after the write.
+            review.route('**/api/events*', lambda route: None)
+            review.route('**/api/pulse', lambda route: None)
+            review.evaluate("window.dispatchEvent(new Event('offline'))")
         panel = facts_panel(page, person)
         panel.get_by_role('button', name='Add an overtime offer', exact=True).click()
         dialog = page.get_by_role('dialog', name='Add an overtime offer', exact=True)
@@ -737,23 +751,40 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review):
         expect(panel.locator('.ph-section').filter(has_text='Waiting for approval')).to_contain_text('Continuity clinic')
         rpanel = facts_panel(review, person)
         approve = rpanel.get_by_role('button', name=re.compile('^Approve'))
+        waiting = rpanel.locator('.ph-section').filter(has_text='Waiting for approval')
+
+        def rebuild(original):
+            review.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            review.wait_for_function("section => !section.isConnected", arg=original)
+            expect(approve).to_be_visible()
+
         if redraw_during_review:
             # The review's rota read can still be open when the person panel is rebuilt.
             pending = []
             path = '/api/workspaces?limit=100&current_only=true'
             review.route(re.compile(re.escape(path) + '$'), lambda route: pending.append(route), times=1)
-            original = rpanel.locator('.ph-section').filter(has_text='Waiting for approval').element_handle()
+            original = waiting.element_handle()
             with review.expect_request(lambda r: r.url.endswith(path)):
                 approve.click()
-            review.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
-            review.wait_for_function("section => !section.isConnected", arg=original)
-            expect(approve).to_be_visible()
+            rebuild(original)
             pending.pop().continue_()
         else:
             approve.click()
-        with review.expect_response(lambda r: r.url.endswith('/api/commands') and
-                                    (r.request.post_data_json or {}).get('kind') == 'person.overtime.activate') as approved:
-            reason(review, 'Independent offer review', 'Approve')
+        with holding(review) as held:
+            commands = '**/api/commands'
+            if redraw_during_approval:
+                original = waiting.element_handle()
+                held.hold(commands)
+            with review.expect_response(lambda r: r.url.endswith('/api/commands') and
+                                        (r.request.post_data_json or {}).get('kind') == 'person.overtime.activate') as approved:
+                reason(review, 'Independent offer review', 'Approve')
+                if redraw_during_approval:
+                    # The rebuilt panel has read the proposal while the decision is still waiting to be written.
+                    wait_held(review, held[commands])
+                    assert held[commands][0].request.post_data_json['kind'] == 'person.overtime.activate'
+                    rebuild(original)
+                    rebuilt_tab = rpanel.get_by_role('tab', name='Quotas & offers', exact=True).element_handle()
+                    held.release(commands)
         assert approved.value.ok, approved.value.text()
         assert approved.value.json()['fact']['status'] == 'active'
         facts = h.get('auditor', f'/api/people/{person}/scheduling-facts')
@@ -761,6 +792,8 @@ def review_overtime_offer(browser, live_server, h, redraw_during_review):
         assert offer['kind'] == 'overtime_offer'
         assert offer['data']['line']['where']['conditions'][0]['values'] == [h.seed['services'][0]]
         expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('Continuity clinic')
+        if redraw_during_approval:
+            assert rebuilt_tab.evaluate('tab => tab.isConnected'), 'A full redraw rescued the approval refresh'
         rpanel.get_by_role('button', name=re.compile('^Undo')).click()
         reason(review, 'Undo the offer', 'Undo')
         expect(rpanel.locator('.ph-section').filter(has_text='Overtime offers')).to_contain_text('No overtime offered.')

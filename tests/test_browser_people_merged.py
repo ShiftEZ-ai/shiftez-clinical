@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_LABELS
-from .governance_support import add_department_people, identity, second_department
+from .governance_support import add_current_rank, add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
 from .test_browser_catalogue_hydration import held_app
@@ -55,8 +55,10 @@ TABS = {
 
 
 def contact(h):
-    return h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
-                                  'work_phone': '+966 11 000 1234', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
+    person = h.configure('people', {'display_name': 'Fictional Colleague Contact', 'title': 'Registrar', 'directory_section': 'Urgent cover',
+                                  'work_phone': '+1 555 0124', 'work_extension': '4321 / 8765', 'staff_number': 'PRIVATE-77'})['record']
+    add_current_rank(h, person['id'])
+    return person
 
 
 def row(page, name):
@@ -91,6 +93,7 @@ def expect_contact_values(container, person, shown, *, links=False):
 def open_contact_details(panel):
     """The card's contacts are always shown reviewed: wait for the card itself."""
     expect(panel.locator('.pc')).to_be_visible()
+    expect(panel.locator('.pc .view-legend')).to_be_attached()
     expect(panel.locator('.pc .loading')).to_have_count(0)
 
 
@@ -186,7 +189,7 @@ def test_staff_people_lists_only_department_colleagues_and_opens_every_card(brow
         expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
         for person_id in sorted(expected):
             colleague = page.locator(f'#main .dt-body [data-row="{person_id}"]')
-            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card?upcoming=1')) as loaded:
+            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card')) as loaded:
                 colleague.locator('strong').first.click()
             assert loaded.value.ok
             person = loaded.value.json()['person']
@@ -209,17 +212,17 @@ def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live
     person = contact(h)
     mobile = contact_type(h, name='Mobile', visibility={'mode': 'roles', 'roles': ['staff', 'admin']})
     private = contact_type(h, name='Private phone', visibility={'mode': 'self_and_admins'})
-    set_value(h, mobile, '+1 202 555 0144', person=person['id'])
-    set_value(h, private, '+1 202 555 0188', person=person['id'])
+    set_value(h, mobile, '+1 555 0144', person=person['id'])
+    set_value(h, private, '+1 555 0188', person=person['id'])
 
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport,
                             phone_notice=viewport is not None)
     try:
         navigate(page, 'people')
         search = page.get_by_role('searchbox', name='Search people', exact=True)
-        search.fill('12025550188')
+        search.fill('15550188')
         expect(page.get_by_role('heading', name='No matching people', exact=True)).to_be_visible()
-        search.fill('12025550144')
+        search.fill('15550144')
         found = row(page, person['display_name'])
         expect(found).to_be_visible()
         expect(page.locator('.app-footer .dt-count')).to_contain_text('1 of')
@@ -229,15 +232,15 @@ def test_staff_find_configured_contact_by_number_and_open_the_card(browser, live
         expect(settings.get_by_role('checkbox', name='Private phone', exact=True)).to_have_count(0)
         settings.get_by_role('checkbox', name='Mobile', exact=True).check()
         page.keyboard.press('Escape')
-        expect(found.get_by_text('+1 202 555 0144', exact=True)).to_be_visible()
+        expect(found.get_by_text('+1 555 0144', exact=True)).to_be_visible()
 
         found.locator('strong').first.click()
         panel = page.get_by_role('region', name=person['display_name'])
         open_contact_details(panel)
-        expect(panel.get_by_role('button', name='Copy Mobile +1 202 555 0144', exact=True)).to_be_visible()
-        call = panel.get_by_role('link', name=f"Call {person['display_name']}, Mobile +1 202 555 0144", exact=True)
-        expect(call).to_have_attribute('href', 'tel:+12025550144')
-        expect(panel).not_to_contain_text('+1 202 555 0188')
+        expect(panel.get_by_role('button', name='Copy Mobile +1 555 0144', exact=True)).to_be_visible()
+        call = panel.get_by_role('link', name=f"Call {person['display_name']}, Mobile +1 555 0144", exact=True)
+        expect(call).to_have_attribute('href', 'tel:+15550144')
+        expect(panel).not_to_contain_text('+1 555 0188')
         no_page_overflow(page)
     finally:
         context.close()
@@ -321,6 +324,7 @@ def test_old_directory_address_and_ctrl_k_person_open_people_searched(browser, l
 
 def test_credentialer_authorises_from_the_panel_and_it_stays_after_reload(browser, live_server, h):
     person = h.configure('people', {'display_name': 'Fictional Panel Person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
@@ -677,13 +681,13 @@ def test_a_directory_read_held_across_a_sign_in_never_shows_the_last_accounts_pe
           if (release === 'abort') held.reject(new TypeError('Failed to fetch'));
           else held.resolve(new Response(JSON.stringify({people: [person]}), {headers: {'Content-Type': 'application/json'}}));
         }""", {'release': release, 'person': {'id': person['id'], 'display_name': person['display_name'],
-                                            'work_phone': '+966 11 000 1234'}})
+                                            'work_phone': '+1 555 0124'}})
         page.evaluate('() => new Promise(requestAnimationFrame)')
         navigate(page, 'people')
         assert calls, 'B read its own directory'
         main = page.locator('#main')
         expect(main).to_have_attribute('data-loaded-view', 'people')
         expect(main).not_to_contain_text(person['display_name'])
-        expect(main).not_to_contain_text('+966 11 000 1234')
+        expect(main).not_to_contain_text('+1 555 0124')
     finally:
         context.close()

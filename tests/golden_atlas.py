@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from apps.api.services.planning import adjusted_rules, scoped_adjusted_rule
 from packages.contracts.schemas import PolicyDefinition, SpreadEvenly
 from packages.domain.feasibility import check
+from packages.domain.quotas import quota_context_bounds
 from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.rule_map import weakens_safety
 from packages.domain.validation import evaluate, finding_observations
@@ -48,7 +49,7 @@ def check_first_place_choices(data, ids, spec):
             assert names.index('fill:trainee_places:10') < names.index('staffing')
 
     def with_fair_share(snapshot):
-        fair = deepcopy(policy(snapshot, ids['prefer_first']))
+        fair = deepcopy(policy(original, ids['prefer_first']))
         fair.update(id=str(uuid5(NAMESPACE_URL, fair['id'] + ':equal-share')), kind='balance_goal',
                     name='Fair share')
         fair['definition'] = PolicyDefinition.model_validate({
@@ -67,6 +68,15 @@ def check_first_place_choices(data, ids, spec):
     prefer = policy(base, ids['prefer_first'])['definition']
     prefer['scope']['person_ids'] = [ranked]
 
+    filtered = deepcopy(base)
+    line, = policy(filtered, ids['order'])['definition']['rule']['lines']
+    settings = line['settings']['allocation_preference']
+    settings.pop('supervisor_ids')
+    settings['supervisor_conditions'] = {
+        'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [other]}],
+    }
+    [place_report] = evaluate(filtered)['trainee_places']
+    assert place_report['filled'] == 0
     repeat = deepcopy(base)
     capacity(repeat, first, 2, 3)
     place(repeat, first, [initial[0], initial[2]])
@@ -75,9 +85,12 @@ def check_first_place_choices(data, ids, spec):
     quota['definition'] = PolicyDefinition.model_validate({
         'severity': 'advisory', 'strength': 'high', 'scope': {'person_ids': [ranked]},
         'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 1,
-                 'starts_on': '2027-01-01', 'ends_on': '2027-01-10'}
+                 'starts_on': repeat['workspace']['starts_on'], 'ends_on': repeat['workspace']['ends_on']}
     }).model_dump(mode='json')
     repeat['policies'].append(quota)
+    # The snapshot already contains the full synthetic block, which has no publications.
+    start, end = quota_context_bounds(quota, repeat['organisation']['timezone'])
+    repeat['quota_context'] = {'start': start.isoformat(), 'end': end.isoformat(), 'complete': True, 'publications': []}
     repeat['generation_options']['scoring']['weights']['rules'] = 100
     for draft in candidates(repeat):
         [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
@@ -155,7 +168,7 @@ def check_distinct_trainee_reach(data, ids, spec):
     line['who'] = {'conditions': [{'field': 'person_ids', 'values': trainees}]}
     line['settings']['allocation_preference'].update(supervisor_ids=[supervisor], count='distinct_trainees')
     favorite = policy(trial, ids['prefer_first'])['definition']['scope']
-    favorite.update(weekdays=[], person_ids=trainees[:1])
+    favorite.update(weekdays=list(range(7)), person_ids=trainees[:1])
     seed = spec['expect']['seed_robustness']['seeds'][0]
     for result in (greedy(trial, 5, deterministic=True), solve(trial, seed)):
         candidate = feasible(trial, result)
@@ -185,8 +198,6 @@ def check_distinct_trainee_reach(data, ids, spec):
     assert evaluate(trial)['trainee_places'][0]['filled'] == 1
     trial['organisation']['week_start'] = 1
     assert evaluate(trial)['trainee_places'][0]['filled'] == 2
-
-
 @register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']

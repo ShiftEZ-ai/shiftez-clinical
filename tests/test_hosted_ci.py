@@ -6,10 +6,12 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
 import xml.etree.ElementTree as ET
+from fnmatch import fnmatchcase
 
 import pytest
 
@@ -64,7 +66,7 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(trusted_ci.policy, "pr_test_base", resolve_parent)
     rebuilt = object()
-    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement: rebuilt)
+    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: rebuilt)
 
     seal = hosted_ci.digest(candidate)
     run = trusted_ci.runner_plan
@@ -110,6 +112,205 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
         assert run(base, False, "browser", 1, seal) is rebuilt
     monkeypatch.delenv("CI_CHECKS_PLAN")
     assert run(base, False, "browser", 1, seal) is rebuilt
+
+
+@pytest.mark.parametrize(("path", "labels", "full"), [
+    ("apps/api/services/test_owner.py", [], False),
+    (".github/workflows/ci.yml", [], True),
+    ("ci/bootstrap-settings.json", [], True),
+    ("requirements/test.lock", [], True),
+    ("package-lock.json", [], True),
+    ("requirements/ci-toolchain.lock.json", [], True),
+    ("tests/quarantine.json", [], True),
+    ("tests/quarantine.py", [], True),
+    ("pyproject.toml", [], True),
+    ("package.json", [], True),
+    ("tests/example_plugin.py", [], True),
+    ("tests/example_hooks.py", [], True),
+    ("sitecustomize.py", [], True),
+    ("tsconfig.build.json", [], True),
+    ("vite.config.ts", [], True),
+    ("requirements/ci-runtimes.json", [], True),
+    ("scripts/workflow_helper.py", [], True),
+    ("tests/control_unreadable.py", [], True),
+    ("apps/web/src/generated.ts", [], True),
+    ("tests/conftest.py", [], True),
+    ("tests/shared_fixture.py", [], True),
+    ("scripts/unowned.py", [], True),
+    ("apps/api/services/test_owner.py", [{"name": "full-ci"}], True),
+    # Append cases to keep pytest's positional IDs for existing label lists.
+    ("apps/api/services/test_large_owner.py", [], False),
+])
+def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, path, labels, full):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    doc = "docs/example.md"
+    unit = "tests/test_owned_api.py"
+    changed = {path, doc}
+    browser = trusted_ci.PR_BROWSER_SMOKE
+    required = (trusted_ci.PR_SMOKE - {browser}) | {"tests/test_organisation_isolation.py", unit}
+    files = sorted(required | {browser, "tests/test_unrelated.py"})
+    event = {"repository": {"default_branch": "main"},
+             "pull_request": {"base": {"ref": "main"}, "labels": labels}}
+    unit_inventory = set(files) - {browser}
+    small = not full and path == "apps/api/services/test_owner.py"
+    unit_seconds = 24 if small else 70
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert set(paths) == changed and inventory == set(files)
+        assert direct_only and optional_unowned == {doc}
+        if path in {"tests/shared_fixture.py", "scripts/unowned.py"}:
+            return None
+        return {unit, browser}
+
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
+    monkeypatch.setattr(trusted_ci.policy, "pr_test_base", lambda *args: base)
+    revisions = {
+        "pyproject.toml": (b"[tool.pytest.ini_options]\naddopts = '-q'\n",
+                           b"[tool.pytest.ini_options]\naddopts = '-x'\n"),
+        "package.json": (b'{"scripts":{"check":"npm run lint"}}', b'{"scripts":{"check":"npm run test"}}'),
+        "tests/example_plugin.py": (None, b"def pytest_configure(config): pass\n"),
+        "tests/example_hooks.py": (b"pass\n", b"def pytest_configure(config): pass\n"),
+        "tests/control_unreadable.py": (b"pass\n", b"[\n"),
+    }
+
+    def policy_inventory(revision):
+        assert revision == base
+        return {"helpers": {"scripts/workflow_helper.py"}, "product_imports": set()}
+
+    def read_file(revision, file):
+        assert revision in (base, candidate) and file in changed
+        return revisions.get(file, (b"# previous\n", b"# changed\n"))[revision == candidate]
+
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", policy_inventory)
+    monkeypatch.setattr(trusted_ci.policy, "read_file", read_file)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
+    monkeypatch.setattr(trusted_ci, "pr_changed_files", lambda *args: changed)
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": dict.fromkeys(unit_inventory, unit_seconds)},
+                   "browser": {"files": {browser: 240}}},
+    })
+
+    plan = trusted_ci.plan(base, False, pr_unit_only=True)
+    assert plan["selection"] == trusted_ci.PR_UNIT_ONLY
+    assert plan["replicas"] == [1]
+    assert plan["suites"]["browser"]["shards"] == []
+    shards = plan["suites"]["unit"]["shards"]
+    assert len(shards) == (1 if small else 4 if full else 3)
+    expected = unit_inventory if full else required
+    assert {path for shard in shards for path in shard["files"]} == expected
+
+    inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
+    counts = {"unit": 25, "browser": 28}
+
+    def verify(candidate_plan):
+        return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
+                                                exact_base=True, pr_unit_only=True, trusted_sha=base,
+                                                pr_labels=labels)
+
+    assert verify(plan) == expected
+    with pytest.raises(ValueError, match="Unit-only plan differs"):
+        verify(dict(plan, replicas=[1, 2]))
+    plan["suites"]["browser"]["shards"] = [{"files": [browser]}]
+    with pytest.raises(ValueError, match="misclassifies"):
+        verify(plan)
+    plan["suites"]["browser"]["shards"] = []
+    with pytest.raises(ValueError, match="different duration weights"):
+        verify(dict(plan, duration_sha256="0" * 64))
+    plan["suites"]["unit"]["shards"] = (
+        [{"files": [path]} for path in sorted(expected)] if small else [{"files": sorted(expected)}]
+    )
+    with pytest.raises(ValueError, match="balanced shard count"):
+        verify(plan)
+    plan["suites"]["unit"]["shards"] = [{"files": sorted(trusted_ci.PR_SMOKE - {browser})}]
+    with pytest.raises(ValueError, match="Unit-only plan differs"):
+        verify(plan)
+
+    event["pull_request"]["base"]["ref"] = "release/v0.1.1"
+    with pytest.raises(ValueError, match="default-branch pull request"):
+        trusted_ci.plan(base, False, pr_unit_only=True)
+
+
+@pytest.mark.parametrize(("seconds", "cap", "smaller_count", "expected"), [
+    ({"a": 100, "b": 100, "c": 100}, 2, 2, 2),
+    ({"a": 360, "b": 10, "c": 10}, 4, 2, 2),
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 3),
+])
+def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(monkeypatch, seconds, cap, smaller_count, expected):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    shards = duration_shards(list(seconds), seconds, cap, smaller_count)
+    assert len(shards) == expected
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
+
+
+@pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [
+    ({"apps/api/services/example.py"}, b"A\0tests/test_browser_new.py\0", False, False),
+    ({"tests/test_removed.py", "tests/test_renamed.py"}, b"", True, False),
+    ({"tests/shared_fixture.py"}, b"M\0apps/api/services/example.py\0", False, True),
+])
+def test_pr_unit_ownership_widens_for_drift_deletion_and_shared_fixtures(
+        monkeypatch, changed, drift, deleted, reads_owners):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    base, candidate, trusted = "a" * 40, "b" * 40, "c" * 40
+    files = trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS | {
+        "tests/test_organisation_isolation.py", "tests/test_unrelated.py", "tests/test_renamed.py",
+    }
+
+    def git(*args):
+        if args[0] == "merge-base":
+            assert args == ("merge-base", "--is-ancestor", base, trusted)
+            return b""
+        assert "--name-status" in args and args[-3:] == (base, trusted, "--")
+        return drift
+
+    def read_file(revision, path):
+        if deleted and revision == candidate and path == "tests/test_removed.py":
+            return None
+        return b"pass\n"
+
+    def control_inventory(revision):
+        assert revision == base
+        return {"helpers": set(), "product_imports": set()}
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert reads_owners and direct_only
+        assert set(paths) == changed and inventory == files and not optional_unowned
+        return None
+
+    monkeypatch.setattr(trusted_ci.policy, "git", git)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", control_inventory)
+    monkeypatch.setattr(trusted_ci.policy, "read_file", read_file)
+    monkeypatch.setattr(trusted_ci.policy, "tier", lambda *args: (2, "test input"))
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+    selected = trusted_ci.pr_unit_files(changed, files, base=base, candidate=candidate,
+                                        trusted_sha=trusted if drift else base)
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
+
+
+@pytest.mark.parametrize("owners", [[], {"tests/test_missing.py"}])
+def test_pr_unit_selection_refuses_malformed_ownership(monkeypatch, owners):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    monkeypatch.setattr(trusted_ci, "pr_test_controls", lambda *args: False)
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": lambda *a, **kw: owners})
+    with pytest.raises(ValueError, match="Could not verify affected test ownership"):
+        trusted_ci.pr_unit_files({"scripts/example.py"}, trusted_ci.PR_SMOKE,
+                                 base="base", candidate="candidate", trusted_sha="base")
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", "", "unknown"])
@@ -190,6 +391,110 @@ def test_success_requires_complete_original_execution(tmp_path, monkeypatch):
     assert not (tmp_path / "push-retry.xml").exists()
 
 
+def test_shard_records_attributed_and_unattributed_python_coverage(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    (tmp_path / "apps/api").mkdir(parents=True)
+    (tmp_path / "apps/__init__.py").touch()
+    (tmp_path / "apps/api/__init__.py").touch()
+    (tmp_path / "apps/api/shared.py").write_text("SETTING = 1\n", encoding="utf-8")
+    (tmp_path / "apps/api/helper.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "apps/api/worker.py").write_text(
+        "from apps.api.helper import run\ndef work():\n    return run()\n", encoding="utf-8",
+    )
+    (tmp_path / "packages/contracts").mkdir(parents=True)
+    (tmp_path / "packages/__init__.py").touch()
+    (tmp_path / "packages/contracts/__init__.py").touch()
+    (tmp_path / "packages/contracts/sample.py").write_text("CONTRACT = 2\n", encoding="utf-8")
+    (tmp_path / "migrations").mkdir()
+    (tmp_path / "migrations/__init__.py").touch()
+    (tmp_path / "migrations/sample.py").write_text("REVISION = 2\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    path = "tests/test_covered.py"
+    (tmp_path / path).write_text(
+        "from apps.api.shared import SETTING\n"
+        "def test_worker():\n"
+        "    from apps.api.worker import work\n"
+        "    from packages.contracts.sample import CONTRACT\n"
+        "    from migrations.sample import REVISION\n"
+        "    assert work() == SETTING + 1 == CONTRACT == REVISION\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["browser", "quarantine", "cpu_budget", "wall_benchmark"]\n'
+        '[tool.coverage.run]\nsource = ["apps/api"]\n', encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("CI_RECORD_TEST_IMPACT", "true")
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
+    artifacts = tmp_path / "artifacts"
+    shard = artifacts / "ci-test-1-unit-1-1/reports"
+    shard.mkdir(parents=True)
+    report = shard / "junit.xml"
+    receipt = trusted_ci.invocation_receipt([path], "unit", report, [], "2", None)
+    data = report.with_suffix(".impact.json")
+    assert receipt["exit_code"] == 0
+    assert receipt["sha256"][data.name] == trusted_ci.canaries.sha(data)
+    captured = json.loads(data.read_bytes())
+    assert captured["observed"] == [path]
+    assert captured["owners"]["apps/api/worker.py"] == [path]
+    assert captured["owners"]["apps/api/helper.py"] == [path]
+    assert captured["owners"]["packages/contracts/sample.py"] == [path]
+    assert captured["owners"]["migrations/sample.py"] == [path]
+    assert "apps/api/shared.py" in captured["unattributed"]
+    assert captured["incomplete"] == []
+    assert not captured["outside_checkout"]
+    (shard / "shard-receipt.json").write_text(json.dumps({"reports": [receipt]}), encoding="utf-8")
+    plan = {"sha": "a" * 40, "tree": "b" * 40, "inventory_sha256": hosted_ci.digest([path]),
+            "smoke": False, "replicas": [1], "suites": {"unit": {"shards": [{"files": [path]}]}}}
+    impact = trusted_ci.impact_coverage.merge_observations(plan, artifacts, "fixture")
+    assert impact["owners"] == captured["owners"]
+    assert impact["unattributed"] == captured["unattributed"]
+    assert impact["tests"] == [path]
+    nightly = dict(plan, replicas=[1, 2])
+    with pytest.raises(ValueError, match="Missing or unexpected shard artifacts"):
+        trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture")
+    second = artifacts / "ci-test-1-unit-1-2/reports"
+    second.mkdir(parents=True)
+    for source in (data, shard / "shard-receipt.json"):
+        (second / source.name).write_bytes(source.read_bytes())
+    assert trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture") == dict(impact, replicas=[1, 2])
+    data.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing or changed test impact observations"):
+        trusted_ci.impact_coverage.merge_observations(nightly, artifacts, "fixture")
+
+
+def test_browser_impact_follows_the_requested_assets_and_their_imports(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    (tmp_path / "apps/web/src").mkdir(parents=True)
+    (tmp_path / "apps/web/src/page.ts").write_text('import "./shared.js"\n', encoding="utf-8")
+    (tmp_path / "apps/web/src/shared.ts").touch()
+    (tmp_path / "apps/web/src/unrelated.ts").touch()
+    (tmp_path / "apps/web/public/assets").mkdir(parents=True)
+    (tmp_path / "apps/web/public/assets/page.css").touch()
+    (tmp_path / "apps/web/public/index.html").touch()
+    covered = "tests/test_browser_covered.py"
+    unresolved = "tests/test_browser_without_assets.py"
+    observed = {covered + "::test_covered", unresolved + "::test_unknown"}
+    assets = [f"/assets/{'a' * 64}/page.js", "/assets/page.css", "/assets/../private.css"]
+    (tmp_path / "browser-assets-fixture.jsonl").write_text(
+        json.dumps([covered + "::test_covered", assets]) + "\n", encoding="utf-8",
+    )
+    impact = {"owners": {}}
+    trusted_ci.impact_coverage.add_browser_observations(
+        impact, tmp_path, tmp_path, observed, trusted_ci.TRUSTED / "scripts/affected_tests.py",
+    )
+    assert impact["owners"] == dict.fromkeys(("apps/web/src/page.ts", "apps/web/src/shared.ts",
+                                             "apps/web/public/assets/page.css", "apps/web/public/index.html"), [covered])
+    assert impact["frontend_incomplete"] == [unresolved]
+
+
 def test_browser_retry_enables_tracing_for_failed_nodes(tmp_path, monkeypatch):
     """The first attempt now supplies the failure evidence. Keep the collected node ID."""
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
@@ -252,7 +557,8 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
                  "suites": {"unit": {"shards": [{"files": [path]}]}}}
     calls = []
 
-    def invocation(targets, suite, report, extra, workers, base_targets, *, partial):
+    def invocation(targets, suite, report, extra, workers, base_targets, *, partial, nightly_nodes):
+        assert not nightly_nodes
         calls.append((targets, workers))
         nodes = [red, listed, quarantined, new_flake] if targets == [path] else targets
         cases = ET.Element("testsuite")
@@ -279,7 +585,7 @@ def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
     monkeypatch.setenv("CI_UNIT_WORKERS", "4")
     monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "run", "--base-sha", "c" * 40,
                                      "--suite", "unit", "--shard", "1", "--plan-sha256", hosted_ci.digest(candidate)])
-    monkeypatch.setattr(trusted_ci, "plan", lambda *_: candidate)
+    monkeypatch.setattr(trusted_ci, "plan", lambda base, measurement, *, pr_unit_only=False: candidate)
     monkeypatch.setattr(trusted_ci, "invocation", invocation)
     monkeypatch.setattr(trusted_ci.hardening, "load", lambda: {"node_census": False})
     trusted_ci.main()
@@ -321,6 +627,89 @@ def test_scoped_shard_accepts_only_verified_deselection(tmp_path, monkeypatch):
     trusted_ci.canaries.verify_directory(tmp_path, partial=True)
     with pytest.raises(ValueError, match="Reported node set differs"):
         trusted_ci.canaries.verify_directory(tmp_path)
+
+
+def test_nightly_selection_is_bound_to_merge_groups_and_keeps_protected_tests(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    selection = trusted_ci.nightly_selection()
+    protected = set(re.findall(r"tests/[\w/-]+\.py", (trusted_ci.TRUSTED / "AGENTS.md").read_text(encoding="utf-8")))
+    protected.update({
+        "tests/test_approval_completeness.py",
+        "tests/test_self_approval.py",
+        "tests/test_scheduling_fact_approvals.py",
+        "tests/test_scheduling_fact_self_approval.py",
+        "tests/test_policy_transition_approvals.py",
+        "tests/test_review_routes.py",
+        "tests/test_review_input_lock.py",
+        "tests/test_policy_approval_withdraw.py",
+        "tests/test_accounts.py",
+        "tests/test_security.py",
+        "tests/test_browser_operator_role_coverage.py",
+        "tests/test_client_role_action.py",
+        "tests/test_org_settings_authority_parity.py",
+        "tests/test_directory_endpoint.py",
+        "tests/test_person_record.py",
+        "tests/test_person_accounts.py",
+        "tests/test_client_contacts.py",
+        "tests/test_contact_configuration.py",
+        "tests/test_audience_calendar_reads.py",
+        "tests/test_publication_audience.py",
+        "tests/test_rotation_attachment_access.py",
+    })
+    guarded = ("*independence*", "*permission*", "*privacy*", "*calendar_feed*", "*read_authority*")
+    misplaced = {path for path in selection if path in protected
+                 or any(fnmatchcase(Path(path).name, pattern) for pattern in guarded)}
+    assert not misplaced, f"Protected tests must run in the merge queue: {sorted(misplaced)}"
+    nodes = sorted(node for row in selection.values() for node in row["nodes"])
+    assert nodes
+    monkeypatch.chdir(trusted_ci.TRUSTED)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda base: {"replicas": [1]})
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    queue = trusted_ci.plan(trusted_ci.hosted.git("rev-parse", "HEAD"), measurement=False)
+    assert trusted_ci.verify_nightly_selection(queue, merge_group=True) == set(nodes)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    nightly = trusted_ci.plan(queue["base_sha"], measurement=False)
+    assert "nightly_nodes" not in nightly
+    assert trusted_ci.verify_nightly_selection(nightly, merge_group=False) == set()
+    with pytest.raises(ValueError, match="differs from protected policy"):
+        trusted_ci.verify_nightly_selection({"nightly_nodes": nodes[1:]}, merge_group=True)
+    with pytest.raises(ValueError, match="differs from protected policy"):
+        trusted_ci.verify_nightly_selection({"nightly_nodes": nodes}, merge_group=False)
+
+
+def test_nightly_node_executes_in_the_full_suite_and_has_a_queue_representative(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    source = "tests/test_sample.py"
+    (tmp_path / "tests").mkdir()
+    (tmp_path / source).write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', [1, 2])\n"
+        "def test_a(value):\n"
+        "    assert value == 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "fixture")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: "a" * 40)
+    deferred = source + "::test_a[2]"
+    queued = trusted_ci.canonical_node(deferred)
+    queue_report = tmp_path / "queue.xml"
+    queue = trusted_ci.invocation_receipt([source], "unit", queue_report, [], "0", None, nightly_nodes=[queued])
+    assert queue["exit_code"] == 0
+    assert json.loads(queue_report.with_suffix(".selection.json").read_bytes()) == [source + "::test_a[1]"]
+    assert json.loads(queue_report.with_suffix(".deselected.json").read_bytes()) == [deferred]
+    nightly_report = tmp_path / "nightly.xml"
+    nightly = trusted_ci.invocation_receipt([source], "unit", nightly_report, [], "0", None)
+    assert trusted_ci.canaries.failed_nodes(trusted_ci.canaries.report_cases(nightly_report, nightly)) == [deferred]
+    with pytest.raises(ValueError, match="absent from the candidate collection"):
+        trusted_ci.nightly_deselections([source + "::test_a[1]"], {queued}, ())
 
 
 @pytest.mark.parametrize("private,counts", [
@@ -375,3 +764,21 @@ def test_collection_receipts_keep_selected_and_deselected_nodes(tmp_path, worker
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(report.with_suffix(".selection.json").read_text()) == ["test_sample.py::test_selected"]
     assert json.loads(report.with_suffix(".deselected.json").read_text()) == ["test_sample.py::test_omitted"]
+
+
+def test_crashed_worker_reports_the_running_test(tmp_path):
+    source = tmp_path / "test_sample.py"
+    # Match pytest-timeout's hard exit without waiting for a timer.
+    source.write_text("import os\ndef test_times_out():\n    os._exit(1)\n", encoding="utf-8")
+    report = tmp_path / "junit.xml"
+    env = {**os.environ, "PYTHONPATH": str(Path(hosted_ci.__file__).parent)}
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "hosted_ci", "-p", "no:cacheprovider",
+               "--confcutdir=" + str(tmp_path), str(source), "-n", "1", "--dist", "worksteal",
+               "--max-worker-restart=0", "--junitxml=" + str(report)]
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "test_sample.py::test_times_out" in output
+    assert "INTERNALERROR" not in output
+    case = ET.parse(report).find(".//testcase[@classname='test_sample'][@name='test_times_out']")
+    assert case is not None and case.find("error") is not None

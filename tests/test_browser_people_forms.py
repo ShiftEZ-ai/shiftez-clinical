@@ -191,7 +191,7 @@ def test_person_edit_is_live_after_reload_and_offers_undo(browser, live_server, 
 
 def test_editing_job_title_preserves_contacts_omitted_from_people_list(browser, live_server, h):
     p = person(h, 1)
-    numbers = {"work_phone": "555018811", "work_extension": "4321", "pager": "551122"}
+    numbers = {"work_phone": "5550181", "work_extension": "4321", "pager": "551122"}
     h.configure("people", {"display_name": p["display_name"], **numbers}, p["id"], p["revision"])
     for typ in h.get("admin", "/api/contact-types")["contact_types"]:
         if typ["legacy_field"] in numbers:

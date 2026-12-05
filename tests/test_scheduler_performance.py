@@ -6,6 +6,7 @@ CPU-time limits exclude other processes' contention and only catch big regressio
 """
 import copy
 import gc
+import hashlib
 import json
 import time
 import uuid
@@ -15,7 +16,7 @@ import pytest
 
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
-from tests.scheduler_departments import apply, assert_no_mandatory_single_addition, department
+from tests.scheduler_departments import apply, assert_no_mandatory_single_addition, department, weekly_supervision_department
 
 
 @pytest.fixture
@@ -346,10 +347,100 @@ def test_weighted_objective_is_bounded_for_150_people_and_532_sessions(weighted_
     assert result['model_size']['constraints'] < 300_000, evidence
 
 
+def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_department_harness, request):
+    from ortools.sat.python import cp_model
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import cp_sat, solver_resume
+    from packages.domain.solver_control import SolverControl
+
+    # Frozen reference for the paired benchmark.
+    def old_pack(value):
+        if type(value) in (str, int, float, bool, type(None)):
+            return value
+        if isinstance(value, cp_model.IntVar):
+            return {'variable': value.index}
+        if isinstance(value, cp_model.LinearExpr):
+            flat = cp_model.FlatIntExpr(value)
+            return {'expression': [[variable.index for variable in flat.vars], list(flat.coeffs), flat.offset]}
+        if isinstance(value, dict):
+            items = [(key, item) for key, item in value.items()
+                     if not isinstance(key, str) or not key.startswith('_') or key in solver_resume.SEMANTIC_PREPARATION_KEYS]
+            if all(isinstance(key, str) for key, _ in items):
+                return {'mapping': {key: old_pack(item) for key, item in items}}
+            return {'mapping': [[old_pack(key), old_pack(item)] for key, item in items]}
+        if isinstance(value, (tuple, set)):
+            return {'tuple' if isinstance(value, tuple) else 'set': [old_pack(item) for item in value]}
+        if isinstance(value, list):
+            return [old_pack(item) for item in value]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')
+
+    data, _ = department(stable_department_harness, 7, people=150, days=28, rules='full', leave_rate=.05, clinics=9)
+    options = GenerationOptions.model_validate(data.get('generation_options', {}))
+    prepared = cp_sat._prepare(data, 60, 1, SolverControl(), options, False, False)
+    assert 'model' in prepared, prepared.get('status')
+    model = prepared['model']
+    key = solver_resume.resume_key(data, options, False, False)
+    payload = {name: value for name, value in prepared.items() if name != 'model'}
+    state = {'key': key, 'model': str(model.proto), 'hint': [], 'has_solution': False}
+    before, after = ('before', old_pack), ('after', solver_resume.pack)
+    runs = []
+    for pair in ((before, after), (after, before), (before, after)):
+        for name, pack in pair:
+            gc.collect()
+            started, cpu_started = time.perf_counter(), time.process_time()
+            packed = pack(payload)
+            wall, cpu = time.perf_counter() - started, time.process_time() - cpu_started
+            encoded = solver_resume.compress_state({**state, 'prepared': packed})
+            runs.append({'implementation': name, 'wall_seconds': wall, 'cpu_seconds': cpu,
+                         'checkpoint_sha256': hashlib.sha256(encoded['data'].encode('ascii')).hexdigest()})
+            del packed, encoded
+    request.node.user_properties.append(('generation_checkpoint_packing', json.dumps({
+        'people': len(data['people']), 'sessions': len(data['shifts']), 'seed': 7, 'resume_key': key,
+        'variables': len(model.proto.variables), 'constraints': len(model.proto.constraints), 'runs': runs,
+    })))
+    assert len({run['checkpoint_sha256'] for run in runs}) == 1
+
+
 @pytest.mark.cpu_budget
 def test_weighted_department_150_people_532_sessions_cpu_budget(weighted_department_measurement):
     _, evidence = weighted_department_measurement
     assert evidence['timings']['cpu_seconds'] < _budget(180), evidence
+
+
+@pytest.fixture(scope='module')
+def weekly_supervision_measurement(scale_harness):
+    data = weekly_supervision_department(scale_harness('h'))
+    assert len(data['people']) == 150
+    assert len(data['shifts']) == 532
+    began, cpu = time.perf_counter(), time.process_time()
+    result = generate(data, 240, workers=2, feasibility_only=True)
+    return data, result, time.process_time() - cpu, time.perf_counter() - began
+
+
+def test_department_month_solves_with_weekly_supervision(weekly_supervision_measurement):
+    data, result, _, _ = weekly_supervision_measurement
+    assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, result['status']
+    assert result['status'] == 'candidate_feasible'
+    size = result['model_size']
+    candidate_entries = len(data['people']) * len(data['shifts'])
+    assert 0 < size['variables'] < candidate_entries, size
+    assert 0 < size['constraints'] < 3 * candidate_entries, size
+    assert any(row['participant'].get('supervisor_person_id') for row in result['additions'])
+    assert evaluate(apply(data, result))['error_count'] == 0
+
+
+@pytest.mark.cpu_budget
+def test_department_weekly_supervision_cpu_budget(weekly_supervision_measurement):
+    _, _, cpu, _ = weekly_supervision_measurement
+    assert cpu < _budget(180), cpu
+
+
+@pytest.mark.wall_benchmark
+def test_department_weekly_supervision_wall_budget(weekly_supervision_measurement):
+    _, _, _, wall = weekly_supervision_measurement
+    assert wall < 240, wall
 
 
 def test_fractional_hours_amount_dial_compiles_at_department_scale(h):

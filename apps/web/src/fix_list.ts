@@ -284,6 +284,8 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     since,s.checking?el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),s.checking_words||summaryCheckWords(s)||'Checking…'):s.checked_at?el('span',{class:'muted'},checkedAgo(s.checked_at)):'');
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
+/** Whether a list's causes are the ones `s` counts: a check view never lists causes of another check (issue 2429). */
+export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'>)=>byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
 /** The Planner's Fix list panel (FIXLIST-UX direction A): the gate, every must-fix cause open (the one in focus with its
  *  fix in place), then Could improve collapsed. The same rows as the page, Home and the run card (fixRow). */
 export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTMLElement[]{

@@ -18,7 +18,7 @@ from .recurrence import inactive
 from .conditions import active_rules, counting_key, counting_views
 from .fairness import goal_reports, quota_goal_reports, report_weights, share_value, unit_for_amount
 from .patterns import SHAPE_KINDS, wish_outcomes
-from .quotas import quota_identity
+from .quotas import quota_identity, quota_row_deficit
 from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, coverage_satisfaction, reduced_component_weights, goal_cost
 from .time import aware, duration_hours
 from .validation import finding_observations, index_person_rows, named_people, policy_applies, session_scope
@@ -357,7 +357,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
         if not policy or row['status'] == 'unresolved' or (row['policy_id'], row.get('line_id')) in unscored_caps:
             continue
         if row['comparison'] == 'target' or row['severity'] == 'advisory':
-            cost = 0.0 if row['status'] in {'met', 'excepted'} else min(1.0, abs(row.get('difference', row['actual'] - row['amount'])) / max(abs(row['amount']), 1))
+            cost = min(1.0, quota_row_deficit(row) / max(abs(row['amount']), 1))
             quota_weight += settings['strengths'][row.get('strength', policy['definition'].get('strength', 'medium'))]
             amount = format(row['amount'], '.2f' if row['comparison'] == 'target' else 'g')
             items[quota_identity(row), row['person_id']] = [

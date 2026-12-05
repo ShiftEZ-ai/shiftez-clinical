@@ -9,6 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import event_delivery
+from packages.contracts.schemas import NotificationRow
 from tests.outbox_support import process_one_after_undo as process_one
 
 
@@ -129,8 +130,19 @@ def test_read_and_mark_all_do_not_acknowledge_event(h):
     h.command("staff", "notification.ack_all", {"reason": "Read inbox"})
     assert own_receipt(h, occurrences[0])["acknowledged_at"] is None
     note = notes(h)[0]
-    h.command("staff", "notification.acknowledge", {"reason": "Explicit acknowledgement"}, note["id"], note["revision"])
-    assert own_receipt(h, occurrences[0])["acknowledged_at"]
+    key = "acknowledge-event-notice"
+    args = ("staff", "notification.acknowledge", {"reason": "Explicit acknowledgement"}, note["id"], note["revision"])
+    acknowledged = h.command(*args, key=key)
+    receipt = own_receipt(h, occurrences[0])
+    assert receipt["acknowledged_at"]
+    retried = h.command(*args, key=key)
+    recovered = h.get("staff", "/api/commands/" + key)["result"]
+    [listed] = notes(h)
+    for result in (acknowledged, retried, recovered):
+        assert result["receipt_id"] == acknowledged["receipt_id"]
+        assert result["receipt"] == receipt
+        assert result["notification"] == result["notifications"][0]
+        assert NotificationRow.model_validate(result["notification"]).model_dump(mode="json") == listed
 
 
 def test_acknowledgement_refuses_cancelled_and_no_longer_matching_occurrences(h):

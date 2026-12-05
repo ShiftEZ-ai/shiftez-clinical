@@ -261,7 +261,7 @@ def test_compact_configuration_preview_keeps_review_decisions_visible(browser, l
         page.keyboard.press('Escape')
         expect(scope).to_have_count(0)
         expect(impact.get_by_role('button', name='What this preview checks', exact=True)).to_be_focused()
-        assert not any(p['display_name'] == 'Fictional compact review' for p in h.get('admin', '/api/catalogues')['people'])
+        assert not any(p['display_name'] == 'Fictional compact review' for p in h.get('admin', '/api/catalogues?people_scope=department')['people'])
     finally:
         close_preview(context, page)
 
@@ -313,7 +313,10 @@ GOVERNANCE = 'Membership labels do not establish clinical authority. Clinical re
 @pytest.mark.parametrize('width', [1440, 390])
 def test_credentialer_relationship_form_keeps_controls_and_save_visible(browser, live_server, h, width):
     """This sibling uses the shared grid, but relationship writes do not have a configuration-impact preview."""
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Fictional contained eligibility person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer', {'width': width, 'height': 900})
     try:
@@ -347,7 +350,11 @@ def test_credentialer_relationship_form_keeps_controls_and_save_visible(browser,
     ('credentialer', 'Grant skill', 'Grant skill', 'Skill'),
 ])
 def test_relationship_forms_show_governance_and_required_marks(browser, live_server, h, width, role, action, title, label):
+    from .governance_support import add_current_rank
+
     person = h.configure('people', {'display_name': 'Fictional authority help person'})['record']
+    if role == 'credentialer':
+        add_current_rank(h, person['id'])
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     try:
         navigate(page, 'people')
@@ -400,7 +407,7 @@ def test_review_keeps_completed_impact_and_creates_person_on_first_save(browser,
         for route in held:
             route.continue_()
         expect(dialog).to_have_count(0)
-        people = h.get('admin', '/api/catalogues')['people']
+        people = h.get('admin', '/api/catalogues?people_scope=department')['people']
         assert any(person['display_name'] == 'Fictional reviewed person' for person in people)
     finally:
         context.close()
@@ -416,12 +423,12 @@ def test_changed_values_are_checked_before_saving_and_a_harmless_check_saves_on_
         expect(dialog.get_by_text('Checking the impact. Nothing has been saved.', exact=True)).to_be_attached()
         form_submit(dialog).click()
         # Nothing is saved while the check for the changed values is still being worked out.
-        assert not any(person['display_name'] == 'Fictional changed name' for person in h.get('admin', '/api/catalogues')['people'])
+        assert not any(person['display_name'] == 'Fictional changed name' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
         for route in held:
             route.continue_()
         # The check for exactly these values changes nothing: the same click saves (no second click asked for).
         expect(dialog).to_have_count(0)
-        people = h.get('admin', '/api/catalogues')['people']
+        people = h.get('admin', '/api/catalogues?people_scope=department')['people']
         assert any(person['display_name'] == 'Fictional changed name' for person in people)
         assert not any(person['display_name'] == 'Fictional original name' for person in people)
     finally:
@@ -438,7 +445,7 @@ def test_unchanged_form_rejects_stale_shared_inputs_and_explicit_recalculation_r
         assert saved.value.status == 409
         assert saved.value.json()['error']['code'] == 'STALE_PREVIEW'
         expect(dialog.get_by_role('alert').filter(has_text='Recalculate configuration impact.')).to_be_visible()
-        assert not any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues')['people'])
+        assert not any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
 
         calculate = dialog.get_by_role('button', name='Calculate again', exact=True)
         calculate.focus()
@@ -450,7 +457,7 @@ def test_unchanged_form_rejects_stale_shared_inputs_and_explicit_recalculation_r
         expect(calculate).to_be_focused()
         form_submit(dialog).click()
         expect(dialog).to_have_count(0)
-        assert any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues')['people'])
+        assert any(person['display_name'] == 'Fictional refreshed person' for person in h.get('admin', '/api/catalogues?people_scope=department')['people'])
     finally:
         context.close()
 
@@ -467,9 +474,9 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         dialog = page.get_by_role('dialog', name='Edit person')
         expect(dialog.get_by_text('Configuration checked.', exact=True)).to_be_visible()
         with page.expect_response(lambda r: r.url.endswith('/api/catalogue/preview') and r.request.method == 'POST') as preview:
-            dialog.get_by_label('Work phone', exact=True).fill('+966 11 000 1234')
+            dialog.get_by_label('Work phone', exact=True).fill('+1 555 0124')
         assert preview.value.status == 200
-        assert preview.value.json()['proposed']['work_phone'] == '+966 11 000 1234'
+        assert preview.value.json()['proposed']['work_phone'] == '+1 555 0124'
         impact = dialog.locator('section').filter(has=page.get_by_role('heading', name='Review configuration consequences', exact=True))
         expect(impact.get_by_text('Configuration checked.', exact=True)).to_be_visible()
         expect(impact.get_by_text(re.compile(r'active rotas? checked\.'))).to_have_count(0)
@@ -483,7 +490,7 @@ def test_contact_only_preview_explains_unchanged_scheduling_without_an_empty_fin
         expect(impact.get_by_role('table')).to_have_count(0)
         dialog.get_by_role('button', name='Save version', exact=True).click()
         expect(dialog).to_have_count(0)
-        saved = next(row for row in h.get('admin', '/api/catalogues')['people'] if row['id'] == person['id'])
-        assert saved['work_phone'] == '+966 11 000 1234'
+        saved = next(row for row in h.get('admin', '/api/catalogues?people_scope=department')['people'] if row['id'] == person['id'])
+        assert saved['work_phone'] == '+1 555 0124'
     finally:
         context.close()

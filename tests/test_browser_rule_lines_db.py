@@ -9,10 +9,10 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from packages.contracts.schemas import ROLE_LABELS
-from tests.governance_support import add_department_people, second_department
+from tests.governance_support import add_current_rank, add_department_people, second_department
 from apps.api.db import transaction
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, sign_in, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import rule_action, catalogue_rule, duplicate, flag, line, set_numbers, shot, weekly, weekly_group_conflict
 
 pytestmark = pytest.mark.browser
@@ -55,11 +55,39 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.get_by_role('dialog', name='Edit Max').get_by_role('radio', name='Advisory').click()  # segmented(): a radio group
         page.get_by_role('dialog', name='Edit Max').get_by_role('button', name='Save').click()
         expect(cell(everyone, 'Max')).to_have_text('4 Advisory · medium')
-        # Tab keeps the edit and opens the next cell (Shift+Tab the one before).
+        # Tab keeps the edit and opens the next cell (Shift+Tab the one before). Each edit's check answer redraws the table
+        # under the open editor (issue 2513): the editor moves to the new cell, named open, and one Escape still closes it.
+        check = '**/rules/catalogue/duties_per_week/check'
+        line_id = everyone.get_attribute('data-row')
         cell(everyone, 'Max').click()
-        page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True).press('Tab')
-        expect(page.get_by_role('dialog', name='Edit Target')).to_be_visible()
-        page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True).press('Shift+Tab')
+        with holding(page) as held:
+            def wait_for_check(number, value):
+                wait_until(page, lambda: any(
+                    line['id'] == line_id and line['numbers'].get(number, {}).get('value') == value
+                    for route in held[check] for line in route.request.post_data_json['lines']
+                ), f"The check for {number} {value} was never intercepted")
+
+            held.hold(check)
+            maximum = page.get_by_role('dialog', name='Edit Max').get_by_label('Max', exact=True)
+            maximum.fill('6')
+            maximum.press('Tab')
+            expect(page.get_by_role('dialog', name='Edit Target')).to_be_visible()
+            wait_for_check('max', 6)
+            drawn = cell(everyone, 'Target').element_handle()
+            held.release(check)
+            page.wait_for_function('td => !td.isConnected', arg=drawn)  # the Tab edit's check landed and redrew the table
+            expect(cell(everyone, 'Target')).to_have_attribute('aria-expanded', 'true')
+            held.hold(check)
+            target = page.get_by_role('dialog', name='Edit Target').get_by_label('Target', exact=True)
+            target.fill('2')
+            target.press('Shift+Tab')
+            expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
+            wait_for_check('target', 2)
+            drawn = cell(everyone, 'Max').element_handle()
+            expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
+            held.release(check)
+            page.wait_for_function('td => !td.isConnected', arg=drawn)
+        expect(cell(everyone, 'Max')).to_have_attribute('aria-expanded', 'true')
         expect(page.get_by_role('dialog', name='Edit Max')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Edit Max')).to_have_count(0)
@@ -332,6 +360,7 @@ def test_history_shows_a_scope_change_past_the_shortened_list(browser, live_serv
         extra = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Scope person {n}') for n in range(3)]
         add_department_people(h, db, extra)
         people = [*h.seed['people'], *(p.id for p in extra)]
+    add_current_rank(h, *people[len(h.seed['people']):])
     who = lambda ids: {'conditions': [{'field': 'person_ids', 'values': ids}]}  # noqa: E731
     first = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}}, who=who(people[:5]))])
     lines = first['definition']['rule']['lines']
@@ -347,5 +376,33 @@ def test_history_shows_a_scope_change_past_the_shortened_list(browser, live_serv
         expect(changed).to_contain_text('→')
         expect(changed).not_to_contain_text('(note or settings)')
         expect(changed).not_to_contain_text('more')
+    finally:
+        context.close()
+
+
+def test_history_names_a_scope_change_when_person_labels_are_withheld(browser, live_server, h):
+    flag(h)
+    first, second = [h.configure('people', {'display_name': f'Synthetic unranked scope {index}'})['record']
+                     for index in (1, 2)]
+
+    def scope(person):
+        return {'conditions': [{'field': 'person_ids', 'values': [person['id']]}]}
+
+    policy = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}}, who=scope(first))])
+    lines = policy['definition']['rule']['lines']
+    lines[0]['who'] = scope(second)
+    revised = h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week',
+        'expected_policy_id': policy['id'], 'expected_revision': policy['revision'], 'lines': lines,
+        'acknowledged_overlaps': [], 'reason': 'Change synthetic scope'})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Agreed'}, revised['id'], revised['revision'])
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        navigate(page, 'rules/duties_per_week')
+        rule_action(page, 'History')
+        changed = page.get_by_role('dialog', name=re.compile('^History')).locator('.rc-diff-changed').first
+        expect(changed).to_contain_text('scope changed')
+        for person in (first, second):
+            expect(changed).not_to_contain_text(person['display_name'])
+            expect(changed).not_to_contain_text(person['id'])
     finally:
         context.close()

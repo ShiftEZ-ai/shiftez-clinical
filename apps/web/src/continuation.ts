@@ -22,12 +22,13 @@ export const continuationKey=(input:ContinuationPreviewInput)=>{const p=input.pr
 export const touchesDrafts=(changes:readonly LiveChange[]|null|undefined,ids:readonly string[])=>
   changes===null||!!changes?.some(c=>c.scope==='workspace'&&(c.id===null||ids.includes(c.id)));
 
-export type ContinuationOutcome=ContinuationPreview['status']|'stale'|'proposal'|'superseded'|'busy'|'error';
+export type ContinuationOutcome=ContinuationPreview['status']|'stale'|'proposal'|'allocation_quality_held'|'superseded'|'busy'|'error';
 /** What the review says: the server's answer, or what a refusal asks of the coordinator. */
 export function continuationOutcome(reply:ContinuationPreview|null,code?:string):ContinuationOutcome{
   if(reply)return reply.status;
   if(code==='STALE_REVISION'||code==='STALE_INPUTS')return 'stale';
   if(code==='RECONCILIATION_REQUIRED')return 'proposal';
+  if(code==='ALLOCATION_QUALITY_HELD')return 'allocation_quality_held';
   if(code==='RUN_SUPERSEDED')return 'superseded';
   if(code==='CHECK_BUSY')return 'busy';
   return 'error';

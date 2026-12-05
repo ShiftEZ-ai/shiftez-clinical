@@ -15,6 +15,56 @@ from .solver_rules import COMPILER_VERSION
 from .validation import evaluate, finding_observations
 from .finding_identity import finding_index, finding_key, finding_substance, recited_findings
 from .generation import citation_finding_key
+from .input_manifest import digest
+
+
+_SUPERVISION_COUNTERPART = {'SUPERVISOR_CAPACITY': 'SUPERVISOR_SCOPED_CAPACITY',
+                           'SUPERVISOR_SCOPED_CAPACITY': 'SUPERVISOR_CAPACITY'}
+
+
+def _supervision_key(finding):
+    """An exact observed cap, independent of whether the duty type or a rule supplied it."""
+    if (finding.get('code') not in _SUPERVISION_COUNTERPART or finding.get('severity') != 'error'
+            or finding.get('proven') is False or finding.get('implementation_error')
+            or not all(isinstance(finding.get(key), str) and finding[key]
+                       for key in ('shift_id', 'person_id', 'start', 'end', 'supervision_population'))
+            or bool(finding.get('rule_id')) != (finding['code'] == 'SUPERVISOR_SCOPED_CAPACITY')):
+        return None
+    semantic = finding_substance(finding)
+    detail = semantic.get('detail') or {}
+    maximum, scheduled = detail.get('maximum'), detail.get('scheduled')
+    extra = detail.get('permitted_extra', 0)
+    cap = detail.get('permitted_maximum', maximum)
+    if (any(type(value) is not int for value in (maximum, scheduled, extra, cap))
+            or maximum < 0 or extra < 0 or cap != maximum + extra or scheduled <= cap
+            or detail.get('supervisor_person_id', semantic['person_id']) != semantic['person_id']):
+        return None
+    try:
+        start, end = aware(semantic['start']), aware(semantic['end'])
+    except ValueError:
+        return None
+    if start >= end:
+        return None
+    # Retain scope evidence such as a counting bucket. Strength and overflow breakdown are source metadata.
+    for field in ('rule_severity', 'rule_strength', 'permitted_maximum', 'permitted_extra', 'supervisor_person_id'):
+        detail.pop(field, None)
+    if detail.get('slot') == 'max':
+        detail.pop('slot')
+    detail['maximum'] = cap
+    return digest({**semantic, 'code': 'SUPERVISOR_CAPACITY', 'start': start.isoformat(), 'end': end.isoformat()})
+
+
+def matching_supervision_sources(before, after):
+    """Map unmatched outcome keys to exact evidence from the other cap source."""
+    wanted = {key: (_SUPERVISION_COUNTERPART[row['code']], binding) for key, row in after.items()
+              if key not in before and (binding := _supervision_key(row)) is not None}
+    if not wanted:
+        return {}
+    sources = {}
+    for row in before.values():
+        if (binding := _supervision_key(row)) is not None:
+            sources.setdefault((row['code'], binding), row)
+    return {key: sources[binding] for key, binding in wanted.items() if binding in sources}
 
 
 def _problem(row):
@@ -35,6 +85,8 @@ def _problem(row):
 
 def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False):
     semantic = _problem(row)
+    # Same-source comparisons still allow a load improvement within the same constraint.
+    semantic.pop('supervision_population', None)
     detail = semantic.get('detail') or {}
     detail.pop('derived_findings', None)
     aggregate = (aggregate_coverage and semantic.get('code') == 'SCOPED_COVERAGE_GAP'
@@ -119,15 +171,17 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                 constraint, _, _, _ = _comparison_parts(finding, aggregate_coverage=aggregate_coverage,
                                                         citation_sensitive=True)
                 key = (key, constraint)
-            rows.append((finding, key, measures, interval))
+            rows.append((finding, key, measures, interval, is_finding))
             if interval:
                 boundaries[key].update(interval)
         observations.append(rows)
     boundaries = {key: sorted(values) for key, values in boundaries.items()}
+    alternate_sources = matching_supervision_sources(*indexes)
+    recited_sources = {}
     before = defaultdict(list)
     new, unchanged = [], 0
     for rows, previous in zip(observations, (True, False)):
-        for finding, key, measures, interval in rows:
+        for finding, key, measures, interval, is_finding in rows:
             if finding.get('proven') is False or finding.get('implementation_error'):
                 complete = False
             windows = [(None, None)]
@@ -152,6 +206,10 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                 continue
             if not changes:
                 unchanged += 1
+            elif (alternate_sources and is_finding and finding.get('code') in _SUPERVISION_COUNTERPART
+                    and (identity := finding_key(finding)) in alternate_sources):
+                unchanged += 1
+                recited_sources[identity] = alternate_sources[identity]
             else:
                 new.append({**{k: v for k, v in finding.items() if k != 'candidates'},
                             'change': 'new' if 'new' in changes else 'worse'})
@@ -174,7 +232,8 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                         'change': 'worse', 'message': 'Fewer eligible and available people can work this session.'})
     return RuleCheckComparison(new_or_worse_findings=new, unchanged_existing_count=unchanged,
                                comparison_complete=complete, no_new_problems=complete and not new,
-                               recited=recited_findings(*indexes)).model_dump()
+                               recited=[*recited_findings(*indexes),
+                                        *recited_findings(recited_sources, indexes[1])]).model_dump()
 
 
 def unchanged_input_issues(checks):
@@ -185,6 +244,58 @@ def unchanged_input_issues(checks):
         return False
     return sorted(json.dumps(i, sort_keys=True) for i in baseline['issues']) == sorted(
         json.dumps(i, sort_keys=True) for i in proposed['issues'])
+
+
+INFEASIBLE_BASELINE_REPAIR = 'infeasible_baseline_repair'
+
+
+def repair_evidence_required(checks):
+    baseline, proposed = (checks.get(phase, {}).get('status') for phase in ('baseline', 'proposed'))
+    # Two timeouts follow the ordinary incomplete-comparison rules.
+    return ((baseline == 'requirements_conflict' and proposed != 'requirements_conflict')
+            or (baseline == 'unknown_time_limit' and proposed not in {'unknown_time_limit', 'requirements_conflict'}))
+
+
+def _repair_baseline(check):
+    # An unresolved explanation does not undo the separate strict-model proof. Keep it in the
+    # receipt, but compare substantive observations rather than the attempt to name the cause.
+    return {**check, 'diagnostics': [d for d in check.get('diagnostics', []) if not (
+        d.get('code') == 'CONFLICT_EXPLANATION_UNRESOLVED' and d.get('strict_status') == 'INFEASIBLE'
+        and d.get('proven') is False and not d.get('implementation_error'))]}
+
+
+def _repair_evidence(snapshot, baseline, proposed, comparison):
+    from .conditions import active_rules
+    from .rule_lines import weakens_safety_rules
+
+    validation = proposed.get('validation') or {}
+    if (baseline.get('status') != 'requirements_conflict' or baseline.get('solver_status') != 'INFEASIBLE'
+            or proposed.get('status') != 'candidate_feasible' or proposed.get('solver_status') not in {'FEASIBLE', 'OPTIMAL'}
+            or not comparison['no_new_problems'] or validation.get('valid') is not True
+            or validation.get('error_count') != 0 or not isinstance(validation.get('findings'), list)
+            or ('quota_report' in validation and (validation['quota_report'] or {}).get('complete') is not True)
+            or proposed.get('conflict') or proposed.get('diagnostics') or proposed.get('fixed_breaches')
+            or any('fact_id' in binding for binding in snapshot['bindings'])
+            or snapshot['baseline'].get('scheduling_facts') != snapshot['proposed'].get('scheduling_facts')):
+        return None
+    # The saved-rota comparison has already checked diagnostics and candidate pools.
+    saved, candidate = ({'status': check['status'], 'findings': findings, 'diagnostics': [], 'candidate_evidence': []}
+                        for check, findings in ((baseline, baseline['findings']), (proposed, validation['findings'])))
+    if (any(f.get('severity') == 'error' for f in finding_observations(validation)) or not compare_findings(
+            saved, candidate, severities=('error', 'warning'), protect_intervals=False)['no_new_problems']):
+        return None
+    before, after = (active_rules(snapshot[phase]) for phase in ('baseline', 'proposed'))
+    groups = []
+    for rules in (before, after):
+        by_id = defaultdict(list)
+        for rule in rules:
+            by_id[rule['id']].append(rule)
+        groups.append(by_id)
+    changed = [rule for ident, rules in groups[0].items() if rules != groups[1].get(ident) for rule in rules]
+    if changed and weakens_safety_rules(changed, after):
+        return None
+    return {'kind': INFEASIBLE_BASELINE_REPAIR, 'baseline_solver_status': baseline['solver_status'],
+            'proposed_solver_status': proposed['solver_status'], 'safety': 'preserved'}
 
 
 def check(snapshot, *, progress=None, cancelled=None):
@@ -235,8 +346,14 @@ def check(snapshot, *, progress=None, cancelled=None):
     baseline, proposed = (results[p]['status'] for p in ('baseline', 'proposed'))
     comparison = RuleCheckComparison(new_or_worse_findings=[], unchanged_existing_count=0,
                                     comparison_complete=False, no_new_problems=False).model_dump()
+    repair = None
     if compare_problems:
-        comparison = compare_findings(results['baseline'], results['proposed'], protect_intervals=False)
+        repair_required = repair_evidence_required(results)
+        baseline_check = results['baseline']
+        if repair_required and baseline_check.get('solver_status') == 'INFEASIBLE':
+            baseline_check = _repair_baseline(baseline_check)
+        comparison = compare_findings(baseline_check, results['proposed'], protect_intervals=False,
+                                      severities=('error', 'warning') if repair_required else ('error',))
         for phase, result in results.items():
             data = snapshot[phase]
             expected = {(shift['id'], pid) for shift in data.get('shifts', [])
@@ -252,6 +369,10 @@ def check(snapshot, *, progress=None, cancelled=None):
             'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history'}}
         if not evaluations_complete or non_rules(snapshot['baseline']) != non_rules(snapshot['proposed']):
             comparison.update(comparison_complete=False, no_new_problems=False)
+        if repair_required:
+            repair = _repair_evidence(snapshot, baseline_check, results['proposed'], comparison)
+            if repair is None:
+                comparison.update(comparison_complete=False, no_new_problems=False)
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []
@@ -279,6 +400,7 @@ def check(snapshot, *, progress=None, cancelled=None):
     return {'status': outcome,
         'effect': effect,
         **comparison,
+        **({'repair_evidence': repair} if repair else {}),
         'checks': results, 'bindings': snapshot['bindings'],
         'input_fingerprint': snapshot['fingerprint'], 'compiler_version': COMPILER_VERSION,
         'checked_at': clock_now().isoformat(),

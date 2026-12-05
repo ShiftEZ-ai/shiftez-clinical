@@ -17,6 +17,8 @@ from packages.domain.worker_contract import OUTBOX_STATES
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=160)]
+# A short code for dense grids and print (people, ranks, duty types, services, locations): A-Z and 0-9, up to 6; '' = none.
+ShortCode = Annotated[str, StringConstraints(max_length=6, pattern=r'^[A-Z0-9]{0,6}$')]
 Email = Annotated[str, StringConstraints(pattern=r"^[^@\s\"]+@[^@\s\"]+\.[^@\s\"]+$", max_length=254)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 # A tag's length, and how many one person carries: the person form checks them under its field (generated.ts).
@@ -33,11 +35,18 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
+DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_TIMEOUT_MESSAGES = {
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
+    DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+}
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'CATALOGUE_BUSY': 'definite',
-    'COMMAND_WRITE_TIMEOUT': 'unknown',
+    COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',
+    DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
@@ -86,6 +95,8 @@ WorkspacePart = Literal['shifts', 'validation']
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
 
+
+PeopleCatalogueScope = Literal['active', 'department', 'organisation']
 
 # Every catalogue reader must declare its audience; unknown kinds never default open.
 CATALOGUE_READS: dict[str, dict[str, str]] = {
@@ -158,6 +169,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'request.decide', 'request.decide_many',
     ), ('approver', 'coordinator', 'programme_lead')),
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
+    'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
     ), ROLE_NAMES),
@@ -404,8 +416,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):
@@ -551,6 +566,14 @@ class SystemStatusFiles(Schema):
     model_config = ConfigDict(str_strip_whitespace=False)
     health: str | None
     alerts: list[str]
+
+
+class WorkerSlotUsage(Schema):
+    department_interactive_in_use: int
+    department_long_solve_in_use: int
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]
@@ -1162,12 +1185,13 @@ class ServiceInput(NamedInput):
     mode: Literal['unspecified', 'physical', 'virtual'] = Field(default='unspecified', json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class CategoryInput(NamedInput):
     sort_order: int = Field(default=1000, ge=0, le=100000, strict=True, json_schema_extra={"bulk": True})
     colour: Colour = Field(default='', json_schema_extra={"bulk": True})
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 # What a tag can label (a catalogue name each).
@@ -1714,6 +1738,9 @@ class EmailSettings(Schema):
     batch_size: int = Field(default=50, ge=1)
     oauth_flow_minutes: int = Field(default=10, ge=1)
 
+    def sender_enabled(self, mode: str | None) -> bool:
+        return (mode == 'smtp' and self.smtp_enabled) or (mode == 'microsoft' and self.m365_enabled)
+
     @property
     def m365_authority_url(self):
         return M365_CLOUDS[self.m365_cloud][0]
@@ -1809,6 +1836,13 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+
+
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
 
 
 CONTENT_PAGE_SIZE = 200
@@ -1974,7 +2008,7 @@ class PersonInput(Schema):
     pager: str = Field(default="", max_length=40, json_schema_extra={"bulk": True})
     directory_section: str = Field(default="", max_length=160, json_schema_extra={"bulk": True, "property": True})
     directory_order: int = Field(default=1000, ge=0, le=100000, json_schema_extra={"bulk": True})
-    short_code: str = Field(default="", max_length=6, pattern=r"^[A-Z0-9]{0,6}$", json_schema_extra={"bulk": True, "property": True})
+    short_code: ShortCode = Field(default="", json_schema_extra={"bulk": True, "property": True})
     rota_name: str = Field(default='', max_length=160)
     rota_aliases: list[Name] = Field(default_factory=list, max_length=30)
     tags: list[Tag] = Field(default_factory=list, max_length=TAG_LIMITS["per_person"], json_schema_extra={"bulk": True})
@@ -2188,8 +2222,11 @@ class GenerationOptions(Schema):
         return value
 
 
+BULK_MAX_ITEMS = 5000
+
+
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=5000, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
     bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
@@ -2553,6 +2590,7 @@ class LocationInput(EffectiveInput):
     parent_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     capacity: int = Field(default=1, ge=1, le=1000, json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
 
 
 class MembershipBulkInput(Schema):
@@ -2729,6 +2767,16 @@ class TeamLead(Schema):
         return self
 
 
+def _validate_staffing_selection(order):
+    for conditions in order:
+        only_fields(conditions, LEAD_FIELDS, 'Staffing selection')
+        check_count_bucket_budget(conditions.model_dump(), 'Staffing selection')
+    return order
+
+
+StaffingSelectionOrder = Annotated[list[Conditions], Field(max_length=20), AfterValidator(_validate_staffing_selection)]
+
+
 class TeamLeadRequirement(Schema):
     """Named leadership: Who qualifies occupants; Where determines the duty obligation.
 
@@ -2740,6 +2788,7 @@ class TeamLeadRequirement(Schema):
     maximum: int | None = Field(default=None, ge=1, le=20)
     continuity: Literal['whole_duty', 'continuous'] = 'whole_duty'
     count_scope: Literal['duty', 'concurrent_duties'] = 'duty'
+    selection_order: StaffingSelectionOrder = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode='after')
     def ordered(self):
@@ -2838,7 +2887,7 @@ class TypeDefinition(Schema):
 
 
 class AssignmentTypeInput(NamedInput):
-    short_code: str = Field(default='', max_length=6, pattern=r'^[A-Z0-9]{0,6}$', json_schema_extra={"bulk": True})
+    short_code: ShortCode = Field(default='', json_schema_extra={"bulk": True})
     definition: TypeDefinition = Field(json_schema_extra={"bulk": True})
 
 
@@ -3053,9 +3102,22 @@ def quota_target_amount(metric, amount):
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
-QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+
+
+def _ordered_unique_weekdays(days):
+    if len(days) != len(set(days)):
+        raise ValueError('Proration weekdays must be unique')
+    return sorted(days)
+
+
+QuotaProrationWeekdays = Annotated[
+    list[Annotated[int, Field(ge=0, le=6, strict=True)]],
+    Field(min_length=1, max_length=7, json_schema_extra={'uniqueItems': True}),
+    AfterValidator(_ordered_unique_weekdays),
+]
 
 
 class BlockQuota(Schema):
@@ -3084,6 +3146,7 @@ class BlockQuota(Schema):
     prorate_department_days: bool = False
     proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
+    proration_weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
     weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
@@ -3202,7 +3265,7 @@ class MinimumCover(Schema):
     companion_count: Literal['session', 'supervisor'] = Field(default='session', exclude_if=lambda value: value == 'session')
     credit_conditions: Conditions | None = None
     credit_minimum_others: int = Field(default=0, ge=0, le=100, strict=True)
-    selection_order: list[Conditions] = Field(default_factory=list, max_length=20)
+    selection_order: StaffingSelectionOrder = Field(default_factory=list)
     selection_period: Literal['duty', 'week'] = 'duty'
 
     @model_validator(mode='after')
@@ -3215,9 +3278,6 @@ class MinimumCover(Schema):
             check_count_bucket_budget(self.credit_conditions.model_dump(), 'Conditional credit')
         if not self.selection_order and self.selection_period != 'duty':
             raise ValueError('A selection period needs ordered person conditions')
-        for conditions in self.selection_order:
-            only_fields(conditions, LEAD_FIELDS, 'Staffing selection')
-            check_count_bucket_budget(conditions.model_dump(), 'Staffing selection')
         return self
 
     @field_validator('when_person_ids')
@@ -3238,6 +3298,8 @@ class AllocationPreference(Schema):
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
+    supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
     balance_by: Literal['none', 'duties', 'supervisor', 'supervisor_group', 'service_mode'] = 'none'
     balance_weight: float = Field(default=1, gt=0, le=MAX_SCORE_INPUT, allow_inf_nan=False)
     balance_window: Literal['week', 'rolling', 'rota'] = 'week'
@@ -3251,7 +3313,10 @@ class AllocationPreference(Schema):
             raise ValueError('First trainee places require a session rank')
         if self.count == 'distinct_trainees' and not self.first_trainee_places:
             raise ValueError('Counting distinct trainees requires first trainee places')
-        if self.balance_by == 'supervisor_group' and not self.supervisor_ids:
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        if self.supervisor_conditions is not None and self.supervisor_ids:
+            raise ValueError('Choose either supervisor conditions or named supervisors')
+        if self.balance_by == 'supervisor_group' and not (self.supervisor_ids or self.supervisor_conditions):
             raise ValueError('Select supervisors for grouped exposure balancing')
         return self
 
@@ -3648,6 +3713,7 @@ class RuleLine(Schema):
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_entry_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
+    apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
@@ -3810,7 +3876,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import catalogue_entry, entry_kinds, slot_for_number, number_range_errors
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, slot_for_number, number_range_errors
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -3838,6 +3904,7 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            measured_slots = []
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
                 if slots is None:
@@ -3847,6 +3914,8 @@ class CatalogueRule(Schema):
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
                                          {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
+                if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
+                    measured_slots.append((key, chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
@@ -3867,6 +3936,9 @@ class CatalogueRule(Schema):
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+                path, message = issue
+                _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
@@ -3928,7 +4000,7 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids'],
+LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
                  'block_quota': ['maximum_amount', 'target_amount']}
@@ -3939,7 +4011,13 @@ ANY_LINE_SETTINGS = frozenset({'block_quota'})
 def line_rule(rule, row, field):
     """The rule one line checks: the rule's settings, then the line's own settings and number, and a quota line's
     block. The one reading for the rule's validation and for every check (`active_rules`)."""
-    out = {**rule, **{k: v for k, v in (row.get('settings') or {}).items() if v is not None}}
+    own = {k: v for k, v in (row.get('settings') or {}).items() if v is not None}
+    out = {**rule, **own}
+    if out['kind'] == 'allocation_preference':
+        if 'supervisor_conditions' in own and 'supervisor_ids' not in own:
+            out.pop('supervisor_ids', None)
+        if 'supervisor_ids' in own and 'supervisor_conditions' not in own:
+            out.pop('supervisor_conditions', None)
     amount = row.get('amount')
     if field and amount is not None:  # whole-number settings stay whole numbers
         out[field] = int(amount) if float(amount).is_integer() and not isinstance(rule.get(field), float) else amount
@@ -4005,6 +4083,7 @@ class LineSettings(Schema):
     """A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's."""
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
+    supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: Literal['allowed_ranks', 'capacity'] | None = None
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
@@ -4201,7 +4280,8 @@ class PolicyDefinition(Schema):
                             and context.get('resolved_catalogue_line') and self.rule.session_priority != 0)
             if self.exception_allowed or self.severity == 'mandatory' and not ordered_line:
                 raise ValueError('Only a ranked Allocation order line may be mandatory')
-            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_relationship == 'mentor'):
+            if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_conditions is not None
+                                                 or self.rule.supervisor_relationship == 'mentor'):
                 raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
         if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
                 and not context.get('resolved_catalogue_line')):
@@ -4322,6 +4402,11 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+
+
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
 
 
 class AvailabilityUpdate(Schema):
@@ -4493,12 +4578,13 @@ class QuotaProration(Schema):
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)
-    full_working_days: int = Field(gt=0)
+    full_working_days: int = Field(ge=0)
     starts_on: date
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
@@ -4980,9 +5066,32 @@ class ConflictingPlacement(Schema):
     findings: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AllocationQualityScope(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    comparison: Literal['minimum', 'maximum', 'target']
+    count_bucket: list[list[str]] | None = None
+
+
+class AllocationQualityReceipt(Schema):
+    policy_id: ID
+    policy_revision: int
+    policy_name: str
+    line_id: ID
+    metric: WorkloadMeasure
+    apply_max_deficit: float
+    worst_deficit: float | None
+    scope: Literal['person_window'] = 'person_window'
+    worst_row: AllocationQualityScope | None
+    decision: Literal['passed', 'over_limit', 'missing_measurement']
+
+
 class ProposalReconciliation(Schema):
     id: str
-    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required', 'undone']
+    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
+                    'undone', 'allocation_quality_held']
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
@@ -5145,6 +5254,19 @@ class HomeRotaList(Schema):
     limit: int
     offset: int
     has_more: bool
+
+
+class HomeExpiringCredentialGroup(Schema):
+    kind: Literal['clinic', 'skill']
+    item_id: ID
+    last_day: date
+    count: int
+    person_id: ID | None
+
+
+class HomeExpiringCredentials(Schema):
+    count: int
+    groups: list[HomeExpiringCredentialGroup]
 
 
 class WorkspaceForkInput(Schema):
@@ -5582,16 +5704,27 @@ class WorkspaceUndoInput(Decision):
     undo_of: ID | None = None
 
 
-class ApprovalNote(Schema):
-    """An independent approval needs no invented reason; retain the legacy reason input."""
+class ApprovalText(Schema):
     note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ''
 
     @model_validator(mode='after')
+    def one_approval_text(self):
+        if self.note is not None and self.reason and self.reason != self.note:
+            raise ValueError('Supply one approval note')
+        return self
+
+    @property
+    def recorded_reason(self) -> str:
+        return self.reason or self.note or ''
+
+
+class ApprovalNote(ApprovalText):
+    """An independent approval needs no invented reason; retain the legacy reason input."""
+
+    @model_validator(mode='after')
     def approval_note(self):
         if self.note is not None:
-            if self.reason and self.reason != self.note:
-                raise ValueError('Supply one approval note')
             self.reason = self.note
         self.note = self.reason or None
         return self
@@ -5614,6 +5747,13 @@ class PublicationChangeUndo(Decision):
 class PublicationChangesSubmit(Decision):
     change_ids: list[ID] | None = Field(default=None, min_length=1, max_length=500)
     urgency: Literal['routine', 'urgent'] = 'routine'
+
+
+class PublicationChangeReach(Schema):
+    """An estimate of channel setup for a change's audience based in part on provider acceptance."""
+    outside: int = Field(ge=0)
+    inbox_only: int = Field(ge=0)
+    unknown: int = Field(ge=0)
 
 
 # One vocabulary for reading every absence; who may CHOOSE what differs (DL-035): the coordinator's "Mark absent"
@@ -6054,6 +6194,8 @@ class SchedulingFactInput(Decision):
 
     @model_validator(mode='after')
     def person_data(self, info: ValidationInfo):
+        if self.line.apply_max_deficit is not None:
+            raise ValueError('Set a maximum apply deficit on an advisory quota rule line')
         if self.kind != 'protected_time' and self.person_id is None:
             raise ValueError('Personal workload and overtime records need a person')
         if self.kind == 'protected_time' and not (self.person_id or self.calendar_entry_id):
@@ -6103,14 +6245,18 @@ class FactDecisionInput(PolicyActivationDecision):
         description='Exact active predecessor revision when restoring an approved replacement.')
 
 
+SchedulingFactStage = Literal['waiting', 'approved', 'declined', 'withdrawn']
+SchedulingFactState = Literal['proposed', 'active', 'declined', 'retired']
+
+
 class SchedulingFactApproval(Schema):
     """Pending scheduling facts in the shared Requests list and Home attention sample."""
     id: ID
     revision: int
     source: Literal['scheduling_fact'] = 'scheduling_fact'
     type: Literal['other'] = 'other'
-    stage: Literal['waiting', 'approved', 'declined', 'withdrawn'] = 'waiting'
-    status: Literal['proposed', 'active', 'declined', 'retired'] = 'proposed'
+    stage: SchedulingFactStage = 'waiting'
+    status: SchedulingFactState = 'proposed'
     kind: SchedulingFactKind
     title: str
     catalogue_id: Annotated[str, StringConstraints(pattern=r'^[a-z_]{1,40}$')]
@@ -8021,6 +8167,7 @@ class JobResult(BaseModel):
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
@@ -9483,7 +9630,7 @@ class RotaItemDecision(Schema):
         return self
 
 
-class ReviewDecisionInput(ApprovalNote):
+class ReviewDecisionInput(ApprovalText):
     delegation_id: ID | None = None
     decisions: list[RotaItemDecision] = Field(default_factory=list)
     rejected_review_item_ids: list[str] = Field(default_factory=list)
@@ -10883,17 +11030,19 @@ class BulkItem(Schema):
 class BulkApply(SeriesOverlapAcknowledgement):
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
-    items: list[BulkItem] = Field(default_factory=list, max_length=5000)
+    items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
     changes: list[BulkChange] = Field(default_factory=list, max_length=100)
     selection: BulkSelection | None = None
     source_selection: BulkSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Original unresolved selection retained when staging exact revision-bound items.')
-    resolutions: dict[str, str] = Field(default_factory=dict, max_length=5000)
+    resolutions: dict[str, str] = Field(default_factory=dict, max_length=BULK_MAX_ITEMS)
     reason: Reason
-    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=5000)
+    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
+        description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 
     @model_validator(mode='after')
     def selected_items(self):
@@ -11308,3 +11457,564 @@ class PersonPropertiesInput(Schema):
 
 
 DisplaySettingsInput.model_rebuild()
+
+# Read projections describe the JSON already sent by the API. Preserve stored text and timestamp spellings.
+class ReadProjection(Schema):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class ReadRecord(ReadProjection):
+    id: str
+    revision: int
+    created_at: str
+
+
+class DepartmentReadRecord(ReadRecord):
+    department_id: str
+
+
+class CalendarPerson(ReadProjection):
+    id: str
+    display_name: str
+
+
+class CalendarService(ReadProjection):
+    id: str
+    name: str
+    mode: str
+
+
+class ScheduleReadLeave(WhyLeave):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class ScheduleReadOverlap(SeriesOverlapConflict):
+    model_config = ConfigDict(str_strip_whitespace=False)
+    start: str
+    end: str
+    leave: ScheduleReadLeave | None = None
+
+
+class CalendarSession(ReadProjection):
+    shift_id: str
+    source_id: str
+    state: str
+    label: str
+    start: str
+    end: str
+    location_id: str
+    location_name: str
+    services: list[CalendarService]
+    assigned_people: int
+    cancelled: bool
+    cancellation_reason: str | None
+    closed: bool | None
+    closure_reason: str | None
+    double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
+
+
+class CalendarEvent(ReadProjection):
+    id: str
+    person_id: str
+    label: str
+    start: str
+    end: str
+    state: str
+
+
+class CalendarDuty(CalendarEvent):
+    kind: Literal['duty']
+    colour: str
+    source_id: str
+    shift_id: str
+    service_ids: list[str]
+    location_id: str
+    location_name: str
+    services: list[CalendarService]
+    participation: str
+    supervisor_person_id: str | None
+    rank: str
+    trainee_ids: list[str]
+    supervisor_not_on_session: bool
+    pair_ranks: dict[str, str]
+    team_lead: bool
+    overtime: bool
+
+
+class CalendarRotation(CalendarEvent):
+    kind: Literal['rotation']
+
+
+class CalendarAvailability(CalendarEvent):
+    kind: Literal['availability']
+    counts_as_unavailable: bool
+    leave_type_id: str | None = None
+    leave_type_name: str | None = None
+    absence_reason: str | None = None
+    note: str | None = None
+    document_reference: str | None = None
+    leave: ScheduleReadLeave | None = None
+
+
+class CalendarProgrammeEntry(DepartmentReadRecord):
+    programme_id: str
+    programme_name: str
+    name: str
+    description: str
+    kind: str
+    starts_on: str
+    ends_on: str
+    confirmed_members: int | None = None
+
+
+CalendarReadEvent = Annotated[CalendarDuty | CalendarRotation | CalendarAvailability, Field(discriminator='kind')]
+
+
+class CalendarResponse(ReadProjection):
+    starts_on: str
+    ends_on: str
+    timezone: str
+    people: list[CalendarPerson]
+    pair_names: dict[str, str]
+    events: list[CalendarReadEvent]
+    sessions: list[CalendarSession]
+    date_set_markers: dict[str, list[DateSetMarker]]
+    programme_calendar: list[CalendarProgrammeEntry]
+    team_view: bool
+    input_revision: int
+    availability_revision: int
+
+
+class PublishedScheduleSource(ReadProjection):
+    id: str
+    kind: Literal['published']
+    workspace_id: str
+    name: str
+    status: Literal['published']
+    starts_on: str
+    ends_on: str
+    in_force_until: str
+    sequence: int
+    checked: bool
+    base_publication_id: str | None
+    replaces_publication_id: str | None
+    operational: PublishedOperationalSummary
+
+
+class ScheduleContactLabel(CalendarPerson):
+    short_code: str
+    pager: str | None = None
+
+
+class SchedulePlace(ReadProjection):
+    id: str
+    name: str
+
+
+class ScheduleReadSegment(ReadProjection):
+    start: str
+    end: str
+
+
+class PublishedScheduleParticipant(ReadRecord):
+    shift_id: str
+    person_id: str
+    start: str
+    end: str
+    participation: Literal['staff', 'trainee', 'supervisor']
+    overtime: bool
+    fixed: bool
+    source: str | None
+    source_run_id: str | None
+    source_actor_id: str | None
+    source_at: str | None
+    override_reason: str | None = None
+    supervisor_person_id: str | None
+    team_lead: bool
+    segments: list[ScheduleReadSegment]
+    rank: str
+
+
+class PublishedScheduleStaffing(ReadProjection):
+    on_duty: int
+    places_open: int
+
+
+class PublishedScheduleColleague(ReadProjection):
+    id: str
+    person_id: str
+    start: str
+    end: str
+    segments: list[ScheduleReadSegment]
+    participation: Literal['staff', 'trainee', 'supervisor']
+    team_lead: bool
+    overtime: bool
+    rank: str
+
+
+class PublishedScheduleShift(ReadRecord):
+    workspace_id: str
+    publication_id: str
+    lineage_id: str | None
+    assignment_type_id: str
+    type_revision: int
+    type_snapshot: dict[str, Any]
+    location_id: str
+    start: str
+    end: str
+    cancelled: bool
+    cancellation_reason: str | None
+    locked: bool
+    attributes: dict[str, Any]
+    series_id: str | None
+    series_revision: int | None
+    series_snapshot: dict[str, Any] | None = None
+    occurrence_on: str | None
+    series_modified: bool
+    template_skipped: list[dict[str, Any]] | None = None
+    service_ids: list[str]
+    participants: list[PublishedScheduleParticipant]
+    colleagues: list[PublishedScheduleColleague] = Field(default_factory=list)
+    closed: bool | None = None
+    closure_reason: str | None = None
+    series_state_frozen: bool = False
+    usual_assignee_unavailability: list[dict[str, Any]] | None = None
+    double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
+    absence_reports: list[PublishedAbsenceReport]
+    staffing: PublishedScheduleStaffing | None = None
+
+
+class PublishedCoverageInterval(CoverageInterval):
+    model_config = ConfigDict(extra='forbid')
+    # Older issued checks can omit interval evidence that current checks include.
+    start: str | None = None
+    end: str | None = None
+    scheduled: int | None = None
+    available_eligible: int | None = None
+    required: int | None = None
+    availability_basis: str | None = None
+
+
+class ScheduleWindow(ReadProjection):
+    starts_on: str
+    ends_on: str
+    timezone: str
+    sources: list[PublishedScheduleSource]
+    shifts: list[PublishedScheduleShift]
+    coverage: list[PublishedCoverageInterval]
+    # Issued findings retain the rule-specific evidence saved at publication.
+    findings: list[dict[str, Any]]
+    events: list[ScheduleEventRow]
+    summary: PublishedScheduleSummary | None = None
+    people: dict[str, ScheduleContactLabel]
+    colleague_people: dict[str, ScheduleContactLabel] = Field(default_factory=dict)
+    locations: dict[str, SchedulePlace]
+    services: dict[str, SchedulePlace]
+    date_set_markers: dict[str, list[DateSetMarker]]
+
+
+class DepartmentContentReceipt(ReadRecord):
+    content_id: str | None
+    event_occurrence_id: str | None
+    identity_id: str
+    person_id: str | None
+    delivered_at: str | None
+    read_at: str | None
+    acknowledged_at: str | None
+    response: str | None
+    responded_at: str | None
+
+
+class DepartmentContentCounts(ReadProjection):
+    audience: int
+    delivered: int
+    read: int
+    acknowledged: int
+
+
+class DepartmentContentItem(DepartmentReadRecord):
+    name: str
+    description: str
+    kind: Literal['announcement', 'link']
+    url: str
+    starts_on: str
+    ends_on: str | None
+    active: bool
+    audience: dict[str, Any]
+    importance: Literal['normal', 'important', 'must_acknowledge']
+    sent_outbox_id: str | None
+    receipts_checked_on: str | None
+    last_reminded_at: str | None
+    reminder_empty_checked_on: str | None
+    also_email: bool | None
+    email_sender: str | None
+    email_sender_identity_id: str | None
+    receipt: DepartmentContentReceipt | None
+    acknowledgement_required: bool
+    receipts: DepartmentContentCounts | None = None
+
+
+class DepartmentContentPage(ReadProjection):
+    items: list[DepartmentContentItem]
+    page: int
+    page_size: int
+    total: int
+
+
+class DirectoryContact(VisibleContact):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+
+class DirectoryPerson(CalendarPerson):
+    given_name: str
+    family_name: str
+    title: str
+    directory_section: str
+    directory_order: int
+    contacts: list[DirectoryContact] | None = None
+    work_phone: str | None = None
+    work_extension: str | None = None
+    work_email: str | None = None
+    pager: str | None = None
+
+
+class DirectoryResponse(ReadProjection):
+    people: list[DirectoryPerson]
+
+
+class RequestImpact(ReadProjection):
+    day: str
+    type: str
+    publication_id: str
+
+
+class RequestImpactDuty(ReadProjection):
+    assignment_id: str
+    day: str
+    start: str
+    end: str
+    type: str
+    status: str
+    publication_id: str | None = None
+    workspace_id: str | None = None
+    rota_name: str | None = None
+
+
+class RequestScheduleImpact(ReadProjection):
+    count: int
+    published_count: int
+    draft_count: int
+    duties: list[RequestImpactDuty]
+
+
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+REQUEST_LIST_STAGES = get_args(RequestListStage)
+
+
+class RequestListItem(ReadRecord):
+    department_id: str
+    person_id: str
+    person_name: str
+    stage: RequestListStage
+    decided_at: str | None
+    self_approved: bool = False
+
+
+class RequestWithImpact(RequestListItem):
+    impact: list[RequestImpact] = Field(default_factory=list)
+    impact_count: int = 0
+    schedule_impact: RequestScheduleImpact | None = None
+
+
+class PersonRequestItem(RequestWithImpact):
+    source: Literal['request']
+    type: Literal['leave', 'other']
+    status: str
+    kind: str
+    leave_type_id: str | None
+    leave_type_name: str
+    counts_as_unavailable: bool
+    overtime: dict[str, Any] | None
+    start: str
+    end: str
+    private_reason: str | None = None
+    created_by: str
+    decided_by: str | None
+    decision_reason: str | None
+    workspace_id: str | None = None
+    rotation_id: str | None
+    details: dict[str, Any] | None
+    rota_status: str | None
+    can_decide: bool
+    record_id: str | None = None
+    record_revision: int | None = None
+    record_retracted: bool | None = None
+    can_withdraw_approved_leave: bool | None = None
+    summary: str | None = None
+    absence_progress: str | None = None
+    assignment_id: str | None = None
+    absence_category: str | None = None
+    note: str | None = None
+
+
+class RecordedAvailabilityItem(RequestWithImpact):
+    source: Literal['availability']
+    type: Literal['leave', 'weekly']
+    kind: str
+    start: str
+    end: str
+    leave_type: str
+    leave_type_id: str | None
+    leave_type_name: str
+    manual_type_override: bool
+    counts_as_unavailable: bool
+    private_reason: str | None = None
+    recorded_by: str
+    created_by: str
+    request_id: str | None
+    retracted: bool
+
+
+class WeeklyRequestItem(RequestWithImpact):
+    source: Literal['pattern']
+    type: Literal['weekly']
+    status: str
+    weekdays: list[int]
+    start_time: str
+    end_time: str
+    starts_on: str
+    ends_on: str | None
+    note: str
+    created_by: str
+    decided_by: str | None
+    can_decide: bool
+
+
+class WishRequestItem(RequestListItem):
+    source: Literal['wish']
+    type: Literal['wish']
+    status: str
+    kind: str
+    first_day: str
+    last_day: str
+    assignment_type_id: str | None
+    duty_type: str
+    limit: int | None
+    weekend_start: int | None
+    weekend_days: int | None
+    points: int
+    repeat: dict[str, Any] | None
+    note: str
+    outcome: str | None
+    outcome_reasons: list[dict[str, Any]] | None
+    publication_id: str | None
+    created_by: str
+    locked: bool | None = None
+
+
+class SwapRequestDuty(ReadProjection):
+    assignment_id: str
+    person_id: str
+    start: str
+    end: str
+    type: str
+    location: str
+    publication_id: str
+    person: str | None = None
+    participation: str | None = None
+    overtime: bool | None = None
+    segments: list[ScheduleReadSegment] = Field(default_factory=list)
+    publication_sequence: int | None = None
+
+
+class SwapRequestItem(RequestListItem):
+    source: Literal['swap']
+    type: Literal['swap']
+    status: str
+    department_id: str | None = None
+    kind: str
+    open_offer: bool
+    publication_id: str
+    proposer_id: str | None = None
+    proposer_person_id: str
+    recipient_person_id: str | None
+    recipient_id: str | None = None
+    first_assignment_id: str | None = None
+    second_assignment_id: str | None
+    expires_at: str
+    reason: str | None = None
+    counteroffered_at: str | None = None
+    confirmed_at: str | None = None
+    workspace_id: str | None = None
+    result_publication_id: str | None = None
+    reopened_from_id: str | None = None
+    effective_status: str
+    proposer_name: str
+    recipient_name: str | None
+    offered_assignment: SwapRequestDuty | None
+    counteroffered_assignment: SwapRequestDuty | None
+    audience_pending: bool
+    audience_failed: bool | None = None
+    audience_count: int | None = None
+    no_eligible_recipients: bool | None = None
+    no_eligible_recipients_reason: str | None = None
+    delivery_status: str | None = None
+
+
+class SchedulingFactRequestItem(SchedulingFactApproval):
+    source: Literal['scheduling_fact'] = Field()
+    type: Literal['other'] = Field()
+    stage: SchedulingFactStage = Field()
+    status: SchedulingFactState = Field()
+    decided_at: str | None = Field()
+    overtime_duty_cap: OvertimeDutyCap | None = Field()
+    measure: WorkloadMeasure | None = Field()
+    period: WorkloadPeriod | None = Field()
+    goal_measure: BalanceGoalMeasure | None = Field()
+    goal_period: BalanceGoalPeriod | None = Field()
+    self_approved: bool = False
+
+
+class RequestWishPoints(ReadProjection):
+    budget_points: int
+    period: str
+    start: str = ''
+    end: str = ''
+    used: int = 0
+    multiplier: float = 1
+
+
+class RequestListCounts(ReadProjection):
+    to_decide: int
+    stages: dict[str, int]
+
+
+RequestReadItem = Annotated[
+    PersonRequestItem | RecordedAvailabilityItem | WeeklyRequestItem | WishRequestItem | SwapRequestItem | SchedulingFactRequestItem,
+    Field(discriminator='source'),
+]
+
+
+class RequestListPage(ReadProjection):
+    items: list[RequestReadItem]
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    counts: RequestListCounts
+    wishes: RequestWishPoints | None
+
+
+class RequestHistoryItem(ReadProjection):
+    action: str
+    at: str
+    actor: str
+    reason: str
+    self_approved: bool = False
+    leave_balance_overdrawn: bool = False
+
+
+class RequestListDetail(ReadProjection):
+    item: RequestReadItem
+    history: list[RequestHistoryItem]
+    fact: dict[str, Any] | None = None

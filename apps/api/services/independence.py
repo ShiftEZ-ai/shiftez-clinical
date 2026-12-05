@@ -14,7 +14,7 @@ from apps.api.serialization import record
 from .common import scoped, expected, history, history_version, outbox
 
 LABELS = {
-    "rota.approve": "Approve a rota they built or changed",
+    "rota.approve": "Approve a rota they built, changed or submitted",
     "rule.activate": "Activate a rule they proposed",
     "exception.approve": "Approve a rule exception they asked for",
     "request.decide": "Decide their own leave or availability request",

@@ -20,10 +20,10 @@ import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY} from './contacts.js';
-import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN} from './generated.js';
+import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
-import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
+import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,lastDayIncluded,showDay} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
@@ -58,7 +58,8 @@ export function keptAttendance(own:Attendance,was:{start:string;end:string},star
   kept[0].start=start;kept[kept.length-1].end=end;
   return {start,end,segments:kept,cut};
 }
-const options=(rows:Row[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
+const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 function all(ctx:Context,kind:'people'):PersonRow[];
 function all(ctx:Context,kind:string):Row[];
 function all(ctx:Context,kind:string):Row[]{return ctx.catalogues[kind]||[];}
@@ -93,19 +94,33 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context){
+export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people')){
   const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
   for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
-  const person=new Map(all(ctx,'people').map(p=>[p.id,p]));
-  return options(all(ctx,'people')).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
+  const person=new Map(people.map(p=>[p.id,p]));
+  return options(people).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
     keywords:[p?.staff_number,...((p?.aliases||[]) as string[]),...((p?.tags||[]) as string[])].filter(Boolean).join(' ')};}).sort(byLabel);
+}
+export function programmePeople(memberships:Row[],known:Row[]){
+  const byId=new Map(known.map(p=>[p.id,p])),people=new Map<string,ChoiceRow>();
+  for(const m of memberships){
+    const person=byId.get(m.person_id);
+    if(person||m.person_name)people.set(m.person_id,person||{id:m.person_id,display_name:m.person_name});
+  }
+  return [...people.values()];
 }
 function lookup(ctx:Context,kind:'people',id:string):PersonRow|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined{return all(ctx,kind).find(r=>r.id===id);}
 const today=(ctx:Context)=>toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
 const optionalNumber=(input:HTMLInputElement)=>input.value===''?null:Number(input.value);
+/** The one short code field (duty types, services, locations): label, length and pattern from the contract; typing is upper-cased. */
+function codeField(kind:'assignment_types'|'services'|'locations',row?:Row){
+  const spec=BULK_COLLECTIONS[kind].fields.short_code,f=field(spec.label,'text',row?.short_code||'',{maxlength:spec.schema.maxLength,pattern:spec.schema.pattern.replace(/^\^|\$$/g,''),autocomplete:'off'});
+  f.input.addEventListener('input',()=>{f.input.value=f.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});
+  return f;
+}
 /** How many people a session of this duty type needs, in words ("2 people · with skills"); the Duty types list says the same. */
 export function staffNeeded(type:Row|undefined){const q=(type?.definition?.requirements||[]) as Row[];if(!q.length)return 'No minimum';
   const min=placesOf(type),skills=q.some(x=>x.capabilities?.length);return `${min} ${min===1?'person':'people'}${skills?' · with skills':''}${type!.definition.supervision?' · supervised trainees':''}`;}
@@ -242,10 +257,11 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
     let who='';
-    const personField=(value:string)=>{
+    const personField=(value:string,people?:ChoiceRow[])=>{
       // Full width in both modes so the fields after it always pair up.
-      if(row){const one=select('Person',peopleChoices(ctx),value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
-      const many=multi('People',peopleChoices(ctx),[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
+      const choices=peopleChoices(ctx,people);
+      if(row){const one=select('Person',choices,value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
+      const many=multi('People',choices,[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
     };
     let forEachPerson:{values:()=>string[];labels:()=>string[]}|null=null;
     let clashes:ReturnType<typeof liveClashCheck>|null=null;
@@ -319,7 +335,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:start.input.value,ends_on:end.input.value,
         external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
-      const person=personField(row?.person_id||''),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
+      const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
+      const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
       available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,service.wrap,available.wrap,dates);
@@ -401,8 +418,9 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const mode=select('Consultation mode',[{value:'unspecified',label:'Not specified'},{value:'physical',label:'In person'},{value:'virtual',label:'Virtual'}],row?.mode||'unspecified');
         const calendar=openingHours(ctx,row);
         const colour=colourSwatches(row?.colour||'',true,'Colours this service’s group on the schedule and calendars. Automatic picks a stable colour for you.');
-        form.append(mode.wrap,calendar.wrap,colour.wrap);
-        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:start.input.value,ends_on:end.input.value||null,mode:mode.input.value,calendar_id:calendar.input.value||null,colour:colour.input.value});
+        const code=codeField('services',row);
+        form.append(code.wrap,mode.wrap,calendar.wrap,colour.wrap);
+        value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:start.input.value,ends_on:end.input.value||null,mode:mode.input.value,calendar_id:calendar.input.value||null,colour:colour.input.value,short_code:code.input.value});
       }else if(kind==='event_types'){
         // An event type's defaults (EventTypeInput): new events of it start from these. also_email keeps its saved value.
         const colour=colourSwatches(row?.colour||'',true,'Shown beside events of this type. Automatic picks a stable colour.');
@@ -429,9 +447,9 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const type=select('Location type',options(all(ctx,'location_types')),row?.location_type_id||'');
         const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
-        const calendar=openingHours(ctx,row);
-        form.append(type.wrap,parent.wrap,capacity.wrap,calendar.wrap,note('Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.'));
-        value=()=>({name:name.input.value,active:active.input.checked,starts_on:start.input.value,ends_on:end.input.value||null,location_type_id:type.input.value,parent_id:parent.input.value||null,calendar_id:calendar.input.value||null,capacity:Number(capacity.input.value)});
+        const calendar=openingHours(ctx,row),code=codeField('locations',row);
+        form.append(code.wrap,type.wrap,parent.wrap,capacity.wrap,calendar.wrap,note('Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.'));
+        value=()=>({name:name.input.value,active:active.input.checked,starts_on:start.input.value,ends_on:end.input.value||null,location_type_id:type.input.value,parent_id:parent.input.value||null,calendar_id:calendar.input.value||null,capacity:Number(capacity.input.value),short_code:code.input.value});
       }
       if(kind==='operating_calendars'){
         const calendar=operatingCalendarFields(ctx,row);form.append(calendar.wrap);
@@ -446,8 +464,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       }
       if(kind==='assignment_types'){
         const d:TypeDefinition=row?.definition||{};
-        const shortCode=field('Short code','text',row?.short_code||'',{maxlength:6,pattern:'[A-Z0-9]{0,6}',autocomplete:'off'});
-        shortCode.input.addEventListener('input',()=>{shortCode.input.value=shortCode.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});
+        const shortCode=codeField('assignment_types',row);
         const purpose=select('Purpose',[{value:'staffed',label:'Staffed timed duty'},{value:'group',label:'Group activity'},{value:'protected',label:'Protected time'}],d.purpose||'staffed');
         const colour=colourSwatches(d.colour||'',true,'Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.');
         const maximumDuration=field('Maximum duration · minutes','number',d.maximum_duration_minutes||720,{required:true,min:15,max:2160});
@@ -1071,13 +1088,14 @@ export function programmeEligibilityForm(ctx:Context){
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
     const reason=area('Verification evidence or source','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const roster=el('div',{class:'span-2'});
-    const people=()=>[...new Set(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
-      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>String(m.person_id)))];
-    const update=()=>{const ids=people();roster.replaceChildren(note(`${ids.length} people have membership for these full dates.`),
-      ...(ids.length?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},...ids.map(id=>el('li',{},fullNameOf(lookup(ctx,'people',id)))))]:[]));};
+    const people=()=>new Map<string,string|undefined>(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
+      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>[String(m.person_id),m.person_name]));
+    const update=()=>{const members=people();roster.replaceChildren(note(`${members.size} people have membership for these full dates.`),
+      ...(members.size?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},
+        ...[...members].map(([id,name])=>{const row=lookup(ctx,'people',id);return el('li',{},row?fullNameOf(row):name||fullNameOf(undefined));}))]:[]));};
     for(const input of [programme.input,start.input,end.input])input.addEventListener('change',update);
     form.append(programme.wrap,services.wrap,dateRange('Dates',start,end),reason.wrap,roster);update();
-    return async()=>{const ids=people();if(!ids.length)throw new Error('No programme members cover the full selected dates.');
+    return async()=>{const ids=[...people().keys()];if(!ids.length)throw new Error('No programme members cover the full selected dates.');
       const result=await command('eligibility.programme',{programme_id:programme.input.value,person_ids:ids,
         service_ids:services.values(),starts_on:start.input.value,ends_on:end.input.value,reason:reason.input.value});
       notify(`${result.created_count} clinical permissions saved for ${result.people_count} people.`);await ctx.refresh();};
@@ -1322,6 +1340,7 @@ const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
 export const SETTING_LABELS:Record<string,string>={when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
+  supervisor_conditions:'Preferred supervisors',
   trainee_category_ids:'Trainee ranks',overflow_maximum:'Extra places',overflow_category_ids:'Extra places for',maximum_amount:'Maximum',target_amount:'Target'};
 /** A quota line's number is its minimum (a range, or a minimum), its maximum or its amount. */
 export const quotaNumberLabel=(rule:Record<string,any>)=>['minimum','range'].includes(rule.comparison)?'Minimum':rule.comparison==='maximum'?'Maximum':'Target';
@@ -1444,6 +1463,11 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   /** One of a line's own settings: people, ranks, the kind of limit or a number. Empty: the rule's. */
   function settingCell(r:PersonAmount,k:string,text:string):HTMLElement{
     const s=()=>(r.settings||{}) as Record<string,unknown>,put=(v:unknown)=>{r.settings={...s(),[k]:v} as LineSettings;};
+    if(k==='supervisor_conditions'){
+      const b=conditionBuilder(ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)),
+        r.settings?.supervisor_conditions,{allOf:true,startEmpty:true,context:'rule'});
+      b.root.addEventListener('change',()=>put(b.read()));
+      return el('fieldset',{class:'field'},el('legend',{},text),b.root);}
     if(k==='mode'){const m=select(text,Object.entries(MODE_LABELS).map(([value,label])=>({value,label})),String(s().mode||''),false,'As the rule');
       m.input.addEventListener('change',()=>{put(m.input.value||null);draw();});return m.wrap;}
     if(['overflow_maximum','maximum_amount','target_amount'].includes(k)){const base=ruleNow()[k];const n=field(text,'number',s()[k]==null?'':String(s()[k]),{min:0,max:k==='overflow_maximum'?100:100000,step:k==='overflow_maximum'?1:'any',placeholder:base!=null?String(base):'Rule’s'});
@@ -1752,7 +1776,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const overtimePriority=field('Overtime priority','number',0,{min:-100,max:100,step:1,required:true});
         const sessionPriority=field('Session selection priority','number',0,{min:-100,max:100,step:1,required:true});
         const relationship=select('Supervisor relationship',[{value:'any',label:'Any qualified supervisor'},{value:'mentor',label:'Assigned mentor during the duty'}],'any');
-        const supervisors=multi('Supervisor scope (optional)',peopleChoices(ctx));
+        const supervisors=conditionBuilder(personFields,supervisorConditions(scope.rule||{}),{allOf:true,startEmpty:true,context:'rule'});
+        const supervisorField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Preferred supervisors'),supervisors.root);
         // Balancing duties or supervisor exposure is a Balance goal now (history-aware); the clinic mode mix stays here.
         const balance=select('Balance assignments',[{value:'none',label:'No balancing preference'},{value:'service_mode',label:'Physical / virtual duty mix'}],'none');
         const toGoal=el('p',{class:'hint span-2'},'To share duties, weekends or supervisor time fairly, use a ',button('Balance goal',()=>{type.choose('balance_goal');render();},'ghost small'),'.');
@@ -1765,14 +1790,14 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const balanceFields=el('div',{class:'form-grid'},balanceWeight.wrap,balanceWindow.wrap,balanceDays.wrap);
         const updateBalance=()=>{modeFields.hidden=balance.input.value!=='service_mode';targetMode.input.disabled=targetShare.input.disabled=balance.input.value!=='service_mode';balanceFields.hidden=balance.input.value==='none';balanceWeight.input.disabled=balanceWindow.input.disabled=balance.input.value==='none';balanceDays.input.disabled=balance.input.value==='none'||balanceWindow.input.value!=='rolling';balanceDays.wrap.hidden=balanceWindow.input.value!=='rolling';};
         balance.input.addEventListener('change',updateBalance);balanceWindow.input.addEventListener('change',updateBalance);updateBalance();
-        for(const w of [supervisors.wrap,balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
-        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisors.wrap,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
+        for(const w of [balance.wrap,balanceDays.wrap,caps.wrap])w.classList.add('span-2');
+        if(value==='allocation_preference')config.append(priority.wrap,sessionPriority.wrap,overtimePriority.wrap,relationship.wrap,supervisorField,balance.wrap,balanceFields,modeFields,toGoal,note('Allocation priority ranks people within a session. Overtime priority ranks overtime candidates first; lower values mean last resort. Session priority considers matching sessions earlier; the highest combined employee score sets their order. Existing duties stay fixed and safety checks still apply.'));
         else config.append(caps.wrap,note('Selected caps must all be active before this permit can be used.'),note('Allows overtime suggestions only after regular candidates cannot improve the draft. The scope must cover the whole duty. Set overtime limits with a fixed-block quota counting only planned overtime; this setting never waives rest or clinical rules.'));
         const leadPriority=scope.rule?.kind==='allocation_preference'?scope.rule.lead_priority:undefined;
         readRule=()=>value==='allocation_preference'?{
           kind:value,priority:Number(priority.input.value),session_priority:Number(sessionPriority.input.value),overtime_priority:Number(overtimePriority.input.value),
           ...(leadPriority===undefined?{}:{lead_priority:leadPriority}),
-          supervisor_relationship:relationship.input.value,supervisor_ids:supervisors.values(),balance_by:balance.input.value,
+          supervisor_relationship:relationship.input.value,supervisor_conditions:supervisors.read(),balance_by:balance.input.value,
           balance_weight:Number(balanceWeight.input.value),balance_window:balanceWindow.input.value,balance_window_days:Number(balanceDays.input.value),
           balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
         }:{kind:value,required_policy_ids:caps.values()};
@@ -2010,6 +2035,7 @@ function audienceFields(ctx:Context,given?:Row){
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},
     // Tags by record (a person's tags follow them); older notices may name a tag as text.
     {key:'tags',label:'Tag',choices:tagChoices(ctx,'tags'),creatable:true},
+    // Editors use the department management list, which includes recipients with access and no current rank.
     {key:'person_ids',label:'Person',choices:[...peopleChoices(ctx),...tagChoices(ctx,'person_ids')]},
   ];
   // The flat form: roles or named people always count; the other groups together narrow it.
