@@ -1,16 +1,18 @@
 """Opaque database sessions, explicit identity bindings and per-command authority."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 import hashlib
 import hmac
 import ipaddress
 import logging
 import secrets
 from threading import BoundedSemaphore
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from argon2.exceptions import VerificationError, InvalidHashError
-from sqlalchemy import and_, delete, inspect, null, or_, select, text, update
-from sqlalchemy.orm import aliased
+from sqlalchemy import and_, delete, func, inspect, null, or_, select, text, update
+from sqlalchemy.orm import Session as DatabaseSession, aliased
 from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Department, Identity, Membership,
                      Organisation, Person, RateLimit, RoleBinding, Session, now)
 from .errors import Problem, require
@@ -19,7 +21,9 @@ from packages.domain.time import aware
 from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
 
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import current_request_parent, liveness_write, log_row_lock_diagnostic
+from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
+                 log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
+from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
@@ -176,6 +180,23 @@ def _session_roles(db, identity_id, department_id, moment):
     return _effective(roles)
 
 
+def agent_roles(db, identity_id, department, moment):
+    """Agents use active department roles and their usual inheritance."""
+    from packages.contracts.schemas import SYSTEM_ROLES
+    day = moment.astimezone(ZoneInfo(db.get(Organisation, department.organisation_id).timezone)).date()
+    return _effective(held_roles(db, identity_id, department.id, day=day)) - {*SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE}
+
+
+def build_agent_actor(db, identity, department, moment, grant_id):
+    roles = agent_roles(db, identity.id, department, moment)
+    require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                  roles, identity.person_id, "", agent_grant_id=grant_id)
+    from .services import workspace_access  # registers the shared graph visibility policy
+    db.info['workspace_actor'] = actor
+    return actor
+
+
 def department_roles(db, department_id: str, effective: bool = True, *, day=None, bindings=None) -> dict[str, frozenset[str]]:
     """Everyone's roles on a date in one query, defaulting to current department access."""
     day = _local_today(db, department_id) if day is None else day
@@ -189,43 +210,122 @@ def department_roles(db, department_id: str, effective: bool = True, *, day=None
     return {identity: _effective(roles) if effective else frozenset(roles) for identity, roles in held.items()}
 
 
-def _session_lookup(token_hash):
-    return select(Session).where(Session.token_hash == token_hash)
+def _session_lookup(db, token_hash):
+    marks = session_activity.table(db.connection())
+    return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)
+            .join(Department, Department.id == Session.department_id)
+            .outerjoin(Identity, Identity.id == Session.identity_id)
+            .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash)
+            .execution_options(populate_existing=True))
 
 
-def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+SESSION_EXPIRED_MESSAGE = "Your session has expired or was revoked; sign in again"
+
+
+class SessionExpired(Problem):
+    def __init__(self, message):
+        super().__init__(401, "SESSION_EXPIRED", message)
+
+
+class _IdleExpired(SessionExpired):
+    def __init__(self, session, message):
+        super().__init__(message)
+        self.department_id, self.session_id = session.department_id, session.id
+
+
+def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESSAGE):
+    if session_active(state, moment, limits):
+        return
+    absolute = session_expiry(aware(session.created_at), moment, None, limits[1])
+    if not session.revoked and not session.remember_me and (absolute is None or absolute > moment):
+        raise _IdleExpired(session, message)
+    raise SessionExpired(message)
+
+
+def _authorize_session(db, token, csrf, write, settings):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
-    session = db.scalar(_session_lookup(digest(token)))
+    result = db.execute(_session_lookup(db, digest(token))).first()
     moment = now()
-    require(session is not None and session_active(session, moment),
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-    department = db.get(Department, session.department_id)
-    if settings is None:
-        from .settings import Settings
-        settings = Settings.from_env()
-    require(session_active(session, moment, session_limits(department, settings)),
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-    identity = db.get(Identity, session.identity_id)
+    require(result is not None and not result.Session.revoked,
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    session, department = result.Session, result.Department
+    limits = session_limits(department, settings)
+    state = _session_with_activity(db, session, result, department.revision)
+    _check_deadline(session, state, limits, moment)
+    identity = result.Identity
     require(identity is not None and not identity.disabled, "ACCESS_REVOKED", "Access has been revoked", 401)
     if write:
         require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),
                 "CSRF_FAILED", "Refresh your session before saving", 403)
-    return build_actor(db, identity, department, session.id, moment)
-
-
-def agent_roles(db, identity_id, department, moment):
-    """Agents use active department roles and their usual inheritance."""
-    from packages.contracts.schemas import SYSTEM_ROLES
-    day = moment.astimezone(ZoneInfo(db.get(Organisation, department.organisation_id).timezone)).date()
-    return _effective(held_roles(db, identity_id, department.id, day=day)) - {*SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE}
-
-
-def build_actor(db, identity, department, session_id, moment, *, agent_grant_id=None):
-    roles = (_session_roles(db, identity.id, department.id, moment) if agent_grant_id is None
-             else agent_roles(db, identity.id, department, moment))
+    roles = _session_roles(db, identity.id, session.department_id, moment)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, identity.person_id, session_id, agent_grant_id)
+                  roles, identity.person_id, session.id)
+    return actor, department, state, limits
+
+
+def _lock_idle_check(connection, department_id, session_id):
+    # A fixed snapshot may predate a mark that just committed. It cannot establish terminal expiry.
+    if connection.dialect.name == 'postgresql' and connection.get_isolation_level() in {'REPEATABLE READ', 'SERIALIZABLE'}:
+        raise DatabaseWriteTimeout()
+    session_activity.lock_idle_check(connection, department_id, session_id)
+
+
+def _response_authority(db, token, csrf, write, settings):
+    try:
+        return _authorize_session(db, token, csrf, write, settings)
+    except _IdleExpired as expired:
+        department_id, session_id = expired.department_id, expired.session_id
+        if not db.info.get('_restart_auth_read'):
+            _lock_idle_check(db.connection(), department_id, session_id)
+            return _authorize_session(db, token, csrf, write, settings)
+
+        def confirm(connection):
+            _lock_idle_check(connection, department_id, session_id)
+            with DatabaseSession(bind=connection) as check:
+                _authorize_session(check, token, csrf, write, settings)
+
+        between_read_snapshots(db, confirm)
+        db.expire_all()
+        try:
+            return _authorize_session(db, token, csrf, write, settings)
+        except _IdleExpired:
+            raise DatabaseWriteTimeout() from None
+
+
+def _admit_activity(connection, expected, token, csrf, write, settings, arrived):
+    session_activity.lock_admission(connection, expected.department_id, expected.session_id)
+    with DatabaseSession(bind=connection) as db:
+        actor, department, state, limits = _authorize_session(db, token, csrf, write, settings)
+        require(actor.session_id == expected.session_id and actor.department_id == expected.department_id,
+                "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+        policy = session_activity.current_policy(db, department.id, department.revision)
+        require(session_active(state, now(), limits),
+                "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+        if values := _activity_values(state, arrived, limits):
+            session_activity.publish(connection, actor.session_id, policy, arrived,
+                                     None if values['expiry_unlimited'] else values['expires_at'])
+            return partial(_fold_session_activity, actor.session_id, arrived, policy, settings)
+        return None
+
+
+def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+    if settings is None:
+        from .settings import Settings
+        settings = Settings.from_env()
+    actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
+    request_db = request_database.get()
+    if request_db is not None and request_db.activity_at is not None and db.info.get('_restart_auth_read'):
+        arrived = request_db.activity_at
+        request_db.activity_at = None
+        if _activity_values(state, arrived, limits):
+            fold = between_read_snapshots(db, lambda connection: _admit_activity(
+                connection, actor, token, csrf, write, settings, arrived))
+            db.expire_all()
+            # Bind handler permissions to the snapshot that supplies its response.
+            actor, _, _, _ = _response_authority(db, token, csrf, write, settings)
+            if fold is not None:
+                db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy
     db.info['workspace_actor'] = actor
     return actor
@@ -370,8 +470,20 @@ def session_active(session, moment=None, limits=None):
     return not session.revoked and (deadline is None or deadline > (moment or now()))
 
 
-def live_session_clause(moment=None):
-    return and_(Session.revoked.is_(False), or_(Session.expiry_unlimited.is_(True), Session.expires_at > (moment or now())))
+def pending_activity_clause(db, moment):
+    marks = session_activity.table(db.connection())
+    return select(marks.c.session_id).where(marks.c.session_id == Session.id,
+        marks.c.last_active_at > func.coalesce(Session.last_active_at, Session.created_at),
+        or_(marks.c.expires_at.is_(None), marks.c.expires_at > moment),
+        ~_session_policy_changed(Session.department_id, marks.c.policy_revision)).correlate(Session).exists()
+
+
+def live_session_clause(moment=None, *, db=None):
+    moment = moment or now()
+    live = or_(Session.expiry_unlimited.is_(True), Session.expires_at > moment)
+    if db is not None:
+        live = or_(live, pending_activity_clause(db, moment))
+    return and_(Session.revoked.is_(False), live)
 
 
 def revoke_session_installations(db, session_id, reason='authorizing_session_revoked'):
@@ -395,14 +507,18 @@ def revoke_session(session, *, cleanup=True):
 
 def reconcile_session_limits(db, department_id, previous, current):
     """Apply a policy transition atomically, anchored to actual activity, preserving ended sessions."""
+    if db.info.get('_locked_session_policy') != department_id:
+        session_activity.lock_policy(db.connection(), department_id, changing=True)
     moment = now()
-    rows = db.scalars(select(Session).where(Session.department_id == department_id, live_session_clause(moment))
+    rows = db.scalars(select(Session).where(Session.department_id == department_id, live_session_clause(moment, db=db))
                       .with_for_update())
     for session in rows:
-        prior = session_deadline(session, previous)
+        state = session_activity_state(db, session)
+        prior = session_deadline(state, previous)
         # A session already ended under the previous policy cannot gain access through a later toggle or Undo.
         deadline = prior if session.remember_me or (prior is not None and prior <= moment) else session_expiry(
-            aware(session.created_at), aware(session.last_active_at or session.created_at), *current)
+            aware(session.created_at), aware(state.last_active_at or session.created_at), *current)
+        session.last_active_at = state.last_active_at
         session.expiry_unlimited = deadline is None
         if deadline is not None:
             session.expires_at = deadline
@@ -410,47 +526,153 @@ def reconcile_session_limits(db, department_id, previous, current):
         session.revision += 1
 
 
-def _session_activity_lookup(token_hash):
+def _session_activity_lookup():
     return (select(Session.id, Session.created_at, Session.expires_at, Session.expiry_unlimited, Session.remember_me,
                    Session.last_active_at, Session.revoked, Session.revision, Session.department_id,
                    Department.revision.label("department_revision"), Department.session_idle_minutes,
                    Department.session_max_hours, Department.session_idle_unlimited, Department.session_max_unlimited)
             .join(Department, Department.id == Session.department_id)
-            .where(Session.token_hash == token_hash, Session.revoked.is_(False)))
+            .where(Session.revoked.is_(False)))
+
+
+def _session_policy_changed(department_id, since_revision, through_revision=None):
+    history = select(DefinitionHistory.id).where(
+        *session_activity.policy_history(department_id), DefinitionHistory.object_revision > since_revision)
+    if through_revision is not None:
+        history = history.where(DefinitionHistory.object_revision <= through_revision)
+    return history.correlate_except(DefinitionHistory).exists()
+
+
+def session_activity_state(db, session, department_revision=None):
+    if session.revoked:
+        return session
+    return _session_with_activity(db, session, session_activity.load(db.connection(), session.id), department_revision)
+
+
+def require_live_session(db, session, settings, message=SESSION_EXPIRED_MESSAGE):
+    def current():
+        department = db.get(Department, session.department_id, populate_existing=True)
+        limits = session_limits(department, settings)
+        state = session_activity_state(db, session, department.revision)
+        _check_deadline(session, state, limits, now(), message)
+        return state, limits
+
+    try:
+        return current()
+    except _IdleExpired as expired:
+        _lock_idle_check(db.connection(), expired.department_id, expired.session_id)
+        session = db.get(Session, expired.session_id, populate_existing=True)
+        if session is None:
+            raise SessionExpired(message)
+        return current()
+
+
+def sessions_with_activity(db, query, department):
+    """Resolve one department's device page with one policy-history lookup."""
+    marks = session_activity.table(db.connection())
+    policy = session_activity.current_policy(db, department.id, department.revision)
+    rows = db.execute(query.outerjoin(marks, marks.c.session_id == Session.id)
+                      .add_columns(marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at))
+    return [(row.Session, _session_with_activity(db, row.Session, row, department.revision, policy=policy))
+            for row in rows]
+
+
+def _session_with_activity(db, session, mark, department_revision, *, policy=None):
+    if session.revoked or mark is None or mark.last_active_at is None or aware(mark.last_active_at) <= aware(
+            session.last_active_at or session.created_at):
+        return session
+    if department_revision is not None and mark.policy_revision > department_revision:
+        return session
+    if policy is not None:
+        if mark.policy_revision < policy:
+            return session
+    elif department_revision != mark.policy_revision and db.scalar(select(
+            _session_policy_changed(session.department_id, mark.policy_revision, department_revision))):
+        return session
+    return SimpleNamespace(created_at=session.created_at, revoked=False, remember_me=session.remember_me,
+                           expires_at=mark.expires_at or session.expires_at, expiry_unlimited=mark.expires_at is None,
+                           last_active_at=mark.last_active_at)
+
+
+def _activity_values(row, moment, limits):
+    if row.last_active_at is not None and aware(row.last_active_at) > moment:
+        return None
+    slid = (None if row.expiry_unlimited else aware(row.expires_at)) if row.remember_me else session_expiry(
+        aware(row.created_at), moment, *limits)
+    minute = timedelta(minutes=1)
+    if ((slid is None) != row.expiry_unlimited or (slid is not None and abs(slid - aware(row.expires_at)) >= minute)
+        or row.last_active_at is None or moment - aware(row.last_active_at) >= minute):
+        return dict(expires_at=slid if slid is not None else row.expires_at,
+                    expiry_unlimited=slid is None, last_active_at=moment)
+    return None
+
+
+def _fold_session_activity(session_id, arrived, policy_revision, settings, connection):
+    if connection.dialect.name == 'postgresql':
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '1ms'")
+        # Lock first so the policy read uses a fresh snapshot after any concurrent refresh or policy change.
+        if connection.scalar(select(Session.id).where(Session.id == session_id)
+                             .with_for_update(skip_locked=True)) is None:
+            return
+    else:
+        with sqlite_no_busy_wait(connection):
+            connection.exec_driver_sql('BEGIN IMMEDIATE')
+    # Token rotation changes credentials and revision. Accepted activity belongs to the session.
+    row = connection.execute(_session_activity_lookup().where(Session.id == session_id)).first()
+    if row is None or session_activity.current_policy(connection, row.department_id) != policy_revision:
+        return
+    limits = session_limits(row, settings)
+    values = _activity_values(row, arrived, limits)
+    if values and (values['expiry_unlimited'] or values['expires_at'] > now()):
+        connection.execute(update(Session).where(Session.id == session_id).values(**values))
 
 
 def prepare_session_reads(db):
     # Empty cannot be a SHA-256 token digest. These reads prime SQL shapes without resolving an identity.
-    db.execute(_session_lookup("")).close()
-    db.connection().execute(_session_activity_lookup("")).close()
+    db.execute(_session_lookup(db, "")).close()
+    db.connection().execute(_session_activity_lookup().where(Session.id == "")).close()
+    session_activity.load(db.connection(), "")
 
 
-def keep_alive(engine, token: str | None, settings) -> None:
+def keep_alive(engine, token: str | None, settings, *, moment: datetime | None = None, authorize=None) -> None:
     """Record foreground activity at most once a minute. Never revive ended sessions or overwrite a policy change."""
     if not token:
         return
     try:
-        moment = now()
+        moment = now() if moment is None else moment
         with engine.begin() as conn:
-            row = conn.execute(_session_activity_lookup(digest(token))).first()
+            row = conn.execute(_session_activity_lookup().where(Session.token_hash == digest(token))).first()
             if row is None:
                 return
-            idle, hours = session_limits(row, settings)
-            if not session_active(row, moment, (idle, hours)):
+            limits = session_limits(row, settings)
+            if not session_active(row, max(moment, now()), limits):
                 return
-            slid = aware(row.expires_at) if row.remember_me else session_expiry(aware(row.created_at), moment, idle, hours)
-            changed = (slid is None) != row.expiry_unlimited or (slid is not None and
-                      abs(slid - aware(row.expires_at)) >= timedelta(minutes=1))
-            if changed or row.last_active_at is None \
-                    or moment - aware(row.last_active_at) >= timedelta(minutes=1):
-                same_policy = select(Department.id).where(Department.id == row.department_id,
-                                                         Department.revision == row.department_revision).exists()
-                conn.execute(update(Session).where(
-                    Session.id == row.id, live_session_clause(moment), same_policy, Session.revision == row.revision,
+            if values := _activity_values(row, moment, limits):
+                same_policy = ~_session_policy_changed(row.department_id, row.department_revision)
+                if authorize is not None:
+                    # Check the same identity, CSRF and role rules as the endpoint without a second checkout.
+                    with DatabaseSession(bind=conn) as db:
+                        authorize(db)
+                    if conn.dialect.name == 'postgresql':
+                        lockable = select(Session.id).where(Session.id == row.id).with_for_update(skip_locked=True)
+                        if conn.scalar(lockable) is None:
+                            return
+                current = max(moment, now())
+                if not session_active(row, current, limits):
+                    return
+                statement = update(Session).where(
+                    Session.id == row.id, live_session_clause(current), same_policy, Session.revision == row.revision,
                     Session.expiry_unlimited == row.expiry_unlimited, Session.expires_at == row.expires_at,
                     Session.last_active_at.is_(None) if row.last_active_at is None else Session.last_active_at == row.last_active_at
-                ).values(expires_at=slid if slid is not None else row.expires_at,
-                         expiry_unlimited=slid is None, last_active_at=moment))
+                ).values(**values)
+                if authorize is not None and conn.dialect.name == 'sqlite':
+                    with sqlite_no_busy_wait(conn):
+                        conn.execute(statement)
+                else:
+                    conn.execute(statement)
+    except Problem:
+        # The endpoint reports any sign-in refusal from its own authentication check.
+        return
     except Exception as exc:
         log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
 
@@ -799,15 +1021,15 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
 
 def rotate_session(db, actor, settings):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
-    require(session is not None and session.identity_id == actor.identity_id and
-            session_active(session, now(), session_limits(db.get(Department, session.department_id), settings)),
-            "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
-    limits = session_limits(db.get(Department, session.department_id), settings)
+    session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update()
+                        .execution_options(populate_existing=True))
+    require(session is not None and session.identity_id == actor.identity_id,
+            "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    state, limits = require_live_session(db, session, settings)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
-    deadline = session_deadline(session, limits)
+    deadline = session_deadline(state, limits)
     cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,
             "session_id": session.id, "display_name": actor.display_name,

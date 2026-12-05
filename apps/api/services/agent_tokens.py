@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, update
 
 from apps.api import models as m
-from apps.api.auth import Actor, build_actor, digest
+from apps.api.auth import Actor, build_agent_actor, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from packages.domain.time import aware
@@ -84,7 +84,7 @@ def _current_actor(db, grant, settings, moment, *, correlation_id):
         return _invalid_token()
     if not department.agent_access_enabled:
         return Problem(403, "AGENT_ACCESS_OFF", "Agent access is off for this department")
-    return build_actor(db, identity, department, "", moment, agent_grant_id=grant.id)
+    return build_agent_actor(db, identity, department, moment, grant.id)
 
 
 def _pkce(token, verifier, redirect_uri):

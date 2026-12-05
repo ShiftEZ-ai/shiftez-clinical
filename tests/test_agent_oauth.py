@@ -17,9 +17,9 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from apps.api import models as m, oidc
-from apps.api.auth import build_actor, digest
-from apps.api.db import transaction
+from apps.api import auth, models as m, oidc, session_activity
+from apps.api.auth import build_agent_actor, digest
+from apps.api.db import request_database, transaction
 from apps.api.errors import Problem
 from apps.api.services import agent_clients, agent_oauth as oauth, agent_tokens
 from packages.contracts import schemas as s
@@ -88,13 +88,14 @@ def code_for(h, client=None, **changes):
     return {key: values[0] for key, values in parse_qs(redirect.query).items()}
 
 
-def swap_token(h, *, code=None, refresh=None, **changes):
+def swap_token(h, *, code=None, refresh=None, client=None, **changes):
     data = {"client_id": CLIENT_ID, "resource": oauth.resource_url(h.app.state.settings)}
     if code:
         data.update(grant_type="authorization_code", code=code, redirect_uri=REDIRECT, code_verifier=VERIFIER)
     else:
         data.update(grant_type="refresh_token", refresh_token=refresh)
-    return TestClient(h.app, base_url=h.settings.public_origin).post(oauth.TOKEN, data={**data, **changes})
+    client = client or TestClient(h.app, base_url=h.settings.public_origin)
+    return client.post(oauth.TOKEN, data={**data, **changes})
 
 
 def tokens_for(h, client=None):
@@ -105,11 +106,12 @@ def tokens_for(h, client=None):
 
 
 def grant_read(request: Request):
+    assert not request.state.database.has_session_cookie
     grant = agent_tokens.authenticate_request(request)
     return {"person_id": grant.actor.person_id, "department_id": grant.actor.department_id, "scopes": sorted(grant.scopes)}
 
 
-def agent(h, access_token=None, *, headers=None):
+def agent(h, access_token=None, *, headers=None, client=None):
     fields = dict(headers or {})
     if access_token is not None:
         fields["Authorization"] = "Bearer " + access_token
@@ -117,7 +119,8 @@ def agent(h, access_token=None, *, headers=None):
     probe = APIRoute(AGENT_PATH, grant_read, methods=["POST"], include_in_schema=False)
     h.app.routes.insert(0, probe)
     try:
-        return TestClient(h.app, base_url=h.settings.public_origin).post(AGENT_PATH, headers=fields)
+        client = client or TestClient(h.app, base_url=h.settings.public_origin)
+        return client.post(AGENT_PATH, headers=fields)
     finally:
         h.app.routes.remove(probe)
 
@@ -299,6 +302,31 @@ def test_approval_cannot_create_a_grant_after_its_session_ends(pg, tmp_path, mon
         assert db.scalar(select(func.count()).select_from(m.AgentGrant)) == 0
 
 
+@pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
+def test_consent_uses_session_activity_before_it_folds(request, database, tmp_path, monkeypatch):
+    h = request.getfixturevalue(database)
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    enable(h, tmp_path)
+    browser = h.client("staff")
+    path = consent_path(browser_start(h, browser))
+    key = digest(browser.cookies["rota_session"])
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == key))
+        session.expires_at = start + timedelta(minutes=5)
+        session_id = session.id
+
+    monkeypatch.setattr(auth, "_fold_session_activity", lambda *args: None)
+    clock[0] = start + timedelta(minutes=4)
+    assert browser.get(path).status_code == 200
+    clock[0] = start + timedelta(minutes=6)
+    with transaction(engine) as db:
+        assert not auth.session_active(db.get(m.Session, session_id), clock[0])
+        assert session_activity.load(db.connection(), session_id) is not None
+    assert browser.post(path, json={"allow": True}).status_code == 200
+
+
 @pytest.mark.parametrize("mutation", ["expired", "resource", "unlinked", "disabled", "inactive", "roles", "off"])
 def test_next_use_rechecks_live_grant_identity_and_department(h, tmp_path, mutation):
     enable(h, tmp_path)
@@ -344,8 +372,24 @@ def test_actor_strips_system_roles_and_explicit_roles_from_other_departments(h, 
             db.add(m.RoleBinding(identity_id=staff.id, department_id=foreign.id, role=role, starts_on=date(2020, 1, 1)))
         db.add(m.RoleBinding(identity_id=staff.id, department_id=department.id, role="operator", starts_on=date(2020, 1, 1)))
         db.flush()
-        grant_actor = build_actor(db, staff, department, "", m.now(), agent_grant_id="test")
+        grant_actor = build_agent_actor(db, staff, department, m.now(), "test")
         assert grant_actor.roles == frozenset({"staff"})
+
+
+def test_bearer_endpoints_ignore_browser_session_cookies(h, tmp_path, monkeypatch):
+    enable(h, tmp_path)
+    browser = h.client("staff")
+    exchange = oauth._exchange
+
+    def exchange_without_cookie(*args):
+        assert not request_database.get().has_session_cookie
+        return exchange(*args)
+
+    monkeypatch.setattr(oauth, "_exchange", exchange_without_cookie)
+    response = swap_token(h, code=code_for(h, browser)["code"], client=browser)
+    assert response.status_code == 200, response.text
+    assert agent(h, response.json()["access_token"], client=browser).status_code == 200
+    assert agent(h, client=browser).json()["error"]["code"] == "AUTH_REQUIRED"
 
 
 @pytest.mark.parametrize("role", [*s.SYSTEM_ROLES, s.INSTALLATION_ADMIN_ROLE])
@@ -479,7 +523,19 @@ def test_ending_sessions_in_each_existing_flow_revokes_agent_grants(h, tmp_path,
         assert status == 200
     token = tokens_for(h, browser)["access_token"]
     if action == "account.end_sessions":
-        h.command("admin", action, {"reason": "Synthetic end sessions"}, account_identity)
+        with transaction(h.app.state.engine, write=True) as db:
+            expired = m.Session(identity_id=account_identity, department_id=h.seed["department_id"],
+                                token_hash=digest(m.uid()), csrf_hash=digest(m.uid()),
+                                expires_at=m.now() - timedelta(minutes=1))
+            db.add(expired)
+            db.flush()
+            expired_id = expired.id
+        result = h.command("admin", action, {"reason": "Synthetic end sessions"}, account_identity)
+        assert result["ended"] == 1
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Session, expired_id).revoked
+            assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(
+                m.AuditEvent.action == "auth.session_revoke", m.AuditEvent.target_id == expired_id)) == 0
     elif action == "account.end_other_sessions":
         h.command("staff", action, {"reason": "Synthetic end other sessions"})
     elif action == "password_change":
@@ -501,13 +557,22 @@ def test_only_system_role_can_enable_and_deployment_session_limits_keep_inherita
     set_agent_access(h, "admin", True, 403)
     set_agent_access(h, operator, True)
     dept = h.get("admin", "/api/me")["department"]
-    result = h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": None,
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Department, dept["id"])
+        browser_limits = {"idle_minutes": row.session_idle_minutes, "max_hours": row.session_max_hours,
+                          "idle_unlimited": row.session_idle_unlimited, "max_unlimited": row.session_max_unlimited}
+        policy = session_activity.current_policy(db, row.id)
+    result = h.command("admin", "department.sessions", {**browser_limits,
                        "agent_idle_days": 21, "agent_max_days": 95}, dept["id"], dept["revision"])
     assert (result["sessions"]["agent_idle_days"], result["sessions"]["agent_max_days"]) == (21, 95)
-    kept = h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": None},
+    with transaction(h.app.state.engine) as db:
+        assert session_activity.current_policy(db, dept["id"]) == policy
+        assert db.scalar(select(m.DefinitionHistory.id).where(
+            m.DefinitionHistory.kind == "department_agent_sessions", m.DefinitionHistory.object_id == dept["id"]))
+    kept = h.command("admin", "department.sessions", browser_limits,
                      dept["id"], result["department"]["revision"])
     assert kept["sessions"]["agent_idle_days"] == 21
-    h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": None, "agent_idle_days": 100},
+    h.command("admin", "department.sessions", {**browser_limits, "agent_idle_days": 100},
               dept["id"], kept["department"]["revision"], status=422)
 
 

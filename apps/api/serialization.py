@@ -23,6 +23,17 @@ JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version
                     '_deferred_generation')
 
 
+def json_array_rows(db, value, name, *, strings=False):
+    """Expand an array from stored JSON on either supported database."""
+    from sqlalchemy import JSON, Text, case, column, func, literal
+
+    if db.bind.dialect.name == 'sqlite':
+        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
+    array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
+    expand = func.json_array_elements_text if strings else func.json_array_elements
+    return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)
+
+
 def json_strings(value):
     """Exact strings in JSON-shaped evidence, including keys used as record IDs."""
     todo, found = [value], set()
@@ -118,6 +129,8 @@ def record(row, exclude=()):
 
 
 def _finish_record(table, value, row=None):
+    if table == 'requests' and 'withdrawn_approval' in (value.get('details') or {}):
+        value['details'] = {key: part for key, part in value['details'].items() if key != 'withdrawn_approval'}
     if table == 'jobs' and value.get('search_control') is not None:
         value['search_control'] = {key: value['search_control'][key] for key in ('minutes', 'stop')
                                    if key in value['search_control']}
@@ -495,19 +508,22 @@ def job_run_context(snapshot):
 
 
 def schedule_projection(data):
-    session, participant, coverage, check = (SCHEDULE_DETAIL_FIELDS[key]
-                                            for key in ('session', 'participant', 'coverage', 'check'))
+    session, participant = SCHEDULE_DETAIL_FIELDS['session'], SCHEDULE_DETAIL_FIELDS['participant']
     shifts = [{**{key: value for key, value in row.items() if key not in session},
                'participants': [{key: value for key, value in p.items() if key not in participant}
                                 for p in row['participants']]} for row in data['shifts']]
     workspace = data['workspace']
     if isinstance(workspace.get('validation'), dict):
-        validation = {key: value for key, value in workspace['validation'].items() if key not in check}
-        if isinstance(validation.get('coverage'), list):
-            validation['coverage'] = [{key: value for key, value in row.items() if key not in coverage}
-                                      for row in validation['coverage']]
-        workspace = {**workspace, 'validation': validation}
+        workspace = {**workspace, 'validation': schedule_check(workspace['validation'])}
     return {**data, 'workspace': workspace, 'shifts': shifts}
+
+
+def schedule_check(validation):
+    check = {k: v for k, v in validation.items() if k not in SCHEDULE_DETAIL_FIELDS['check']}
+    if isinstance(check.get('coverage'), list):
+        check['coverage'] = [{k: v for k, v in row.items() if k not in SCHEDULE_DETAIL_FIELDS['coverage']}
+                             for row in check['coverage']]
+    return check
 
 
 def job_detail_result(kind, result):

@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse
 
 from apps.api import models as m
-from apps.api.auth import agent_roles, digest, session_active, session_limits
+from apps.api.auth import SESSION_EXPIRED_MESSAGE, agent_roles, digest, require_live_session
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
@@ -153,7 +153,7 @@ def _exchange(app, values, correlation_id):
     return _oauth_error("invalid_grant")
 
 
-def register(app, actor_for, peer_key):
+def register(app, actor_for, admit_before_writer, peer_key):
     app.state.agent_clients = agent_clients.registered_clients(app.state.settings.agent_clients_file)
 
     @app.get(SERVER_METADATA)
@@ -232,6 +232,7 @@ def register(app, actor_for, peer_key):
     def consent_details(consent_id: s.ID, request: Request):
         settings = app.state.settings
         _available(settings)
+        admit_before_writer(request)
         with transaction(app.state.engine, write=True, serialize=False) as db:
             actor = actor_for(request, db)
             identity, department = _consenting(db, actor)
@@ -246,6 +247,7 @@ def register(app, actor_for, peer_key):
     def decide_consent(consent_id: s.ID, value: s.AgentConsentDecision, request: Request):
         settings, engine = app.state.settings, app.state.engine
         _available(settings)
+        request.state.database.write_intent = True
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
         _limit(app, "authorize", (("identity", actor.identity_id),))
@@ -255,8 +257,9 @@ def register(app, actor_for, peer_key):
             if value.allow:
                 # A session ended concurrently must not create a grant after revocation finishes.
                 session = db.get(m.Session, actor.session_id, populate_existing=True, with_for_update=True)
-                require(session is not None and session_active(session, m.now(), session_limits(department, settings)),
-                        "SESSION_EXPIRED", "Your session has expired or was revoked; sign in again", 401)
+                require(session is not None and session.identity_id == actor.identity_id
+                        and session.department_id == actor.department_id, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+                require_live_session(db, session, settings)
             consent = _consent(db, consent_id, actor, decide=True)
             result = ({"code": agent_tokens.issue_code(db, identity, department, consent, m.now(),
                                                        correlation_id=request.state.correlation_id)}
@@ -283,6 +286,7 @@ def register(app, actor_for, peer_key):
                 return _oauth_error("invalid_request")
             if values is None:
                 return _oauth_error("invalid_request")
+            request.state.database.write_intent = True
             return await run_in_threadpool(_exchange, app, values, request.state.correlation_id)
         except Problem as problem:
             if problem.status == 429:

@@ -14,6 +14,7 @@ from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import (digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
+from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
@@ -90,19 +91,25 @@ def issue_link(db, actor, identity_id, purpose, settings):
 
 def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
     moment = m.now()
-    query = update(m.Session).where(m.Session.identity_id == identity_id, live_session_clause(moment))
+    scope = [m.Session.identity_id == identity_id, m.Session.revoked.is_(False)]
     if keep:
-        query = query.where(m.Session.id != keep)
-    ended = list(db.scalars(query.values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
+        scope.append(m.Session.id != keep)
+    # Count and audit live sessions as before. Fence every targeted credential against in-flight activity.
+    live = set(db.scalars(select(m.Session.id).where(*scope, live_session_clause(moment, db=db))))
+    ended = list(db.scalars(update(m.Session).where(*scope)
+                                  .values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
                                         expires_at=case((m.Session.expiry_unlimited.is_(True), moment),
                                                         else_=m.Session.expires_at)).returning(m.Session)))
     person_id = db.get(m.Identity, identity_id).person_id
+    counted = 0
     for session in ended:
-        session_event(db, session, person_id, "auth.session_revoke",
-                      actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
+        if session.id in live:
+            session_event(db, session, person_id, "auth.session_revoke",
+                          actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
+            counted += 1
     from .agent_grants import revoke_identity_grants
     revoke_identity_grants(db, identity_id, actor=actor, correlation_id=correlation_id)
-    return len(ended)
+    return counted
 
 
 def managed(db, actor, identity_id, need_account=True):
@@ -206,17 +213,17 @@ def session_command(db, actor, command, settings):
                 "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited,
                 **{key: getattr(department, key) for key in agent_limits}}
     old_limits = session_limits(department, settings)
-    if (department.session_idle_minutes, department.session_max_hours,
-        department.session_idle_unlimited, department.session_max_unlimited) != (
-            value.idle_minutes, value.max_hours, value.idle_unlimited, value.max_unlimited) or any(
-                getattr(department, key) != val for key, val in agent_limits.items()):
+    browser_changed = any(getattr(value, key) != previous[key]
+                          for key in ("idle_minutes", "max_hours", "idle_unlimited", "max_unlimited"))
+    if browser_changed or any(previous[key] != val for key, val in agent_limits.items()):
         for key, val in agent_limits.items():
             setattr(department, key, val)
         department.session_idle_minutes, department.session_max_hours = value.idle_minutes, value.max_hours
         department.session_idle_unlimited, department.session_max_unlimited = value.idle_unlimited, value.max_unlimited
         department.revision += 1
-        reconcile_session_limits(db, department.id, old_limits, session_limits(department, settings))
-        history(db, actor, "department_sessions", department, value.reason)
+        if browser_changed:
+            reconcile_session_limits(db, department.id, old_limits, session_limits(department, settings))
+        history(db, actor, POLICY_HISTORY if browser_changed else "department_agent_sessions", department, value.reason)
     return {"department": record(department), "sessions": session_view(department, settings),
             "previous": previous}
 

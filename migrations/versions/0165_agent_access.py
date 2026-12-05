@@ -6,8 +6,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = "0164_agent_access"
-down_revision = "0163_service_location_codes"
+revision = "0165_agent_access"
+down_revision = "0164_session_activity"
 branch_labels = depends_on = None
 SAFETY_CLASS = "additive"
 

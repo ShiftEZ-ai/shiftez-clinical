@@ -4721,10 +4721,31 @@
             "enum": [
               "department_days",
               "rotation_weekdays",
-              "countable_session_days"
+              "countable_session_days",
+              "eligible_duty_days"
             ],
             "title": "Proration Basis",
             "type": "string"
+          },
+          "proration_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Weekdays"
           },
           "reference_days": {
             "default": 28,
@@ -18447,10 +18468,31 @@
             "enum": [
               "department_days",
               "rotation_weekdays",
-              "countable_session_days"
+              "countable_session_days",
+              "eligible_duty_days"
             ],
             "title": "Proration Basis",
             "type": "string"
+          },
+          "proration_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Weekdays"
           },
           "reference_days": {
             "default": 28,
@@ -25966,7 +26008,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -26004,7 +26046,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -26014,6 +26057,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -42125,6 +42188,40 @@
       "alerts"
     ],
     "title": "SystemStatusFiles",
+    "type": "object"
+  },
+  "WorkerSlotUsage": {
+    "additionalProperties": false,
+    "properties": {
+      "department_interactive_in_use": {
+        "title": "Department Interactive In Use",
+        "type": "integer"
+      },
+      "department_long_solve_in_use": {
+        "title": "Department Long Solve In Use",
+        "type": "integer"
+      },
+      "interactive_limit": {
+        "title": "Interactive Limit",
+        "type": "integer"
+      },
+      "long_solve_limit": {
+        "title": "Long Solve Limit",
+        "type": "integer"
+      },
+      "cpu_cap": {
+        "title": "Cpu Cap",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "department_interactive_in_use",
+      "department_long_solve_in_use",
+      "interactive_limit",
+      "long_solve_limit",
+      "cpu_cap"
+    ],
+    "title": "WorkerSlotUsage",
     "type": "object"
   },
   "EventTypeInput": {
@@ -73275,7 +73372,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -73313,7 +73410,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -73323,6 +73421,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -74298,7 +74416,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -74336,7 +74454,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -74346,6 +74465,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -75812,7 +75951,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -75850,7 +75989,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -75860,6 +76000,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -76568,7 +76728,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -76606,7 +76766,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -76616,6 +76777,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
