@@ -113,8 +113,17 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
     assert continued['revision'] > reported['revision']
     assert continued['effective_options']['on_conflict'] == 'continue_flagged'
     assert continued['diagnostic_proposal']
+    prior_search = reported['search_stop']['search_seconds']
+    assert continued['continuation'] == {'from_job_id': job['id'], 'previous_search_seconds': prior_search,
+                                         'search_seconds': 0, 'total_search_seconds': prior_search}
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Job, continued['id']).resume_state is not None
+        queued = db.get(m.Job, continued['id'])
+        assert queued.resume_state is not None
+        assert queued.search_control['attempts_before_requeue'] == reported['attempts']
+        assert queued.search_control['spent_seconds'] == 0
+        manifest = queued.input_snapshot['generation_manifest']
+        assert manifest['job']['id'] == job['id'] and manifest['job']['status'] == 'queued'
+        assert 'from_job_id' not in manifest['job'] and manifest['result']['hash'] is None
 
     assert process_one(h.app.state.engine, settings=h.settings)
     with transaction(h.app.state.engine) as db:
@@ -125,6 +134,8 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
         assert row.result['validation']['valid'] is False
         assert row.attempts == reported['attempts'] + 1
         assert row.input_snapshot['generation_manifest']['job']['requester'] == job['requested_by']
+        assert 'from_job_id' not in row.input_snapshot['generation_manifest']['job']
+        assert row.result['continuation']['total_search_seconds'] == prior_search + row.result['search_elapsed_seconds']
         assert db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.action == 'job.continue',
             m.AuditEvent.target_id == row.id, m.AuditEvent.actor_id == continuer))
         evidence = m.JobCandidateEvidence
