@@ -210,6 +210,7 @@ def test_installation_admin_grants_are_explicit_audited_and_keep_a_live_holder(h
     with transaction(h.app.state.engine) as db:
         first = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == admin_id, m.RoleBinding.role == role))
         first_id, first_revision = first.id, first.revision
+        ends_on = auth._local_today(db, h.seed['department_id']) + timedelta(days=30)
     day = '2020-01-01'
     h.command('admin', 'role.grant', {'identity_id': coordinator_id, 'role': 'admin', 'starts_on': day, **reason})
     first_revoke = h.command('operator', 'role.revoke', reason, first_id, first_revision, status=409)
@@ -219,7 +220,7 @@ def test_installation_admin_grants_are_explicit_audited_and_keep_a_live_holder(h
     h.command('coordinator', 'role.revoke', reason, first_id, first_revision, status=403)
 
     h.command('operator', 'role.grant', {**grant, 'identity_id': h.seed['identities']['staff'],
-        'ends_on': (date.today() + timedelta(days=30)).isoformat()})
+        'ends_on': ends_on.isoformat()})
     assert h.get('staff', '/api/admin/branding')['can_edit']
     assert h.command('operator', 'role.revoke', reason, first_id, first_revision, status=409)[
         'error']['code'] == 'LAST_INSTALLATION_ADMIN'
@@ -253,9 +254,11 @@ def test_disabling_the_last_installation_admin_is_refused(h):
     reason = {'reason': 'Transfer installation administration'}
     h.command('operator', 'role.grant', {'identity_id': identity_id, 'role': s.INSTALLATION_ADMIN_ROLE,
         'starts_on': '2020-01-01', **reason})
+    with transaction(h.app.state.engine) as db:
+        ends_on = auth._local_today(db, h.seed['department_id']) + timedelta(days=30)
     h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['admin'],
         'role': s.INSTALLATION_ADMIN_ROLE, 'starts_on': '2020-01-01',
-        'ends_on': (date.today() + timedelta(days=30)).isoformat(), **reason})
+        'ends_on': ends_on.isoformat(), **reason})
 
     refused = h.command('admin', 'identity.disable', reason, identity_id, 1, status=409)
 
@@ -298,8 +301,10 @@ def test_concurrent_revoke_and_disable_preserve_installation_admin(pg):
         'starts_on': '2020-01-01', **reason})['record']
     h.command('operator', 'role.grant', {'identity_id': coordinator, 'role': role,
         'starts_on': '2020-01-01', **reason})
+    with transaction(h.app.state.engine) as db:
+        ends_on = auth._local_today(db, h.seed['department_id']) + timedelta(days=30)
     h.command('operator', 'role.grant', {'identity_id': h.seed['identities']['admin'], 'role': role,
-        'starts_on': '2020-01-01', 'ends_on': (date.today() + timedelta(days=30)).isoformat(), **reason})
+        'starts_on': '2020-01-01', 'ends_on': ends_on.isoformat(), **reason})
     h.client('operator')
     h.client('admin')
     ready = Barrier(2)
