@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 6
+_HOME_PROJECTION_VERSION = 8
 
 
 def _home_stamp(db, actor, now):
@@ -92,7 +92,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks)
+    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -171,17 +171,18 @@ def _home_uncached(db, actor, *, max_days, now=None):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), or_(W.status.in_(('submitted', 'approved')),
+            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces
+        from .rota_summary import checking_workspaces, summary_check
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
         # Home reads saved currency. Unknown submitted rotas get no review offer.
-        current_inputs = cheap_fingerprints(db, live, checks=checks)
+        current_inputs = cheap_fingerprints(db, live, checks=checks, confirm_catalogue_changes=True)
         if can("coordinator", "approver", "programme_lead"):
             unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
             if unconfirmed:
@@ -196,6 +197,13 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
         def health(w):
             stored = checks[w.id]
+            if w.base_publication_id and w.id not in fresh:
+                from .planning import health as checked_health
+                current, validation, _, checked_at = summary_check(db, w, include_shifts=False)
+                stored = checks[w.id] = {**stored, 'health': checked_health(w, validation=validation),
+                                         'evaluated_at': checked_at}
+                if validation.get('fingerprint') == current:
+                    fresh.add(w.id)
             summary = stored.get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
@@ -223,8 +231,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
         if can("coordinator"):
             checked = {w.id: health(w) for w in drafts}
-            # Stored blocking counts are actionable only while their check is
-            # current; stale drafts belong in the explicit unchecked bucket.
+            # Blocking counts are actionable only while their check is current.
             blocking = [w for w in drafts if checked[w.id][0] and checked[w.id][1]]
             for w in blocking:
                 add(10, "blocking", checked[w.id][1], **first([w]))
@@ -466,12 +473,13 @@ def home(db, actor, *, settings=None):
             data['review_refresh_in_ms'] = max(0, ceil((deadline - m.now()).total_seconds() * 1000))
         return data
 
-    from .read_projections import cached_department
-    if db is not None:
+    from .read_projections import cached_department, department_anchor, department_audience
+    audience = department_audience(db, actor, ('home', max_days))
+    if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]),
                                           lambda: _home_uncached(db, actor, max_days=max_days, now=now),
-                                          audience_values=('home', max_days)))
-    key = (actor.department_id, actor.identity_id, tuple(sorted(actor.roles)), max_days, stamp)
+                                          anchor=anchor, audience=audience))
+    key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
         if cached is not None:

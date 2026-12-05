@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import signal
+import sqlite3
 from pathlib import Path
 from typing import Literal
 import secrets
@@ -41,11 +42,12 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
-from . import oidc
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, keep_alive, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from . import auth as auth_clock, oidc
+from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
-from .db import DatabaseWriteTimeout, allow_long_idle, make_engine, transaction, retry_write, liveness_write, request_db_time_ms
+from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
+                 liveness_write, make_engine, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -124,6 +126,8 @@ class BodyLimitMiddleware:
             elif path == "/api/score-imports" or (
                     path.startswith("/api/score-imports/") and path.endswith("/sources")):
                 maximum = s.SCORE_CHECK_LIMITS["upload_body_bytes"]
+            elif path == "/api/bulk/leave-file":
+                maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
         try:
@@ -246,6 +250,12 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.session_authenticated = True
         return actor
 
+    def admit_before_writer(request, *, csrf=False):
+        # The handler rechecks authority in its own transaction, including after a writer wait.
+        if request.state.database.activity_at is not None:
+            with transaction(engine) as db:
+                actor_for(request, db, write=csrf)
+
     def install_cookies(response, values, max_age=None):
         if max_age is None:
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
@@ -261,35 +271,33 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
-        db_metrics = {"ms": 0.0}
-        db_time_token = request_db_time_ms.set(db_metrics)
+        after_response = BackgroundTasks()
+        request.state.database = db_work = RequestDatabase(
+            after_response.add_task, has_session_cookie=bool(request.cookies.get(cookie_name)))
+        db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
         path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
+        safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
         log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
-        token = request.cookies.get(cookie_name)
-        foreground = request.url.path.startswith("/api/") and request.url.path not in {"/api/events", "/api/pulse"}
+        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
+        if not safe_method and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                # Idle timeout: API requests count as activity; background checks (live stream, pulse) do not.
-                if token and foreground:
-                    try:
-                        await run_in_threadpool(keep_alive, engine, token, settings)
-                    except Exception as exc:
-                        log.warning('session_liveness_write_skipped', extra={'error_code': type(exc).__name__})
+                if foreground and db_work.has_session_cookie:
+                    db_work.activity_at = auth_clock.now()
                 response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
@@ -321,7 +329,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # account probing (OWASP information exposure).
         if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_metrics['ms']:.1f}"
+            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
         response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -337,17 +345,22 @@ def create_app(settings: Settings | None = None, engine=None):
         fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
                   "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                  "db_time_ms": round(db_metrics["ms"], 2)}
+                  "db_time_ms": round(db_work.ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
-        request_db_time_ms.reset(db_time_token)
+        request_database.reset(db_token)
+        if after_response.tasks:
+            # call_next's response runs this list serially after forwarding the final body.
+            response.background = after_response
         return response
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
+        if isinstance(exc, DatabaseWriteTimeout) and not request.state.database.write_intent:
+            exc = DatabaseReadTimeout()
         request.state.error_code = exc.code
         if exc.status >= 500:
             log.error("problem", exc_info=exc, extra={"correlation_id": request.state.correlation_id, "error_code": exc.code})
@@ -391,8 +404,10 @@ def create_app(settings: Settings | None = None, engine=None):
         original = getattr(exc, "orig", None)
         code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
         detail = str(original or exc).lower()
-        locked = engine.dialect.name == "sqlite" and any(
-            reason in detail for reason in ("database is locked", "interrupted"))
+        sqlite_code = (getattr(original, 'sqlite_errorcode', 0) or 0) & 0xff
+        locked = engine.dialect.name == "sqlite" and (sqlite_code in {
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT} or any(
+                reason in detail for reason in ("database is locked", "interrupted")))
         if isinstance(exc, PoolTimeout) or code in {"55P03", "57014"} or locked:
             log.warning("database_wait_timeout", extra={"correlation_id": request.state.correlation_id,
                         "error_code": code or type(exc).__name__, "phase": "pool" if isinstance(exc, PoolTimeout) else "statement"})
@@ -402,7 +417,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                             "connection reset", "connection timed out", "could not connect", "cannot connect",
                                             "server closed the connection", "connection is closed",
                                             "connection aborted", "network is unreachable", "unable to open database file", "disk i/o error"))
-        if connection_unavailable:
+        if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
+                                                     sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}:
             request.state.error_code = "DATABASE_UNAVAILABLE"
             log.error("database_unavailable", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
             return JSONResponse({"error": {"code": "DATABASE_UNAVAILABLE", "message": "The system is unavailable, so we could not confirm whether this change was saved. Try again."}, "correlation_id": request.state.correlation_id}, status_code=503)
@@ -412,7 +428,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/health/live")
     async def live():
-        return {"status": "alive", "version": __version__}
+        return {"status": "alive", "version": __version__, "release": build()["release"]}
 
     def readiness(service=False):
         if app.state.process_warmed is None:
@@ -567,6 +583,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post('/api/admin/branding/images', response_model=s.BrandingImage)
     async def upload_branding_image(request: Request):
+        request.state.database.write_intent = True
         from .services import branding
 
         def authorize():
@@ -594,20 +611,23 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return auth_configuration.status(db, actor_for(request, db), settings)
 
+    def change_auth_config(data, request, action):
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: auth_configuration.change(
+            db, actor_for(request, db, write=True), data, settings, action=action))
+
     @app.put("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def save_auth_config(data: s.AuthConfigInput, request: Request):
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings))
+        return change_auth_config(data, request, 'update')
 
     @app.delete("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def reset_auth_config(data: s.AuthConfigChange, request: Request):
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings, action="reset"))
+        return change_auth_config(data, request, 'reset')
 
     @app.post("/api/admin/auth-config/undo", response_model=s.AuthConfigStatus)
     def undo_auth_config(data: s.AuthConfigChange, request: Request):
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings, action="undo"))
+        return change_auth_config(data, request, 'undo')
 
     @app.post("/api/admin/auth-config/test-connection", response_model=s.AuthConnectionResult)
     def test_auth_connection(data: s.AuthConnectionTest, request: Request):
@@ -620,6 +640,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/refresh", response_model=s.LoginResponse)
     def refresh_auth(request: Request):
+        request.state.database.write_intent = True
         values = liveness_write(engine, lambda db: rotate_session(db, actor_for(request, db, write=True), settings),
                                 context={"route": "auth.refresh"})
         response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
@@ -628,6 +649,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/login")
     def login(data: s.LoginInput, request: Request):
+        request.state.database.write_intent = True
         values = password_login(engine, data, request.client.host if request.client else "unknown", settings,
                                 user_agent=request.headers.get('user-agent'),
                                 previous_token=request.cookies.get(cookie_name),
@@ -641,6 +663,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/logout")
     def logout(request: Request, background_tasks: BackgroundTasks):
+        request.state.database.write_intent = True
         def revoke(db):
             actor = actor_for(request, db, write=True)
             session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
@@ -692,6 +715,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/account-links/{token}")
     def use_account_link(token: str, data: s.PasswordSet, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "account-link-address", [peer_key(request)], 1000, 900, "Too many attempts; wait a few minutes and try again")
         enforce(engine, "account-link-use", [digest(token)], 10, 900, "Too many attempts; wait a few minutes and try again")
         from .services import accounts
@@ -700,10 +724,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/account/password")
     def change_password(data: s.PasswordChange, request: Request):
+        request.state.database.write_intent = True
         identity_id = session_identity(engine, request.cookies.get(cookie_name))
         enforce(engine, "password-change", [identity_id or peer_key(request)], 5, 900,
                 "Too many password attempts; wait a few minutes and try again")
         from .services import accounts
+        admit_before_writer(request, csrf=True)
 
         outcome = {}
         def operation(db):
@@ -717,6 +743,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
                 configured = auth_configuration.effective(db, settings)
@@ -748,6 +775,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        request.state.database.write_intent = True
         phase = "callback"
         try:
             require(0 < len(state) <= 500, "OIDC_STATE", "Invalid identity callback state", 401)
@@ -825,6 +853,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
@@ -842,6 +871,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
@@ -1082,16 +1112,16 @@ def create_app(settings: Settings | None = None, engine=None):
                     'suggested_name': suggested_rota_name(target.starts_on, target.ends_on)}
 
     @app.get("/api/schedule/days")
-    def schedule_days(request: Request, response: Response, start: s.date, end: s.date,
+    def schedule_days(request: Request, response: Response, start: s.date, end: s.date, include_colleagues: bool = False,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """One summary per source per day (sessions, open places, errors) for the Year and Month views; staff: own duties."""
+        """One summary per source per day. Staff may opt into department published duties."""
         from .services import schedule_view
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= 400, "VALUE_INVALID", "Ask for 1 to 400 days (end is the day after the last)")
             tag, body = schedule_view.days(db, actor, start, end, request.headers.get("if-none-match"),
-                                           collection_filter=collection_filter)
+                                           collection_filter=collection_filter, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
@@ -1099,8 +1129,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/schedule/sessions", response_model=s.ScheduleWindow)
     def schedule_sessions(request: Request, start: s.date, end: s.date, exclude: str | None = None,
-                          session_id: s.ID | None = None, collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
-        """Published sessions in force in a window (the layer under a draft, or the published schedule); staff: own duties.
+                          session_id: s.ID | None = None, include_colleagues: bool = False,
+                          collection_filter: s.CollectionFilter = Depends(parse_collection_filter("schedule"))):
+        """Published sessions in force in a window. Staff may opt into department published duties.
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
         `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
@@ -1111,7 +1142,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     f"Ask for 1 to {s.SCHEDULE_SESSIONS_MAX_DAYS} days (end is the day after the last)")
             tag, body = schedule_view.sessions(db, actor, start, end, {i for i in (exclude or "").split(",") if i},
                                                request.headers.get("if-none-match"), collection_filter=collection_filter,
-                                               session_id=session_id)
+                                               session_id=session_id, include_colleagues=include_colleagues)
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
@@ -1158,22 +1189,27 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get('/api/email/microsoft')
     def microsoft_mailbox(request: Request):
         from .services import mailboxes
+        admit_before_writer(request)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator')
-            mailboxes.prune(db)
+            mailboxes.prune(db, settings)
             return mailboxes.status(db, actor, settings)
 
     @app.get('/api/email/microsoft/callback')
     def microsoft_mailbox_callback(request: Request, state: str = Query(max_length=256),
                                    code: str = Query(default='', max_length=16384),
                                    error: str | None = Query(default=None, max_length=500)):
+        request.state.database.write_intent = True
         from .services import mailboxes
+        admit_before_writer(request)
         # Consume state even on a rejected grant; provider bodies never enter the response or logs.
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             try:
                 result = mailboxes.callback(db, actor, settings, state, '' if error else code)
+            except DatabaseWriteTimeout:
+                raise
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
@@ -1293,6 +1329,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/feedback", response_model=s.FeedbackCreated)
     def feedback_create(value: s.FeedbackCreate, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
         command = s.Command(kind="feedback.create", payload=value.model_dump(mode="json"))
@@ -1321,6 +1358,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/feedback/{report_id}/screenshot")
     def feedback_screenshot(report_id: str, request: Request):
         from .services import feedback
+        admit_before_writer(request)
         def read(db):
             actor = actor_for(request, db)
             db.info["correlation_id"] = request.state.correlation_id
@@ -1935,7 +1973,9 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/planner/fill-options", response_model=s.FillOptionsResult, response_model_exclude_unset=True)
     def fill_options(value: s.FillOptionsInput, request: Request, async_options: bool = Query(False)):
         if async_options or 'respond-async' in request.headers.get('prefer', '').lower():
+            request.state.database.write_intent = True
             from .services import jobs
+            admit_before_writer(request, csrf=True)
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_fill_options(db, actor, value)
@@ -1984,6 +2024,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
+        admit_before_writer(request, csrf=True)
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db, write=True)
             return disclose_leave(db, actor, preview(db, actor, value))
@@ -2012,7 +2053,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
         # Roll out the durable path explicitly.  Existing clients keep the old
         # response until they send Prefer: respond-async (or async_preview=1).
-        if async_preview or 'respond-async' in request.headers.get('prefer', '').lower():
+        asynchronous = async_preview or 'respond-async' in request.headers.get('prefer', '').lower()
+        if asynchronous:
+            request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        if asynchronous:
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
@@ -2162,8 +2207,6 @@ def create_app(settings: Settings | None = None, engine=None):
             historical_ids = set(db.scalars(select(m.AuditEvent.target_id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
-            published_ids = set(db.scalars(select(m.Publication.workspace_id).where(
-                m.Publication.department_id == actor.department_id, m.Publication.workspace_id.in_([r.id for r in rows])))) if rows else set()
             # Keep shared fingerprint rows alive across the list (the ORM identity map holds weak references).
             # Submitted or approved, but inputs changed since: it must be checked and resubmitted before review or publishing.
             from .snapshots import cheap_fingerprints
@@ -2199,7 +2242,7 @@ def create_app(settings: Settings | None = None, engine=None):
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
-                                                                        published=r.id in published_ids,
+                                                                        published=r.id in publications,
                                                                         delete_refused=r.id in delete_refused_ids),
                                     **({'fork_base': {'id': forks[r.id].id, 'source_workspace_id': forks[r.id].source_workspace_id,
                                                        'source_revision': forks[r.id].source_revision,
@@ -2676,7 +2719,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
-            from .services.rota_summary import workspace_validation, current_check
+            from .services.rota_summary import current_check, live_amendment, workspace_validation
             from .workspace_baselines import attach as attach_baseline
             undo, can_redo = edit_availability(db, actor, workspace)
             data = {"workspace": {**attach_baseline(db, workspace, record(workspace)),
@@ -2698,8 +2741,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     "approvals": [record(a) for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
             from .services.people import with_adjustment_names
             data['workspace'] = with_adjustment_names(db, actor, data['workspace'])
-            data['workspace']['validation'] = workspace_validation(db, workspace)
+            validation = data['workspace']['validation'] = workspace_validation(db, workspace, current_fingerprint)
             data['workspace']['validation_current'] = current_check(db, workspace, current_fingerprint)
+            if live_amendment(workspace):
+                from .services.planning import health
+                fresh = validation.get('fingerprint') == current_fingerprint
+                data['health'] = {**health(workspace, validation=validation), 'fresh': fresh}
             fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == workspace.id))
             if fork is not None:
                 parent = db.get(m.Workspace, fork.source_workspace_id)
@@ -3012,7 +3059,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             feed = active_feed(db, actor)
-            return {"linked": bool(actor.person_id), "active": bool(feed), "created_at": feed.created_at.isoformat() if feed else None,
+            return {"linked": bool(actor.person_id), "person_id": actor.person_id, "active": bool(feed), "feed_id": feed.id if feed else None,
+                    "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 
@@ -3259,6 +3307,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post('/api/timeline/preview', response_model=s.TimelinePreview)
     def timeline_preview(value: s.TimelineRotationInput, request: Request):
         from .services.timeline_commands import preview
+        admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: preview(db, actor_for(request, db, write=True), value))
 
     @app.get('/api/leave-balance-settings', response_model=s.LeaveBalanceSettings)
@@ -3542,7 +3591,12 @@ def create_app(settings: Settings | None = None, engine=None):
                       kind: str | None = Query(None, max_length=40), search: str = Query('', max_length=200),
                       search_options: s.SearchOptions | None = Depends(parse_search_options)):
         from .services import notifications as notification_service
-        with transaction(engine) as db:
+        # Home can mark a notice read while the inbox loads. Count and page must see the same state.
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
             return notification_service.list_all(db, actor_for(request, db), limit=limit, offset=offset,
                                                  unread=unread, kind=kind, search=search, search_options=search_options)
 
@@ -3559,7 +3613,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
-            from .services.job_reads import current_source_digest, generation_currency, job_stamp, metadata, result_stale
+            from .services.job_reads import (current_source_digest, generation_currency, job_stamp, legacy_generation_results,
+                                              legacy_projection_versions, metadata, result_stale)
             from .serialization import effective_input_fingerprint
             from .services.jobs import application_recheckable, superseded_flag
             history_fields = (m.Job.kind, m.Job.workspace_id, m.Job.requested_by, m.Job.status,
@@ -3587,6 +3642,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
             rows = [row for row, _ in found]
+            legacy = legacy_generation_results(db, legacy_projection_versions(rows[:limit]))
             superseded = {row.id for row, flag in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
@@ -3601,7 +3657,7 @@ def create_app(settings: Settings | None = None, engine=None):
             list_input_keys = {'generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                                'generation_scope', 'generation_scope_source', 'run_context', 'generation_manifest',
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
-                               'proof_scope', 'completion'}
+                               'proof_scope', 'completion', 'continuation'}
             from .workspace_baselines import workspace_generation_defaults
             return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -3615,7 +3671,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                             superseded=row.id in superseded,
                                                                             deferred=deferred.get(row.id))}
                                          if row.kind == 'generation' else {})}
-                            for row in rows[:limit] for projection in [metadata(row, load_legacy=False)]
+                            for row in rows[:limit] for projection in [metadata(
+                                row, load_legacy=False, legacy_results=legacy)]
                             for projection in [({**projection, 'input_snapshot': {**projection['input_snapshot'],
                                                                                   '_deferred_generation': True}}
                                                 if deferred.get(row.id) and
@@ -3676,7 +3733,8 @@ def create_app(settings: Settings | None = None, engine=None):
             projection = status_metadata(db, job.id)
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
@@ -3707,10 +3765,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def job_detail(job_id: str, request: Request, full: bool = False):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            from .services.job_reads import current_source_digest, full_job_result, generation_currency, metadata, result_stale
+            from .services.job_reads import (current_source_digest, full_job_result, generation_currency, legacy_generation_results,
+                                              legacy_projection_versions, legacy_run_context, metadata, result_stale)
             from .services.jobs import superseded_flag
-            from .serialization import effective_input_fingerprint, job_detail_result, job_result_projection
-            from .serialization import job_result_with_reconciliation
+            from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
+                                        job_result_with_reconciliation, public_generation_result)
             if full:
                 options = []
             else:
@@ -3720,25 +3779,33 @@ def create_app(settings: Settings | None = None, engine=None):
                                   m.Job.heartbeat_at, m.Job.progress, m.Job.id, m.Job.revision,
                                   m.Job.created_at, m.Job.department_id)
                 options = [load_only(*detail_fields)]
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
-                               .options(*options)).one_or_none()
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
+                               .where(m.Job.id == job_id).options(*options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
             job = scoped(db, m.Job, job_id, actor, options=options)
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
-            snapshot = metadata(job)['input_snapshot']
-            projection = None if full else (job.result_summary if job.read_metadata is not None
-                                             else job_result_projection(job.kind, job.result))
-            # Apply the current read projection to summaries retained by older workers too.
-            result = full_job_result(db, job) if full else job_detail_result(job.kind, (projection or {}).get('result'))
-            result = job_result_with_reconciliation(job, result)
+            legacy = legacy_generation_results(db, legacy_projection_versions([job]), detail=True)
+            retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
+            if job.id in legacy:
+                result = legacy[job.id]
+            elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = full_job_result(db, job)
+            else:
+                result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
+                if result is not None and job.kind == 'generation' and job.read_metadata is None:
+                    snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
+            if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = job_result_with_reconciliation(job, result)
+            result = public_generation_result(result)
             include_events = job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
-            retained = metadata(job, load_legacy=False)
             value = job_record(job, input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
                                include_error_detail=True)
@@ -3868,6 +3935,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/score-imports", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportUpload.model_json_schema()}}}})
     async def score_import_start(request: Request):
+        request.state.database.write_intent = True
         files, fields = await score_files(request)
         revision = fields.pop('revision', None)
         require(revision is None, 'UPLOAD_REVISION', 'A new import has no revision')
@@ -3876,6 +3944,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/score-imports/{import_id}/sources", openapi_extra={'requestBody': {'required': True, 'content': {
         'multipart/form-data': {'schema': s.ScoreImportAddFiles.model_json_schema()}}}})
     async def score_import_add(import_id: str, request: Request):
+        request.state.database.write_intent = True
         files, fields = await score_files(request)
         revision = fields.pop('revision', None)
         require(set(fields) <= {'privacy_acknowledged', 'profile_revision'}, 'UPLOAD_FIELD', 'Change source metadata after uploading')
@@ -3898,6 +3967,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/score-imports/{import_id}/check")
     def score_import_check(import_id: str, request: Request):
         from .services import score_check_api
+        admit_before_writer(request)
         # Refreshing the check writes gaps and inferred dates. Queue behind other writers before reading the import.
         with transaction(engine, write=True) as db:
             actor = score_actor_for(request, db)
@@ -4063,8 +4133,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.put("/api/system/monitor-integration", response_model=s.MonitorTokenResult, response_model_exclude_none=True)
     def change_monitor_integration(data: s.MonitorTokenInput, request: Request):
+        request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
 
         def change(db):
             return monitors.change_token(db, actor_for(request, db, write=True), data, request.state.correlation_id)
@@ -4072,6 +4144,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/system/monitor-events", response_model=s.MonitorEventReceipt)
     async def receive_monitor_event(request: Request):
+        request.state.database.write_intent = True
         raw = await request.body()
 
         def receive():
@@ -4116,12 +4189,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_query(db, actor, f):
         from datetime import datetime, time as clock, timedelta, timezone
         from zoneinfo import ZoneInfo
+        from .services import audit_log
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         e = m.AuditEvent
-        query = (select(e, m.Identity.display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
+        display_name = audit_log.actor_display_name(e)
+        person_acted = audit_log.system_role_grant_source(e).is_(None)
+        query = (select(e, display_name).outerjoin(m.Identity, m.Identity.id == e.actor_id)
                  .where(e.department_id == actor.department_id).order_by(e.created_at.desc(), e.seq.desc()))
-        from .services.audit_log import read_scope
-        query = query.where(read_scope(actor))
+        query = query.where(audit_log.read_scope(actor))
         if f["person_id"]:
             from .services.person_history import for_person
             query = for_person(db, actor, query, f["person_id"])
@@ -4130,33 +4205,31 @@ def create_app(settings: Settings | None = None, engine=None):
         if f["end"]:
             query = query.where(e.created_at < datetime.combine(f["end"] + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
         if f["actor_id"]:
-            query = query.where(e.actor_id == f["actor_id"])
+            query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        from .services import audit_log
-        from .services.audit_log import summary_match
-        masked = audit_log.masked_reason(e)
-        shown = summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
+        masked = audit_log.displayed_reason(db, actor, e)
+        shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
             query = query.where(or_(predicate(db, actor, 'audit', f['q'], f['collection_filter'].search_options,
-                as_of=f['collection_filter'].as_of, columns=[masked, m.Identity.display_name]), *shown))
+                as_of=f['collection_filter'].as_of, columns=[masked, display_name]), *shown))
         elif f["q"]:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", f["q"]) + "%"
-            query = query.where(or_(masked.ilike(like, escape="\\"), m.Identity.display_name.ilike(like, escape="\\"), *shown))
+            query = query.where(or_(masked.ilike(like, escape="\\"), display_name.ilike(like, escape="\\"), *shown))
         from .services.condition_context import evaluation_context, required_tokens
         context = evaluation_context(db, actor, as_of=f['collection_filter'].as_of, table_key='audit',
             tokens=required_tokens(f['collection_filter'].conditions)) if f['collection_filter'].conditions else None
         columns = {'id': e.id, 'action': e.action, 'kind': collection_filters.change_kind(e.action),
-                   'actor_id': e.actor_id, 'person': m.Identity.display_name, 'target_id': e.target_id,
+                   'actor_id': case((person_acted, e.actor_id)), 'person': display_name, 'target_id': e.target_id,
                    'reason': masked, 'created_at': e.created_at, 'date': e.created_at}
         query = query.where(collection_filters.predicate(f['collection_filter'].conditions, columns, context, table_key='audit'))
         query = collection_filters.order_by(query, f['collection_filter'], columns, default=(e.created_at.desc(), e.seq.desc()))
-        return query, zone
+        return query, zone, masked
 
     @app.get("/api/audit")
     def audit(request: Request, offset: int = 0, limit: int = Query(100, ge=1, le=100), people: bool = True,
@@ -4180,7 +4253,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if own:
                 require(f["self_approved"], "FORBIDDEN", "Your current role does not permit this action", 403)
                 f, people = {**f, "actor_id": actor.identity_id}, False
-            query, zone = audit_query(db, actor, f)
+            query, zone, reason = audit_query(db, actor, f)
             if run_id:
                 query = audit_log.expand(query, run_id)
             if before_at is not None:
@@ -4188,17 +4261,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 instant = aware(before_at).astimezone(timezone.utc)
                 query = query.where(audit_log._older(query, instant, before_id))
             if fold:
-                page = audit_log.folded(db, query, zone, limit, cursor)
+                page = audit_log.folded(db, query, zone, limit, cursor, reason=reason)
             else:
-                events = list(db.execute(query.offset(offset).limit(limit + 1)))
+                events = list(db.execute(query.add_columns(reason).offset(offset).limit(limit + 1)))
                 last = events[limit - 1][0] if len(events) > limit else None
-                page = {"events": [{**audit_log.absence_audit_mask(record(e)), "kind": e.action.split('.', 1)[0], "actor_display_name": display_name}
-                                   for e, display_name in events[:limit]], "has_more": len(events) > limit,
+                page = {"events": [{**record(e), "reason": visible_reason, "kind": e.action.split('.', 1)[0],
+                                    "actor_display_name": display_name} for e, display_name, visible_reason in events[:limit]], "has_more": len(events) > limit,
                         "next_cursor": {"before_at": json_value(last.created_at), "before_id": last.id} if last and ordered else None}
             # Probe the actor index once per identity instead of grouping years of event history.
             actors = list(db.execute(select(m.Identity.id, m.Identity.display_name).where(
                 m.Identity.issuer != SWAP_AUTOMATION_ISSUER, select(m.AuditEvent.id).where(
                     m.AuditEvent.department_id == actor.department_id,
+                    audit_log.system_role_grant_source(m.AuditEvent).is_(None),
                     m.AuditEvent.actor_id == m.Identity.id, audit_log.authentication_read_scope(actor)).exists())
                 .order_by(m.Identity.display_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
@@ -4210,7 +4284,6 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
         import csv, io
-        from .services import audit_log
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import safe_cell
         with transaction(engine) as db:
@@ -4235,15 +4308,14 @@ def create_app(settings: Settings | None = None, engine=None):
             while offset < cap:
                 with transaction(engine) as db:
                     allow_long_idle(db, 30)
-                    query, zone = audit_query(db, actor, f)
-                    batch = list(db.execute(query.offset(offset).limit(min(1000, cap - offset))))
+                    query, zone, reason = audit_query(db, actor, f)
+                    batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
-                    for (e, name), event in zip(batch, subjects(db, actor.department_id, [
+                    for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
                             {'kind': e.action.split('.', 1)[0], 'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
-                            for e, _ in batch])):
-                        view = audit_log.absence_audit_mask(record(e))
+                            for e, _, _ in batch])):
                         writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
-                                         e.action, event['summary'], view['reason'], "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
+                                         e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
                 # Release the snapshot before yielding so a slow client cannot
                 # leave an idle-in-transaction connection holding locks.
                 yield flush()
@@ -4263,6 +4335,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
+        request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
         fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
@@ -4316,6 +4389,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/account-onboarding/apply")
     def account_onboarding_apply(value: s.AccountOnboardingApply, request: Request):
         """Apply a reviewed selection and download only the invitations issued by this request."""
+        request.state.database.write_intent = True
         from .services import account_onboarding
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
         limit_command_request(token, account=True)
@@ -4330,6 +4404,45 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope="bulk-resolve")
         with transaction(engine) as db:
             return bulk_selection.resolve(db, actor_for(request, db, write=True), value)
+
+    @app.post("/api/bulk/leave-file")
+    async def leave_file(request: Request):
+        from .services import leave_import
+
+        def authorize():
+            bulk_read_limit(request, scope='leave-file')
+            with transaction(engine) as db:
+                require_permission(actor_for(request, db, write=True), 'availability.import')
+
+        await run_in_threadpool(authorize)
+        limit = s.SCORE_CHECK_LIMITS['file_bytes']
+        worksheet_name_limit = 31
+        require(request.headers.get('content-type', '').partition(';')[0].strip().lower() == 'multipart/form-data',
+                'UPLOAD_MULTIPART', 'Choose a spreadsheet file.', 415)
+        # Allow up to four UTF-8 bytes per worksheet name character.
+        async with request.form(max_files=1, max_fields=2, max_part_size=4 * worksheet_name_limit) as form:
+            part, sheet, column = form.get('file'), form.get('sheet'), form.get('person_column')
+            require(isinstance(part, UploadFile) and set(form) <= {'file', 'sheet', 'person_column'}
+                    and len(form) == len(form.multi_items()), 'UPLOAD_FIELD', 'Choose one spreadsheet file.')
+            require(sheet is None or isinstance(sheet, str) and len(sheet) <= worksheet_name_limit,
+                    'LEAVE_FILE_SHEET', 'Choose a worksheet from this file.')
+            require(column is None or isinstance(column, str) and len(column) <= 3
+                    and column.isascii() and column.isdigit(), 'LEAVE_FILE_PERSON', 'Choose the column that names the person.')
+            data = await part.read(limit + 1)
+            require(len(data) <= limit, 'UPLOAD_LIMIT', f'The file must be at most {limit // (1024 * 1024)} MiB.', 413,
+                    {'file_bytes': limit})
+            return await run_in_threadpool(leave_import.read_file, data, part.filename or '', sheet,
+                                           None if column is None else int(column))
+
+    @app.post("/api/bulk/leave-file/check")
+    def leave_file_check(value: list[s.LeaveImportLine], request: Request):
+        from .services import leave_import
+        bulk_read_limit(request, scope='leave-file-check')
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
+                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
     def search_references(request: Request, collection: str, kind: s.SearchEntityKind,
@@ -4414,6 +4527,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/bulk/staged")
     def bulk_staged_list(request: Request):
         from .services import bulk_staged
+        admit_before_writer(request)
         return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")

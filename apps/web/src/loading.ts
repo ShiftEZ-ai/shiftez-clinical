@@ -1,7 +1,10 @@
 /** Loading states: the one helper every screen uses. Nothing is shown for waits under 300 ms;
  *  once shown a state stays at least 400 ms (no flicker); content then fades in, rows ~80 ms apart. Waits are marked
  *  aria-busy and said once in one polite live region. Reduced motion keeps every state and drops the movement (CSS).
- *  No imports: api.ts and dom.ts both use it. */
+ *  api.ts and dom.ts both use it. */
+import {loadingClock} from './loading_clock.js';
+export const clock=loadingClock;
+
 // RETRY_AFTER: measured on dev under load (6 Nov 2026): reads p95 3.6 s; 15 s is about four times that. It bounds a
 // pressed Retry (flight) and is when a skeleton starts saying how long it has waited (STILL_LOADING).
 // READ_TIMEOUT: a read with no answer by then is abandoned (api.ts request aborts it) and its area says WAIT_WORDS.timedOut
@@ -17,7 +20,7 @@ export const readTimeout=(path:string)=>SLOW_READS.find(([p])=>p.test(path))?.[1
  *  "Still loading · 0:18"; a live Retry is offered only for an idempotent read the caller can replace, and late answers
  *  are dropped; past READ_TIMEOUT its area says "Didn’t load in 1:00." with
  *  Retry. startup.ts (before any module) keeps the same words, pinned by tests/test_web_loading.py. */
-export const WAIT_WORDS={slow:'Still loading',timedOut:'Didn’t load in'} as const;
+export const WAIT_WORDS={savedViews:'Loading saved views…',slow:'Still loading',timedOut:'Didn’t load in'} as const;
 /** "Didn’t load in 1:00.": the limit is READ_TIMEOUT, formatted, never typed. */
 export const timedOutWords=(limit=READ_TIMEOUT)=>`${WAIT_WORDS.timedOut} ${clock(limit)}.`;
 const now=()=>performance.now();
@@ -29,7 +32,8 @@ const node=(tag:string,cls:string,text='')=>{const n=document.createElement(tag)
  * size (whole pixels) it already ran for, and a box off the page: one built off-page runs once it is shown, one that was
  * shown and has left is let go. Returns the stop. (Here, not dom.ts: this module has no imports, so api.ts can use it.) */
 type SizeRun=(el:Element,size:{width:number;height:number})=>void;
-type Sized={runs:Map<SizeRun,string>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
+type SizeWatch={run:SizeRun;last:string;read?:()=>void};
+type Sized={runs:Set<SizeWatch>;size:{width:number;height:number};key:string;shown?:boolean;attached?:boolean;ref:WeakRef<Element>};
 const sized=new WeakMap<Element,Sized>();let sizes:ResizeObserver|null=null,sizesDue=new Set<Element>(),sizesFrame=0;
 // Every box observed now. A box observed while hidden (0×0: display:none, a closed tab) and removed while still hidden
 // is never reported, so the observer would hold it for good: once a frame, one that was on the page and has left goes.
@@ -42,20 +46,26 @@ function sizesLater(){if(!sizesFrame)sizesFrame=requestAnimationFrame(()=>{sizes
   if(sweepDue)sweep();
   for(const el of due){const s=sized.get(el);if(!s)continue;
     if(!el.isConnected){if(s.shown)letGo(el);continue;}
-    s.shown=true;for(const [run,ran] of [...s.runs])if(ran!==s.key&&s.runs.has(run)){s.runs.set(run,s.key);run(el,s.size);}}});}
-export function observeSize(el:Element,run:SizeRun):()=>void{
+    // One run that throws must not take the frame's other runs with it: a skipped run keeps the size it last ran for, so
+    // its box coming back to that size (a grid restored after a collapse) is skipped too. The error is still raised.
+    s.shown=true;for(const watch of [...s.runs])if(watch.last!==s.key&&s.runs.has(watch)){watch.last=s.key;const {run}=watch;
+      try{run(el,s.size);}catch(e){queueMicrotask(()=>{throw e;});}}}});}
+/** An optional layout read runs at delivery, before later frames can change the measured geometry. Writes stay in run. */
+export function observeSize(el:Element,run:SizeRun,read?:()=>void):()=>void{
   if(typeof ResizeObserver==='undefined')return ()=>{};
   sizes??=new ResizeObserver(list=>{for(const e of list){const s=sized.get(e.target);if(!s)continue;
     const b=e.borderBoxSize?.[0],width=Math.round(b?.inlineSize??e.contentRect.width),height=Math.round(b?.blockSize??e.contentRect.height);
-    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);}
+    s.size={width,height};s.key=`${width}x${height}`;sizesDue.add(e.target);
+    if(e.target.isConnected)for(const watch of s.runs)if(watch.read){
+      watch.last='';  // A reported size may return to its previous value before the frame.
+      try{watch.read();}catch(e){queueMicrotask(()=>{throw e;});}}}
     if(sizesDue.size)sizesLater();});
-  // A run wrapped per call, so the same function watching a box twice is two watches.
-  const mine:SizeRun=(e,size)=>run(e,size);
+  const mine:SizeWatch={run,read,last:''};
   let s=sized.get(el);
-  if(!s){sized.set(el,s={runs:new Map(),size:{width:0,height:0},key:'',attached:el.isConnected,ref:new WeakRef(el)});sizes.observe(el,{box:'border-box'});observed.add(s.ref);}
+  if(!s){sized.set(el,s={runs:new Set(),size:{width:0,height:0},key:'',attached:el.isConnected,ref:new WeakRef(el)});sizes.observe(el,{box:'border-box'});observed.add(s.ref);}
   else if(s.key){sizesDue.add(el);}  // already observed: the observer reports changes only, so hear this size
   sweepDue=true;sizesLater();
-  s.runs.set(mine,'');
+  s.runs.add(mine);
   // The stop holds its box and run weakly: one kept after the box left (a hook of a page left behind) never keeps that
   // page alive; `sized` holds the run as long as the box lives.
   const box=s.ref,watch=new WeakRef(mine);
@@ -83,6 +93,8 @@ export function say(text:string){
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);
 }
+/** A wait that ended: its words leave the live region now if it still says them (later news stays). */
+export function unsay(text:string){if(live?.textContent===text)live.textContent='';}
 /** How long a live message stays in its region once said (long enough to be spoken, short enough not to go stale). */
 export const LIVE_CLEAR_MS=5000;
 
@@ -194,8 +206,6 @@ export async function swap(host:Element,...content:Node[]){
 
 /** A spinner line for work being done (not data being read): "Checking 40 people against every active rule…". */
 export function working(text:string){const n=node('div','wk-loading',text);n.setAttribute('role','status');const s=node('span','spinner');s.setAttribute('aria-hidden','true');n.prepend(s);return n;}
-/** Elapsed time as m:ss ("1:12", "12:05"); never an estimate of what is left. */
-export const clock=(ms:number)=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;};
 /** Long work (a rota check): "Checking the rota · 1:12", the time since `since` (epoch ms) ticking each second, and
  *  Cancel when given. No ETA. The status is said once; the ticking clock is not re-announced. */
 export function elapsed(text:string,since:number,cancel?:()=>void){

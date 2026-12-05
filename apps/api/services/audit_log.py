@@ -1,6 +1,7 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
 import re
+from copy import deepcopy
 import json
 from datetime import datetime
 from uuid import UUID
@@ -10,9 +11,16 @@ from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules
 from apps.api.errors import require
-from apps.api.serialization import json_value, record
+from apps.api.serialization import json_array_rows, json_value, record
+from packages.contracts.audit import SYSTEM_ROLE_GRANT_LABELS
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
+
+ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
+REQUEST_WITHDRAWAL_REASON = 'Request withdrawn'
+BULK_WITHDRAWAL_REASON = 'Requests withdrawn'
+BULK_MIXED_WITHDRAWAL_REASON = 'Bulk changes including withdrawals'
 
 
 def authentication_read_scope(actor):
@@ -67,27 +75,97 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def absence_audit_mask(event):
-    """Mask absence-report reasons in every audit read; the stored event is never changed."""
-    if isinstance(event, type):
-        fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
-        return or_(and_(event.action == 'request.create', or_(
-                    event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
-                    and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
-                   and_(event.action == 'request.decide', event.reason == 'Absence withdrawn'))
-    if isinstance(event, dict):
-        detail = event.get('detail') or {}
-        fields = set(detail.get('payload_fields') or ())
-        masked = ((event.get('action') == 'request.create' and
-                   (event.get('reason') == 'Absence reported' or detail.get('absence_category') is not None or
-                    {'assignment_id', 'publication_id'} <= fields)) or
-                  (event.get('action') == 'request.decide' and event.get('reason') == 'Absence withdrawn'))
-        return {**event, 'reason': ''} if masked else event
-    return event
+def hidden_bulk_withdrawal_reason(db, actor, event):
+    """Identify written bulk withdrawals from committed child results, including after Undo."""
+    receipt, request = m.CommandReceipt.__table__, m.RequestRecord.__table__
+    items = json_array_rows(db, receipt.c.result['items'], 'withdrawal_items')
+    replies = json_array_rows(db, items.c.value['results'], 'withdrawal_replies')
+    reply = replies.c.value
+    saved = reply['record']
+    row = request.c
+    outer = m.AuditEvent.__table__.alias('withdrawal_batch_event')
+    shared = select(outer.c.id).where(outer.c.department_id == event.department_id,
+        outer.c.action == 'bulk.apply', outer.c.detail['receipt_id'].as_string() == receipt.c.id,
+        outer.c.actor_id == event.actor_id, outer.c.reason == event.reason).correlate(event, receipt).exists()
+    child = and_(event.action == 'request.decide', saved['id'].as_string() == event.target_id)
+    # A linked child can name its request type. The enclosing batch has one shared reason.
+    category = case((child, case((saved['kind'].as_string() == 'absence_report', 1), else_=2)), else_=3)
+    visible = select(func.min(category)).select_from(
+        receipt.join(items, true()).join(replies, true()).outerjoin(request,
+            and_(row.id == saved['id'].as_string(), row.department_id == receipt.c.department_id))
+    ).where(receipt.c.id == event.detail['receipt_id'].as_string(), receipt.c.command_kind == 'bulk.apply',
+        receipt.c.department_id == event.department_id, receipt.c.actor_id == event.actor_id,
+        or_(event.action == 'bulk.apply', child, shared),
+        reply['authorization_command']['kind'].as_string() == 'request.decide',
+        reply['authorization_command']['payload']['decision'].as_string() == 'withdraw',
+        saved['status'].as_string() == 'withdrawn',
+        or_(row.id.is_(None), receipt.c.actor_id != actor.identity_id)
+    ).correlate(event).scalar_subquery()
+    categories = {1: ABSENCE_WITHDRAWAL_REASON, 2: REQUEST_WITHDRAWAL_REASON, 3: BULK_WITHDRAWAL_REASON}
+    return case((and_(event.detail['batch_id'].as_string().is_not(None),
+                      event.reason.not_in((*categories.values(), BULK_MIXED_WITHDRAWAL_REASON))),
+                 case(categories, value=visible)))
 
 
-def masked_reason(event):
-    return case((absence_audit_mask(event), literal('')), else_=event.reason)
+def withdrawal_inverse(result):
+    """Return the generated inverse with its shared withdrawal wording replaced."""
+    reverse = result.get('undo') or {}
+    payload = reverse.get('payload') or {}
+    reason = payload.get('reason') or ''
+    if (reverse.get('kind') != 'bulk.apply' or not reason.startswith('Undo: ')
+            or reason == 'Undo: ' + BULK_MIXED_WITHDRAWAL_REASON):
+        return None
+    withdrawn = set()
+    for item in result.get('items', []):
+        for reply in item.get('results', []):
+            saved = reply.get('record') or {}
+            ident = saved.get('id')
+            if not ident or saved.get('status') != 'withdrawn':
+                continue
+            command = reply.get('authorization_command')
+            if command is None:
+                # Older receipts bind the transition through the item and its matching inverse.
+                before = (item.get('before') or {}).get('status')
+                if item.get('target_id') == ident and before in {None, 'submitted', 'approved'}:
+                    withdrawn.add(ident)
+            elif command.get('kind') == 'request.decide' and (command.get('payload') or {}).get('decision') == 'withdraw':
+                withdrawn.add(ident)
+    items = payload.get('items', [])
+    if not any(item.get('item_kind') == 'request.undo' and item.get('target_id') and item['target_id'] in withdrawn for item in items):
+        return None
+    projected = deepcopy(payload)
+    generated_reason = reason.removeprefix('Undo: ')
+    projected['reason'] = 'Undo: ' + BULK_WITHDRAWAL_REASON
+    for item in projected['items']:
+        part = item.get('payload') or {}
+        # The envelope may truncate the source reason. Inverses retain the complete shared reason.
+        if isinstance(text := part.get('reason'), str) and text[:490] == generated_reason:
+            part['reason'] = BULK_WITHDRAWAL_REASON
+    return projected
+
+
+def displayed_reason(db, actor, event):
+    return masked_reason(event, hidden_bulk_withdrawal_reason(db, actor, event))
+
+
+def masked_reason(event, withdrawal=None):
+    """Use the displayed reason for audit rows, grouping, searches and export."""
+    fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
+    absence = or_(and_(event.action == 'request.create', or_(
+        event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
+        and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
+        and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
+    reason = case((absence, literal('')), else_=event.reason)
+    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
+
+
+def system_role_grant_source(event):
+    source = event.detail['source'].as_string()
+    return case((and_(event.action == 'role.grant', source.in_(SYSTEM_ROLE_GRANT_LABELS)), source))
+
+
+def actor_display_name(event):
+    return case(SYSTEM_ROLE_GRANT_LABELS, value=system_role_grant_source(event), else_=m.Identity.display_name)
 
 
 def mask_balance_details(db, actor, events):
@@ -109,7 +187,7 @@ def mask_balance_details(db, actor, events):
             event['detail'] = detail
 
 
-def folded(db, query, zone, limit, cursor=None):
+def folded(db, query, zone, limit, cursor=None, *, reason=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
     if db.bind.dialect.name == 'sqlite':
@@ -120,11 +198,12 @@ def folded(db, query, zone, limit, cursor=None):
     else:
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
-        masked_reason(e).label('reason'),
+        system_role_grant_source(e).label('actor_source'),
+        (masked_reason(e) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((e.detail['leave_allowance_changes'].as_string().is_not(None), e.id), else_='').label('allowance_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
-    signature = [source.c[key] for key in ('action', 'actor_id', 'reason', 'catalogue', 'day', 'allowance_event')]
+    signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'allowance_event')]
     position = func.row_number().over(order_by=order)
     ranked = select(source, position.label('position'),
         (position - func.row_number().over(partition_by=signature, order_by=order)).label('island')).cte()
@@ -133,7 +212,7 @@ def folded(db, query, zone, limit, cursor=None):
         func.min(ranked.c.position).label('newest'), func.max(ranked.c.position).label('oldest'),
         func.min(ranked.c.created_at).label('first_at'), func.max(ranked.c.created_at).label('last_at')).group_by(*keys).subquery()
     newest, oldest = ranked.alias('newest'), ranked.alias('oldest')
-    page = (select(e, m.Identity.display_name, groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id)
+    page = (select(e, actor_display_name(e), groups.c.count, groups.c.first_at, groups.c.last_at, oldest.c.id, groups.c.reason)
         .select_from(groups).join(newest, newest.c.position == groups.c.newest)
         .join(oldest, oldest.c.position == groups.c.oldest).join(e, e.id == newest.c.id)
         .outerjoin(m.Identity, m.Identity.id == e.actor_id)
@@ -142,9 +221,9 @@ def folded(db, query, zone, limit, cursor=None):
         page = page.where(_older(query, *_bounds(cursor, 2)))
     rows = list(db.execute(page.limit(limit + 1)))
     events = []
-    for event, name, count, first, last, oldest_id in rows[:limit]:
-        view = absence_audit_mask(record(event))
-        events.append({**view, 'kind': event.action.split('.', 1)[0], 'actor_display_name': name,
+    for event, name, count, first, last, oldest_id, visible_reason in rows[:limit]:
+        events.append({**record(event), 'reason': visible_reason,
+            'kind': event.action.split('.', 1)[0], 'actor_display_name': name,
             'count': count, 'first_at': aware(first).isoformat(), 'last_at': aware(last).isoformat(),
             'first_id': oldest_id, 'last_id': event.id,
             'run_id': _token([aware(last).isoformat(), event.id, aware(first).isoformat(), oldest_id])})
@@ -284,6 +363,12 @@ def subject_detail(db, kind, result, *, department_id=None):
     ids = {value[key] for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all()) if ids else {}
     return {'target_label': _subject(head, value, names)}
+
+
+def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
+    return m.AuditEvent(department_id=department_id, actor_id=actor_id, action=event_action(kind, result),
+        target_id=target_id, reason=reason, correlation_id=correlation_id,
+        detail={**subject_detail(db, kind, result, department_id=department_id), **detail})
 
 
 def summary_match(db, actor, q):

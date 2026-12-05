@@ -142,7 +142,7 @@ def main(argv=None):
             raw = playwright.chromium.launch(executable_path=executable, channel=None if executable else "chromium",
                                              headless=True, args=CHROMIUM_ARGS)
             stack.callback(raw.close)
-            browser = Clocked(raw, live_worker=True)
+            browser = Clocked(raw)
             for journey in selected:
                 steps = run_journey(journey, browser, origin, harness, args.width, args.theme, args.out,
                                     credentials=credentials)

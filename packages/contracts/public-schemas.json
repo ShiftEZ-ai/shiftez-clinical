@@ -4721,10 +4721,31 @@
             "enum": [
               "department_days",
               "rotation_weekdays",
-              "countable_session_days"
+              "countable_session_days",
+              "eligible_duty_days"
             ],
             "title": "Proration Basis",
             "type": "string"
+          },
+          "proration_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Weekdays"
           },
           "reference_days": {
             "default": 28,
@@ -6765,6 +6786,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -7644,6 +7678,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [
@@ -8141,6 +8183,151 @@
   },
   "JobResult": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -9412,10 +9599,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -10888,6 +11091,21 @@
           }
         ],
         "default": null
+      },
+      "allocation_quality": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/AllocationQualityReceipt"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Allocation Quality"
       },
       "conflict": {
         "anyOf": [
@@ -18238,10 +18456,31 @@
             "enum": [
               "department_days",
               "rotation_weekdays",
-              "countable_session_days"
+              "countable_session_days",
+              "eligible_duty_days"
             ],
             "title": "Proration Basis",
             "type": "string"
+          },
+          "proration_weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proration Weekdays"
           },
           "reference_days": {
             "default": 28,
@@ -19949,6 +20188,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -20644,6 +20896,14 @@
             ],
             "title": "Count Scope",
             "type": "string"
+          },
+          "selection_order": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Selection Order",
+            "type": "array"
           }
         },
         "required": [
@@ -25736,7 +25996,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -25774,7 +26034,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -25784,6 +26045,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -31460,6 +31741,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -33756,6 +34050,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -41843,6 +42150,40 @@
     "title": "SystemStatusFiles",
     "type": "object"
   },
+  "WorkerSlotUsage": {
+    "additionalProperties": false,
+    "properties": {
+      "department_interactive_in_use": {
+        "title": "Department Interactive In Use",
+        "type": "integer"
+      },
+      "department_long_solve_in_use": {
+        "title": "Department Long Solve In Use",
+        "type": "integer"
+      },
+      "interactive_limit": {
+        "title": "Interactive Limit",
+        "type": "integer"
+      },
+      "long_solve_limit": {
+        "title": "Long Solve Limit",
+        "type": "integer"
+      },
+      "cpu_cap": {
+        "title": "Cpu Cap",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "department_interactive_in_use",
+      "department_long_solve_in_use",
+      "interactive_limit",
+      "long_solve_limit",
+      "cpu_cap"
+    ],
+    "title": "WorkerSlotUsage",
+    "type": "object"
+  },
   "EventTypeInput": {
     "$defs": {
       "AbsoluteOperand": {
@@ -44842,6 +45183,34 @@
     "title": "EventReceiptList",
     "type": "object"
   },
+  "CalendarFeedChangeInput": {
+    "additionalProperties": false,
+    "properties": {
+      "expected_feed_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expected Feed Id"
+      },
+      "expected_person_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Expected Person Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "expected_feed_id",
+      "expected_person_id"
+    ],
+    "title": "CalendarFeedChangeInput",
+    "type": "object"
+  },
   "CalendarFeedSettingsInput": {
     "additionalProperties": false,
     "properties": {
@@ -46639,6 +47008,23 @@
         ],
         "default": null,
         "title": "Undo Of"
+      },
+      "leave_import_retractions": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 5000,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+        "title": "Leave Import Retractions"
       }
     },
     "required": [
@@ -46931,6 +47317,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -52834,6 +53237,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -54212,6 +54632,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -55656,6 +56093,23 @@
             ],
             "default": null,
             "title": "Undo Of"
+          },
+          "leave_import_retractions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 5000,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.",
+            "title": "Leave Import Retractions"
           }
         },
         "required": [
@@ -57380,6 +57834,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -57818,6 +58285,19 @@
         "title": "Note",
         "type": "string"
       },
+      "apply_max_deficit": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Apply Max Deficit"
+      },
       "source_bindings": {
         "additionalProperties": {
           "$ref": "#/$defs/RuleSourceBinding"
@@ -58082,6 +58562,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -58641,6 +59134,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -69133,6 +69639,151 @@
   },
   "HomeRotaList": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -69593,10 +70244,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -72693,7 +73360,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -72731,7 +73398,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -72741,6 +73409,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -73716,7 +74404,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -73754,7 +74442,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -73764,6 +74453,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -75230,7 +75939,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -75268,7 +75977,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -75278,6 +75988,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -75986,7 +76716,7 @@
             "type": "integer"
           },
           "full_working_days": {
-            "exclusiveMinimum": 0,
+            "minimum": 0,
             "title": "Full Working Days",
             "type": "integer"
           },
@@ -76024,7 +76754,8 @@
                 "enum": [
                   "department_days",
                   "rotation_weekdays",
-                  "countable_session_days"
+                  "countable_session_days",
+                  "eligible_duty_days"
                 ],
                 "type": "string"
               },
@@ -76034,6 +76765,26 @@
             ],
             "default": null,
             "title": "Basis"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "items": {
+                  "maximum": 6,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Weekdays"
           },
           "planned_days": {
             "anyOf": [
@@ -78997,6 +79748,151 @@
   },
   "JobPlanningContext": {
     "$defs": {
+      "AllocationQualityReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "policy_revision": {
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "policy_name": {
+            "title": "Policy Name",
+            "type": "string"
+          },
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "apply_max_deficit": {
+            "title": "Apply Max Deficit",
+            "type": "number"
+          },
+          "worst_deficit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worst Deficit"
+          },
+          "scope": {
+            "const": "person_window",
+            "default": "person_window",
+            "title": "Scope",
+            "type": "string"
+          },
+          "worst_row": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AllocationQualityScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "passed",
+              "over_limit",
+              "missing_measurement"
+            ],
+            "title": "Decision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_id",
+          "policy_revision",
+          "policy_name",
+          "line_id",
+          "metric",
+          "apply_max_deficit",
+          "worst_deficit",
+          "worst_row",
+          "decision"
+        ],
+        "title": "AllocationQualityReceipt",
+        "type": "object"
+      },
+      "AllocationQualityScope": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "comparison": {
+            "enum": [
+              "minimum",
+              "maximum",
+              "target"
+            ],
+            "title": "Comparison",
+            "type": "string"
+          },
+          "count_bucket": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Bucket"
+          }
+        },
+        "required": [
+          "person_id",
+          "starts_on",
+          "ends_on",
+          "comparison"
+        ],
+        "title": "AllocationQualityScope",
+        "type": "object"
+      },
       "ChangedInputFact": {
         "additionalProperties": false,
         "properties": {
@@ -79411,10 +80307,26 @@
               "unresolved",
               "applied",
               "revalidation_required",
-              "undone"
+              "undone",
+              "allocation_quality_held"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "allocation_quality": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AllocationQualityReceipt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allocation Quality"
           },
           "format": {
             "default": 1,
@@ -84785,6 +85697,19 @@
             "title": "Note",
             "type": "string"
           },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
+          },
           "source_bindings": {
             "additionalProperties": {
               "$ref": "#/$defs/RuleSourceBinding"
@@ -85829,6 +86754,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
@@ -100646,6 +101584,19 @@
             "maxLength": 500,
             "title": "Note",
             "type": "string"
+          },
+          "apply_max_deficit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Apply Max Deficit"
           },
           "source_bindings": {
             "additionalProperties": {
