@@ -479,6 +479,19 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
             expect(page.locator('#auto-panel')).not_to_be_visible()
             assert details == [], (view, details)
+        transition = None
+        if viewport == PHONE:
+            # Hold the real Week entrance midway so the sheet opens during it.
+            transition = page.locator('#schedule-view .ag').evaluate_handle('''agenda => {
+                const view = agenda.closest('#schedule-view > *');
+                view.classList.remove('pv-enter');
+                void getComputedStyle(view).animationName;
+                view.classList.add('pv-enter');
+                const [animation] = view.getAnimations();
+                animation.pause();
+                animation.currentTime = animation.effect.getComputedTiming().duration / 2;
+                return animation;
+            }''')
         with page.expect_response(lambda response: response.url == detail_url) as opened:
             page.get_by_role('button', name='Auto-schedule', exact=True).click()
         assert opened.value.status == 200 and opened.value.json()['job']['id'] == completed['id']
@@ -489,6 +502,9 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
             page.set_viewport_size(PHONE)
             expect(page.locator('#schedule-view .ag')).to_be_visible()
         assert_sheet(page, panel)
+        if transition is not None:
+            transition.evaluate('animation => animation.finish()')
+            transition.dispose()
         # D76 (run card): no steps; the setup and the result are both reachable without sideways scrolling.
         expect(panel.locator('.step-rail')).to_have_count(0)
         auto_setup(panel)
