@@ -21740,6 +21740,18 @@
             ],
             "default": null,
             "title": "Fix List Delta"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
           }
         },
         "required": [
