@@ -66,7 +66,7 @@ import {selectionBar} from './selection_bar.js';
 import {sidePanel,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,conditionFilter,joinFilter,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableAsOfReady,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
+import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,SETTING_LABELS,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
@@ -90,7 +90,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,keptExisting,nothingWhy} from './autoschedule_result.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
@@ -120,7 +120,7 @@ import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effect
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedStaff} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
-import {PAGE_TABS,parseRoute,routeHash,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
+import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import {integrationsPage} from './integrations.js';
@@ -1193,7 +1193,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
   items.push({group:'Actions',label:isDark()?'Switch to light mode':'Switch to dark mode',icon:isDark()?'sun':'moon',keywords:'theme appearance dark light',run:()=>{setTheme(isDark()?'light':'dark');}});
   if(!phoneQuery.matches)items.push({group:'Actions',label:'Keyboard shortcuts',icon:'keyboard',run:shortcutsDialog});  // a phone has none
   // Ctrl K closes before this runs, so the picture shows the page, not the menu.
-  items.push({group:'Actions',label:'Send feedback',hint:FEEDBACK_KEY,icon:'message',keywords:'report problem bug suggestion idea question confusing help',run:()=>openFeedback()});
+  items.push({group:'Actions',label:'Send feedback',hint:phoneQuery.matches?'':FEEDBACK_KEY,icon:'message',keywords:'report problem bug suggestion idea question confusing help',run:()=>openFeedback()});
   items.push({group:'Pages',label:'My feedback',hint:'Account',icon:'inbox',keywords:'feedback reports sent',run:()=>navigate('feedback')});
   items.push({group:'Actions',label:'Sign out',icon:'logout',run:()=>void signOut()});
   // Names are not identifiers: duplicates and shortened labels still open the exact permitted record.
@@ -1344,7 +1344,7 @@ let pageReadsFrom=-1;
 function showStale(on:boolean,error?:unknown){
   if(!on){stale=false;staleError=null;freshAt=Date.now();}else{if(!stale)staleError=null;stale=true;if(error)staleError=error;}
   const main=document.querySelector<HTMLElement>('#main');main?.querySelector(':scope>.stale-banner')?.remove();
-  if(!stale||!main?.hasAttribute('data-loaded-view')||readsDone()<=pageReadsFrom||['restricted','desktop-only'].includes(main.dataset.loadedView||''))return;
+  if(!stale||!main?.hasAttribute('data-loaded-view')||readsDone()<=pageReadsFrom||['restricted','unavailable','desktop-only'].includes(main.dataset.loadedView||''))return;
   // One line (N-11): what failed and how old the data is; a server's own words (errorWords) follow it as text (read on
   // touch and by keyboard too) with Report this problem (lost connection: nothing for the team to fix, so no report, N-10).
   // Worded again when offline becomes a server error.
@@ -2042,10 +2042,21 @@ async function drawPage(live=false){
   dragWorkspace=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
-  // SW3-C-12: a planning address (a draft to edit, the Fix list) is restricted for a reader who plans nothing, on any
-  // device, as other pages they cannot open are (not "Best on a desktop", which suggests they could plan there).
+  // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
+  // way on any device ("Restricted page"), before the phone desktop notice; a turned-off feature shows "Not available".
   const planningLink=view==='schedule'&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage(routeParts))&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ADMIN);
-  if(!allowed(view)||planningLink){main.append(empty('Restricted page','Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));main.setAttribute('data-loaded-view','restricted');orient();return;}
+  const refusal=routeRefusal({page:view,part:routeParts[0]||'',pageAllowed:allowed(view),planningBlocked:planningLink,
+    allowedTabs:tabsFor(view).map(t=>t.key),configSection:view==='configuration'&&routeParts[0]?configSectionState(routeParts[0]):undefined});
+  if(refusal){
+    if(refusal.kind==='unavailable'){
+      main.append(empty('Not available',refusal.reason,button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
+      main.setAttribute('data-loaded-view','unavailable');
+    }else{
+      main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
+      main.setAttribute('data-loaded-view','restricted');
+    }
+    orient();return;
+  }
   if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');orient();return;}
   const body=el('div',{});
   // Another rota is loading: the previous rota's grid stays visible but cannot be used (a click there would act on the
@@ -3359,7 +3370,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const byText=schedView!=='people'&&!about.length&&searchText?fieldMatcher(searchText,normalSearch(schedSearch)):null;
   weekView.matchPeople=schedView==='people'?[]:about.length?about:byText?rows('people').filter(p=>byText(fullNameOf(p))).map(p=>String(p.id)):[];
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
-  weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.windowOnly=partial(draftData);weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
+  weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;weekHooks.windowOnly=partial(draftData);weekHooks.checking=autoChecking&&draft&&!fresh&&!checkStalled();
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
   weekHooks.checkEnded=()=>checkStop?.rota===w!.id||checkUnstarted.startsWith(w!.id+':')||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(w!.id+':')||checkStalled();
   // An edit's reply: Submit, Approve and Publish are held at once (its check is queued), before the page redraws.
@@ -5244,6 +5255,13 @@ const configKinds=()=>ALL_CONFIG_KINDS.filter(k=>(!SECTION_PERMISSION[k]||may(SE
 /** The sections this person's Configuration holds: an admin's all, a coordinator's guide and tags, and any section its own
  *  permission grants. Admins reach branding from Department settings. */
 const configSections=()=>permits(CAPABILITY.ADMIN)?['setup',...configKinds().filter(k=>k!=='branding')]:[...new Set([...(permits(CAPABILITY.COORDINATOR)?COORDINATOR_KINDS:[]),...configKinds().filter(k=>SECTION_PERMISSION[k]||catalogueSection(k))])];
+/** Whether a Configuration section address is known, permitted for this role, or unavailable because a feature is off. */
+function configSectionState(asked:string){
+  const kind=sectionOf(asked),known=['setup',...ALL_CONFIG_KINDS].includes(kind);
+  if(!known)return {known:false,allowed:false};
+  if(kind==='ai_provider')return {known:true,allowed:may('ai.providers'),unavailableReason:scoreCheckOn()?undefined:'Score checking is off for this department.'};
+  return {known:true,allowed:configSections().includes(kind)};
+}
 /** A record section this person may edit: its Bulk edit command's roles (editRoles) admit them, so whatever Bulk lets
  *  them change has its own single edit in Configuration too (M1: Bulk-editable == single-edit). */
 const catalogueSection=(kind:string)=>!!editRoles(kind)&&catalogueEditable(kind);
@@ -5570,7 +5588,7 @@ function namesPage(target:HTMLElement){
   const codeInput=(p:Row)=>canEdit?button(shortCode(p),()=>personDetails(p),'',{class:'code-chip code-open','aria-label':'Short code for '+fullNameOf(p),'data-tip':'Open '+fullNameOf(p)+' to change it'})
     :el('span',{class:'code-chip'},shortCode(p));
   const codeState=(p:Row)=>(used.get(shortCode(p))||0)>1?'Needs a look':p.short_code?'Edited':'Automatic';
-  const table=dataTable<Row>({id:'names',noun:['person','people'],rows:people,rowId:p=>p.id,searchLabel:'Find people',searchPlaceholder:'Name, code or staff number',
+  const table=dataTable<Row>({id:'names',noun:['person','people'],rows:people,rowId:p=>p.id,searchLabel:'Find people',searchPlaceholder:'Name, code or ID',
     columns:[
       {key:'name',label:'Name',text:p=>fullNameOf(p),cell:p=>el('strong',{},fullNameOf(p))},
       {key:'code',label:'Code used',text:p=>shortCode(p),cell:codeInput},
@@ -5757,7 +5775,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
   if(kind==='recurring_series'){recurringSessions(target,{ctx:ctx(),editable:catalogueEditable(kind),today,refresh,bulk:ids=>catalogueBulkActions(kind,ids),history:showHistory});return;}
   const list=dataTable<Row>({id:'catalogue-'+kind,noun:[singularOf(kind),kindLabel(kind).toLowerCase()],rows:items,rowId:r=>r.id,
     ...(registry(kind)?{collection:kind,afterChange:()=>refresh()}:{}),
-    searchLabel:'Search '+kindLabel(kind).toLowerCase(),searchPlaceholder:'Search '+kindLabel(kind).toLowerCase(),
+    searchLabel:'Search '+kindLabel(kind).toLowerCase(),searchPlaceholder:'Search',
     columns:[
       {key:'name',label:singularOf(kind).replace(/^./,c=>c.toUpperCase()),text:r=>`${titleFor(r)} ${r.description||''}`,sort:r=>titleFor(r),cell:nameCell,
         edit:items.every(r=>typeof r.name==='string')?inlineField(kind,'name',{kind:'text',required:true,maxLength:160}):undefined},
@@ -5769,8 +5787,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
       ...(kind==='leave_types'?[
         {key:'blocks',label:'Blocks duties',text:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',facet:(r:Row)=>r.counts_as_unavailable===false?'No':'Yes',cell:(r:Row)=>r.counts_as_unavailable===false?el('span',{class:'muted'},'No · shown only'):'Yes',
           edit:inlineField(kind,'counts_as_unavailable',{kind:'toggle',value:r=>r.counts_as_unavailable!==false})},
-        {key:'order',label:'Order',num:true,sort:(r:Row)=>Number(r.sort_order),text:(r:Row)=>String(r.sort_order),cell:(r:Row)=>el('span',{class:'ct-mono'},String(r.sort_order)),
-          edit:inlineField(kind,'sort_order',{kind:'number',required:true})}]:[]),
+        {key:'order',label:'Order',num:true,sort:(r:Row)=>Number(r.sort_order),text:(r:Row)=>String(displayOrder(r.sort_order)),cell:(r:Row)=>el('span',{class:'ct-mono'},String(displayOrder(r.sort_order))),
+          edit:inlineField(kind,'sort_order',{kind:'number',required:true,min:1,max:100001,step:1,value:r=>displayOrder(r.sort_order),write:v=>storedOrder(v)})}]:[]),
       ...(rows('tags').some(t=>(t.labels||[]).includes(kind))?[{key:'tags',label:'Tags',text:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name).join(' '),
         search:'related' as const,terms:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.name),refs:{kind:'tags' as const,ids:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>t.id)},
         facet:(r:Row)=>tagsFor(ctx(),kind,r.id).map(t=>'#'+t.name),cell:(r:Row)=>tagRefs(ctx(),kind,r.id,openTag)}]:[]),
@@ -5806,12 +5824,13 @@ function programmeMembershipWritable(r:Row){
 }
 const rowEditable=(kind:string)=>(r:Row)=>catalogueEditable(kind)&&!(leadTemplates(kind)&&!r.programme_id);
 /** Inline editing for a configuration field: saves one or many rows with one checked, audited command. */
-function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'|'value'>&{value?:(r:Row)=>unknown},allowed=catalogueEditable(kind)&&!leadTemplates(kind)):EditSpec<Row>|undefined{
+function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'|'value'>&{value?:(r:Row)=>unknown;write?:(value:unknown)=>unknown},allowed=catalogueEditable(kind)&&!leadTemplates(kind)):EditSpec<Row>|undefined{
   if(!allowed)return undefined;
+  const {write,...spec}=edit;
   // The reply's records patch the list and the lists in memory in place (C-34); switching one on or off recounts the nav.
-  return {...edit,value:edit.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount,quiet:true}:{}),save:async(list,value)=>{
+  return {...spec,value:spec.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount,quiet:true}:{}),save:async(list,value)=>{
     const payload={catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),
-      set:{[fieldName]:fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'};
+      set:{[fieldName]:write?write(value):fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'};
     const result=fieldName==='active'&&value===false?await new Promise<Row|null>(resolve=>{
       const {dialog}=coverConfirmation('Switch off','The earlier records stay in history.','Switch off',
         reason=>({kind:'catalogue.bulk_update',payload:{...payload,reason}}),resolve);
@@ -5871,7 +5890,7 @@ function peopleBulkActions(ids:string[]):BulkAction[]{
     ...(permits(CAPABILITY.COORDINATOR)?[{label:'Record leave',icon:'leave' as const,more:true,run:(i:string[],d:()=>void)=>formDialog(`Record leave for ${plural(i.length,'person','people')}`,'',form=>{
       const save=availabilityFields(ctx(),form,false,{person_ids:i});return async()=>{await save();d();};},'Record leave')}]:[]),
     ...(picked.some(p=>(p.configured_active??p.active)!==false)&&manage?[{label:'Switch off',icon:'power' as const,danger:true,more:true,run:(i:string[],d:()=>void)=>switchOff('people',i,'Switch off',d)}]:[]),
-    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,'For people who have left. Their name, contact and staff details, private leave reasons and notes, calendar links and sign-in are removed for good; they appear as “Former staff member”. Rotas, publications and the audit log keep what they recorded.',async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:'Personal details removed for {n} people.',onDone:async()=>{d();await refresh();},
+    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,'For people who have left. Their name, contact and staff details, private leave reasons and notes, calendar links and sign-in are removed for good; they appear as “Former staff member”. Rotas, publications and the audit log keep what they recorded.',async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:n=>`Personal details removed for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
       body:{item_kind:'person.anonymise',items:i.map(id=>({target_id:id,expected_revision:picked.find(p=>p.id===id)!.revision})),reason}});},'Remove details')}]:[]),
   ];
   return actions;
@@ -5995,7 +6014,7 @@ async function peoplePage(target:HTMLElement){
     // Where is everyone (approved v2, D48): everyone's one line over 12 months, by rank.
     ...(timeline?{timeline,pinned,presets:[{label:'Where is everyone',definition:{layout:'timeline',group:'rank',filters:{status:['Active']},
       timeline:{one_line:true,zoom:'year',bar_label:'short',hidden:['short'],density:'comfortable'}}}]}:{}),
-    searchLabel:'Search people',searchKey:compactSearch,searchPlaceholder:full?'Name, code, rank, clinic, phone or tag':'Name, title, phone or extension',
+    searchLabel:'Search people',searchKey:compactSearch,searchPlaceholder:full?'Name, code, rank or tag':'Name, title, phone or extension',
     empty:manager?['No people yet','Add people, then give them a rank and clinical eligibility so they can be scheduled.']:['No people yet','Contacts appear here once people are added.'],
     columns:[
       {key:'name',label:'Person',text:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):'',...(p.tags||[])].join(' '),terms:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):''],sort:p=>String(p.display_name),
@@ -6601,7 +6620,7 @@ function lineRows(lines:Row[],cols:LineCol[]):HTMLElement{
     }));
     return el('div',{class:'rule-lines-table'},view);
   }
-  return dataTable<Row>({id:'rule-line-rows',noun:['line','lines'],rows:lines,rowId:l=>String(l._i),pageSize:25,searchLabel:'Search lines',searchPlaceholder:'Person, programme or clinic',
+  return dataTable<Row>({id:'rule-line-rows',noun:['line','lines'],rows:lines,rowId:l=>String(l._i),pageSize:25,searchLabel:'Search lines',searchPlaceholder:'Person or clinic',
     columns:cols.map(([label,f,num,render],i)=>({key:'c'+i,label,num:!!num,text:f,...(num?{sort:num}:{}),
       ...(['Clinics','Duty types','Days','Ranks'].includes(label)?{facet:(l:Row)=>f(l).split(', ')}:{}),cell:(l:Row)=>render?render(l):num?el('span',{class:'mono'},f(l)):f(l)}))}).root;
 }
@@ -6744,7 +6763,7 @@ function ruleLinesTable(lines:Row[],key:string|undefined,bulk:(picked:Row[])=>Bu
   const own=(r:Row)=><Row>Object.fromEntries(Object.entries(r.definition.scope||{}).filter(([k])=>!same.includes(k)));
   const shared=scopeChips(<Row>Object.fromEntries(same.map(k=>[k,lines[0].definition.scope[k]]))).filter(c=>c.textContent!=='Everyone · all duties');
   const table=dataTable<Row>({id:'rule-lines',noun:['line','lines'],rows:lines,rowId:r=>r.id,pageSize:25,
-    searchLabel:'Search lines',searchPlaceholder:'Person, tag, skill or rank',
+    searchLabel:'Search lines',searchPlaceholder:'Person, rank or tag',
     columns:[
       {key:'who',label:'Applies to',text:r=>who(r).join(' '),facet:r=>who(r).length?who(r):['Everyone'],cell:r=>pillList(scopeChips(own(r)),{label:'scope'})},
       {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>ruleDatesNode(r)},
@@ -7055,7 +7074,7 @@ async function rulesPage(target:HTMLElement){
         apply:v=>{openView(v?.id||'');applyView(v?v.definition:null);renderRules();},
         done:(next,id)=>{savedRules=next;openView(id);toolbar.sync();},
         reset:()=>{applyView({filters:state.input.value?{status:[state.input.value]}:{},conditions:null,group:'topic',sort:null});renderRules();}})},
-    search:{value:rulesView.query,label:'Find rules',placeholder:'Rule, person, programme or clinic',onInput:q=>{search.input.value=q;},apply:()=>renderRules(),
+    search:{value:rulesView.query,label:'Find rules',placeholder:'Rule, person or clinic',onInput:q=>{search.input.value=q;},apply:()=>renderRules(),
       options:{value:()=>rulesView.search_options,set:o=>{rulesView={...rulesView,search_options:o};},can:serverCapability('policies')!}},
     filter:{count:filterCount,clear:()=>{rulesView={...rulesView,topics:[],severity:[],who:null};renderRules();},
       // Active filters live inside Filter (its label and popover), never in a chip row.
@@ -7083,9 +7102,9 @@ async function rulesPage(target:HTMLElement){
     const activatable=proposed.filter(p=>mayDecide(me!,'rule.activate',p.created_by===me!.identity_id));
     return [...(activatable.length&&may('policy.activate')?[{label:`Activate ${activatable.length}`,icon:'check' as const,run:(_:string[],d:()=>void)=>{d();void ruleReview(activatable.length===1?activatable[0]:activatable,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),true,refresh,name,zone(),false,activatable.flatMap(replacesFor),ruleStem(activatable[0]),'',ctx());}}]:[]),
       ...(off.length&&canPropose?[{label:`Switch ${off.length} overtime back on`,icon:'check' as const,run:(_:string[],d:()=>void)=>{d();void fixOvertime(off);}}]:[]),
-      ...(proposed.length?[{label:`Decline ${proposed.length} proposed`,icon:'close' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Decline ${proposed.length} proposed rules`,'They never apply. Each stays in History.',async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Decline',message:'{n} rules declined.',onDone:async()=>{d();await refresh();},
+      ...(proposed.length?[{label:`Decline ${proposed.length} proposed`,icon:'close' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Decline ${plural(proposed.length,'proposed rule')}`,'They never apply. Each stays in History.',async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Decline',message:n=>`${plural(n,'rule')} declined.`,onDone:async()=>{d();await refresh();},
         body:{item_kind:'policy.decline',items:proposed.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Decline rules')}]:[]),
-      ...(active.length&&may('policy.retire')?[{label:`Retire ${active.length} active`,icon:'lock' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Retire ${active.length} active rules`,`${active.some(safetyRetirement)?SAFETY_RETIREMENT_NOTICE+' ':''}They stop applying to rotas being planned. Published rotas keep the rules they were approved under.`,async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Retire',message:'{n} rules retired.',onDone:async()=>{d();await refresh();},
+      ...(active.length&&may('policy.retire')?[{label:`Retire ${active.length} active`,icon:'lock' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Retire ${plural(active.length,'active rule')}`,`${active.some(safetyRetirement)?SAFETY_RETIREMENT_NOTICE+' ':''}They stop applying to rotas being planned. Published rotas keep the rules they were approved under.`,async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Retire',message:n=>`${plural(n,'rule')} retired.`,onDone:async()=>{d();await refresh();},
         body:{item_kind:'policy.retire',items:active.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Retire rules')}]:[])];
   };
   // Select rules (every line of each) to activate, decline or retire together.
@@ -7601,7 +7620,7 @@ async function dataPage(target:HTMLElement){
     const labels:Record<string,string>={imported:'Imported',historical_evidence:'Retained evidence',unresolved:'Needs reconciliation'};
     // Grouped by outcome: what needs reconciliation comes first.
     const records=dataTable<Row>({id:'source-records-'+source.id,noun:['record','records'],rows:source.records.map((r:Row,i:number)=>({...r,_key:String(i)})),rowId:r=>r._key,pageSize:100,
-      searchLabel:'Find source record',searchPlaceholder:'Record, source or details',defaults:{group:'status'},empty:['No source records',''],
+      searchLabel:'Find source record',searchPlaceholder:'Record or source',defaults:{group:'status'},empty:['No source records',''],
       columns:[
         {key:'record',label:'Record',text:r=>String(r.label),cell:r=>r.label},
         {key:'status',label:'Outcome',options:Object.values(labels),facet:r=>labels[r.outcome]||String(r.outcome),cell:r=>statusBadge(r.outcome==='imported'?'applied':r.outcome==='unresolved'?'attention':'',labels[r.outcome]||String(r.outcome))},
@@ -7899,11 +7918,12 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   const complete=!needs&&(!job.outcome||job.outcome==='complete');
   // A group run says what it was asked (its job: who, and whether others' places were kept), never why it placed no one.
   const group=job.generation_scope?.conditions?`Only ${o.panel?conditionsSummary(job.generation_scope.conditions,namer(ctx()).label):conditionWords(job.generation_scope)} were scheduled${job.generation_scope.protection==='keep_existing'?', keeping existing assignments':''}. `:'';
+  const kept=keptExisting(job);
   const status=complete&&!changes?outcome('ok',group?'No changes for this group':'Nothing to change',`${group}Every place is filled and every mandatory rule is met.`)
     :complete?outcome('ok',needed&&filled===needed?`All ${plural(needed,'place')} filled`:needed?`${filled} of ${needed} places filled`:'Ready to apply','',o.optimality)
     :changes?outcome('warn',`${what} ${verb} you before this rota can be submitted`,`Apply the ${plural(changes,'change')} now${needed?` (${filled} of ${needed} places filled)`:''}, then fix ${needs===1?'it':'these'} below.`)
     // No changes proposed: said as what this run did, never that nothing can be filled (the run does not prove that).
-    :outcome('err',`${what} ${verb} you before this rota can be submitted`,`${group}This run proposed no changes. Fix these below, then run auto-schedule again.`);
+    :outcome('err',`${what} ${verb} you before this rota can be submitted`,kept?`${group}This run proposed no changes while keeping existing assignments. Turn off Keep existing assignments to let auto-schedule move existing duties, or fix these below.`:`${group}This run proposed no changes. Fix these below, then run auto-schedule again.`);
   // The cards are counted beside the problems they hold when they group them.
   const head=[openPlaces?plural(openPlaces,'place'):'',mandatory.length?plural(mandatory.length,'problem')+(sets.length<mandatory.length?` in ${plural(sets.length,'group')}`:''):''].filter(Boolean).join(' · ');
   const draft=data?.workspace.status==='draft';
@@ -7915,7 +7935,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // rota that changed during the run are said in either layout.
   const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence;
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
-  const fixed=resultHead(facts,{changes,scoreDelta:saved?scoreDelta(s.score_before,saved):null,stale:drifted(job),optimality:o.optimality,strict:o.strict,nextIssue:retained?.words});
+  const fixed=resultHead(facts,{changes,scoreDelta:saved?scoreDelta(s.score_before,saved):null,stale:drifted(job),optimality:o.optimality,strict:o.strict,nextIssue:retained?.words,kept});
   const clash=isClash(facts)&&data?clashCard(facts.conflict!,clashHooks(data,close)):'';
   const changed=data?inputsChanged(job,facts,{person:id=>name('people',id),session:id=>{const x=byId.get(id);return x?dayName(x.start):'';}}):null;
   const drift=driftNote(job)||'';
@@ -8016,7 +8036,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',GENERATION_RESUME_NOTE));
   else if(reviewable)body.append(proposalSummary(stale?null:rota,result,{editable,strict:!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint),optimality:candidateOptimality(result,!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint)),panel:false,close}));
   else body.append(outcome(r.status==='unknown_time_limit'?'neutral':'err',r.status==='unknown_time_limit'?'No valid proposal was found within the search time':'No proposal to apply',
-    r.status==='unknown_time_limit'?'The rota is unchanged; the result does not establish that its rules conflict.':`The rota is unchanged. ${nothingWhy(r)}`));
+    r.status==='unknown_time_limit'?'The rota is unchanged; the result does not establish that its rules conflict.':`The rota is unchanged. ${nothingWhy(r,keptExisting(result))}`));
   if(reviewable&&r.status==='unknown_time_limit')body.append(note('The search time ran out: review this proposal before applying it.','warning'));
   // SW3-A-08: one line per shortfall, never one "a.; b.; c." string; live check F3: the one issue list, so the same
   // sentence (one per search phase) is said once.
@@ -8219,18 +8239,6 @@ let behindRead='';
 function proposalWaiting(data:WorkspaceData):boolean{return !!waitingJob(data);}
 /** SX-25: a finished run that proposes no change (nothing added, nothing removed) is not a proposal to review. */
 const nothingToApply=(j:Row)=>{const r=j.result;return !!r&&(r.change_count===0||Array.isArray(r.additions)&&Array.isArray(r.removals)&&!r.additions.length&&!r.removals.length);};
-/** H-01: why a finished run has nothing to apply, and what to do next, in plain words (Recent runs, the panel, the run's
- *  details). From the run's result status; the rota is unchanged in every case. */
-function nothingWhy(r:Row|null|undefined):string{
-  const status=String(r?.status||''),valid=r?.validation;
-  if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. Run auto-schedule again; if it happens again, open the run details and send feedback.`;
-  if(status==='requirements_conflict')return 'Some places can’t be filled by anyone, so nothing else was changed. Review the run to see who and why.';
-  if(status==='unknown_time_limit'||status==='needs_more_time')return 'The search time ran out before a better rota was found. Run again with more search time.';
-  if(status==='invalid_inputs')return 'The draft has conflicts the run must keep. Fix them from the Fix list, then run again.';
-  if(status.startsWith('unsupported_')||status==='configuration_needs_attention')return 'The run’s setup needs attention. Open the run details to see what to change.';
-  if(status==='candidate_feasible'||status==='candidate_with_gaps')return 'No change would improve this rota under the current rules and priorities.';
-  return String(r?.message||'The run found no change to make.');
-}
 /** That run's job (from the rota's job list), or undefined: current only when the server says so (`currency`). */
 function waitingJob(data:WorkspaceData):Row|undefined{
   const j=lastJobs?.id===data.workspace.id?((lastJobs.jobs.jobs||[]) as Row[]).find(x=>x.kind==='generation'):undefined;
@@ -8953,7 +8961,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           :!stale&&!blocking.length&&!discarded&&(result?.validation||result?.additions?.length||result?.removals?.length)?`${plural(result.additions?.length||0,'assignment')} to add; ${plural(result.removals?.length||0,'assignment')} to remove${result.validation?` · ${mustWords(result.validation.error_count)}`:` · No candidate validation available`}`:'';
         const tone=latest.status==='applied'||latest.kind==='validation'&&result?.valid&&!submissionIssue?'ok':discarded||stale||latest.status==='cancelled'||!currentDraft?'neutral':latest.kind==='validation'?'warn':'err';
         const none=latest.kind==='generation'&&latest.status==='succeeded'&&!stale&&!discarded&&nothingToApply(latest);
-        feedback.append(outcome(none&&String(result?.status).startsWith('candidate_')?'neutral':tone,none?'Nothing to apply':text,none?`The rota is unchanged. ${nothingWhy(result)}`:counts||(tone==='err'&&!blocking.length?(latest.recovery||resumable?'The rota is unchanged.':latest.status==='failed'?'The rota is unchanged. Run it again; if it stops again, open the run details.':String(result?.message||'')):'')));
+        feedback.append(outcome(none&&String(result?.status).startsWith('candidate_')?'neutral':tone,none?'Nothing to apply':text,none?`The rota is unchanged. ${nothingWhy(result,keptExisting(latest))}`:counts||(tone==='err'&&!blocking.length?(latest.recovery||resumable?'The rota is unchanged.':latest.status==='failed'?'The rota is unchanged. Run it again; if it stops again, open the run details.':String(result?.message||'')):'')));
       }
       if(resumable){const {more,go}=resumeControls(latest,reviewable?'secondary small':'primary');
         // Under a proposal Apply stays the footer's move, so Continue sits here; otherwise Continue is the footer's.
@@ -9004,7 +9012,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(listed.length>1||latestRun?.status==='applied')history.append(el('h3',{class:'auto-subhead'},'Recent runs'),el('ul',{class:'run-list'},...listed.slice(0,6).map(j=>{
       const full=j.id===latestRun?.id?latestRun:j,[state,tone]=runState(full),what=j.kind==='generation'?TERMS.autoSchedule:TERMS.backgroundCheck;
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},stamp(j.created_at)+took(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[])),
-          j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result)):''),
+          j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
         // The latest applied run whose Undo has gone says why (SR-27): a later edit is the draft's latest now.
         full.status==='applied'&&editable&&full.id===lastApplied&&!undoable(full)&&!ahead(full)?el('small',{class:'muted run-no-undo','data-tip':'The draft changed after this run was applied'},'Undo not available'):'',
@@ -9240,7 +9248,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const accessActions=(all:string[])=>{const ids=all.filter(id=>id!==me!.identity_id);
     const picked=others.filter(i=>ids.includes(i.id)),held=[...new Set(access.bindings.filter((b:Row)=>ids.includes(b.identity_id)&&unended(b)&&manages(b.role)).map((b:Row)=>String(b.role)))];
     return [
-      {label:'Give a role',icon:'plus',run:(i:string[],d:()=>void)=>formDialog('Give a role to '+i.length+' people','',form=>{
+      {label:'Give a role',icon:'plus',run:(i:string[],d:()=>void)=>formDialog(`Give a role to ${plural(i.length,'person','people')}`,'',form=>{
         const {role:roleInput,from:start,until:end,reason}=roleForm(form,roleChoices(ROLE_NAMES.filter(r=>r!==roleForCapability(CAPABILITY.ADMIN)))),role={input:roleInput};
         return async()=>{const from=start.value,until=end.value||null;
           if(until&&until<=from)throw new Error('The last included day must be on or after the first day.');
@@ -9251,20 +9259,20 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
           if(conflicts.length)throw new Error(`No roles were granted. These people have grants overlapping those dates: ${conflicts.join(', ')}. Check Role history and choose a non-overlapping period.`);
           const excluded=i.length-targets.length,summary=[covered.length?`${plural(covered.length,'person','people')} already ${covered.length===1?'has':'have'} access for the whole period.`:'',excluded?`${plural(excluded,'selection')} skipped (your own account or disabled sign-in).`:''].filter(Boolean).join(' ');
           if(!grant.length){notify('No changes. '+summary,'info');d();return;}
-          await runBulk({collection:'roles',noun:['role','roles'],message:'Role granted to {n} people.'+(summary?' '+summary:''),onDone:async()=>{d();await refresh();},
+          await runBulk({collection:'roles',noun:['role','roles'],message:n=>`Role granted to ${plural(n,'person','people')}.`+(summary?' '+summary:''),onDone:async()=>{d();await refresh();},
             body:{item_kind:'role.grant',common:{role:role.input.value,starts_on:from,ends_on:until},items:grant.map(id=>({payload:{identity_id:id}})),reason:reason.value}});};
       },'Give role')},
-      ...(held.length?[{label:'Revoke role',icon:'close' as const,run:(i:string[],d:()=>void)=>formDialog('Revoke a role from '+i.length+' people','Takes effect on their next request. The audit log keeps the record.',form=>{
+      ...(held.length?[{label:'Revoke role',icon:'close' as const,run:(i:string[],d:()=>void)=>formDialog(`Revoke a role from ${plural(i.length,'person','people')}`,'Takes effect on their next request. The audit log keeps the record.',form=>{
         const role=select('Role to revoke',held.map(r=>({value:String(r),label:roleLabel(String(r))}))),reason=area('Reason');reason.input.required=true;reason.input.minLength=3;form.append(role.wrap,reason.wrap);
         return async()=>{const targets=access.bindings.filter((b:Row)=>ids.includes(b.identity_id)&&i.includes(b.identity_id)&&b.role===role.input.value&&unended(b));
-          await runBulk({collection:'roles',noun:['role','roles'],destructive:true,verb:'Revoke',message:'Role revoked for {n} people.',onDone:async()=>{d();await refresh();},
+          await runBulk({collection:'roles',noun:['role','roles'],destructive:true,verb:'Revoke',message:n=>`Role revoked for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
             body:{item_kind:'role.revoke',items:targets.map((b:Row)=>({target_id:b.id,expected_revision:b.revision})),reason:reason.input.value}});};
       },'Revoke role')}]:[]),
-      ...(admin&&picked.some(i=>!i.disabled)?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction('Disable sign-in for '+i.length+' people','Their sessions lose access on the next request. You can enable sign-in again later.',async reason=>{
-        const targets=others.filter(x=>i.includes(x.id)&&!x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],destructive:true,verb:'Disable sign-in for',message:'Sign-in disabled for {n} people.',onDone:async()=>{d();await refresh();},
+      ...(admin&&picked.some(i=>!i.disabled)?[{label:TERMS.disableSignIn,icon:'lock' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Disable sign-in for ${plural(i.length,'person','people')}`,'Their sessions lose access on the next request. You can enable sign-in again later.',async reason=>{
+        const targets=others.filter(x=>i.includes(x.id)&&!x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],destructive:true,verb:'Disable sign-in for',message:n=>`Sign-in disabled for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
           body:{item_kind:'identity.disable',items:targets.map(x=>({target_id:x.id,expected_revision:x.revision})),reason}});},TERMS.disableSignIn)}]:[]),
-      ...(admin&&picked.some(i=>i.disabled)?[{label:TERMS.enableSignIn,icon:'check' as const,run:(i:string[],d:()=>void)=>confirmAction('Enable sign-in for '+i.length+' people','They can sign in again with the access roles they still hold.',async reason=>{
-        const targets=others.filter(x=>i.includes(x.id)&&x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],message:'Sign-in enabled for {n} people.',onDone:async()=>{d();await refresh();},
+      ...(admin&&picked.some(i=>i.disabled)?[{label:TERMS.enableSignIn,icon:'check' as const,run:(i:string[],d:()=>void)=>confirmAction(`Enable sign-in for ${plural(i.length,'person','people')}`,'They can sign in again with the access roles they still hold.',async reason=>{
+        const targets=others.filter(x=>i.includes(x.id)&&x.disabled);await runBulk({collection:'identities',noun:['account','accounts'],message:n=>`Sign-in enabled for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
           body:{item_kind:'identity.enable',items:targets.map(x=>({target_id:x.id,expected_revision:x.revision})),reason}});},TERMS.enableSignIn)}]:[]),
     ] as BulkAction[];
   };
@@ -9373,7 +9381,7 @@ async function operationsPage(target:HTMLElement){
   let total=Number(data.total)||0;
   const paint=(r:Row)=>{total=Number(r.total)||0;where.textContent=say(r);prev.disabled=r.offset===0;next.disabled=!r.has_more;prev.hidden=next.hidden=!r.has_more&&r.offset===0;};
   // SW3-D-24: the count is the server's total ("148 events" beside "1–100 of 148"), not the page's 100.
-  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,searchLabel:'Search events',searchPlaceholder:'Event, state or error',
+  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,searchLabel:'Search events',searchPlaceholder:'Event or state',
       empty:['No notifications waiting',''],onFilter:refilter,onSearch:refilter,searchIn:'operations',
       columns:[
         // SW3-D-24: the event in words ("Absence approved", not "Absence_approved"); filter values stay the server's.

@@ -110,7 +110,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
   const counted=(n:HTMLElement)=>byPerson?key.mark(n,'duties',el('b',{class:'lg-mark','aria-hidden':'true'},'2'),'Duties',0)
-    :checked?key.mark(n,'fill',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed (red when short)',0)
+    :checked?key.mark(n,'fill',el('b',{class:'tl-short lg-mark lg-sample','aria-hidden':'true'},'e.g. 2/3'),'Places filled / needed (example; red when short)',0)
     :key.mark(n,'sessions',el('b',{class:'lg-mark','aria-hidden':'true'},'3'),'Sessions (places once the rota is checked)',0);
   // Every chip and "+N" opens through one listener on the grid (no listener per cell at department scale).
   const sessions=new Map(shown.map(s=>[String(s.id),s])),more=new WeakMap<HTMLElement,{units:Unit[];title:string}>();

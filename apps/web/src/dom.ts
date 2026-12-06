@@ -2490,11 +2490,13 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
   const said=(e as {code?:string}).code==='SCHEMA_INVALID'&&Array.isArray(d)?[...new Set(d.map(x=>detailWords(x as {field?:unknown;message?:unknown},label).trim()).filter(Boolean))]:[];
   return said.length?said.slice(0,3).join(' · '):(e as Error).message;
 }
-/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind. When most
- *  fields are required, the optional ones say "(optional)"; otherwise the required ones say "(required)". A switch or a
- *  choice group that always holds a value is neither; a read-only field is not counted. Pure, for Node tests. */
+/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind (the exception, not the rule). When most
+ *  fields are required, the optional ones say "(optional)"; when most are optional (or tied), the required ones say
+ *  "(required)". When every field is required or every field is optional, nothing is stamped on the labels (native
+ *  `required` still carries the required state). A switch or a choice group that always holds a value is neither; a
+ *  read-only field is not counted. Pure, for Node tests. */
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
-  return !required?null:optional&&required>optional?'optional':'required';
+  return !required||!optional?null:required>optional?'optional':'required';
 }
 const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.

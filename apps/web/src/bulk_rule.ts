@@ -32,7 +32,7 @@ export async function setRuleNumber(people:{id:string;tags?:string[]}[],onDone:(
     const drawNumbers=()=>{const e=rules.find(x=>x.id===rule.input.value);inputs=numberKeys(e).map(k=>{const f=field(NUMBER_WORDS[k]||k,'number','',{step:'any'});return [k,f.input] as [string,HTMLInputElement];});
       numbers.replaceChildren(...inputs.map(([,i])=>i.closest('.field')||i));};
     rule.input.addEventListener('change',drawNumbers);drawNumbers();
-    const lines=select('Lines',[{value:'group',label:tag?`One line for #${tag}`:`One line for these ${people.length} people`},{value:'each',label:'One line each'}],'group');
+    const lines=select('Lines',[{value:'group',label:tag?`One line for #${tag}`:people.length===1?'One line for this person':`One line for these ${people.length} people`},{value:'each',label:'One line each'}],'group');
     const from=field('Valid from (optional)','date','').input;
     const reason=area('Reason','',2);reason.input.required=true;reason.input.minLength=3;
     rule.wrap.classList.add('span-2');

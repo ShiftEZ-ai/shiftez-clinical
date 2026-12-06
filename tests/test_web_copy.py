@@ -80,3 +80,64 @@ def test_rules_page_has_one_name():
     app = source('app.ts')
     assert 'Rules & requirements' not in app
     assert re.search(r"rules:\{title:'Rules'", app)
+
+
+def test_people_counts_use_singular_plural_handling():
+    # S-20: never format a dynamic count as "1 people" (always plural(n, 'person', 'people') or explicit singular branch).
+    # Allowlist only counts guaranteed >= 2 (e.g. shared-code collisions where each code is held by >= 2 people, or
+    # fixed batch size limits > 1).
+    guaranteed_plural = {
+        ('accounts.ts', 'Select up to ${WAVE} people per batch.'),
+        ('app.ts', '${sharing} people share ${plural(dups,\'code\')}'),
+        ('app.ts', 'scope.person_ids.length===1?\'Person\':`${scope.person_ids.length} people`'),
+        ('bulk_rule.ts', 'people.length===1?\'One line for this person\':`One line for these ${people.length} people`'),
+        ('fairness.ts', 'The ${rows.length} × ${cols.length} people with the most sessions together'),
+        ('findings.ts', 'free.length===1?`${who(free[0].person_id)} could work it, but the schedule needs them elsewhere`:`${free.length} people could work it, but the schedule needs them elsewhere`'),
+        ('findings.ts', '`${num(d.available)} of ${num(d.required)} different qualified people`'),
+    }
+    bad = []
+    for p in sorted(SRC.glob('*.ts')):
+        if p.name == 'generated.ts':
+            continue
+        for lineno, raw in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            code = re.sub(r'//.*$', '', raw).strip()
+            if not code or code.startswith('*') or code.startswith('/*'):
+                continue
+            if re.search(r"(\$\{[^}]+\}\s+(?:matching\s+|more\s+|other\s+)?people\b|\+\s*['\"]\s*people\b|\{n\}\s+people\b)", code):
+                if any(f == p.name and snippet in code for f, snippet in guaranteed_plural):
+                    continue
+                bad.append((p.name, lineno, code[:120]))
+    assert not bad, f'unpluralized people count(s): {bad}'
+
+
+def test_general_clinical_wording_names_no_specialty_unit_or_rank():
+    # S-23 / W-15 (AGENTS.md Product: General): user-facing client copy names no specific specialty, unit abbreviation
+    # or senior rank as an example.
+    from .web_strings import web_literals
+    forbidden = re.compile(
+        r'\b(family\s+medicine|internal\s+medicine|residency|residents?|consultants?|ucc|vip_clinics)\b',
+        re.IGNORECASE,
+    )
+    hits = []
+    for name, values in web_literals().items():
+        for line, value in values:
+            if forbidden.search(value):
+                hits.append((name, line, value[:100]))
+    assert not hits, f'specialty/unit/rank-specific client copy: {hits}'
+
+
+def test_leave_type_order_is_one_based_in_table_and_form():
+    # S-24: Leave types' Order column and form convert 0-based stored sort_order to 1-based display and back.
+    app, forms = source('app.ts'), source('forms.ts')
+    assert "displayOrder(r.sort_order)" in app and "write:v=>storedOrder(v)" in app
+    assert "String(r.sort_order)" not in app
+    assert "displayOrder(row?.sort_order??nextOrder)" in forms and "sort_order:storedOrder(order.input.value)" in forms
+
+
+def test_personal_schedule_agenda_uses_personal_empty_day_words():
+    # S-42: personal schedules (My duties or one-person filter) say "without duties"/"No duties", not "without sessions".
+    week, app = source('planner_week.ts'), source('app.ts')
+    assert "export const agendaEmptyWords=" in week
+    assert "agendaEmptyWords(run.length,personal)" in week
+    assert "agendaEmptyWords(1,personal)" in week
+    assert "weekHooks.personOnly=about.length===1" in app
