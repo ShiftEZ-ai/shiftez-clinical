@@ -71,7 +71,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   // Session editors: their own property, column and filter beside Responsible (names, never ids).
   const editors=(d:GroupDefinition)=>people(d.co_editor_identity_ids??[])||'—';
   const list=dataTable<GroupVersion>({id:'scheduling-groups',noun:['scheduling group','scheduling groups'],rows:groups,rowId:g=>g.group_id,
-    searchLabel:'Search scheduling groups',searchPlaceholder:'Search scheduling groups',
+    searchLabel:'Search scheduling groups',searchPlaceholder:'Search groups',
     columns:[
       {key:'name',label:'Group',text:g=>g.definition.name,sort:g=>g.definition.name,
         cell:g=>el('span',{class:'ct-name'},el('h3',{},g.definition.name),el('small',{},dates(g.definition)))},

@@ -60,7 +60,7 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         options = dialog.get_by_label('Role', exact=True).locator('option')
         expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
-        expect(dialog.locator('.dialog-head p')).to_have_text('')
+        expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
         dialog.get_by_role('button', name='Give role', exact=True).click()
