@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
@@ -278,7 +278,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
 }
 
 // Same-day duties show the date once: "QA day shift · 1 Dec 2026 08:00–16:00 · Treatment area".
-function assignmentLabel(ctx:Context,a:Row){const sameDay=formatDate(a.start,zone(ctx))===formatDate(a.end,zone(ctx));return `${a.type} · ${dateTime(ctx,a.start)}–${sameDay?formatTime(a.end,zone(ctx)):dateTime(ctx,a.end)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>dateTime(ctx,part.start)+'–'+dateTime(ctx,part.end)).join('; ')+' (gaps remain reserved)':''}`;}
+function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${a.type} · ${formatDutySpan(a.start,a.end,z)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
 function assignmentCard(ctx:Context,title:string,a:Row|null){
   return el('div',{class:'nested-card'},el('h3',{},title),a?el('div',{},el('strong',{},a.person),el('p',{},assignmentLabel(ctx,a)),
     a.overtime?el('p',{},'Overtime'):null):el('p',{},'No duty has been offered in return yet.'));

@@ -2755,6 +2755,44 @@ export function formatDate(value: string, zone=departmentTimeZone()): string {
 /** Calendar days, both included: "4 Oct 2026", "4–10 Oct 2026", "28 Dec 2026 – 3 Jan 2027". */
 export const dayRange=(first:string,last:string)=>first===last?formatDate(first):first.slice(0,7)===last.slice(0,7)
   ?`${Number(first.slice(8))}–${formatDate(last)}`:`${formatDate(first)} – ${formatDate(last)}`;
+/** The viewer's own IANA time zone (from the browser/runtime). */
+export const viewerTimeZone=():string=>Intl.DateTimeFormat().resolvedOptions().timeZone||'';
+const canonicalZone=(z:string)=>{try{return z?new Intl.DateTimeFormat('en-GB',{timeZone:z}).resolvedOptions().timeZone:'';}catch{return z;}};
+/** Department time zone wording when it differs from the viewer's own; empty when they match. */
+export function timeZoneLabel(zone:string,viewer=viewerTimeZone()):string{
+  return zone&&viewer&&canonicalZone(zone)!==canonicalZone(viewer)?`Times in ${zone}`:'';
+}
+export type DutySpanOptions={
+  /** Short weekday dates ("Sun 4 Oct") instead of full calendar dates ("4 Oct 2026"). */
+  weekday?:boolean;
+  /** Include the year when `weekday` is true (always added when start and end cross years). */
+  year?:boolean;
+  /** Separator between the start date and start time on same-day duties (default ' '). */
+  sameDaySep?:string;
+  /** Omit the date on same-day duties (when the heading already shows the day); overnight/multi-day still show both dates. */
+  omitSameDayDate?:boolean;
+  /** Override the viewer's IANA time zone (defaults to browser/runtime time zone). Pass null to omit the zone suffix. */
+  viewerZone?:string|null;
+};
+/** Single-source formatter for a duty's start–end span in the department's time zone:
+ *  - same-day: "1 Dec 2026 08:00–16:00" (or "Sun 4 Oct 08:00–16:00" with `weekday`)
+ *  - overnight / multi-day: "1 Dec 2026 19:00 – 2 Dec 2026 07:00" (or "Sun 4 Oct 19:00 – Mon 5 Oct 07:00")
+ *  - appends the department zone (" (Asia/Riyadh)") when it differs from the viewer's zone. */
+export function formatDutySpan(start:string,end:string,zone=departmentTimeZone(),o:DutySpanOptions={}):string{
+  const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),sameDay=a===b;
+  const crossYear=a.slice(0,4)!==b.slice(0,4);
+  const day=(iso:string)=>o.weekday?formatDay(iso,zone,!!o.year||crossYear):formatDate(iso,zone);
+  const range=sameDay
+    ?(o.omitSameDayDate?`${formatTime(start,zone)}–${formatTime(end,zone)}`:`${day(start)}${o.sameDaySep??' '}${formatTime(start,zone)}–${formatTime(end,zone)}`)
+    :`${day(start)} ${formatTime(start,zone)} – ${day(end)} ${formatTime(end,zone)}`;
+  const tz=o.viewerZone===null?'':timeZoneLabel(zone,o.viewerZone);
+  return tz?`${range} (${zone})`:range;
+}
+/** Duty day heading: "Sun 4 Oct" for same-day duties, "Sun 4 Oct – Mon 5 Oct" when a duty crosses midnight. */
+export function formatDutyDays(start:string,end:string,zone=departmentTimeZone(),year=false):string{
+  const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),crossYear=a.slice(0,4)!==b.slice(0,4);
+  return a===b?formatDay(start,zone,year):`${formatDay(start,zone,year||crossYear)} – ${formatDay(end,zone,year||crossYear)}`;
+}
 /** When a finding applies: "4 Oct 2026 08:00–12:00"; whole days (midnight to midnight) as a date range, "4–10 Oct 2026". */
 export function spanLabel(start:string,end:string|undefined|null,zone:string):string{
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';

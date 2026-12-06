@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY} from './dom.js';
+import {needRow,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,needText,needCount,CAPABILITY} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -592,7 +592,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0));
     const next=duties[0];
-    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next),reading);subscribe.hidden=true;}
+    if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),clinic(next),reading);subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
     const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
@@ -641,7 +641,7 @@ function calendarCard(hooks:HomeHooks){
   return node;
 }
 
-function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,time:string,clinic:string,reading:Promise<HomeData|Error>){
+function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,span:string,clinic:string,reading:Promise<HomeData|Error>){
   const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10);
   const days=Math.round((Date.parse(toLocal(e.start,zone).slice(0,10))-Date.parse(today))/864e5);
   const when=Date.parse(e.start)<=Date.now()?'On duty now':`Next duty · ${days===0?'today':days===1?'tomorrow':`in ${days} days`}`;
@@ -665,12 +665,12 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  hero.replaceChildren(el('small',{class:'home-hero-when'},when),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
+  hero.replaceChildren(el('small',{class:'home-hero-when'},when),el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),
     el('div',{class:'actions'},offer,calendar,cant),key.root);
   // Already reported (their request waits for cover): the hero says so instead of offering the duty's actions.
   void reading.then(d=>{if(d instanceof Error||!reportedOn(d,e))return;  // also before the hero is on the page
     // The report's time is when it was made; whether anyone was told yet is not known here, so it is not claimed.
-    hero.replaceChildren(el('small',{class:'home-hero-when'},`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
+    hero.replaceChildren(el('small',{class:'home-hero-when'},`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`),el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),
       el('div',{class:'home-hero-status'},badge('Reported · waiting for approval','warn','',{icon:'clock'})),key.root);
     if(hero.isConnected)restoreHomeSubscription(hooks.subscription);});
   hero.hidden=false;
@@ -687,10 +687,10 @@ const reportedOn=(d:HomeData,e:Row)=>d.my_requests.some(r=>isAbsenceReport(r)&&r
  *  each Coming up row and the Schedule's duty panel. `e` is the calendar duty: its id is the assignment, source_id the
  *  publication. */
 function dutyActs(ctx:Context,e:Row,clinic:string){
-  const zone=ctx.me.organisation.timezone,day=formatDay(e.start,zone),time=`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
+  const zone=ctx.me.organisation.timezone,span=formatDutySpan(e.start,e.end,zone,{weekday:true,sameDaySep:' · '});
   const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF);
   return {offer:own&&ctx.me.staff_swap_access&&Date.parse(e.start)>Date.now()?()=>ctx.navigate('requests?new=1&type=swap&duty='+encodeURIComponent(e.id)):null,
-    cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,day,time,clinic):null};
+    cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,span,clinic):null};
 }
 /** Duties reported this visit (the reply is in before any list is read again). */
 const reportedNow=new Set<string>();
@@ -725,12 +725,12 @@ function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>,rea
 
 /** "Can't make it?" (B6, D13): the reason (the contract's reporter categories) and an optional note, sent as the person's own
  *  report on this duty (published_changes_api.ts reportAbsence). The coordinator is told; Undo withdraws it. */
-function cantMakeIt(ctx:Context,e:Row,day:string,time:string,clinic:string){
+function cantMakeIt(ctx:Context,e:Row,span:string,clinic:string){
   // What a reporter may choose (DL-035: never leave, which is a Leave request): the contract's own list.
   type Choice=typeof ABSENCE_REPORTER_CATEGORIES[number];
   const REASONS=ABSENCE_REPORTER_CATEGORIES.map(c=>[c,absenceCategoryWord(c)] as [Choice,string]);
   let reason=REASONS[0][0];
-  formDialog(ABSENCE_REPORT_LABEL+'?',`${day} · ${time} · ${clinic}`,form=>{
+  formDialog(ABSENCE_REPORT_LABEL+'?',`${span} · ${clinic}`,form=>{
     const id='cant-reason';
     const note=area('Note for the coordinator','',2);note.input.placeholder='Optional';note.input.maxLength=500;
     form.append(el('div',{class:'field span-2'},el('span',{class:'field-label',id},'Reason'),segmented('Reason',REASONS.map(([value,label])=>[value,label]),reason,v=>{reason=v as Choice;},{labelledBy:id})),note.wrap);

@@ -5,7 +5,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
@@ -630,7 +630,6 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   // The panels show the draft as held now (WeekHooks.live: an edit's delta patches it), not the copy the grid was drawn
   // from: a panel opened from, or left open beside, a cell kept on screen says and saves what is true now.
   const held=()=>hooks.live?.()||data;
-  const dayLabel=(s:Row)=>formatDay(dayOf(s),'UTC');
   const placeName=(s:Row)=>{const place=labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id)),service=(s.service_ids as string[]).map(id=>labelOf(ctx.catalogues.services.find(r=>r.id===id))).sort().join(' + ')||'No service';return place.endsWith(' · '+service)?place.slice(0,-(service.length+3)):place;};
   // A panel opening, closing or changing leaves the grid as it is (it does not depend on the panel; the ring is
   // panelHighlight): only the panels are drawn again (perf PL-02). Anything else draws the view again.
@@ -686,7 +685,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
       const byId=new Map(now.shifts.map(s=>[s.id,s]));
       const range=data.shifts.filter(s=>!s.context&&days.includes(dayOf(s))).map(s=>now===data?s:byId.get(s.id)).filter(s=>s!==undefined)
         .sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
-      const aside=sessionPanel(ctx,now,shift,panel,hooks,{time:`${formatTime(shift.start,zone)}–${formatTime(shift.end,zone)}`,day:dayLabel(shift),place:placeName(shift),cover:cover.get(shift.id),rulesFor,close:closePanel,open:openPanel,range,highlight:()=>highlightFocus(root,w.id)});
+      const aside=sessionPanel(ctx,now,shift,panel,hooks,{when:formatDutySpan(shift.start,shift.end,zone,{weekday:true,sameDaySep:' · '}),place:placeName(shift),cover:cover.get(shift.id),rulesFor,close:closePanel,open:openPanel,range,highlight:()=>highlightFocus(root,w.id)});
       if(resolve.active&&queue.length){
         const cur=queue[0];
         const skip=button('Skip',()=>{resolve.skipped.add(cur.key);redraw();},'ghost small'),stop=button('Stop',()=>{resolve.active=false;panel=null;redraw();},'ghost small');
@@ -1614,7 +1613,7 @@ async function saveParticipants(w:Row,shift:Row,participants:Row[],overrideReaso
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
 const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
-interface PanelInfo{time:string;day:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
+interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
   /** Moves the schedule's ring to what the panel now explains, without drawing anything again (SI-40). */highlight:()=>void}
 function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks:WeekHooks,info:PanelInfo){
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
@@ -1623,7 +1622,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // A selected person titles their panel; the session it is on is the line under it (REQ-PANEL).
   const chosen=state.kind==='person'?shift.participants.find((p:Row)=>p.id===state.assignment):undefined;
   const title=state.kind==='fill'&&replacing?`Replace ${fullNameOf(people.get(replacing.person_id))}`:chosen?fullNameOf(people.get(chosen.person_id))||shift.type_snapshot.name:shift.type_snapshot.name+' · '+info.place;
-  const when=`${chosen?shift.type_snapshot.name+' · '+info.place+' · ':''}${info.day} · ${info.time}${isClosed(shift)?' · closed':open?` · ${open} place${open>1?'s':''} open`:''}${shift.locked?' · locked':''}`;
+  const when=`${chosen?shift.type_snapshot.name+' · '+info.place+' · ':''}${info.when}${isClosed(shift)?' · closed':open?` · ${open} place${open>1?'s':''} open`:''}${shift.locked?' · locked':''}`;
   // The Session tab (who works it, or who can fill it); Why and Rules are built when first opened.
   const body=el('div',{class:'wk-tab'}),panelBody=el('div',{class:'wk-panel-body'});
   // One session panel (S-09): from a person or an open place, "Whole session" shows this panel's session mode.
@@ -1639,10 +1638,10 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // The shared panel head (SI-38): "Session 3 of 12" with ↑ ↓ through the sessions in view, in time order.
   const at=info.range.findIndex(s=>s.id===shift.id);
   // No hue tile beside the title: the title names the session, and its hue is on its people's pills, in the panel's key.
-  const head=panelHead({title,sub:when,id:'wk-panel-title',close:info.close,
+  const head=panelHead({title,sub:when,subId:'wk-panel-sub',id:'wk-panel-title',close:info.close,
     position:at<0?undefined:{index:at,total:info.range.length,noun:'session',go:i=>{const next=info.range[i];if(next)info.open({kind:'session',shift:next.id,tab:state.tab,why:state.why});}}});
   head.classList.add('wk-panel-head');
-  const aside=el('aside',{class:'wk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'wk-panel-title'},
+  const aside=el('aside',{class:'wk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'wk-panel-title wk-panel-sub'},
     head,
     panelBody,el('footer',{class:'wk-panel-foot'},acts?.edit?button('Edit session',acts.edit,'primary small'):'',details||'',
       // One click, Undo in the message: a draft lock needs no reason or preview.
@@ -1650,7 +1649,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         {'aria-pressed':String(!!shift.locked),...(hooks.sessionsHeld?{'aria-disabled':'true','data-tip':onlyRotaCoordinator('lock')}
           :{'data-tip':shift.locked?'Locked: auto-schedule keeps it as it is. Unlock to change it.':'Lock it so auto-schedule keeps it as it is'})}),'lock'):null,more||'',
       acts&&hooks.sessionsHeld?el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')):null));
-  const target:RuleTarget={kind:'session',shift:shift.id,label:shift.type_snapshot.name,sub:`${info.day} · ${info.time}`};
+  const target:RuleTarget={kind:'session',shift:shift.id,label:shift.type_snapshot.name,sub:info.when};
   // The Rules tab's own key: its rows' state and issue marks (every mark has one).
   const rulesPane=el('div',{class:'wk-tab'}),rulesKey=legend('Key'),drawRules=()=>{rulesKey.clear();rulesPane.replaceChildren(sessionRules(target,drawRules,rulesKey),rulesKey.root);endStalePreview();};
   const whyHooks={editable:(s:Row)=>hooks.editable&&!s.locked&&!isClosed(s),code:hooks.code,rules:hooks.why,redraw:()=>redrawCurrent?.(undefined,true),
