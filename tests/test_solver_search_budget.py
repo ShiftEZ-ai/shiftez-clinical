@@ -160,8 +160,7 @@ def test_preparation_validation_and_summary_do_not_spend_search_budget(h, monkey
     assert any(row['stage'] == 'summarizing' and 'phase_timings' in row for row in stages)
 
 
-@pytest.mark.parametrize('first_round_share', [None, 0.5])
-def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, first_round_share):
+def _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, first_round_share=None):
     data, saved = snapshot(h), []
     original = SolverControl.solve
     monkeypatch.setattr(SolverControl, 'solve', lambda *args: cp_model.UNKNOWN)
@@ -181,6 +180,14 @@ def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, firs
     assert result['effective_options']['first_round_fill_time_share'] == (first_round_share or 0)
     assert result['solver_workers'] == 2
     assert saved[0]['result']['status'] == 'candidate_feasible'
+
+
+def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch):
+    _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch)
+
+
+def test_no_solution_is_resumable_with_first_round_fill_time_share(h, monkeypatch):
+    _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, first_round_share=0.5)
 
 
 def test_retry_keeps_spent_search_budget_but_continue_starts_fresh(h, monkeypatch):
