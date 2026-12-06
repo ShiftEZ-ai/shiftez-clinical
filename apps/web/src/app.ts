@@ -7728,10 +7728,12 @@ function supersededRun(e:unknown,workspace:string,here?:()=>void):never{
   void refresh();
   throw new ApiError('PAGE_LEFT','',0);
 }
-/** A stored proposal can be reviewed at any time; only a current candidate can change a draft. */
+const LINKED_STEP_RESULT='Linked scheduling step';
+const sequenceStepResult=(job:Row)=>job.status==='succeeded'&&!!job.sequence_bound;
+/** Only a current standalone candidate can change a draft through review. */
 // A proposal the rota changed under stays reviewable when the server re-checks it on Apply (maintenance currency
 // revalidation_required): Apply then keeps only what still fits (A4), never discarding the whole run.
-const currentGeneration=(job:Row,data:WorkspaceData)=>data.workspace.status==='draft'&&!data.workspace.archived_at&&job.kind==='generation'&&job.status==='succeeded'&&(!currency(job,data.current_fingerprint)||rechecked(job))&&
+const currentGeneration=(job:Row,data:WorkspaceData)=>data.workspace.status==='draft'&&!data.workspace.archived_at&&job.kind==='generation'&&job.status==='succeeded'&&!job.sequence_bound&&(!currency(job,data.current_fingerprint)||rechecked(job))&&
   ['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(job.result?.status)&&!!job.result?.validation&&!dismissedJobs.has(job.id);
 /** "Sun 4 Oct", the part of the day and the hours of a session: how people name a clinic session. */
 const dayName=(iso:string)=>formatDay(iso,zone());
@@ -8075,9 +8077,10 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const receipt=solverReceipt(result);
   if(receipt)body.append(receipt);
   if(result.kind==='validation'){body.append(findingsBlock(r as unknown as Evaluation));return;}
-  const reviewable=!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
+  const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
-  else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',GENERATION_RESUME_NOTE));
+  else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
+  else if(sequenceStepResult(result)&&r.validation)body.append(outcome('neutral',LINKED_STEP_RESULT));
   else if(reviewable)body.append(proposalSummary(stale?null:rota,result,{editable,strict:!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint),optimality:candidateOptimality(result,!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint)),panel:false,close}));
   else body.append(outcome(r.status==='unknown_time_limit'?'neutral':'err',r.status==='unknown_time_limit'?'No valid proposal was found within the search time':'No proposal to apply',
     r.status==='unknown_time_limit'?'The rota is unchanged; the result does not establish that its rules conflict.':`The rota is unchanged. ${nothingWhy(r,keptExisting(result))}`));
@@ -8286,7 +8289,7 @@ const nothingToApply=(j:Row)=>{const r=j.result;return !!r&&(r.change_count===0|
 /** That run's job (from the rota's job list), or undefined: current only when the server says so (`currency`). */
 function waitingJob(data:WorkspaceData):Row|undefined{
   const j=lastJobs?.id===data.workspace.id?((lastJobs.jobs.jobs||[]) as Row[]).find(x=>x.kind==='generation'):undefined;
-  return j&&j.status==='succeeded'&&!nothingToApply(j)&&!currency(j,data.current_fingerprint)&&!dismissedJobs.has(j.id)&&['complete','partial'].includes(j.outcome)?j:undefined;
+  return j&&j.status==='succeeded'&&!j.sequence_bound&&!nothingToApply(j)&&!currency(j,data.current_fingerprint)&&!dismissedJobs.has(j.id)&&['complete','partial'].includes(j.outcome)?j:undefined;
 }
 /** The way to the rota's latest run: Auto-schedule open on its Review step (the latest run is the one it shows). */
 function reviewLatestRun(id:string){
@@ -8737,7 +8740,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(hidden)rearmPoll?.();
   });
   closeWatch.observe(target,{attributes:true,attributeFilter:['hidden']});
-  let jobsKey='',loads=0,wasRunning='',queuedPolls=0,polling=false,known=!!st().step;
+  let jobsKey='',loads=0,queuedPolls=0,polling=false,known=!!st().step;
+  let wasRunning:Row|undefined;
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement}|undefined;
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
   const failed=(e:unknown)=>{if(sessionChanged(e)||!panel.isConnected)return;
@@ -8766,9 +8770,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const gone=()=>serial!==renderSerial&&!panel.isConnected;
   const ours=whileFresh(()=>workspaceId===w.id&&alive(panel));
   const finishLive=async(id:string)=>{const job=(await ours(get('/api/jobs/'+id))).job,m=await ours(liveView()),hooks=liveHooks(data);
-    if(!DONE_JOB.includes(job.status)||wasRunning===id)throw new Error('Auto-schedule is still running');
+    if(!DONE_JOB.includes(job.status)||wasRunning?.id===id)throw new Error('Auto-schedule is still running');
     const r=job.result,summary=r?.summary||{},changes=(r?.additions||[]).length+(r?.removals||[]).length;
-    m.liveRun(id,hooks).finish(job,target.hidden&&job.status==='succeeded'&&r?{gain:scoreDelta(summary.score_before,summary.score_saved??summary.score),
+    m.liveRun(id,hooks).finish(job,target.hidden&&job.status==='succeeded'&&!job.sequence_bound&&r?{gain:scoreDelta(summary.score_before,summary.score_saved??summary.score),
       review:()=>{st().open=true;st().step=3;target.hidden=false;document.querySelector('.auto-button')?.setAttribute('aria-expanded','true');jobsKey='';void load().catch(failed);},
       apply:editable&&changes&&currentGeneration(job,data)?async()=>{await applyJob(job);await refresh();}:null}:null);};
   // The live stream wakes a watched run at once (polling stays the fallback), panel open or closed: the grid and footer
@@ -8846,12 +8850,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const nextKey=JSON.stringify([jobs,running,compiler]);
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
     // (The live view's finish card says it instead, when the run was shown on this schedule.)
-    if(wasRunning&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
+    if(wasRunning&&!wasRunning.sequence_bound&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
     if(liveRunning){st().live=liveRunning.id;const hooks=liveHooks(data);void ours(liveView()).then(m=>m.liveRun(liveRunning.id,hooks,true).update(liveRunning));}
     // #1160: the run's own end ends its footer strip; a check beside it (or one a live read's kept list still shows
     // running) never holds it on its last step.
     else finishShown();
-    wasRunning=liveRunning?.id||'';
+    wasRunning=liveRunning;
     // A run shown live has its progress in the footer: no second "working" line over the schedule.
     // D76: only a run makes the panel busy; a check runs beside it (the server allows one run per draft, any checks).
     active=!!liveRunning;target.closest('.planner-body')?.classList.toggle('is-working',!!running&&!liveRunning||autoChecking);syncRun();syncValidate();
@@ -8929,6 +8933,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           if(running.status!=='queued')spacer.before(stop,helpButton('About Stop and keep best','Ends the search now and keeps the best schedule found so far for you to review. Nothing changes until you apply it.'),...(add?[add]:[]));
           if(row.parentNode!==feedback)feedback.append(row);
       }else feedback.append(el('div',{class:'actions'},button(checkingRules?'Cancel check':'Cancel auto-schedule',()=>confirmAction(checkingRules?'Cancel check':'Cancel auto-schedule','Keep the draft unchanged and discard this job’s result.',async reason=>{await command('job.cancel',{reason},running.id,running.revision);await load();},'Confirm',undefined,true),'secondary',{'data-run-stop':''})));
+    }else if(latestRead&&sequenceStepResult(latestRead)){
+      latestRun=latestRead;sub.textContent=w.name||'';staleNote='';
+      if(!st().step)st().step=3;
+      const receipt=solverReceipt(latestRead);
+      if(receipt)feedback.append(receipt);
+      feedback.append(outcome('neutral',LINKED_STEP_RESULT,button('View run details',()=>inspectSchedulingJob(latestRead),'link-button')));
     }else if(latestRead){
       const latest=latestRead;latestRun=latest;
       const result=latest.result;
@@ -8969,7 +8979,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const resumable=continuationAllowed&&currentDraft&&!stale&&latest.currency!=='superseded'&&!discarded&&['succeeded','failed'].includes(latest.status)&&!!result?.resume_available
         &&!['needs_more_time','requirements_conflict'].includes(result?.status)&&!['optimal','model_proven'].includes(result?.search_stop?.reason)&&!canContinue;
       if(current&&result?.status==='needs_more_time'){
-        feedback.append(outcome('neutral',text,latest.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
+        feedback.append(outcome('neutral',text,GENERATION_RESUME_NOTE));
         if(continuationAllowed){const {more,go}=resumeControls(latest,'primary');continuation=go;feedback.append(more.wrap);}
       }else if(outOfTime){
         feedback.append(outcome('neutral',text,'The rota is unchanged.'));
@@ -8982,7 +8992,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }
-      }else if(infeasible){shortfall=latest.sequence_bound?null:latest;const firstId=(result.summary?.open_places||[])[0]?.shift_id||(result.diagnostics||[]).find((d:Row)=>d.shift_id)?.shift_id,
+      }else if(infeasible){shortfall=latest;const firstId=(result.summary?.open_places||[])[0]?.shift_id||(result.diagnostics||[]).find((d:Row)=>d.shift_id)?.shift_id,
           first=data.shifts.find(x=>x.id===firstId);
         reasons=shortfallBlock(result,continuationAllowed?'Fill everything else now; these places stay open for you.':'Nothing was changed.');
         const facts=runFacts(latest),clash=isClash(facts),act=clash&&continuationAllowed;
@@ -9037,7 +9047,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const fitsNow=(j:Row)=>j.status==='succeeded'?currency(j,data.current_fingerprint):'';
     // A finished generation says what it produced (job.outcome: complete, partial, infeasible, failed, cancelled), not only
     // that the worker finished; applied runs stay "Applied". Checks and older stored jobs have no outcome.
-    const runState=(j:Row):[string,Tone|'']=>dismissedJobs.has(j.id)||j.status==='dismissed'?['Discarded','']:j.kind!=='generation'&&j.status==='succeeded'?['Checked','']:j.status==='succeeded'&&nothingToApply(j)?['Nothing to apply','']:fitsNow(j)?[rechecked(j)?'Check again to apply':({unknown:'Not confirmed current',superseded:SUPERSEDED.state} as Partial<Record<Currency,string>>)[fitsNow(j)]||'Out of date','']:j.status!=='applied'&&RUN_OUTCOME[j.outcome]?RUN_OUTCOME[j.outcome]
+    const runState=(j:Row):[string,Tone|'']=>sequenceStepResult(j)?[LINKED_STEP_RESULT,'']:dismissedJobs.has(j.id)||j.status==='dismissed'?['Discarded','']:j.kind!=='generation'&&j.status==='succeeded'?['Checked','']:j.status==='succeeded'&&nothingToApply(j)?['Nothing to apply','']:fitsNow(j)?[rechecked(j)?'Check again to apply':({unknown:'Not confirmed current',superseded:SUPERSEDED.state} as Partial<Record<Currency,string>>)[fitsNow(j)]||'Out of date','']:j.status!=='applied'&&RUN_OUTCOME[j.outcome]?RUN_OUTCOME[j.outcome]
       :[({succeeded:'Ready for review',applied:'Applied',cancelled:'Cancelled',failed:'Could not finish',queued:'Queued',running:'Running'} as Record<string,string>)[j.status]||j.status,
       ({succeeded:'warn',applied:'ok',failed:'err',queued:'info',running:'info'} as Record<string,Tone>)[j.status]||''];
     const took=(j:Row)=>j.completed_at?` · ${jobSeconds(j.created_at,j.completed_at)}`:'';
@@ -9056,6 +9066,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(editable&&behind&&behindRead!==behindKey){behindRead=behindKey;forgetSchedule();inPlace=false;void refresh();}
     if(listed.length>1||latestRun?.status==='applied')history.append(el('h3',{class:'auto-subhead'},'Recent runs'),el('ul',{class:'run-list'},...listed.slice(0,6).map(j=>{
       const full=j.id===latestRun?.id?latestRun:j,[state,tone]=runState(full),what=j.kind==='generation'?TERMS.autoSchedule:TERMS.backgroundCheck;
+      const linked=sequenceStepResult(full);
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},stamp(j.created_at)+took(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[])),
           j.kind==='generation'&&full.status==='succeeded'&&nothingToApply(full)?el('small',{class:'run-why'},nothingWhy(full.result,keptExisting(full))):''),
         badge(state,tone),
@@ -9065,7 +9076,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         // A run still going shows where it is, not Review: Review is for a result reviewed.
         ['queued','running'].includes(j.status)?el('small',{class:'muted run-progress'},j.status==='queued'?'Waiting to start':
           [stageLabel(String((j.id===liveRunning?.id?liveRunning:j).progress?.stage||'checking')),duration(Number((j.id===liveRunning?.id?liveRunning:j).progress?.elapsed_seconds)||Math.max(0,(Date.now()-Date.parse(j.started_at||j.created_at))/1000))].join(' · '))
-          :button('Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`Review ${what} of ${stamp(j.created_at)}`}));})));
+          :button(linked?'View run details':'Review',()=>inspectSchedulingJob(j),'ghost small',{'aria-label':`${linked?'View details for':'Review'} ${what} of ${stamp(j.created_at)}`}));})));
     jobsKey=nextKey;lastSchedulingBody={id:w.id,feedback:[...feedback.childNodes],history:[...history.childNodes]};
     known=true;drawStep();
     if(keep&&document.activeElement!==had)refocusSpot(feedback,keep);
