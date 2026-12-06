@@ -99,7 +99,7 @@ export async function staffImportReview(ctx:Context,batchId:string){
         changed,
         done?'':el('div',{class:'import-parts'},part('People, ranks & programmes','people',s.people_pending,mayPeople,roleForCapability(CAPABILITY.COORDINATOR)),part('Clinics & skills','credentials',s.credentials_pending,mayCreds,roleForCapability(CAPABILITY.CREDENTIALER))),
         errors&&!done?note(`Fix the ${plural(errors,'row')} marked below in the spreadsheet and upload it again. Nothing is applied while a row has a problem.`,'error'):'',
-        dataTable<Row>({id:'staff-import-rows',noun:['row','rows'],rows,rowId:r=>String(r.row_number),searchLabel:'Search rows',searchPlaceholder:'Name, rank, clinic or skill',pageSize:50,
+        dataTable<Row>({id:'staff-import-rows',noun:['row','rows'],rows,rowId:r=>String(r.row_number),searchLabel:'Search rows',searchPlaceholder:'Name, rank or clinic',pageSize:50,
           columns:[
             {key:'row',label:'Row',num:true,sort:r=>r.row_number,cell:r=>String(r.row_number)},
             {key:'person',label:'Person',text:r=>`${r.data.display_name} ${r.data.staff_number||''} ${r.data.short_code||''}`,sort:r=>String(r.data.display_name),

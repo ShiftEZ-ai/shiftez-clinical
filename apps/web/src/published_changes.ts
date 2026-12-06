@@ -197,7 +197,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const recorded=leaving?awayOn(s).get(String(leaving.person_id)):undefined;
     let reason:AbsenceCategory=recorded!==undefined?recordedReason(recorded):REASONS[0];
     const seg=segmented('Reason',REASONS.map(r=>[r,absenceCategoryWord(r)]),reason,r=>{reason=r as AbsenceCategory;},{labelledBy:'pc-why'});
-    const search=panelSearch('Find a person','Find a person or code',undefined,'wk-search');
+    const search=panelSearch('Find a person','Person or code',undefined,'wk-search');
     const list=el('div',{class:'wk-cands','aria-live':'polite'},working('Checking who can take this place…'));
     // An absence already recorded (approved leave or Can't make it) is not asked again: its reason is said.
     show(el('div',{class:'pc-step'},leaving?recorded!==undefined?el('p',{class:'muted'},`Away · ${recorded||reason}`):el('div',{class:'field'},el('span',{class:'field-label',id:'pc-why'},'Reason'),seg):'',search,list));
