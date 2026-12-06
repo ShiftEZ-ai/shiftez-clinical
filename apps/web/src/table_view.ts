@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,plural,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -84,7 +84,7 @@ export interface EditSpec<T>{
   save:(rows:T[],value:unknown)=>Promise<T[]|void>;
   /** Refresh after the save message claims Undo; awaited before moving to the next editable cell. */
   afterSave?:()=>Promise<void>;
-  required?:boolean;maxLength?:number;
+  required?:boolean;maxLength?:number;min?:number;max?:number;step?:number;
   /** Multi only: allow new values (tags). */
   creatable?:boolean;
   /** Custom only: the editor, shown in a popover anchored to the cell; it calls `finish(true)` to save (e.g. on Enter). */
@@ -1446,7 +1446,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const e=c.edit!;
     if(e.kind==='select'){const f=select(c.label,e.options?.()||[],String(current??''),!!e.required);return {node:f.input as HTMLElement,read:()=>f.input.value};}
     if(e.kind==='multi'){const f=multiPick(c.label,e.options?.()||[],(current as string[])||[],undefined,'None',!!e.creatable);setTimeout(()=>{if(f.wrap.isConnected)f.open();},0);return {node:f.wrap,read:()=>f.values()};}
-    const input=el('input',{type:e.kind==='number'?'number':e.kind==='date'?'date':'text',value:String(current??''),'aria-label':c.label,...(e.maxLength?{maxLength:e.maxLength}:{}),...(e.required?{required:true}:{})}) as HTMLInputElement;
+    const input=el('input',{type:e.kind==='number'?'number':e.kind==='date'?'date':'text',value:String(current??''),'aria-label':c.label,...(e.maxLength?{maxLength:e.maxLength}:{}),...(e.min!==undefined?{min:e.min}:{}),...(e.max!==undefined?{max:e.max}:{}),...(e.step!==undefined?{step:e.step}:{}),...(e.required?{required:true}:{})}) as HTMLInputElement;
     // A date is the shared date picker (date_picker.ts); its value stays ISO.
     return {node:e.kind==='date'?dateInput(input):input as HTMLElement,read:()=>e.kind==='number'?(input.value===''?null:Number(input.value)):input.value};
   }
@@ -1477,6 +1477,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const finish=(save:boolean,move?:1|-1)=>{if(done)return;done=true;const value=ed.read(),then=()=>{if(move)moveFrom(r,c,move);};
       if(!save||JSON.stringify(value)===JSON.stringify(current)){restore();then();return;}
       if(e.required&&(value===''||value===null||(Array.isArray(value)&&!value.length))){notify(`${c.label} cannot be empty.`,'warning');restore();return;}
+      if(e.kind==='number'&&typeof value==='number'&&((e.min!==undefined&&value<e.min)||(e.max!==undefined&&value>e.max))){
+        notify(e.min!==undefined&&e.max!==undefined?`${c.label} must be between ${e.min} and ${e.max}.`:e.min!==undefined?`${c.label} must be at least ${e.min}.`:`${c.label} must be at most ${e.max}.`,'warning');restore();return;}
       td.classList.add('saving');void commit(c,targets,value,restore).then(then);};
     const bar=el('div',{class:'dt-editor'},ed.node,...(targets.length>1?[el('span',{class:'dt-edit-scope'},`All ${targets.length} selected`)]:[]),
       ...(e.kind==='multi'?[button('Save',()=>finish(true),'primary small')]:[]));
@@ -1492,14 +1494,14 @@ export function dataTable<T>(spec:TableSpec<T>){
   /** Bulk bar "Edit field…": choose a property and one value for every selected row. */
   function editDialog(rows:T[],done:()=>void){
     const editable=fieldEditable;
-    formDialog(`Edit ${rows.length} ${spec.noun[1]}`,'The same value is saved to every selected record, checked like a single edit.',form=>{
+    formDialog(`Edit ${plural(rows.length,spec.noun[0],spec.noun[1])}`,'The same value is saved to every selected record, checked like a single edit.',form=>{
       const which=select('Field',editable.map(c=>({value:c.key,label:c.label})),editable[0].key);
       const slot=el('div',{class:'field'});let read=():unknown=>null;
       const drawField=()=>{const c=editable.find(x=>x.key===which.input.value)!;
         if(c.edit!.kind==='toggle'){const t=check(c.label,true);slot.replaceChildren(t.wrap);read=()=>t.input.checked;return;}
         const ed=editorFor(c,c.edit!.kind==='multi'?[]:'');slot.replaceChildren(...(ed.node.matches('input,select')?[el('label',{},c.label)]:[]),ed.node);read=ed.read;};
       which.input.addEventListener('change',drawField);drawField();form.append(which.wrap,slot);
-      return async()=>{const c=editable.find(x=>x.key===which.input.value)!;const saved=await c.edit!.save(rows,read());notify(`${c.label} updated for ${rows.length} ${spec.noun[1]}.`);keepSavedRows(saved);await refreshAfterEdit(c);done();};
+      return async()=>{const c=editable.find(x=>x.key===which.input.value)!;const saved=await c.edit!.save(rows,read());notify(`${c.label} updated for ${plural(rows.length,spec.noun[0],spec.noun[1])}.`);keepSavedRows(saved);await refreshAfterEdit(c);done();};
     },'Apply to all');
   }
   /** View settings › Wrap all columns: every column wraps (pills all shown) or none does. */
@@ -1607,7 +1609,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const note=spec.countNote?.(rows);
     // SW3-D-24: a server-paged list counts what the server holds, not the page it has loaded.
     const held=spec.serverTotal?.(),counted=held!==undefined&&held>offered&&rows.length===offered?held:offered;
-    count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${offered} ${spec.noun[1]}`)+(note?' · '+note:'');
+    count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${plural(offered,spec.noun[0],spec.noun[1])}`)+(note?' · '+note:'');
     resultChanged?.();
     const filtered=Object.keys(v.filters).length>0||!!v.conditions||!!v.q.trim()||!!normalSearch(v.search_options)?.reference||!!spec.narrowed?.();
     // The search's options say how it matched ("Exact match in own details only"), so a short list is not read as complete.

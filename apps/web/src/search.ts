@@ -55,7 +55,7 @@ export function searchWords(o:SearchOptions|null|undefined):string{
  *  searches or filters has none, so it says only how many are shown. None left still says it (the way back). */
 export function filteredWords(o:{searching:boolean;filters:number;count:number;of?:number;noun:[string,string];options?:string}):string|null{
   if(!o.searching&&o.filters<1||o.of!==undefined&&o.count>=o.of)return null;
-  const what=o.of!==undefined?`${o.count} of ${o.of} ${o.noun[1]}`:`${o.count} ${o.count===1?o.noun[0]:o.noun[1]}`;
+  const what=o.of!==undefined?`${o.count} of ${o.of} ${o.of===1?o.noun[0]:o.noun[1]}`:`${o.count} ${o.count===1?o.noun[0]:o.noun[1]}`;
   return `Filtered: ${what} shown${o.searching&&o.options?' · '+o.options:''}`;
 }
 

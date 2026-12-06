@@ -98,6 +98,8 @@ export interface WeekHooks {
   unlinked?:boolean;
   /** Only the reader's own duties are shown (staff's published read, or My duties on): an empty view says so (maintenance). */
   mine?:boolean;
+  /** Filtered to one person's schedule (colleague link or single-person filter): empty days read as no duties (S-42). */
+  personOnly?:boolean;
   /** Turns My duties off (readers who may see everyone's duties); the empty view's Show everyone. */
   onShowEveryone?:()=>void;
   /** The reader's next duty (label and where it opens): an empty view of your own duties offers it (L18). */
@@ -548,6 +550,11 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       if(o.data)tag(b,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
     return b;};
 }
+/** Empty-day wording for the phone agenda (S-42): a personal schedule (your own or one person's duties) never implies
+ *  the whole department has no sessions when colleagues are still working. */
+export const agendaEmptyWords=(days:number,personal:boolean)=>personal
+  ?(days>1?`${days} days without duties`:'No duties')
+  :(days>1?`${days} days without sessions`:'No sessions');
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks,planner:{data:WorkspaceData;add?:(day:string)=>void}):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>,planner?:{data:WorkspaceData;add?:(day:string)=>void}){
@@ -559,7 +566,8 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=toLocal(new Date().toISOString(),zone).slice(0,10);
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
-  const onlyMine=!!me&&(!planner||(hooks as WeekHooks).tallies===false);
+  const onlyMine=!!me&&('mine' in hooks?!!(hooks as WeekHooks).mine:(!planner||(hooks as WeekHooks).tallies===false));
+  const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
   const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine});
   const inDay=byDayOf(visible,dayOf),shiftDay=new Map(visible.map(s=>[s.id,dayOf(s)]));
   // Each day's findings, in the findings' order: one pass, not every finding per day.
@@ -576,7 +584,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
         dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
         mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):el('span',{class:'muted'},items.length?String(items.length):''),
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
-      items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine('No sessions',null,'ag-none'));
+      items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing
   // it shows those days (each with its Add session).
@@ -587,7 +595,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     // The whole period empty: the one empty state (its title says the period; the navigator already shows the dates).
     if(i===0&&j===dayNodes.length){const h=hooks as WeekHooks;days.push(scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'}));break;}
     const run=dayNodes.slice(i,j),f=(d:string)=>formatDay(d,'UTC');
-    const open=el('button',{type:'button',class:'ag-gap'},el('span',{},run.length>1?`${run.length} days without sessions`:'No sessions'),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
+    const open=el('button',{type:'button',class:'ag-gap'},el('span',{},agendaEmptyWords(run.length,personal)),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
     open.addEventListener('click',()=>{open.replaceWith(...run);run[0].tabIndex=-1;run[0].focus();});
     days.push(open);i=j;
   }
@@ -1109,7 +1117,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const busy=ordered.filter(g=>inside.some(d=>lanes.get(g)!.byDay.has(d))),idle=ordered.length-busy.length;
       grid.append(el('div',{class:'wk-row mo-wk',role:'row'},el('div',{class:'wk-corner',role:'rowheader'},weekRowLabel(week),
         idle&&busy.length?el('small',{class:'mo-idle'},`${idleWords(idle)} without sessions`):null),...week.map(d=>shown.has(d)?dayHead(d):out(d))));
-      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},'No sessions this week')));
+      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},hooks.mine||hooks.personOnly?'No duties this week':'No sessions this week')));
       for(const group of busy){
         const {all,byDay}=lanes.get(group)!;
         const row=el('div',{class:'wk-row',role:'row'},headHue(el('div',{class:`wk-rowhead duty-${groupHue(group.name,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:group.name},group.name),
