@@ -105,6 +105,7 @@ import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatche
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {CalendarFeedChangeInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse} from './generated.js';
+import type {WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience} from './contacts.js';
@@ -9392,6 +9393,11 @@ async function operationsPage(target:HTMLElement){
       return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
         key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
           :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')])));}))));
+  const limits:WorkerSlotUsage|undefined=m.worker_slots;
+  if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
+    el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
+      el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
+      el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
   const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
   // The toolbar counts the events; only a list of several server pages says which part is shown.
   const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';

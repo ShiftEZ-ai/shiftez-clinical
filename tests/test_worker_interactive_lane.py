@@ -312,6 +312,57 @@ def test_lane_claims_fill_options_while_a_generation_runs(h, rota):
     assert job(h, generation_id)['status'] == 'running'
 
 
+@both
+def test_checks_leave_a_slot_for_candidate_jobs_across_workers(h, rota, monkeypatch):
+    workspace, shift_id = rota
+    other = h.workspace('Second check')
+    drain(h)
+    engine = h.app.state.engine
+    first = queue_check(h, workspace)
+    assert worker.claim_pending(engine, kinds=worker.CHECK_KINDS)['id'] == first['id']
+    monkeypatch.setattr(worker, 'WORKER_ID', 'second-test-worker')
+    second = queue_check(h, other)
+    fill = queue_fill(h, workspace, shift_id)
+
+    # Another worker reaches the serialized claim after the first one took the check slot.
+    with transaction(engine, write=True) as db:
+        assert worker.claim_job(db, kinds=worker.CHECK_KINDS) is None
+    assert worker.process_one(engine, kinds=LANE)
+    assert job(h, fill['id'])['status'] == 'succeeded'
+    assert job(h, second['id'])['status'] == 'queued'
+
+    with transaction(engine, write=True) as db:
+        db.get(m.Job, first['id']).status = 'succeeded'
+    assert worker.claim_pending(engine, kinds=worker.CHECK_KINDS)['id'] == second['id']
+
+
+@both
+def test_full_slots_skip_claim_writer_on_each_lane(h, rota, caplog):
+    workspace, _ = rota
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        common = {'workspace_id': workspace['id'], 'department_id': h.seed['department_id'],
+                  'requested_by': h.seed['identities']['coordinator'], 'input_snapshot': {},
+                  'input_fingerprint': 'a' * 64}
+        now = m.now()
+        db.add_all(m.Job(kind=kind, status='running', attempts=1, started_at=now, heartbeat_at=now,
+                         worker_id=worker.WORKER_ID, **common) for kind in ('generation', 'validation', 'fill_options'))
+        queued = [m.Job(kind=kind, **common) for kind in ('merge_preview', 'feasibility', 'planner_preview')]
+        db.add_all(queued)
+        db.flush()
+        ids = {row.id for row in queued}
+
+    caplog.clear()
+    with caplog.at_level('INFO', logger='rota.db'):
+        for kinds in (None, worker.CHECK_KINDS, LANE):
+            assert worker.claim_pending(engine, kinds=kinds) is None
+    assert not any(record.message in {'write_attempt_started', 'write_lock_acquired'} for record in caplog.records)
+    with transaction(engine) as db:
+        rows = db.scalars(select(m.Job).where(m.Job.id.in_(ids))).all()
+        assert len(rows) == 3
+        assert all((row.status, row.attempts, row.worker_id) == ('queued', 0, None) for row in rows)
+
+
 @pytest.mark.postgres
 @pytest.mark.parametrize('other_department', [False, True])
 def test_short_jobs_finish_while_generation_holds_its_slot(pg, monkeypatch, other_department):

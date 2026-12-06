@@ -40,8 +40,7 @@ from apps.api.services.generation_resume import (clear_generation_resume, prune_
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, active_slot_counts,
-                                         expired_lease)
+from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS, expired_lease, queued_job_admission
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.validation import evaluate
@@ -921,10 +920,12 @@ def oldest_queued_job(engine):
 
 def job_available(db, *, recovering_worker=None, kinds=None):
     enabled = enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
-    lost = expired_lease(m.now(), seconds=JOB_LEASE_SECONDS)
+    settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
+    now = m.now()
+    lost = expired_lease(now)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
-    return db.scalar(select(m.Job.id).where(enabled, or_(m.Job.status == 'queued',
+    return db.scalar(select(m.Job.id).where(enabled, or_(queued_job_admission(now, settings),
         (m.Job.status == 'running') & lost)).limit(1)) is not None
 
 
@@ -1041,21 +1042,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             retain_terminal_generation_manifest(old)
         old.revision += 1
         queue_generation_outcome(db, old)
-    queued = select(m.Job).where(wanted, m.Job.status == "queued")
-    # Count paused features and other departments until their leases expire, under the same lock as the claim.
-    interactive_used, long_solve_used = active_slot_counts(db, now, lease_seconds=JOB_LEASE_SECONDS)
-    if interactive_used >= settings.worker_interactive_slots:
-        queued = queued.where(m.Job.kind.not_in(SHORT_KINDS))
-    if long_solve_used >= settings.worker_long_solve_slots:
-        queued = queued.where(m.Job.kind.in_(SHORT_KINDS))
-    # Catalogue proofs retain exclusive use of the shared heavy-job slot.
-    proof_slot = or_(m.Job.kind.not_in(SHORT_KINDS), m.Job.kind.in_(('feasibility', 'swap_audience', 'fill_options')))
-    live_proof_slot = select(m.Job.id).where(proof_slot, m.Job.status == 'running',
-                                          lease_expired.is_not(True)).correlate(None)
-    queued = queued.where(
-        or_(~proof_slot, ~live_proof_slot.where(m.Job.kind == 'catalogue_proof').exists()),
-        or_(m.Job.kind != 'catalogue_proof', ~live_proof_slot.exists()),
-    )
+    # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
+    queued = select(m.Job).where(wanted, queued_job_admission(now, settings))
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
