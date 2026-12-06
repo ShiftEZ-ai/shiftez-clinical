@@ -266,7 +266,7 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(handoff["if"], (
             "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
         ))
-        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read"})
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read", "security-events": "read"})
         self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
         self.assertEqual(handoff["steps"][1]["env"], {
             "GH_TOKEN": "${{ github.token }}",
@@ -334,6 +334,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             if tool == "api":
                 prefix = f"repos/{repository}/"
                 assert endpoint.startswith(prefix)
+                analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
                 return json.dumps({
                     f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                     f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
@@ -341,6 +342,12 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                         {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                     "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
+                        analysis, {**analysis, "commit_sha": annotated},
+                    ],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100": [[]],
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Fmain&per_page=100&page=1": [analysis],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100": [[]],
                 }[endpoint.removeprefix(prefix)])
             if endpoint == "download":
                 assert previous is not None
@@ -413,7 +420,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
         "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
         "attestation": {"signer_workflow": signer, "signer_ref": ref},
-        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
+        "gate": {
+            "job_id": 61, "run_id": 51, "run_attempt": 3,
+            "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
+        },
     }
 
     assert run_handoff(draft=True) == (0, [
@@ -421,7 +431,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ], 1)
 
-    previous = {**record, "run_attempt": 1}
+    previous = {**record, "run_attempt": 1, "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3}}
     assert run_handoff(previous=previous) == (0, [], 1)
     assert run_handoff(previous=previous, draft=True) == (0, [
         ("release", "upload", tag, str(asset), "--clobber"),
