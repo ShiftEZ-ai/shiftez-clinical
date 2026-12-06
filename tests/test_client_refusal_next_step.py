@@ -5,7 +5,7 @@ import subprocess
 
 REFUSAL = 'This edit introduces a conflict that a manual reason cannot override'
 PAIRING = 'This session has no named, qualified supervisor. Assign or restore one first.'
-ATTACHED = 'A trainee in this session isn’t paired with the consultant they’re attached to. Pair them first.'
+ATTACHED = 'A trainee in this session isn’t paired with the supervisor they’re attached to. Pair them first.'
 
 
 def said(client_modules, message, details):

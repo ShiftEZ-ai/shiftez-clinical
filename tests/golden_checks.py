@@ -6,12 +6,15 @@ from importlib import import_module
 from itertools import combinations
 from pathlib import Path
 from random import Random
+from typing import get_args
 from unittest.mock import patch
 
 from ortools.sat.python import cp_model
 
+from packages.contracts import schemas as s
 from packages.contracts.schemas import ParticipantInput
 from packages.domain.cp_sat import generate
+from packages.domain.solver_rules import SUPPORTED_RULES
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
@@ -35,6 +38,47 @@ def scenario_checks():
         if path != source:
             import_module(f'{__package__}.{path.stem}')
     return _checks
+
+
+def coverage_inventory():
+    models = get_args(get_args(s.RulePrimitive)[0])
+    kinds = {get_args(model.model_fields['kind'].annotation)[0]: model for model in models}
+    inventory = {'kind.' + kind for kind in set(kinds) | SUPPORTED_RULES}
+    inventory.update('kind.' + kind + '.' + field
+                     for kind, model in kinds.items() for field in model.model_fields if field != 'kind')
+    inventory.update('dimension.' + field
+                     for field in s.SCOPE_FIELDS | (s.Scope.model_fields.keys() - {'conditions'}))
+    inventory.update('condition.' + field for field in get_args(s.ConditionField))
+    return inventory
+
+
+def coverage_rows(spec, inventory):
+    sid = spec['id']
+    rows = []
+    assert spec['covers'], (sid, 'scenario has no coverage assertions')
+    for item, assertions in spec['covers'].items():
+        assert item in inventory, (sid, 'unknown coverage item', item)
+        assert assertions and not isinstance(assertions, str), (sid, item, 'name assertion IDs as a list')
+        for assertion in assertions:
+            assert assertion in spec['expect'], (sid, item, 'missing hand-written expectation', assertion)
+            rows.append({'item': item, 'scenario': sid, 'assertion': assertion})
+    assert spec['expect']['binding_rules'], (sid, 'scenario has no focal rule')
+    return rows
+
+
+def scenario_coverage(spec, receipt):
+    sid = spec['id']
+    rows = coverage_rows(spec, coverage_inventory())
+    for row in rows:
+        assertion = row['assertion']
+        assert assertion in receipt['assertions'], (sid, row['item'], 'assertion did not execute', assertion)
+    bindings = []
+    for rule in spec['expect']['binding_rules']:
+        count = receipt['bindings'].get(rule, 0)
+        assert isinstance(count, int) and not isinstance(count, bool) and count > 0, (
+            sid, rule, 'scenario not sensitive: binding count must be above 0')
+        bindings.append({'scenario': sid, 'rule': rule, 'count': count})
+    return {'coverage': rows, 'bindings': bindings}
 
 
 def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None, resume_state=None):
