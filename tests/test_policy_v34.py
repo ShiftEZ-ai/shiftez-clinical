@@ -407,6 +407,10 @@ class ImporterV34Tests(unittest.TestCase):
                 'group': '${{ github.workflow }}-' + pr_ref,
                 'cancel-in-progress': pr_only,
             },
+            'ci-toolchain.yml': {
+                'group': "ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+                'cancel-in-progress': pr_only,
+            },
             'working-policy.yml': {
                 'group': 'working-policy-' + pr_ref, 'cancel-in-progress': pr_only,
             },
@@ -720,10 +724,10 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
     def test_pipeline_limits_follow_hosted_measurements(self):
-        # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
+        # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [44114266718, 44131154009])
+        self.assertCountEqual(source_runs, [47207812846, 47210019795])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
@@ -767,8 +771,9 @@ class ImporterV34Tests(unittest.TestCase):
             if name == 'ci.yml':
                 # A label added by a person must not start a new run and cancel the running one, and marking a
                 # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
+                # Edits must recheck the pull request body.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened'])
+                                 ['opened', 'synchronize', 'reopened', 'edited'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
                 self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')

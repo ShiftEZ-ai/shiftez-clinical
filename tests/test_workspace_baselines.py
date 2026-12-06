@@ -837,6 +837,31 @@ def test_display_only_capture_follows_omitted_defaults_and_reports_changes(h):
     assert not h.get("coordinator", path)["changes"]
 
 
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_recurring_creation_uses_live_inputs_omitted_by_display_capture(h):
+    from packages.contracts.schemas import SeriesDefinition
+
+    with transaction(h.app.state.engine, write=True) as db:
+        series = m.RecurringSeries(department_id=h.seed["department_id"], name="Synthetic display-only series",
+            assignment_type_id=h.seed["type"], location_id=h.seed["locations"][0], starts_on=date(2026, 10, 4),
+            definition=SeriesDefinition(anchor=date(2026, 10, 4), service_ids=[h.seed["services"][0]],
+                days=[{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+                default_person_ids=[h.seed["people"][0]]).model_dump(mode="json"))
+        db.add(series)
+        db.flush()
+        series_id = series.id
+
+    created = h.command("coordinator", "workspace.create", {
+        "name": "Recurring display capture", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+        "baseline": {"mode": "custom", "sources": ["display"]}, "series_ids": [series_id],
+    })
+    assert created["setup"]["created"] == 1
+    assert {"people", "rules"} <= set(created["baseline"]["omitted_sources"])
+    detail = h.detail(created["workspace"])
+    assert [row["person_id"] for row in detail["shifts"][0]["participants"]] == [h.seed["people"][0]]
+    assert detail["workspace"]["validation"]["fingerprint"] == h.snapshot(created["workspace"])["fingerprint"]
+
+
 def legacy_display_draft(h):
     """An older custom capture made before omitted department values had comparison hashes."""
     draft = h.command("coordinator", "workspace.create", {

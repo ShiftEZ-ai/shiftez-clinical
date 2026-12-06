@@ -423,3 +423,32 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     [proposed] = h.get('coordinator', url)['sessions']
     assert captured == [((aware('2026-10-05T00:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
                          {proposed['shift_id'], peer['id']})]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_coverage_window_reads_database_sessions_and_ignores_whole_rota_edit_inputs(h):
+    from apps.api import snapshots
+
+    draft = h.workspace()
+    inside = h.shift(draft, people=[])
+    outside_service = h.configure('services', {'name': 'Outside coverage window',
+        'starts_on': draft['starts_on']})['record']['id']
+    outside = h.command('coordinator', 'shift.create', {
+        'workspace_id': draft['id'], 'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [outside_service],
+        'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00',
+    }, revision=inside['workspace']['revision'])
+    window = (aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00'))
+    options = dict(include_objectives=False, include_fairness=False, include_manifest=False)
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        edit_sources = {}
+        complete = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources, **options)
+        assert set(complete['focus_ids']) == {inside['shift_id'], outside['shift_id']}
+        assert outside_service in complete['services']
+        db.info['_prepared_shift_edit'] = (workspace.id, [
+            row for row in complete['shifts'] if row['id'] == outside['shift_id']])
+        bounded = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources,
+                                            coverage_window=window, **options)
+    assert bounded['focus_ids'] == [inside['shift_id']]
+    assert outside_service not in bounded['services']

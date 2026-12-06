@@ -86,13 +86,14 @@ def test_coordinator_desktop_rules_requests_coverage_setup_and_people(browser, l
 
 def test_approver_phone_home_needs_line_is_short(browser, live_server, h):
     adversarial(h)
+    requester_given_name = LONG.split()[1]
     context, page = sign_in(browser, live_server, 'approver', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, 'home')
         need = page.locator('.home-needs-list li').filter(has_text=re.compile('Leave requests|Requests to decide')).locator('.home-need-text small')
         # The first request and how many more, not every requester's full name.
         expect(need).to_have_text(re.compile(r' · 2 more$'))
-        assert need.inner_text().count(LONG.split()[3].split('-')[0]) == 1
+        assert need.inner_text().count(requester_given_name) == 1
     finally:
         context.close()
 

@@ -34,7 +34,8 @@
       "seed_robustness",
       "stored_person_adjustment"
     ],
-    "kind.allocation_preference.first_trainee_places": ["first_trainee_places"]
+    "kind.allocation_preference.first_trainee_places": ["first_trainee_places"],
+    "kind.allocation_preference.count": ["distinct_trainee_reach"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -138,6 +139,7 @@
       "weekly"
     ],
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
+    "distinct_trainee_reach": {"filled": 2, "repeated": 1, "new_week": 2},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
     "feasibility_findings": {"status": "feasible"},
     "stored_person_adjustment": {"person": "p2", "gap": 0},
