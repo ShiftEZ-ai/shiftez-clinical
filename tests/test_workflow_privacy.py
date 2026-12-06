@@ -47,6 +47,45 @@ class WorkflowPrivacyTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 workflow_privacy.check(path.read_text(encoding="utf-8"))
 
+    def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = {step.get("name") or step.get("id"): step for step in jobs["checks"]["steps"]}
+        default_pr = ("github.event_name == 'pull_request' "
+                      "&& github.event.pull_request.base.ref == github.event.repository.default_branch")
+        ordinary_plan = "steps.affected-scope.outputs.scope == ''"
+        prepare = steps["dependency-cache"]["if"]
+        for name in ("Install the committed runtime pins", "Prepare the hash-locked wheel downloads",
+                     "Install hash-locked dependencies"):
+            with self.subTest(step=name):
+                self.assertEqual(steps[name]["if"], prepare)
+
+        privacy = steps["Reject environment and status destination URLs"]
+        self.assertEqual(privacy["if"], ordinary_plan)
+        self.assertEqual(privacy["env"]["POLICY_PYTHON"], "${{ steps.policy-python.outputs.python }}")
+
+        checks_build = steps["Build web assets and compiled client modules"]
+        setup_id = steps["Install hash-locked dependencies"]["id"]
+        self.assertEqual(checks_build["env"]["DEPENDENCY_SETUP"], f"${{{{ steps.{setup_id}.outcome }}}}")
+        script = 'python() { printf "%s\\n" "$*"; }\n' + checks_build["run"]
+        for setup, count, status, commands in (
+            ("skipped", "0", 0, []),
+            ("skipped", "1", 1, []),
+            ("success", "0", 0, ["scripts/build_web.py", "scripts/compiled_client.py stamp"]),
+        ):
+            with self.subTest(setup=setup, browser_count=count):
+                env = {**os.environ, "DEPENDENCY_SETUP": setup, "BROWSER_COUNT": count, "GITHUB_EVENT_NAME": "pull_request"}
+                result = subprocess.run([SHELL, "-ec", script], env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), commands)
+
+        build = next(step for step in jobs["static"]["steps"]
+                     if step.get("name") == "Build web inputs when no PR shards are planned")
+        self.assertEqual(build["if"], default_pr + " && needs.checks.outputs.browser_count == '0'"
+                         " && needs.checks.outputs.unit_count == '0'")
+        self.assertEqual(build["run"].splitlines(),
+                         ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"])
+
     def test_only_reviewed_trigger_names_are_accepted_in_each_form(self):
         names = ["push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"]
         for name in names:
