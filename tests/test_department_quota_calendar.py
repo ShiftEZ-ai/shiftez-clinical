@@ -169,6 +169,28 @@ def test_weekend_changes_invalidate_inputs_only_when_the_default_is_used_and_und
 
 
 @pytest.mark.parametrize('selected_calendar', [True, False])
+def test_weekend_changes_preserve_only_approvals_with_an_explicit_working_calendar(h, selected_calendar):
+    """A legacy draft still uses live department defaults when it has no working calendar."""
+    if not selected_calendar:
+        settings(h, operating_calendar_id=None)
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = h.seed['identities']['coordinator']
+        draft = m.Workspace(department_id=h.seed['department_id'], name='Legacy quota calendar',
+                            created_by=actor, last_edited_by=actor, status='draft',
+                            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11))
+        db.add(draft)
+        db.flush()
+        workspace = {'id': draft.id, 'revision': draft.revision}
+    workspace = h.shift(workspace)['workspace']
+    workspace = h.lifecycle(h.lifecycle(workspace, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    settings(h, weekend_days=[5, 6])
+    if selected_calendar:
+        assert h.lifecycle(workspace, 'publish')['workspace']['status'] == 'published'
+    else:
+        assert h.lifecycle(workspace, 'publish', status=409)['error']['code'] == 'STALE_APPROVAL'
+
+
+@pytest.mark.parametrize('selected_calendar', [True, False])
 def test_weekend_default_changes_preserve_approvals_with_captured_settings(h, selected_calendar):
     if not selected_calendar:
         settings(h, operating_calendar_id=None)
@@ -204,7 +226,8 @@ def test_migration_preserves_existing_departments_without_choosing_a_calendar(tm
             assert after.pop('policy_retire_approvals_required') == 1
             assert after.pop('ai_enabled') == 0
             assert after.pop('score_check_enabled') == 0
-            assert after == {**before, 'new_members_take_duties': 0}
+            assert after == {**before, 'new_members_take_duties': 0,
+                             'agent_access_enabled': 0, 'agent_idle_days': None, 'agent_max_days': None}
             assert db.execute(text('SELECT COUNT(*) FROM operating_calendars')).scalar_one() == 1
     finally:
         engine.dispose()

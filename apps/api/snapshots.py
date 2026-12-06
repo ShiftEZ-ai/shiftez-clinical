@@ -130,6 +130,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('live', ('people',))),
     SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
+        'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
     }),
         SnapshotInputBaseline('captured', fields={
@@ -137,7 +138,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
             'weekend_days': ('calendars',), 'operating_calendar_id': ('calendars',),
             **dict.fromkeys((
                 'id', 'revision', 'created_at', 'organisation_id', 'name', 'catalogue_revision',
-                'ai_enabled', 'score_check_enabled', 'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
+                'ai_enabled', 'score_check_enabled', 'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
+                'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
                 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers', 'swap_review_route_id',
                 'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
                 'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',

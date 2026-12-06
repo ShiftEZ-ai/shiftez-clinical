@@ -438,3 +438,84 @@ def test_visible_help_hit_tests_once_a_frame_while_the_page_changes(browser, liv
         expect(tip).to_have_count(0)
     finally:
         context.close()
+
+
+def test_side_panel_escape_is_not_blocked_by_outside_or_passive_hover_help(browser, live_server):
+    """A focused side panel follows the same Escape rule as a modal: hover help outside the panel or a passive tooltip
+    inside it never steals Escape from closing or guarding the panel, while explicit help and rich cards inside it still
+    dismiss first."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'people')
+        page.evaluate("""async () => {
+          const {el,button,field,hoverCard}=await window.importBundle('dom.js');
+          const {dockPanel}=await window.importBundle('side_panel.js');
+          const outside=el('button',{id:'outside-panel-rich',type:'button'},'Outside card');
+          hoverCard(outside,()=>[el('p',{},'Outside panel rich card')]);
+          const open=button('Open test panel',()=>dockPanel({
+            key:'tooltip-escape-panel',title:'Tooltip escape panel',
+            build:({body})=>{
+              const rich=el('button',{id:'panel-rich',type:'button'},'Panel details');
+              hoverCard(rich,()=>[el('p',{},'Panel rich card content')]);
+              body.append(
+                el('button',{id:'panel-help',type:'button','data-help':'','data-tip':'Deliberate panel explanation'},'About this panel'),
+                rich,field('Panel draft name').wrap);
+            }}));
+          open.id='open-test-panel';
+          document.querySelector('#main').prepend(outside,open);
+        }""")
+        tip = page.get_by_role('tooltip')
+        panel = page.get_by_role('region', name='Tooltip escape panel', exact=True)
+
+        # Hover card on the page beside a focused side panel: one Escape dismisses the card and closes the panel.
+        page.locator('#open-test-panel').click()
+        expect(panel).to_be_visible()
+        page.locator('#outside-panel-rich').hover()
+        expect(tip).to_have_text('Outside panel rich card')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_have_count(0)
+
+        # Passive pointer tooltip inside the side panel (Close panel): one Escape hides it and closes the panel.
+        page.locator('#open-test-panel').click()
+        expect(panel).to_be_visible()
+        close = panel.get_by_role('button', name='Close panel', exact=True)
+        close.hover()
+        expect(tip).to_have_text('Close · Esc')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_have_count(0)
+
+        # Explicit help button inside the side panel dismisses first; the next Escape closes the panel.
+        page.locator('#open-test-panel').click()
+        panel.locator('#panel-help').click()
+        expect(tip).to_have_text('Deliberate panel explanation')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+
+        # Rich hover card inside the side panel dismisses first; the next Escape closes the panel.
+        page.locator('#open-test-panel').click()
+        panel.locator('#panel-rich').hover()
+        expect(tip).to_have_text('Panel rich card content')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+
+        # Dirty side panel with a passive pointer tooltip: Escape drops the tooltip and still triggers the unsaved guard.
+        page.locator('#open-test-panel').click()
+        panel.get_by_label('Panel draft name').fill('Unsaved edit')
+        close.hover()
+        expect(tip).to_have_text('Close · Esc')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        bar = panel.locator('.unsaved-bar')
+        expect(bar).to_contain_text('Not saved. Close anyway?')
+        bar.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(panel).to_have_count(0)
+    finally:
+        context.close()

@@ -338,6 +338,40 @@ def test_shared_capacity_ancestry_does_not_expand_ordinary_rule_scope(store):
     assert all(row['code'] != 'LOCATION_INACTIVE' for row in checked['validation']['findings'])
 
 
+def test_ended_parent_capacity_invalidates_stored_review_inputs(store):
+    """Moving a captured capacity parent under an ended place makes the submitted evidence stale."""
+    h = store
+    parent = h.configure('locations', {'name': 'Captured shared place', 'starts_on': '2020-01-01',
+        'location_type_id': h.seed['location_type'], 'capacity': 2})['record']
+    for ident in h.seed['locations']:
+        change_place(h, catalogue(h, 'locations', ident), parent_id=parent['id'])
+    draft = h.shift(h.workspace())['workspace']
+    draft = h.shift(draft, location=1, people=h.seed['people'][1:2])['workspace']
+    checked = h.lifecycle(draft, 'validate')['workspace']
+    assert checked['validation']['valid']
+    submitted = h.lifecycle(checked, 'submit')['workspace']
+    before = h.snapshot(submitted)
+    assert validation.capacity_limit(before, parent['id']) == 2
+    options = GenerationOptions.model_validate(before['generation_options'])
+    key = solver_resume.resume_key(before, options, False, False)
+
+    ended = h.configure('locations', {'name': 'Ended ancestor', 'starts_on': '2020-01-01',
+        'ends_on': '2026-10-04', 'location_type_id': h.seed['location_type'], 'capacity': 1})['record']
+    change_place(h, parent, capacity=1, parent_id=ended['id'])
+    after = h.snapshot(submitted)
+    assert validation.capacity_limit(after, parent['id']) == 2
+    assert before['input_manifest']['components']['mandatory_inputs'] != after['input_manifest']['components']['mandatory_inputs']
+    assert before['fingerprint'] != after['fingerprint']
+    assert key != solver_resume.resume_key(after, options, False, False)
+    assert h.lifecycle(submitted, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
+    reopened = h.lifecycle(submitted, 'reopen')['workspace']
+    refusal = h.lifecycle(reopened, 'submit', status=422)['error']
+    assert refusal['code'] == 'VALIDATION_FAILED'
+    assert finding(refusal['details'], 'LOCATION_INACTIVE')
+    assert finding(validation.evaluate(persisted_check(h, reopened)), 'LOCATION_INACTIVE')
+    assert not parent_findings(refusal['details'], parent['id'])
+
+
 def test_ended_current_parent_blocks_without_changing_captured_capacity(store):
     """An ended live ancestor blocks the duty independently of its uncaptured capacity."""
     h = store

@@ -528,7 +528,8 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'programme_membership.restore': s.PERMISSIONS['catalogue.programmes'],
              'rotation.restore': s.PERMISSIONS['rotation.remove'],
              'workspace.context': ('coordinator',),
-             'identity.link_person': ('admin',)}
+             'identity.link_person': ('admin',),
+             'agent_grant.revoke': tuple(s.ROLE_NAMES)}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))
     role_changes = {**DELIBERATE_ROLE_CHANGES,

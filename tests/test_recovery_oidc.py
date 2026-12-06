@@ -5,6 +5,9 @@ from pathlib import Path
 from contextlib import closing
 import json
 import sqlite3
+from urllib.parse import parse_qs
+
+import httpx
 import pytest
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -115,19 +118,20 @@ def test_oidc_signed_token_verification(idp,rsa_key,monkeypatch,mutation):
     signer=rsa.generate_private_key(public_exponent=65537,key_size=2048) if mutation=='signature' else rsa_key
     token=jwt.encode(claims,signer,algorithm='RS256',headers={'kid':'fixture-key'})
     key=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_key.public_key()));key.update(kid='fixture-key',alg='RS256',use='sig')
-    class Response:
-        def __init__(self,value):self.value=value
-        def raise_for_status(self):pass
-        def json(self):return self.value
-    class Client:
-        def __init__(self,**kwargs):assert kwargs['follow_redirects'] is False
-        def __enter__(self):return self
-        def __exit__(self,*args):pass
-        def post(self,url,data,auth,**kwargs):
-            assert data['code_verifier']=='test-verifier';return Response({'id_token':token})
-        def get(self,url,**kwargs):return Response({'keys':[key]})
+    def respond(request):
+        if (request.method, request.url.path) == ('POST', '/token'):
+            assert parse_qs(request.content.decode())['code_verifier'] == ['test-verifier']
+            return httpx.Response(200, json={'id_token': token})
+        assert (request.method, request.url.path) == ('GET', '/keys')
+        return httpx.Response(200, json={'keys': [key]})
+
+    client = httpx.Client
+    def public_client(**options):
+        assert options['follow_redirects'] is False
+        return client(transport=httpx.MockTransport(respond), **options)
+
     monkeypatch.setattr(oidc,'document',lambda settings:{'token_endpoint':'https://idp.test/token','jwks_uri':'https://idp.test/keys'})
-    monkeypatch.setattr(oidc.httpx,'Client',Client)
+    monkeypatch.setattr(oidc.httpx, 'Client', public_client)
     flow={'nonce':'expected-nonce','verifier':'test-verifier',
           'reauthenticate_after':now if mutation.startswith('reauth_') else None}
     if mutation in ('valid','reauth_valid'):

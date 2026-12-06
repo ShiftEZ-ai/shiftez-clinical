@@ -1,4 +1,4 @@
-import {watchJob,watchedJobs} from './api.js';
+import {watchJob,watchedJobs,ownChange} from './api.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,checkBoundMs} from './rule_check_api.js';
 import type {CheckWorker} from './rule_check_api.js';
@@ -7,7 +7,7 @@ import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reportedDuty,rev
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
-import {configurationImpact,coverLines,type Impact,type Impacts} from './configuration_impact.js';
+import {configurationImpact,coverConfirmation,coverLines,type Impacts} from './configuration_impact.js';
 import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
@@ -70,7 +70,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyDecision,applyCheckDelta,withoutOwnCheck,ownSavePulse,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyDecision,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -86,7 +86,7 @@ import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,h
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
-import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
+import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
@@ -567,7 +567,9 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   people:{title:'People',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:()=>true,  // maintenance: every role gets the staff contact directory on a phone
     live:['people','availability','publication','catalogue','access']},
   programmes:{title:'Programmes & rotations',help:'External rotations block overlapping duties. Internal rotations allow duties when the person is clinically eligible.',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD],live:['people','catalogue','availability','rules']},
-  insights:{title:'Insights',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
+  // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights (fairness.read_team)
+  // and desktop-only tabs (Workload, Exports) keep the desktop notice (PAGE_TABS `phone`).
+  insights:{title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
   rules:{title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
   configuration:{title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
@@ -1135,7 +1137,7 @@ function applyDisplay(){
   codeRules.titles=[...(Array.isArray(d.honorifics)?d.honorifics as string[]:HONORIFIC_DEFAULTS)];codeRules.particles=[...(Array.isArray(d.name_particles)?d.name_particles as string[]:NAME_PARTICLE_DEFAULTS)];forgetNames();}
 /** Names of pages that were merged, so Ctrl K still finds them. */
 const OLD_NAMES:Record<string,string>={home:'overview today dashboard',requests:'availability leave wishes swaps shift swap absence',people:'directory contacts eligibility',
-  'insights/fairness':'fairness','insights/workload':'reports workload hours','insights/exports':'reports export csv calendar subscription','access/routes':'governance delegation review routes approvals',
+  'insights/fairness':'fairness my hours','insights/workload':'reports workload hours','insights/exports':'reports export csv calendar subscription','access/routes':'governance delegation review routes approvals',
   'system/imports':'data import spreadsheet','system/operations':'operations service health outbox','system/audit':'audit history log'};
 function openCommandMenu(){
   if(!me)return;
@@ -1164,10 +1166,14 @@ function openPaletteRota(w:Row,auto=false){
 }
 function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('people'):directoryRows||[]){
   const items:PaletteItem[]=[],inPalette=(id:string)=>allowed(id)&&phoneNav(id);
-  for(const [,ids] of [...navGroups,['Account',['inbox']] as [string,string[]]])for(const id of ids.filter(inPalette))items.push({group:'Pages',label:navLabel(id),icon:navIcons[id]||'grid',keywords:paths[id].title+' '+(paths[id].help||'')+' '+(OLD_NAMES[id]||'')+(PAGE_TABS[id]&&tabsFor(id).length===1?' '+tabsFor(id)[0].label+' '+(OLD_NAMES[`${id}/${tabsFor(id)[0].key}`]||''):''),run:()=>navigate(id)});
+  const paletteTabs=(id:string)=>{const all=tabsFor(id),phone=desktopNow()?[]:all.filter(t=>t.phone);return phone.length?phone:all;};
+  for(const [,ids] of [...navGroups,['Account',['inbox']] as [string,string[]]])for(const id of ids.filter(inPalette)){
+    const tabs=PAGE_TABS[id]?paletteTabs(id):[],label=id==='insights'&&!desktopNow()&&fitsPhone('insights')?'My hours':navLabel(id);
+    items.push({group:'Pages',label,icon:navIcons[id]||'grid',keywords:paths[id].title+' '+(paths[id].help||'')+' '+(OLD_NAMES[id]||'')+(tabs.length===1?' '+tabs[0].label+' '+(OLD_NAMES[`${id}/${tabs[0].key}`]||''):''),run:()=>navigate(id)});
+  }
   // Each tab of a merged page by its own name ("Audit log", "Review routes"); old page names find their new home.
   // A page with one tab for this person is that tab: listing both would name the same place twice.
-  for(const [id,list] of Object.entries(PAGE_TABS))if(inPalette(id)&&tabsFor(id).length>1)for(const t of tabsFor(id))items.push({group:'Pages',label:t.label,hint:navLabel(id),icon:navIcons[id]||'grid',keywords:`${t.label} ${OLD_NAMES[`${id}/${t.key}`]||''}`,run:()=>navigate(`${id}/${t.key}`)});
+  for(const [id] of Object.entries(PAGE_TABS))if(inPalette(id)&&paletteTabs(id).length>1)for(const t of paletteTabs(id))items.push({group:'Pages',label:t.label,hint:navLabel(id),icon:navIcons[id]||'grid',keywords:`${t.label} ${OLD_NAMES[`${id}/${t.key}`]||''}`,run:()=>navigate(`${id}/${t.key}`)});
   if(inPalette('configuration')&&configSections().includes('setup'))items.push({group:'Pages',label:'Setup guide',hint:'Configuration',icon:'star',keywords:'setup getting started checklist',run:()=>navigate('configuration/setup')});
   // Each Configuration section is reachable by name (e.g. "duty types", "auto-schedule", "timezone").
   for(const kind of !inPalette('configuration')?[]:configSections().filter(k=>k!=='setup'))items.push({group:'Pages',label:kindLabel(kind),hint:'Configuration',icon:'settings',
@@ -1390,7 +1396,8 @@ window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail||{
 /** The app frame (sidebar, top bar, footer) is built once per account and kept across pages: a page change only marks
  *  its nav item, puts back its title and empty action slot, and swaps in a fresh #main (SH-07). */
 let frame:{key:string;root:HTMLElement;nav:HTMLElement;drawer:(open:boolean,back?:boolean)=>void;sidebar:HTMLElement;top:HTMLElement;actions:HTMLElement;footer:HTMLElement}|null=null;
-const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{title:paths[view]?.title||''},paths[view]?.title||''),paths[view]?.help?pageInfo(paths[view].help!):null);
+const viewTitle=()=>view==='insights'&&phoneLite('insights')&&fitsPhone('insights',routeParts,routeQuery)?'My hours':paths[view]?.title||'';
+const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{title:viewTitle()},viewTitle()),paths[view]?.help?pageInfo(paths[view].help!):null);
 const pageInfo=(text:string)=>el('button',{type:'button',class:'icon-button bare page-info','aria-label':'About this page','data-help':'','data-tip':text},icon('help'));
 function shell(){
   if(!me)return;
@@ -1653,6 +1660,7 @@ function navigate(target:string){
 function openPage():Promise<void>{
   adoptPicker(PLANNER_DRAFTS,null);
   if(feedVisit&&view!=='home')feedVisit.shown=null;
+  forgetLastBatch();
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
     if(error){pageReadsFrom=-1;showStale(true,error);return;}  // a check of the kept replies it shows failed: they are its data
@@ -1978,7 +1986,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false){return latestRender=drawPage(live);}
 async function drawPage(live=false){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;const route=paths[view]||paths.home;leaveCheck=null;if(view!=='rules')revealRules=[];
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules')revealRules=[];
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
   // Owner, 6 Nov 2026: the top bar only for what the person is waiting for (a page or address being opened, their own
@@ -1991,7 +1999,7 @@ async function drawPage(live=false){
   dockOutlived(view==='schedule'?workspaceId:'');
   const composite=active?.closest<HTMLElement>('[role=tablist],[role=radiogroup]');
   const focus=composite&&active&&['tab','radio'].includes(active.getAttribute('role')||'')?{role:active.getAttribute('role'),label:active.getAttribute('aria-label')||active.textContent,group:composite.getAttribute('role'),index:[...root.querySelectorAll(`[role=${composite.getAttribute('role')}]`)].indexOf(composite)}:null;
-  documentTitle(route.title);
+  documentTitle(viewTitle()||paths.home.title);
   // A search box being typed in keeps its focus and caret when the page redraws around it (live search).
   const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
   // (Not on the Planner: its redraws keep the grid and manage focus themselves.)
@@ -5917,8 +5925,16 @@ const rowEditable=(kind:string)=>(r:Row)=>catalogueEditable(kind)&&!(leadTemplat
 function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'|'value'>&{value?:(r:Row)=>unknown},allowed=catalogueEditable(kind)&&!leadTemplates(kind)):EditSpec<Row>|undefined{
   if(!allowed)return undefined;
   // The reply's records patch the list and the lists in memory in place (C-34); switching one on or off recounts the nav.
-  return {...edit,value:edit.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount}:{}),save:async(list,value)=>{
-    const result=await command('catalogue.bulk_update',{catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),set:{[fieldName]:fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'});
+  return {...edit,value:edit.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount,quiet:true}:{}),save:async(list,value)=>{
+    const payload={catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),
+      set:{[fieldName]:fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'};
+    const result=fieldName==='active'&&value===false?await new Promise<Row|null>(resolve=>{
+      const {dialog}=coverConfirmation('Switch off','The earlier records stay in history.','Switch off',
+        reason=>({kind:'catalogue.bulk_update',payload:{...payload,reason}}),resolve);
+      dialog.addEventListener('close',()=>resolve(null),{once:true});
+    }):await command('catalogue.bulk_update',payload);
+    if(!result)return [];
+    if(fieldName==='active')notify(result.message);
     // Patch the saved fields while retaining the derived facts from the list read.
     const byId=new Map((result.records as Row[]).map(r=>[r.id,r]));
     const merge=(r:Row)=>{
@@ -6193,27 +6209,6 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     const named=(id:string)=>labelOf(source[target]?.find(r=>r.id===id));
     const entries=(source[kind]||[]).filter(r=>r.person_id===p.id).sort((a,b)=>order.indexOf(stateOf(a))-order.indexOf(stateOf(b))||String(b.starts_on).localeCompare(String(a.starts_on)));
     if(!entries.length&&optional&&!add)return null;
-    // F14 (maintenance): which published duties a shorter clinic eligibility leaves without cover (read only, nothing saved);
-    // Shared by End and Change dates. Rank end and withdrawal use the catalogue evaluator.
-    // The server lists every duty left uncovered after the new dates, also ones this record never covered (after its old
-    // end): only duties overlapping the days removed from THIS record count. null: unknown (no preview, or a cut list).
-    const coverPreview=async(r:Row,dates:{starts_on?:string;ends_on?:string|null},why:string):Promise<Impacts|null>=>{
-      const from=dates.starts_on??String(r.starts_on),until=dates.ends_on===undefined?r.ends_on??null:dates.ends_on,removed:[string,string][]=[];
-      if(from>String(r.starts_on))removed.push([String(r.starts_on),from]);
-      if(until&&(!r.ends_on||until<String(r.ends_on)))removed.push([until,String(r.ends_on||'9999-12-31')]);
-      // Nothing removed (lengthening or no change): no duty can lose cover, so no request and never "may change".
-      if(!removed.length)return {published_impact:{count:0,sessions:[]},draft_impact:{count:0,sessions:[]}};
-      const res=await request<Impacts>(`/api/eligibilities/${encodeURIComponent(r.id)}/published-impact`,
-        {method:'POST',body:JSON.stringify({...dates,reason:why.trim()||'Preview'})}).catch(()=>null);
-      if(!res)return null;
-      const z=zone(),hit=(x:Row)=>removed.some(([a,b])=>toLocal(String(x.start),z)<b+'T00:00'&&toLocal(String(x.end),z)>a+'T00:00');
-      // An open-ended record losing everything after its new last day: the server's count IS the removed window (a cut list
-      // keeps its count). A record that had an end may be counted past it, so a cut list there is unknown.
-      const whole=!r.ends_on&&removed.length===1&&removed[0][1]==='9999-12-31';
-      const only=(g?:Impact)=>{const list=g?.sessions||[];if(whole)return {count:Number(g?.count||0),sessions:list};
-        if(Number(g?.count||0)>list.length)return undefined;const kept=list.filter(hit);return {count:kept.length,sessions:kept};};
-      const published=only(res.published_impact),draft=only(res.draft_impact);
-      return published&&draft?{published_impact:published,draft_impact:draft}:null;};
     const impactNotice=(message:string,result?:Impacts)=>{
       const hit=Number(result?.published_impact?.count||0);
       const duties=plural(hit,'published duty','published duties');
@@ -6224,73 +6219,53 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       ?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',build:({body})=>{body.append(...coverLines(result,zone(),true));}})}
       :undefined;
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
-    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,'The earlier record stays in the history.',form=>{
-      // SW3-D-06: a record that has not started ends on its first day at the earliest (today was refused: "End must follow start").
-      const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');reason.input.required=true;form.append(day.wrap,reason.wrap);
-      // F14 (maintenance): before ending a clinic eligibility, which published duties it would leave (read only, nothing saved).
-      if(kind==='eligibilities'){const impact=el('div',{class:'span-2','aria-live':'polite'});form.append(impact);let asked='';
-        const preview=async()=>{const on=day.input.value;if(!on||on===asked)return;asked=on;
-          const r=await coverPreview(r0,{ends_on:addDays(on,1)},reason.input.value);
-          if(asked!==on||!r)return;
-          impact.replaceChildren(...coverLines(r,zone()));};
-        const r0=r;day.input.addEventListener('change',()=>void preview());queueMicrotask(()=>void preview());}
-      const payload=()=>({ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value});
-      const saveRank=kind==='memberships'?configurationImpact(form,()=>({kind:'membership.end',payload:payload(),target_id:r.id,expected_revision:r.revision})):null;
-      return async()=>{let done:Impacts|undefined;
-        if(saveRank)await saveRank();
-        else done=await command<Impacts>(kind==='eligibilities'?'eligibility.end':'grant.revoke',payload(),r.id,r.revision);
-        await refresh();
-        // Said, with Undo (P-10): the server's own reverse, through the one Undo registry (api.ts). F14: the published
-        // duties it leaves without cover are said too (the coordinators are told separately).
-        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends'} ${formatDate(day.input.value)}.`,done);};},verb),
+    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'The earlier record stays in the history.',form=>{
+      const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');
+      reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
+      let result:Impacts|undefined;
+      const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
+        payload:{ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
+        undefined,undefined,reply=>{result=reply;});
+      // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
+      return async()=>{await save();
+        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(day.input.value)}.`,result);await refresh();};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
     const withdrawn:Record<string,string>={memberships:'membership.withdraw',eligibilities:'eligibility.withdraw',programme_memberships:'programme_membership.withdraw'};
     const withdrawable=(r:Row)=>can&&kind in withdrawn&&stateOf(r)==='Upcoming'&&(kind!=='programme_memberships'||programmeMembershipWritable(r));
-    // A required reason and the armed press, then Undo (the server's restore of the same record), as Archive does.
-    const withdraw=(r:Row)=>{
-      const title=`Withdraw ${named(r[key])}?`,done=async()=>{await refresh();notify(`${named(r[key])} withdrawn.`,'success');};
-      if(kind==='memberships'){
-        formDialog(title,'The rank will no longer apply. Published duties stay in place.',form=>{
-          const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(reason.wrap);
-          const save=configurationImpact(form,()=>({kind:'membership.withdraw',payload:{reason:reason.input.value},target_id:r.id,expected_revision:r.revision}));
-          return async()=>{await save();await done();};},'Withdraw');
-        return;}
-      confirmAction(title,"It won't apply. Published rotas keep it.",async reason=>{
-        await command(withdrawn[kind],{reason},r.id,r.revision);await done();},'Withdraw',undefined,false,false);};
+    const withdraw=(r:Row)=>coverConfirmation(`Withdraw ${named(r[key])}?`,
+      kind==='memberships'?'The rank will no longer apply. Published duties stay in place.':"It won't apply. Published rotas keep it.",'Withdraw',
+      reason=>({kind:withdrawn[kind],payload:{reason},target_id:r.id,expected_revision:r.revision}),
+      async()=>{notify(`${named(r[key])} withdrawn.`,'success');await refresh();});
     // A skill can be limited to one clinic; the clinic is part of what it says.
     const scope=(r:Row)=>kind==='grants'?(r.service_id?labelOf(source.services?.find(s=>s.id===r.service_id)):'All clinics'):'';
     // Change dates (M1): the start and last day, by the same command and roles the Bulk editor uses (its update_dates).
     const datesCommand=['memberships','eligibilities','grants'].includes(kind)?`${kind==='memberships'?'membership':kind==='eligibilities'?'eligibility':'grant'}.update_dates`:'';
-    // A range that removes days is never saved silently: Save is armed and names the loss (the server's preview count for
-    // a clinic; memberships and grants have no preview yet, so it says what to check). Lengthening saves at once.
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
     const dates=(r:Row)=>formDialog(`Change dates · ${named(r[key])}`,'',form=>{
-      const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));lastDayIncluded(last.input);  // .value stays the stored end
+      const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));
+      lastDayIncluded(last.input);  // .value stays the stored end
       const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
-      const impact=el('div',{class:'span-2','aria-live':'polite'});
-      form.append(dateRange('Dates',first,last),reason.wrap,impact);
-      const ends=()=>last.input.value||null;
-      const removesEnd=()=>{const e=ends();return !!e&&(!r.ends_on||e<String(r.ends_on));},removesStart=()=>first.input.value>String(r.starts_on);
-      // null: not known (no server preview, or the preview is still being read).
-      let lost:number|null=null,asked='';
-      const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]')||null;
-      const sync=()=>{const s=submit();if(!s)return;const shorter=removesEnd()||removesStart();
-        relabel(s,!shorter||lost===0?'Save':lost?`Save · ${plural(lost,'published duty','published duties')} ${agree(lost,'loses','lose')} cover`:'Save · Published cover may change');
-        if(shorter&&lost===null)impact.replaceChildren(note('Check the published schedule for this person before confirming.','warning'));};
-      const preview=async()=>{const e=ends(),key=`${first.input.value}|${e}`;if(key===asked)return;asked=key;lost=null;impact.replaceChildren();sync();
-        if(kind!=='eligibilities'||!(removesStart()||removesEnd()))return;
-        const res=await coverPreview(r,{...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})},reason.input.value);
-        if(asked!==key||!res)return;
-        lost=Number(res.published_impact?.count||0);impact.replaceChildren(...coverLines(res,zone()));sync();};
-      for(const f of [first,last])f.input.addEventListener('change',()=>void preview());
-      queueMicrotask(()=>{const s=submit();if(s)armed(s,'Confirm?',()=>(removesEnd()||removesStart())&&lost!==0);void preview();});
-      return async()=>{const e=ends();
-        const patch={...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),...(e!==(r.ends_on||null)?{ends_on:e}:{})};
-        if(!Object.keys(patch).length)throw new Error('Nothing changed.');
-        const done=await command<Impacts>(datesCommand,{...patch,reason:reason.input.value},r.id,r.revision);await refresh();
-        impactNotice(`${named(r[key])} dates changed.`,done);};},'Save');
+      form.append(dateRange('Dates',first,last),reason.wrap);
+      let result:Impacts|undefined;
+      const change=()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
+        ...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),
+        ...((last.input.value||null)!==(r.ends_on||null)?{ends_on:last.input.value||null}:{}),reason:reason.input.value.trim()}});
+      const save=configurationImpact(form,change,
+        undefined,undefined,reply=>{result=reply;});
+      // Shortening asks again unless the current clinic preview found no published cover loss.
+      let clearPreview='';
+      form.addEventListener('impact-calculated',event=>{
+        const {noPublishedCoverLoss}=(event as CustomEvent<{noPublishedCoverLoss:boolean}>).detail;
+        clearPreview=noPublishedCoverLoss?JSON.stringify(change()):'';
+      });
+      const shortens=()=>first.input.value>String(r.starts_on)||!!last.input.value&&(!r.ends_on||last.input.value<String(r.ends_on));
+      queueMicrotask(()=>{const s=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
+        if(s)armed(s,'Confirm?',()=>shortens()&&(kind!=='eligibilities'||clearPreview!==JSON.stringify(change())));});
+      return async()=>{if(Object.keys(change().payload).length===1)throw new Error('Nothing changed.');
+        await save();
+        impactNotice(`${named(r[key])} dates changed.`,result);await refresh();};},'Save');
     // DL-071: one visible action per row (End / Revoke); Change dates and Withdraw wait in the row's ⋯ menu.
     const more=(r:Row)=>{const what=named(r[key]),items=[...(changeable(r)?[{label:'Change dates',icon:'edit' as const,run:()=>dates(r)}]:[]),
       ...(withdrawable(r)?[{label:'Withdraw',icon:'close' as const,run:()=>withdraw(r)}]:[])];
@@ -7618,8 +7593,9 @@ function subscriptionPanel(visit:FeedVisit){
       el('a',{class:'button secondary',href:'https://calendar.google.com/calendar/r?cid='+encodeURIComponent(webcal),target:'_blank',rel:'noopener noreferrer'},'Google Calendar'),
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
-    // This panel while shown (a window too); else the page's panel a live redraw put in its place.
-    const settle=()=>visit.current()&&(box.isConnected?box:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
+    // This panel while shown (a window too); else the page's panel a live redraw put in its place. A window closed while
+    // the request ran keeps its panel inside it: the focus then stays where the person put it, never on the page behind.
+    const settle=()=>visit.current()&&(box.isConnected?box:box.closest('dialog')?null:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
     // One change at a time per visit: a different action stays visibly held until it settles, never merged into it.
     const change=(kind:'create'|'revoke')=>{
       if(!usable()||visit.changing)return;
@@ -9760,9 +9736,6 @@ onUndone(async(done:Undone)=>{
   catch(e){if(restoredView)plannerMemo=null;if(!sessionChanged(e))notify('The latest server state could not be retrieved. Previously confirmed saves remain saved. '+(e as Error).message,'error',undefined,e);}
 });
 let seenActivity:number|null=null;
-/** The page's own saves whose pulses have not come yet, by the pulse value their replies named (several saves of what
- *  the value does not count, settings or rules, share one): each such pulse is already on screen (ownPulse in onPulse). */
-let ownSaves={activity:NaN,n:0};
 // The command reply updates the visible Undo target and Redo before a full planner redraw can finish.
 window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).detail||{},w=result?.workspace;
   if(!w?.id||plannerRota?.id!==w.id&&kind!=='workspace.undo')return;
@@ -9778,7 +9751,7 @@ window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).
 // The page's own edit (not a run: job.* commands drop the jobs read) keeps the last jobs read current, so the redraw
 // after it does not read the jobs again (PL-03).
 window.addEventListener('rota-saved',e=>{const {activity:a,kind}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
-    if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;ownSaves=ownSaves.activity===a?{activity:a,n:ownSaves.n+1}:{activity:a,n:1};}
+    if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;}
   if(String(kind).startsWith('notification.'))seenUnread=null;});  // marking read: the next badge count is read afresh
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
 // check stays as a fallback: every minute while the stream is alive, every 10 seconds when it is not.
@@ -9823,9 +9796,9 @@ let lastPoll=0,deferredPulse:Row|null=null;
 // Bounded: past 64 distinct changes (a form open through a long import) it becomes one full refresh.
 function mergePulse(older:Row|null,newer:Row):Row{
   if(!older||older===newer)return newer;
-  const all=Array.isArray(older.changes)&&Array.isArray(newer.changes)?[...new Map(([...older.changes,...newer.changes] as LiveChange[]).map(c=>[c.scope+' '+(c.id??''),c])).values()]:null;
+  const all=Array.isArray(older.changes)&&Array.isArray(newer.changes)?[...new Map(([...older.changes,...newer.changes] as LiveChange[]).map(c=>[c.scope+' '+(c.id??'')+' '+(c.command??''),c])).values()]:null;  // per writer: another's never folds into this page's own
   // Collapse only the affected scopes when the bounded list fills; never widen it to every page.
-  return {...newer,merged:true,changes:all&&all.length>64?[...new Set(all.map(c=>c.scope))].map(scope=>({scope,id:null})):all};
+  return {...newer,changes:all&&all.length>64?[...new Set(all.map(c=>c.scope))].map(scope=>({scope,id:null})):all};
 }
 /** A live update kept for later (a form open, a save under way) keeps every change it holds. */
 const deferPulse=(pulse:Row)=>{deferredPulse=mergePulse(deferredPulse,pulse);};
@@ -9920,12 +9893,11 @@ async function onPulse(given?:Row){
     const forgetting=()=>{applyDriftInputs();if(moved)forgetReads(keptScopes,keptScopes&&others);if(forget)forgetSchedule();};
     const hold=(p:Row)=>{held=true;deferPulse(p);};
     if(!busy)forgetting();
-    // The page's own save's pulse (at the value the save's reply named, nothing since, not merged with another's): its
-    // changes are drawn already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved
-    // focus, once the stream opened at boot). A worker's completion (job_id) is still read. Each save's pulse once.
-    // shortcut: matched by value and order, not by command; an echoed command id on the change (backend) would be exact.
-    const ownPulse=ownSavePulse(pulse,ownSaves,moved);if(ownPulse)ownSaves.n--;
-    const needed=changes?.filter(c=>!(ownPulse&&!c.job_id)&&liveNeeds(c));
+    // A change this page's own write made (its command, api.ts ownChange), in whatever order or merge it arrives: drawn
+    // already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved focus, once the
+    // stream opened at boot; issue 2435). A worker's completion (job_id) is still read, as is activity the reply did not name.
+    const own=(c:LiveChange)=>!moved&&!c.job_id&&ownChange(c),ownPulse=!!changes?.length&&changes.every(own);
+    const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));
     const loadedKey=JSON.stringify([me.organisation.input_revision,me.organisation.availability_revision,[...me.roles].sort()]);
     const editing=editingNow();
     // F-L2: roles compared as sets, and never from a pulse without them (a restarting server): an unchanged account must
@@ -9993,7 +9965,8 @@ startWorker(target=>void (async()=>{const url=new URL(target,location.origin);if
 enhanceSelects();
 enhanceTooltips();
 // One-time invitation and password-reset links open their own page, without signing in.
-const accountLink=/^\/(?:invite|reset)\/([A-Za-z0-9_-]{20,100})$/.exec(location.pathname);
+// Match any non-empty token segment so short or malformed links reach "This link cannot be used" instead of sign-in.
+const accountLink=/^\/(?:invite|reset)\/(.+)$/.exec(location.pathname);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
 installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});

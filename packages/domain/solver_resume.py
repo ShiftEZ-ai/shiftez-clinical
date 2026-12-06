@@ -18,6 +18,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
     '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
+    '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
     '_duty_capabilities', '_duty_categories',
     '_lead_count_sources', '_live_validity_changes', '_live_zero', '_live_zero_line_ids', '_live_mandatory_recheck',
@@ -30,6 +31,8 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
+# Cover compiler and validator compatibility composes with the general format version.
+_PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
 def compress_state(state):
@@ -106,6 +109,7 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
         'fingerprint': snapshot['fingerprint'], 'compiler': COMPILER_VERSION,
         'solver': solver_version, 'options': semantic,
         'feasibility_only': feasibility_only,
+        **_PREPARATION_SEMANTICS,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
