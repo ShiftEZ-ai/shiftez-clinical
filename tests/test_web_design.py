@@ -107,3 +107,13 @@ def test_cards_config_help_events_and_calendar_layout_guards():
     sub = app[app.index('function subscriptionPanel('):app.index('function subscriptionDialog(')]
     assert "const status=!state.active?''" not in sub
     assert 'Creates a private read-only calendar link with your published duties and events.' in sub
+
+
+def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
+    """S-16 / S-19 / S-21: collection search boxes use --ph for min-width so placeholders never clip mid-word, the
+    empty-view toolbar rule covers every Schedule view, and table selection checkboxes share one left edge."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
+    assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
+    assert re.search(r'\.dt-check\{[^}]*padding-left:8px!important[^}]*text-align:left', css)
+    assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
