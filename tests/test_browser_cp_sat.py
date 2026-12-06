@@ -4,12 +4,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
+from .test_be18_command_latency import worker_up
 from .test_browser_rule_catalogue import shot as _shot
 from .test_browser_rule_checks import adds_label, no_new_label
+from .test_browser_kept_reads import FRAMES
 
 # The Results dialog's Apply for every change: 'Apply the change' or 'Apply all N changes'.
 APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
@@ -134,6 +136,89 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     assert h.detail(workspace)['shifts'][0]['participants']
     assert h.get('coordinator', '/api/publications')['publications'] == []
     context.close()
+
+
+def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(browser, cp_server, h):
+    duty_name = 'Advisory cover check'
+    typ = h.configure('assignment_types', {'name': duty_name, 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'target': len(h.seed['people']) + 1}]}})['record']['id']
+    workspace = h.shift(h.workspace('Apply and check'), typ=typ, people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                    revision=workspace['revision'])['job']
+    h.process_jobs()
+    assert h.get('coordinator', f"/api/jobs/{job['id']}")['job']['result']['additions']
+
+    context, page = sign_in(browser, cp_server, 'coordinator')
+    try:
+        # The status response drives settlement while an earlier detail read is still on its way.
+        page.route(re.compile(r'/api/events(?:\?.*)?$'), lambda route: route.abort())
+        open_rota(page, workspace['id'])
+        open_scheduling(page)
+        page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
+        worker_up(h)
+        status_pattern = re.compile(r'/api/jobs/[^/?]+/status$')
+        with holding(page) as held:
+            held.hold(status_pattern)
+            held.hold('**/api/pulse')  # keep the periodic live refresh from winning the race
+            with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                    and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as applied:
+                dialog.get_by_role('button', name=APPLY_ALL).click()
+            assert applied.value.ok
+            revision = applied.value.json()['workspace']['revision']
+            check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+                         if j['kind'] == 'validation' and j['status'] == 'queued')
+            status_url = f"{cp_server}/api/jobs/{check['id']}/status"
+            wait_until(page, lambda: any(r.request.url == status_url for r in held[status_pattern]),
+                       'the planner never joined the queued check')
+            navigate(page, f"schedule/issues?draft={workspace['id']}&view=checks")
+            counts = page.locator('.issues-counts')
+            expect(counts).to_contain_text('needs checking')
+            expect(page.get_by_role('button', name='Check rota', exact=True)).to_be_visible()
+            expect(page.locator('.issues-list').get_by_role('checkbox')).to_have_count(0)
+
+            detail_url = f"{cp_server}/api/workspaces/{workspace['id']}?view=schedule"
+            older = []
+
+            def hold_old_detail(route):
+                if older:
+                    route.continue_()
+                else:
+                    older.append((route, route_fetch(route)))
+
+            page.route(lambda url: url == detail_url, hold_old_detail)
+            page.evaluate("window.dispatchEvent(new CustomEvent('rota-recheck'))")
+            wait_held(page, older)
+            old_route, old_reply = older[0]
+            old_check = old_reply.json()
+            assert old_check['workspace']['revision'] == revision
+            assert old_check['workspace']['validation']['scope'] == 'command_changes'
+
+            assert process_one(h.app.state.engine, settings=h.settings)
+            current = h.detail(workspace)
+            validation = current['workspace']['validation']
+            assert current['workspace']['revision'] == revision
+            assert validation['fingerprint'] == current['current_fingerprint']
+            assert any(f['code'] == 'COVERAGE_TARGET' for f in validation['findings'])
+            with page.expect_response(lambda r: r.url == status_url) as status:
+                held.release(status_pattern)
+            delta = status.value.json()['job']['delta']
+            assert (delta['workspace_id'], delta['revision'], delta['stale'], delta['partial']) == (
+                workspace['id'], revision, False, False)
+
+            current_counts = f"{len(validation['findings'])} open · 0 resolved"
+            finding = page.locator('.issues-list tbody tr[data-row^="COVERAGE_TARGET|"]').filter(has_text=duty_name)
+            expect(counts).to_have_text(current_counts)
+            expect(finding.get_by_role('checkbox')).to_be_visible()
+            expect(page.get_by_role('button', name='Check rota', exact=True)).to_have_count(0)
+            with page.expect_response(lambda r: r.url == detail_url) as delayed:
+                old_route.fulfill(response=old_reply)
+            delayed.value.finished()
+            page.evaluate(FRAMES)
+            expect(counts).to_have_text(current_counts)
+            expect(finding.get_by_role('checkbox')).to_be_visible()
+    finally:
+        context.close()
 
 
 @pytest.fixture
