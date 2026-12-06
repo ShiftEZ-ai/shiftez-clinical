@@ -83,6 +83,47 @@ def test_missing_association_blocks_but_manual_plan_and_exact_write_pass(h):
     assert next(p for p in saved if p['person_id'] == supervisor) == original['shifts'][0]['participants'][0]
 
 
+def test_replace_prepared_trials_match_fresh_verdicts_and_leave_the_snapshot_intact(h, monkeypatch):
+    w, _, shift, trainee, supervisor, old = world(h)
+    h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1})
+    quota = h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
+                      'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': trainee})
+    data = h.snapshot(w)
+    shift = data['shifts'][0]
+    seat = {**shift['participants'][0], 'person_id': old, 'id': m.uid()}
+    shift['participants'].append(seat)
+    alternate = m.uid()
+    data['people'][alternate] = {**data['people'][old], 'id': alternate, 'display_name': 'Synthetic candidate'}
+    for name in ('memberships', 'eligibilities'):
+        data[name].extend([{**row, 'id': m.uid(), 'person_id': alternate}
+                           for row in data[name] if row['person_id'] == old])
+    original = copy.deepcopy(data)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kwargs: data)
+    request = {'replace_assignment_id': seat['id']}
+    prepared = options(h, w, shift['id'], **request)['candidates']
+    assert data == original
+
+    def fresh(view, **kwargs):
+        view = {key: value for key, value in view.items() if key not in {
+            '_trial_boundary_inputs', '_participation_cache', '_reuse_supervision_commitments'}}
+        if '_partial' in view:
+            view['_partial'] = {key: value for key, value in view['_partial'].items() if key != 'setup_cache'}
+        return evaluate(view, **{key: value for key, value in kwargs.items() if key not in {'trial_cache', 'session_cache'}})
+
+    monkeypatch.setattr(staffing, 'evaluate', fresh)
+    assert options(h, w, shift['id'], **request)['candidates'] == prepared
+    assert data == original
+    assert [row['person_id'] for row in prepared] == [alternate, trainee]
+    preferred, blocked = prepared
+    assert preferred['status'] == 'ok'
+    assert blocked['status'] == 'blocked' and not blocked['fills']
+    proposal = blocked['supervision']['proposal']
+    assert proposal['supervisor_person_id'] == supervisor
+    removal = {**data, 'shifts': [{**shift, 'participants': [p for p in shift['participants'] if p is not seat]}]}
+    checked = evaluate(trial(removal, removal['shifts'][0], proposal))
+    assert not checked['valid'] and any(f['rule_id'] == quota['id'] for f in checked['findings'])
+
+
 @pytest.mark.parametrize('pairing_only', [True, False], ids=['choices', 'whole-rota'])
 def test_staffing_supervision_cannot_accept_an_empty_measure(h, monkeypatch, pairing_only):
     _, data, shift, trainee, supervisor, _ = world(h)

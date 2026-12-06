@@ -26,7 +26,7 @@ def test_fill_options_equal_loads_use_per_session_shuffle(h, monkeypatch):
     source = h.snapshot(workspace)
     for pid, name in zip(sorted(candidates), ('Zulu', 'Alpha')):
         source['people'][pid]['display_name'] = name
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_, **__: source)
     shift = source['shifts'][0]
     result = options(h, workspace, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
     ordered = [row['person_id'] for row in result['candidates']]

@@ -704,6 +704,8 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     value['input_fingerprint'] = input_fingerprint
     value['progress'] = job_progress_record(value.get('progress'), include_events=include_events,
                                            focus_ids=snapshot.get('focus_ids') or ())
+    if row.kind == 'fill_options' and row.status not in {'queued', 'running'} and value['progress']:
+        value['progress'].pop('result', None)
     if value['progress'] is not None and not include_progress_solution and not include_events:
         # The workspace job list needs the current stage and score only. The candidate
         # solution is fetched by the job detail/status endpoints when the planner opens it.

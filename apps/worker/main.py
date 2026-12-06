@@ -1005,7 +1005,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     if long_solve_used >= settings.worker_long_solve_slots:
         queued = queued.where(m.Job.kind.in_(SHORT_KINDS))
     # Catalogue proofs retain exclusive use of the shared heavy-job slot.
-    proof_slot = or_(m.Job.kind.not_in(SHORT_KINDS), m.Job.kind.in_(('feasibility', 'swap_audience', 'fill_options')))
+    proof_slot = or_(m.Job.kind.not_in(SHORT_KINDS), m.Job.kind.in_(('feasibility', 'swap_audience')))
     live_proof_slot = select(m.Job.id).where(proof_slot, m.Job.status == 'running',
                                           lease_expired.is_not(True)).correlate(None)
     queued = queued.where(
@@ -1178,7 +1178,9 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         try:
             actor = planner_actor_for(db, claim)
             value = s.FillOptionsInput.model_validate(job.input_snapshot.get('fill_options') or {})
-            current = staffing.fill_options_job_scope(db, actor, value)[1]
+            workspace = staffing.fill_options_workspace(db, actor, value, queued=True)
+            current = (claim['input_fingerprint'] if check_inputs_unchanged(db, workspace, claim.get('check_stamp'))
+                       else staffing.fill_options_job_scope(db, actor, value)[1])
             if current != job.input_fingerprint or (result or {}).get('source_fingerprint') != job.input_fingerprint:
                 result, error = None, 'STALE_INPUTS'
         except Problem as rejected:
@@ -1849,6 +1851,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         log.info("job_started", extra={"job_id": claim["id"], "kind": claim["kind"], "attempt": claim["attempt"],
                                        "lane": lane})
         stopped, finished = threading.Event(), threading.Event()
+        lease_wake = threading.Event()
         progress = dict(claim.get('progress') or {"stage": "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
         try:
@@ -1999,12 +2002,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return time.monotonic(), alive, dict(controls or {})
         def maintain_lease():
             nonlocal lease_deadline, search_controls
-            while not finished.wait(min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))):
+            while True:
+                page_ready = lease_wake.wait(min(heartbeat_seconds, max(0, lease_deadline - time.monotonic())))
+                lease_wake.clear()
+                if finished.is_set():
+                    return
                 if time.monotonic() >= lease_deadline:
                     stopped.set()
                     return
                 try:
-                    heartbeat(engine, deadline=lease_deadline)
+                    if not page_ready:
+                        heartbeat(engine, deadline=lease_deadline)
                     with checkpoint_write_lock:
                         snapshot = checkpoint_snapshot()
                         renewed_at, alive, controls = retry_write(
@@ -2138,6 +2146,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             elif claim['kind'] == 'fill_options':
                 from apps.api.services import staffing
                 from apps.api.errors import require
+                from apps.api.snapshots import preparation_stamp
                 from packages.domain.solver_control import Cancelled
                 value = s.FillOptionsInput.model_validate(claim['input']['fill_options'])
 
@@ -2145,30 +2154,57 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     if stopped.is_set():
                         raise Cancelled()
 
+                postgres = engine.dialect.name == 'postgresql'
                 reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
-                          if engine.dialect.name == 'postgresql' else engine)
+                          if postgres else engine)
                 with transaction(reader) as db:
                     allow_long_idle(db, 30)
                     if read_only_lane:
                         _refuse_rota_writes(db)
                     actor = planner_actor_for(db, claim)
-                    workspace = db.get(m.Workspace, value.workspace_id)
+                    options = (defer(m.Workspace.validation),) if value.finding_key is None else ()
+                    workspace = db.get(m.Workspace, value.workspace_id, options=options)
                     require(workspace is not None and workspace.status == 'draft' and workspace.archived_at is None,
                             'STALE_INPUTS', 'The rota changed before staffing options were checked', 409)
                     require(workspace.revision == value.expected_revision,
                             'STALE_INPUTS', 'The rota changed before staffing options were checked', 409)
-                    current = staffing.fill_options_job_scope(db, actor, value)[1]
-                    require(current == claim['input']['fingerprint'],
-                            'STALE_INPUTS', 'The rota or scheduling inputs changed before staffing options were checked', 409)
+                    since = m.now()
+                    selections = []
+
                     from apps.api.services.leave_disclosure import disclose_leave
+                    first_choice_sent = False
+
                     def report_page(page):
+                        nonlocal lease_deadline, first_choice_sent
                         checked, total = page.pop('evaluated_count'), page.pop('total')
                         report({'stage': 'checking_candidates', 'checked': checked,
                                 'total': total, 'result': disclose_leave(db, actor, page)})
+                        if not postgres:
+                            # Keep computing if the SQLite reader delays its concurrent writer.
+                            lease_wake.set()
+                            return
+                        if not first_choice_sent and any(row['status'] != 'blocked' for row in page['candidates']):
+                            # Make the first choice durable before CPU work on the rest of the list.
+                            try:
+                                with checkpoint_write_lock:
+                                    renewed_at, alive, _ = retry_write(
+                                        engine.execution_options(rota_defer_busy_writer=True),
+                                        lambda writer: renew(writer, None), deadline=lease_deadline)
+                                    if not alive:
+                                        stopped.set()
+                                        check_cancelled()
+                                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            except (DatabaseWriteDeferred, DatabaseWriteTimeout):
+                                return  # The lease writer can publish the buffered page after the lock clears.
+                            first_choice_sent = True
                     result = disclose_leave(db, actor, staffing.fill_options(
-                        db, actor, value, progress=report_page, cancelled=stopped.is_set))
-                    require(result['source_fingerprint'] == claim['input']['fingerprint'],
-                            'STALE_INPUTS', 'The rota or scheduling inputs changed before staffing options were checked', 409)
+                        db, actor, value, progress=report_page, cancelled=stopped.is_set,
+                        expected_source=claim['input_fingerprint'], snapshot_read=selections.append if postgres else None))
+                    if selections:
+                        selection, = selections
+                        # Capture current inputs within the same repeatable read after the first page is out.
+                        claim['check_stamp'] = (since, preparation_stamp(db, workspace),
+                                                (selection['start'], selection['end']))
                 check_cancelled()
                 result = {**result, 'provisional_page': False}
             elif claim['kind'] == 'catalogue_proof':
@@ -2226,6 +2262,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 **job_exception_fields(exc)})
         finally:
             finished.set()
+            lease_wake.set()
             monitor.join()
         computed = time.monotonic()
         generation_timings = {}
