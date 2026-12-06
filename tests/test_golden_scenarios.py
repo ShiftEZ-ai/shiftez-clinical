@@ -30,6 +30,13 @@ def test_golden_distinct_trainee_reach(golden_case):
     from tests.golden_atlas import check_distinct_trainee_reach
 
     golden_case('A-SPREAD-01', check_distinct_trainee_reach)
+def test_golden_trainee_rounds_across_clinics(golden_case):
+    from tests.golden_atlas import check_trainee_round_order
+
+    golden_case('A-SPREAD-01', check_trainee_round_order)
+
+
+
 def test_golden_pack_registers_every_scenario_and_check():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
     files = sorted(path for folder in PACK.iterdir() if folder.is_dir()
