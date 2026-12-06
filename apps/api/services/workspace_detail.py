@@ -74,16 +74,16 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     return {**result, 'approval_detail': projection_json_value(detail)}
 
 
-def compact(db, actor, workspace):
+def compact(db, actor, workspace, *, current=None, review_progress=None):
     from apps.api.workspace_baselines import attach as attach_baseline
     from .rota_summary import current_check, live_amendment, summary_check
-    amendment = live_amendment(workspace)
-    if amendment:
-        current, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+    if live_amendment(workspace):
+        current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
         check = check_projection(workspace, validation)
     else:
         check = stored_checks(db, [workspace])[workspace.id]
-        current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+        if current is None:
+            current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
     metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
     from .people import with_adjustment_names
@@ -118,7 +118,7 @@ def compact(db, actor, workspace):
     return {'view': 'compact', 'workspace': metadata, **extra,
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),
-        'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=current),
+        'review_progress': review_progress or reviews.viewer_progress(db, actor, workspace, current_fingerprint=current),
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,

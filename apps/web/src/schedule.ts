@@ -34,15 +34,15 @@ export const SCHED_VIEWS:{key:SchedView;label:string;glyph:IconName;letter:strin
 /** Drafts layer: edit one draft, show a second side by side (compare), or overlay the draft on the published days. */
 export type LayerMode='edit'|'side'|'overlay';
 export const LIVE=['draft','submitted','approved'];
-/** The permission keys that let a reader act on a rota in each state (D-001): the same keys the server enforces
- *  (packages/contracts PERMISSIONS / CAPABILITIES), never role names. Closest to publication first. */
-// shortcut: submitted keys on role-shaped UI capabilities (ui.approver/ui.programme_lead); swap to maintenance's "decide a submitted rota" permission when M0 lands.
-export const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],submitted:['ui.approver','ui.programme_lead'],draft:['planning.draft']};
-/** Whether these roles can act on a rota in this state (publish it, decide it, edit it). */
+const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],draft:['planning.draft']};
 export const actsOn=(status:string,roles:readonly string[])=>(ACTS_ON[status]||[]).some(k=>grants(roles,k));
-/** The rota states the Schedule opens on by itself, closest to publication first: only those this reader acts on. Anyone
- *  who acts on none (an auditor, a reader) opens on the published rota; a draft stays one switcher pick away. */
-export const defaultRotaStates=(roles:readonly string[]):string[]=>Object.keys(ACTS_ON).filter(s=>actsOn(s,roles));
+/** Open the next actionable rota, closest to publication first. Submitted rota IDs come from the server. */
+export function defaultRota(rotas:readonly Row[],roles:readonly string[],reviews:ReadonlySet<string>){
+  for(const status of ['approved','submitted','draft']){
+    const rota=rotas.find(w=>w.status===status&&(status==='submitted'?reviews.has(w.id):actsOn(status,roles)));
+    if(rota)return rota;
+  }
+}
 /** The footer's left side for the rota on screen: the published layer's own status (its health, who is now away) unless a
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
 export const footerIsPublished=(w?:{[key:string]:unknown}|null)=>!w||!LIVE.includes(String(w.status));
@@ -184,6 +184,8 @@ export interface CalendarOptions{
   pick:(day:string)=>void;open:(day:string,view:SchedView,draft?:string)=>void;
   /** Reads a day-summary address (the page reuses answers it already has). */
   read?:(path:string)=>Promise<unknown>;
+  /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
+  checks?:boolean;
 }
 const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,i,15))));
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
@@ -204,8 +206,10 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     return stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone);
   };
   // A day's dot is two entries: its fill (published, draft or both) and its colour (the day's worst state).
-  const stateDot=(n:HTMLElement,state:string,tone:string)=>key.mark(key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0),
-    't:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
+  const stateDot=(n:HTMLElement,state:string,tone:string)=>{
+    const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0);
+    return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
+  };
   const marks=(day:string)=>data.date_set_markers?.[day];
   const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>{const s=sources.get(e.source)!;
     return `${s.name}, ${s.kind==='draft'?'draft':'published'}, ${plural(e.sessions,'session')}${e.open?`, ${placesOf(e)}`:''}${e.errors?`, ${mustWords(e.errors)}`:''}`;}).join('; '):'not planned'}${day===o.today?', today':''}`;

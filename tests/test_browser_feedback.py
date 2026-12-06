@@ -125,14 +125,15 @@ def test_feedback_sends_ten_previous_visits_without_query_changes_or_current_pag
         previous = page.evaluate("""async () => {
             const {clearFeedbackContext, recentRoutes} = await window.importBundle('feedback_context.js');
             const {FEEDBACK_LIMITS} = await window.importBundle('generated.js');
+            const {writeAddress} = await window.importBundle('routes.js');
             clearFeedbackContext();
             const visits = Array.from({length: FEEDBACK_LIMITS.recent_routes + 2}, (_, i) =>
                 i % 2 ? '#requests' : '#people');
             for (const route of visits) {
-                history.pushState(null, '', route + '?private=first');
-                history.replaceState(null, '', route + '?private=last');
+                writeAddress(route + '?private=first', {push: true});
+                writeAddress(route + '?private=last');
             }
-            history.replaceState(null, '', '#home');
+            writeAddress('#home');
             return {captured: recentRoutes(), expected: visits.slice(-FEEDBACK_LIMITS.recent_routes)};
         }""")
         assert previous['captured'] == [route + '?private=last' for route in previous['expected']] + ['#home']
@@ -397,6 +398,24 @@ def test_staff_send_feedback_from_the_account_menu_on_a_phone(browser, live_serv
         expect(page.locator('#main[data-loaded-view=feedback]')).to_be_visible()
         expect(page.locator('#main')).to_contain_text('Where do I see next month?')
         shot(page, 'phone-my-feedback-dark')
+    finally:
+        context.close()
+
+
+def test_phone_my_feedback_empty_state_names_phone_control_not_footer_or_shortcut(browser, live_server, h):
+    """S-12: on a phone, My feedback empty state points to the account menu, never the desktop footer or Ctrl Shift F."""
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        page.goto(live_server + '/#feedback')
+        expect(page.locator('#main[data-loaded-view=feedback]')).to_be_visible()
+        expect(page.get_by_role('heading', name='No feedback yet', exact=True)).to_be_visible()
+        empty = page.locator('#main .empty-state')
+        expect(empty).to_contain_text('account menu')
+        expect(empty).not_to_contain_text('footer')
+        expect(empty).not_to_contain_text('Ctrl Shift F')
+        send = page.locator('.topbar').get_by_role('button', name='Send feedback', exact=True)
+        expect(send).to_be_visible()
+        assert send.get_attribute('data-tip') is None
     finally:
         context.close()
 

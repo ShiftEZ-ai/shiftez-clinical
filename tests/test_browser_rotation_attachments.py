@@ -27,6 +27,18 @@ def test_rotation_board_removal_and_undo_restore_the_attachment(browser, live_se
         bar.click()
         panel = page.locator('.dock-panel')
         panel.get_by_role('button', name='Remove', exact=True).click()
+        # A removal asks its reason and reviews its duty impact before anything is saved.
+        dialog = page.get_by_role('dialog', name='Remove rotation', exact=True)
+        dialog.get_by_label('Reason', exact=True).fill('Removed from the rotation board')
+        expect(dialog.locator('.configuration-impact-output')).to_contain_text(re.compile(r'No duties need cover\.|would need cover'))
+        assert rotation['id'] in {row['id'] for row in h.get('coordinator', '/api/catalogues')['rotations']}
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json.get('kind') == 'rotation.remove') as removed:
+            dialog.get_by_role('button', name='Remove', exact=True).click()
+        assert removed.value.ok, removed.value.text()
+        assert removed.value.request.post_data_json['payload'] == {
+            'items': [{'id': rotation['id'], 'revision': rotation['revision']}], 'reason': 'Removed from the rotation board'}
+        expect(dialog).to_have_count(0)
         undo = page.locator('#toast-tray .toast').filter(has=page.get_by_role('button', name='Undo', exact=True)).last.get_by_role('button', name='Undo', exact=True)
         expect(undo).to_be_visible()
         expect(bar).to_have_count(0)

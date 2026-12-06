@@ -11,7 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
-import {contactVisibleTo} from './contacts.js';
+import {contactAutocomplete,contactVisibleTo} from './contacts.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -36,7 +36,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
   const load=async()=>{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
-      const own=ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
+      const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
       const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
@@ -62,7 +62,10 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const what=(d:PersonCardDuty)=>[d.duty_type,d.location&&d.location!==d.duty_type?d.location:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),today=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},time(d)),' · '+what(d)),team(ctx,p,d,key)));
-  return [...today,key.root,contactRows(ctx,p,name,card.contacts,types),more(ctx,p,card,hooks)].filter((n):n is HTMLElement=>!!n);
+  const contacts=contactRows(ctx,p,name,card.contacts,types),extra=more(ctx,p,card,hooks);
+  const actions=contacts.add||extra?el('div',{class:'pc-actions'},contacts.add||'',extra?.toggle||''):null;
+  const details=contacts.list||actions||extra?el('div',{class:'pc-contacts-box'},contacts.list||'',actions||'',extra?.body||''):null;
+  return [...today,key.root,...(details?[details]:[])];
 }
 
 /** The person's own supervision team on a duty, drawn by the one team box (team_view.ts); others' names open their card. */
@@ -81,7 +84,7 @@ function team(ctx:Context,p:Row,d:PersonCardDuty,key:Legend):HTMLElement|null{
 }
 
 /** More: next duty, hours, fairness, skills, leave and rules, each only when the server sent it. */
-function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):HTMLElement|null{
+function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLElement;body:HTMLElement}|null{
   const zone=ctx.me.organisation.timezone,today=toLocal(new Date().toISOString(),zone).slice(0,10),facts:[string,Child][]=[];
   const next=card.coming_up[0];
   if(next)facts.push(['Next',el('span',{class:'pc-lines'},...card.coming_up.map(duty=>el('span',{},
@@ -111,42 +114,43 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):HTMLElement|nul
     links.length?el('div',{class:'pc-links'},...links):'');
   const toggle=button('More',()=>{body.hidden=!body.hidden;toggle.textContent=body.hidden?'More':'Show less';toggle.setAttribute('aria-expanded',String(!body.hidden));},
     '',{class:'link-button pc-more','aria-expanded':'false','aria-controls':id});
-  return el('div',{},toggle,body);
+  return {toggle,body};
 }
 let moreSequence=0;
 
 /** Every contact this reader may see, always shown (owner): its type's label, then the value in full. Tapping the value
  *  copies it; Message and Call sit on the row only where the type's configuration gives a dial target; Edit where the
  *  server says this reader may change it; Add for an empty type they may fill. Order and labels are the server's. */
-function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[]):HTMLElement|null{
+function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[]):{list:HTMLElement|null;add:HTMLElement|null}{
   const shown=contacts.filter(c=>c.value),today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
-  const own=ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
+  const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
   const empty=types.filter(t=>activeOn(t as unknown as Row,today)&&(admin||own&&t.edited_by==='person_and_admins')&&contactVisibleTo(t.visibility,ctx.me,p.id)
     &&!shown.some(c=>c.contact_type_id===t.id));
-  if(!shown.length&&!empty.length)return null;
+  if(!shown.length&&!empty.length)return {list:null,add:null};
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
   // Like a native contact card: label over the value (tap it to copy), then Copy and the kind's action on the right.
   const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c);
     const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${c.name} ${c.value}`,'data-tip':'Copy'},el('small',{},c.name),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],c),{class:'pc-act pc-quiet'}):'',
+      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
       iconButton('Copy '+c.name,'copy',()=>void copy(c),{class:'pc-act'}),
       act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${c.name} ${c.value}`,'data-tip':`${act.verb} ${c.name}`},icon(act.icon)):''));};
-  return el('div',{class:'pc-contacts-box'},shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):'',
-    empty.length?button('Add contact',()=>contactForm(p,empty),'',{class:'link-button'}):'');
+  return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,
+    add:empty.length?button('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};
 }
 
 /** One contact value through person.contact.set (revision-checked; the reply's Undo is played as returned). */
-function contactForm(p:Row,choices:ContactType[],current?:VisibleContact){
+function contactForm(p:Row,choices:ContactType[],own:boolean,current?:VisibleContact){
   const first=choices[0];
   formDialog(`${current?'Edit':'Add'} ${current?current.name:'contact'}`,'',form=>{
     const kind=choices.length>1?select('Type',choices.map(t=>({value:t.id,label:t.name})),first.id):null;
     const value=field(current?.name||(choices.length>1?'Value':first.name),'text',current?.value||'',{maxlength:254,autocomplete:'off'});
     const reason=field('Reason','text','',{maxlength:500,placeholder:'Optional note'});
-    // The chosen type's own format: its input kind, required, length and pattern (from its configuration row).
+    // The chosen type's own format: its input kind, autofill purpose (own record only), required, length and pattern.
     const fit=()=>{const t=chosen(),i=value.input;
       i.type=t.kind==='email'?'email':t.kind==='phone'?'tel':'text';i.inputMode=t.kind==='pager'||t.kind==='extension'?'numeric':'';
+      i.autocomplete=contactAutocomplete(t.kind,own);
       i.required=!!t.required;i.maxLength=Math.min(254,t.format?.max_length||254);
       if(t.format?.pattern)i.pattern=t.format.pattern.replace(/^\^/,'').replace(/\$$/,'');else i.removeAttribute('pattern');
       if(kind)value.wrap.querySelector('label')!.textContent=t.name;};

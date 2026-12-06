@@ -7,7 +7,6 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
-from math import ceil
 import json
 import pickle
 from datetime import date, datetime, timedelta, timezone
@@ -36,7 +35,9 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 54: invalidate checks made without overtime permission for extra-cover placements.
 # 55: invalidate checks without the counted population of supervision capacity findings.
 # 56: invalidate warning-only checks for mandatory session supervision spread.
-ENGINE_VERSION = "manual-core-56"
+# 60: invalidate checks from before quota comparisons used complete catalogues and distinct overlaid bounds,
+# preserved unresolved global quota findings in scoped checks, and retained ordinary quota counting scopes.
+ENGINE_VERSION = "manual-core-60"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -292,6 +293,10 @@ def is_trainee(data, supervision, participant, a, b):
 def trainee_cap(cap, trainees):
     """Trainees one qualified supervisor may take: the duty type's cap, or with no cap every trainee present."""
     return max(trainees, 1) if cap is None else cap
+
+
+def required_supervisors(trainees, capacity):
+    return (trainees + capacity - 1) // capacity
 
 
 def _published_session(data, shift):
@@ -1069,20 +1074,30 @@ def restriction_blocks(data, pid, shift, a, b):
     return next(blocking_restrictions(data, pid, shift, a, b), None) is not None
 
 
-def matching_size(seats: list[str], capabilities: dict[str, set[str]]) -> int:
-    """Bipartite matching: one distinct person per requested capability seat."""
-    matched: dict[str, int] = {}
+def distinct_matches(seats, check=lambda: None):
+    """Maximum matching as person to seat over the given eligible incidences."""
+    matched = {}
 
-    def assign(seat_index, seen):
-        for person, caps in capabilities.items():
-            if seats[seat_index] not in caps or person in seen:
+    def assign(seat, seen):
+        check()
+        for person in seats[seat]:
+            if person in seen:
                 continue
             seen.add(person)
             if person not in matched or assign(matched[person], seen):
-                matched[person] = seat_index
+                matched[person] = seat
                 return True
         return False
-    return sum(assign(i, set()) for i in range(len(seats)))
+
+    for seat in seats:
+        assign(seat, set())
+    return matched
+
+
+def matching_size(seats: list[str], capabilities: dict[str, set[str]]) -> int:
+    """Bipartite matching: one distinct person per requested capability seat."""
+    people = {cap: [pid for pid, caps in capabilities.items() if cap in caps] for cap in set(seats)}
+    return len(distinct_matches({i: people[cap] for i, cap in enumerate(seats)}))
 
 
 def counting_policy(policy):
@@ -1282,7 +1297,7 @@ def coverage_boundary_inputs(data):
     authority_bounds = {local_midnight(date.fromisoformat(value), zone)
         for value in {r[field] for rows in dated_rows for r in rows
                       for field in ("starts_on", "ends_on") if r.get(field)}}
-    return authority_bounds, boundary_clocks
+    return sorted(authority_bounds), boundary_clocks
 
 
 def requirement_window(shift, requirement):
@@ -1296,7 +1311,7 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
     authority, clocks = coverage_boundary_inputs(data) if inputs is None else inputs
-    points = {a, b, *(t for t in authority if a < t < b)}
+    points = {a, b, *authority[bisect_right(authority, a):bisect_left(authority, b)]}
     for req in effective_type_definition(data, shift)['requirements']:
         points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
@@ -1329,6 +1344,19 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
         definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+def duty_requirements(definition, start, end, a, b):
+    return [r for r in definition['requirements'] if start + timedelta(minutes=r['from_minute']) <= a
+            and b <= (start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)]
+
+
+def staffing_applies(data, policy, shift, a, b, *, scope=None):
+    selector = session_scope(policy['definition']['scope']) if scope is None else scope
+    return (policy['status'] == 'active'
+            and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
+            and within_dates(policy, a, b, data['organisation']['timezone'])
+            and scope_matches_throughout(data, selector, None, shift, a, b))
 
 
 def cover_role_context(data, policies, *, grants=None, commitments=None):
@@ -1526,6 +1554,15 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
                            'affected_shift_ids': sorted(sessions)})
 
 
+def staffing_policy_key(policy):
+    """Identify a resolved staffing obligation independently of its shared citation."""
+    line = policy.get('template_line') or {}
+    definition = policy['definition']
+    return (policy['id'], line.get('id'), line.get('line'), line.get('slot'), counting_key(policy),
+            definition['severity'], definition.get('strength', 'medium'), *_policy_scope_key(policy),
+            json.dumps(definition['rule'], sort_keys=True, default=str))
+
+
 def staffing_peers(data, policy, a, b, *, shifts=None):
     """Overlapping sessions selected by a staffing line, shared by validation and reach."""
     selector = session_scope(policy['definition']['scope'])
@@ -1576,7 +1613,7 @@ def companion_population(data, rule, shift, a, b, available, supervision):
     return supervisors, trainees
 
 
-def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None):
+def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None, include_credit=True):
     """One line's distinct-person staffing observations, including triggers and permitted overflow."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     pooled = rule.get('aggregation', 'assignment') != 'assignment'
@@ -1595,21 +1632,25 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, definition.get('supervision'))
             if not supervisors:
                 return []
+            minimum = rule['minimum']
+            required = minimum * len(supervisors)
+            if not include_credit:
+                return [{'required': required}]
             pairs = defaultdict(dict)
             for pid in trainees:
                 pairs[by_person[pid].get('supervisor_person_id')][pid] = 1
-            minimum = rule['minimum']
             shortfalls = {}
             for pid in sorted(supervisors):
                 count = len(staffing_credit(data, policy, shift, a, b, pairs.get(pid, {})))
                 if count < minimum:
                     shortfalls[pid] = minimum - count
-            required = minimum * len(supervisors)
             return [{'required': required, 'available': required - sum(shortfalls.values()),
                      'supervisor_shortfalls': shortfalls}]
         if (rule.get('when_person_ids') or rule.get('when_conditions')) and not any(
                 cover_trigger_ids(data, rule, peer, (p['person_id'] for p in present(peer))) for peer in peers):
             return []
+        if not include_credit:
+            return [{'required': rule['minimum']}]
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
                 rule_coverage_people(data, peer, a, b, presence=presence))})}
@@ -1952,7 +1993,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
-             trial_cache=None, workload_hours_cache=None) -> dict:
+             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -1962,13 +2003,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     mandatory personal rules, because advisory workload observations do not guide placements.
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
-    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison."""
+    `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
+    Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together."""
     from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
     person_cache = trial_cache.setdefault('people', {}) if trial_cache is not None else None
     contribution_cache = trial_cache.setdefault('quota_contributions', {}) if trial_cache is not None else None
+    on_scoped_cover_gap = data.get('_on_scoped_cover_gap')
     overlap_witness = data.get('_overlap_witness')
     if overlap_witness is not None:
         overlap_witness.clear()
@@ -2049,7 +2092,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     pooled_cover = [p for p in data['policies'] if p['status'] == 'active'
                     and p['definition']['rule'].get('aggregation') == 'service_group']
     # These session checks read other sessions' participants; keep their full evaluation.
-    if ((partial is not None and not complete_partial) or quota_only
+    if ((partial is not None and not complete_partial) or quota_only or on_scoped_cover_gap is not None
             or (data.get('skip_coverage') and not data.get('_allow_session_cache_with_skip_coverage'))
             or service_caps or pooled_cover):
         session_cache = None
@@ -2117,6 +2160,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             return not issued_supervision.get('require_pairing', False) and effective_supervision.get('require_pairing', False)
         return True
 
+    staffing_keys = {}
+
+    def staffing_key(policy):
+        key = id(policy)
+        if key not in staffing_keys:
+            staffing_keys[key] = staffing_policy_key(policy)
+        return staffing_keys[key]
+
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
             explanation=None, counted_trainees=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
@@ -2138,9 +2189,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
+        cover_key = staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
         # Keep a comparable population without copying trainee identities into the finding.
         population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
-        key = (code, shift, person, str(a), str(b), rule, str(extra), population)
+        key = (code, shift, person, str(a), str(b), rule, str(extra), cover_key, population)
         if key in seen:
             return
         seen.add(key)
@@ -2161,6 +2213,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
                          **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
+        if cover_key is not None and on_scoped_cover_gap is not None:
+            on_scoped_cover_gap(findings[-1], policy, cover_key)
 
     if data.get('operational'):
         for shift in shifts:
@@ -2199,6 +2253,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
         quota_report = evaluate_quotas(data, add, ancestor_ids, exception_for, explain=causes.quota if causes else None, contribution_cache=contribution_cache)
+        include_goals = data.get('_include_staffing_goals', False)
+        if quota_goals and (quota_report is not None or include_goals):
+            from .fairness import evaluate_goals
+            evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
         return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 
@@ -2337,7 +2395,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     staffing = [p for p in counted_policies if p['definition']['rule']['kind'] in STAFFING_RULE_KINDS]
 
     def cover_peers(policy, a, b):
-        key = (policy['id'], (policy.get('template_line') or {}).get('line'), counting_key(policy), a, b)
+        key = (staffing_key(policy), a, b)
         if key in peer_cache:
             return peer_cache[key]
         peer_cache[key] = staffing_peers(data, policy, a, b, shifts=shifts)
@@ -2374,7 +2432,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         person_ids = [p["person_id"] for p in shift["participants"]]
         if len(person_ids) != len(set(person_ids)):
             add("DUPLICATE_PARTICIPATION", "A session cannot contain the same person twice", sid)
-        typ = data["types"][shift["assignment_type_id"]]
         definition = definitions[sid]
         extra_cover = definition.get('extra_cover', False)
         if extra_cover and person_ids and '_overtime_originals' not in data:
@@ -2486,9 +2543,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             for policy in staffing:
                 rule = policy["definition"]["rule"]
                 scope = policy["definition"]["scope"]
-                selector = session_scope(scope)
-                if (policy["status"] != "active" or policy["department_id"] != typ["department_id"]
-                        or not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b)):
+                if not staffing_applies(data, policy, shift, a, b):
                     continue
                 if rule['kind'] == 'maximum_participants':
                     peers = [shift]
@@ -2642,7 +2697,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
                             sid, a=a, b=b, severity='error' if mandatory else 'warning', rule=spread,
                             extra={**detail, 'maximum_gap': gap})
-                supervision_cover = {'required': ceil(len(trainees) / cap), 'available': len(supervisors)}
+                supervision_cover = {'required': required_supervisors(len(trainees), cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:
                     add("SUPERVISION_GAP", "Qualified available supervision capacity is insufficient", sid, a=a, b=b,
@@ -2926,7 +2981,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy_parts:
             personal_parts[str(policy_index)] = policy_parts
 
-    from .quotas import evaluate_quotas, METRIC_VERSION
+    from .quotas import evaluate_quotas, global_quota_error, METRIC_VERSION
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
@@ -2947,14 +3002,25 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     quota_report = (None if data.get('_skip_staffing_quota') else
-                    evaluate_quotas(data, add, ancestor_ids, exception_for,
+                    evaluate_quotas({**data, **quota_source} if quota_source is not None else data,
+                                    add, ancestor_ids, exception_for,
                                     explain=causes.quota if causes else None,
                                     contribution_cache=contribution_cache))
     check()
 
     from .fairness import evaluate_goals
-    goals = (evaluate_goals(data, add, quota_report=quota_report)
+    goals = (evaluate_goals(data if goal_source is None else {**data, **goal_source}, add, quota_report=quota_report or {})
              if data.get("workspace") and not data.get('_skip_staffing_quota') else [])
+    if data.get('workspace') and not data.get('_skip_staffing_quota'):
+        from .allocation_score import least_used_lead_items
+        from .generation import allocation_strengths, least_used_lead_goals
+        lead_goals = least_used_lead_goals(data)
+        for policy, shift, pid, turns, lowest, gap, _ in least_used_lead_items(
+                data, lead_goals, strengths=allocation_strengths(data) if lead_goals else None):
+            if gap:
+                add('LEAD_TURNS_PREFERENCE', 'A qualified person in this lead group has fewer earlier turns',
+                    shift['id'], pid, aware(shift['start']), aware(shift['end']), severity='warning',
+                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest})
     check()
 
     from .resources import evaluate_resources
@@ -2967,8 +3033,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']
         people = data['person_rule_subjects']
+        quota_incomplete = quota_report is not None and not quota_report['complete']
+        # Quotas already use the amendment's people and dates. A global failure still leaves those duties unchecked.
         findings = [f for f in findings if f['shift_id'] in checked or f['person_id'] in people
-                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))]
+                    or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))
+                    or (quota_incomplete and global_quota_error(f))]
     from .generation_scope import population_info
     population = population_info(data)
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),

@@ -6,12 +6,15 @@ from importlib import import_module
 from itertools import combinations
 from pathlib import Path
 from random import Random
+from typing import get_args
 from unittest.mock import patch
 
 from ortools.sat.python import cp_model
 
+from packages.contracts import schemas as s
 from packages.contracts.schemas import ParticipantInput
 from packages.domain.cp_sat import generate
+from packages.domain.solver_rules import SUPPORTED_RULES
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
@@ -37,7 +40,48 @@ def scenario_checks():
     return _checks
 
 
-def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None):
+def coverage_inventory():
+    models = get_args(get_args(s.RulePrimitive)[0])
+    kinds = {get_args(model.model_fields['kind'].annotation)[0]: model for model in models}
+    inventory = {'kind.' + kind for kind in set(kinds) | SUPPORTED_RULES}
+    inventory.update('kind.' + kind + '.' + field
+                     for kind, model in kinds.items() for field in model.model_fields if field != 'kind')
+    inventory.update('dimension.' + field
+                     for field in s.SCOPE_FIELDS | (s.Scope.model_fields.keys() - {'conditions'}))
+    inventory.update('condition.' + field for field in get_args(s.ConditionField))
+    return inventory
+
+
+def coverage_rows(spec, inventory):
+    sid = spec['id']
+    rows = []
+    assert spec['covers'], (sid, 'scenario has no coverage assertions')
+    for item, assertions in spec['covers'].items():
+        assert item in inventory, (sid, 'unknown coverage item', item)
+        assert assertions and not isinstance(assertions, str), (sid, item, 'name assertion IDs as a list')
+        for assertion in assertions:
+            assert assertion in spec['expect'], (sid, item, 'missing hand-written expectation', assertion)
+            rows.append({'item': item, 'scenario': sid, 'assertion': assertion})
+    assert spec['expect']['binding_rules'], (sid, 'scenario has no focal rule')
+    return rows
+
+
+def scenario_coverage(spec, receipt):
+    sid = spec['id']
+    rows = coverage_rows(spec, coverage_inventory())
+    for row in rows:
+        assertion = row['assertion']
+        assert assertion in receipt['assertions'], (sid, row['item'], 'assertion did not execute', assertion)
+    bindings = []
+    for rule in spec['expect']['binding_rules']:
+        count = receipt['bindings'].get(rule, 0)
+        assert isinstance(count, int) and not isinstance(count, bool) and count > 0, (
+            sid, rule, 'scenario not sensitive: binding count must be above 0')
+        bindings.append({'scenario': sid, 'rule': rule, 'count': count})
+    return {'coverage': rows, 'bindings': bindings}
+
+
+def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None, resume_state=None):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -56,7 +100,7 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, chec
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
         return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
-                        checkpoint=checkpoint)
+                        checkpoint=checkpoint, resume_state=resume_state)
 
 
 def shift(data, id_):
@@ -82,6 +126,57 @@ def finding(data, code, sid, pid, rule):
 def expected_findings(data, ids, expected, rule):
     return finding(data, expected['code'], ids[expected['session']],
                    ids[expected['person']] if expected['person'] else None, ids[rule])
+
+
+@register_check
+def check_pooled_cover_line(data, ids, spec):
+    from packages.domain.score import schedule_score
+    from packages.domain.solver_resume import compress_state
+
+    expected = spec['expect']
+    rid = ids['cover']
+
+    def gaps(validation, severity):
+        return [(f['detail']['required'], f['detail']['available'])
+                for f in finding_observations(validation)
+                if f['rule_id'] == rid and f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == severity]
+
+    short = copy.deepcopy(data)
+    place(short, ids['duty'], [ids['p0']])
+    shortfalls = gaps(evaluate(short), 'error')
+    assert shortfalls == [tuple(expected['validator'])]
+    assert not gaps(evaluate(disabled(short, rid)), 'error'), 'scenario not sensitive'
+
+    saved = []
+
+    def checkpoint(state):
+        if 'model' in state:
+            saved.append(compress_state(state))
+
+    seeds = expected['seed_robustness']['seeds']
+    for seed in seeds:
+        result = solve(data, seed, checkpoint=checkpoint if seed == seeds[0] else None)
+        candidate = feasible(data, result)
+        validation = evaluate(candidate)
+        assert gaps(validation, 'warning') == [tuple(expected['boundary'])]
+        options = spec['inputs']['generation_options']
+        score = schedule_score(candidate, validation, options)['components']['rules']['value']
+        assert score < 1
+        assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
+        if seed == seeds[0]:
+            [state] = saved
+            resumed = solve(data, seed, resume_state=state)
+            assert resumed['preparation_reused'], resumed
+            assert resumed['status'] == result['status'] == expected['resume']['status']
+            for run in (result, resumed):
+                assert run['validation']['valid'], run
+                assert not gaps(run['validation'], 'error')
+                assert gaps(run['validation'], 'warning') == [tuple(expected['boundary'])]
+                coverage = next(row for row in run['objectives'] if row['name'] == 'coverage')
+                assert coverage['value'] == expected['resume']['coverage_seat_minutes'] and coverage['proven_optimal']
+            for field in ('additions', 'removals', 'validation', 'compiled_component_values'):
+                assert resumed[field] == result[field], field
+    return {'assertions': {'boundary', 'validator', 'seed_robustness', 'resume'}, 'bindings': {'cover': len(shortfalls)}}
 
 
 def disabled(data, rid):
