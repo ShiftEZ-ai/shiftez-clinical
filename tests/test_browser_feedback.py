@@ -125,14 +125,15 @@ def test_feedback_sends_ten_previous_visits_without_query_changes_or_current_pag
         previous = page.evaluate("""async () => {
             const {clearFeedbackContext, recentRoutes} = await window.importBundle('feedback_context.js');
             const {FEEDBACK_LIMITS} = await window.importBundle('generated.js');
+            const {writeAddress} = await window.importBundle('routes.js');
             clearFeedbackContext();
             const visits = Array.from({length: FEEDBACK_LIMITS.recent_routes + 2}, (_, i) =>
                 i % 2 ? '#requests' : '#people');
             for (const route of visits) {
-                history.pushState(null, '', route + '?private=first');
-                history.replaceState(null, '', route + '?private=last');
+                writeAddress(route + '?private=first', {push: true});
+                writeAddress(route + '?private=last');
             }
-            history.replaceState(null, '', '#home');
+            writeAddress('#home');
             return {captured: recentRoutes(), expected: visits.slice(-FEEDBACK_LIMITS.recent_routes)};
         }""")
         assert previous['captured'] == [route + '?private=last' for route in previous['expected']] + ['#home']

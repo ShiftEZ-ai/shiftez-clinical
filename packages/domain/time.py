@@ -70,14 +70,19 @@ def duration_hours(start: datetime, end: datetime) -> float:
     return (aware(end) - aware(start)).total_seconds() / 3600
 
 
-def union_hours(intervals: list[tuple[datetime, datetime]]) -> float:
-    merged: list[list[datetime]] = []
+def merge_intervals(intervals):
+    """The exact union of overlapping or adjacent half-open intervals."""
+    merged = []
     for start, end in sorted((aware(a), aware(b)) for a, b in intervals if aware(a) < aware(b)):
         if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
-            merged.append([start, end])
-    return sum(duration_hours(a, b) for a, b in merged)
+            merged.append((start, end))
+    return merged
+
+
+def union_hours(intervals: list[tuple[datetime, datetime]]) -> float:
+    return sum(duration_hours(a, b) for a, b in merge_intervals(intervals))
 
 
 def configured_duration_matches(definition: dict, start: datetime, end: datetime, zone: str) -> bool:
