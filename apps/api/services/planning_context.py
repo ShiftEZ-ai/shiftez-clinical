@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import Problem, require
-from apps.api.snapshots import domain_snapshot, fingerprint, snapshot_hash
+from apps.api.snapshots import domain_snapshot, fingerprint, generation_role_bindings, snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.finding_causes import quota_shortfalls
@@ -43,6 +43,8 @@ def context(db, actor, workspace_id, value):
     source['generation_session_ids'] = value.session_ids or source['focus_ids']
     if value.generation_scope is not None:
         source['generation_scope'] = value.generation_scope.model_dump(mode='json')
+        if 'roles' in value.generation_scope.conditions.fields():
+            source['generation_role_bindings'] = generation_role_bindings(db, workspace)
         require(has_population(source), 'INVALID_SCOPE', 'No people match over the selected duty intervals.')
     source = prepare_assignment_trials(source)
     selected = set(selected_session_ids(source))
