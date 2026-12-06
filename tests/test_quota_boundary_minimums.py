@@ -218,7 +218,7 @@ def test_session_day_proration_counts_a_context_draft_like_a_publication(h):
     assert amount(published) == 4
 
 
-def test_selected_draft_replaces_only_its_days_in_published_context(h):
+def test_selected_draft_keeps_unmatched_duties_on_its_days_and_outside_them(h):
     first, start, cut, last = '2026-11-28', '2026-11-29', '2026-12-01', '2026-12-06'
     official = h.shift(h.workspace('Earlier publication', first, cut),
         start=first+'T08:00:00+03:00', end=first+'T12:00:00+03:00')['workspace']
@@ -232,6 +232,6 @@ def test_selected_draft_replaces_only_its_days_in_published_context(h):
     def external():
         return {(row['workspace_id'], row['start'][:10]) for row in h.snapshot(later)['shifts']}
 
-    assert external() == {(official['id'], first), (source['id'], start)}
+    assert external() == {(official['id'], first), (official['id'], start), (source['id'], start)}
     h.lifecycle(source, 'archive')
     assert external() == {(official['id'], first), (official['id'], start)}

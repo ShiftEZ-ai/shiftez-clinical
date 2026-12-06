@@ -56,6 +56,32 @@ def test_direct_link_to_discarded_draft_offers_restore_instead_of_submit(browser
         context.close()
 
 
+def test_archived_rotas_can_clear_earlier_draft_without_restoring(browser, live_server, h):
+    earlier = h.workspace('Earlier draft', '2026-10-01', '2026-10-04')
+    later = h.command('coordinator', 'workspace.create', {
+        'name': 'Later draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'context_draft_id': earlier['id'],
+    })['workspace']
+    archived = h.lifecycle(later, 'archive')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        show(page, 'schedule/week/2026-10-04?edit=none')
+        page.get_by_role('button', name=re.compile(r'^(Switch draft · |Choose a draft)')).click()
+        page.get_by_role('dialog', name='Drafts', exact=True).get_by_role('button', name='Archived rotas', exact=True).click()
+        panel = page.get_by_role('region', name='Archived rotas', exact=True)
+        clear = panel.get_by_role('button', name='Clear earlier draft link for Later draft', exact=True)
+        clear.click()
+        dialog = page.get_by_role('dialog', name='Clear earlier draft link · Later draft', exact=True)
+        confirm(dialog, 'Release the earlier draft')
+        expect(page.get_by_text('Earlier draft link cleared.', exact=True)).to_be_visible()
+        expect(clear).to_have_count(0)
+        expect(panel.get_by_role('button', name='Restore Later draft', exact=True)).to_be_visible()
+        current = h.detail(later)['workspace']
+        assert current['archived_at'] == archived['archived_at']
+        assert current['context_draft_id'] is None
+    finally:
+        context.close()
+
+
 def test_archive_a_published_rota_hides_it_from_staff_until_restored(browser, live_server, h):
     pid, _ = october(h)
     assert pid in staff_sources(h)
