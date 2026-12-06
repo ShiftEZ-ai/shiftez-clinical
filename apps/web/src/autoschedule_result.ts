@@ -100,10 +100,14 @@ export function nothingWhy(r:Row|null|undefined,kept=false):string{
 }
 /** The overall badge says the status as CP-SAT names it; its tone (never the only signal) keeps FEASIBLE apart from OPTIMAL. */
 const STATUS_TONES:Record<string,Tone>={OPTIMAL:'ok',FEASIBLE:'warn',INFEASIBLE:'err',UNKNOWN:'neutral'};
-/** A stage's name: the contract's (GENERATION_STAGE_LABELS); a fill stage ('fill:<group>:<order>') its group's, with its order. */
+/** A stage's name: the contract's (GENERATION_STAGE_LABELS); a fill stage ('fill:<group>:<order>[:<place>]' or 'fill:fixed:<group>') its group's label. */
 function stageName(name:string):string{
-  const labels=GENERATION_STAGE_LABELS as Record<string,string>,[kind,group='',order]=name.split(':');
-  return kind==='fill'?`${labels[group]||group.replaceAll('_',' ')} · order ${order}`:labels[name]||name.replaceAll('_',' ');
+  const labels=GENERATION_STAGE_LABELS as Record<string,string>,[kind,group='',order,detail]=name.split(':');
+  if(kind!=='fill')return labels[name]||name.replaceAll('_',' ');
+  if(group==='fixed'&&order)return `${labels[order]||order.replaceAll('_',' ')} · fixed`;
+  const base=labels[group]||group.replaceAll('_',' ');
+  if(!order)return base;
+  return detail?`${base} · order ${order} · place ${detail}`:`${base} · order ${order}`;
 }
 const RUN_STOPS=new Set(['time_limit','clock','operator_stop','gap','score','plateau']);
 /** Why one stage stopped, in the contract's words, from what the engine recorded on its row: proven, its own search's stop,

@@ -1377,14 +1377,35 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             caps, named = interval_caps, named or interval_named
         return trainees, caps or {}, named
 
-    from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives
+    from .conditions import trainee_place_placement
+    from .fill_priority import (FillPriority, allocation_tier, first_trainee_place_objectives,
+                                trainee_place_ordinal, trainee_place_policies)
     ranks = {}
+    shifts_by_id = {s['id']: s for s in shifts}
     if generating and order_rules:
-        shifts_by_id = {s['id']: s for s in shifts}
         for sid, pid in sorted(choices):
             control.check()
             ranks[sid, pid] = allocation_tier(data, shifts_by_id[sid], pid, rules=order_rules)
-    fill_priority = FillPriority(model, ranks, include_unranked=options.allocation_order == 'tiered')
+    has_tiered_places = (not feasibility_only and generating and any(
+        trainee_place_ordinal(p['definition']['rule']) and trainee_place_placement(p, options.allocation_order) == 'tier'
+        for p in order_rules))
+    tiered_trainee_flags = {}
+
+    def tiered_trainee_flag(key):
+        sid, pid = key
+        if key not in decisions or sid not in editable:
+            return None
+        if key not in tiered_trainee_flags:
+            shift = shifts_by_id[sid]
+            definition = effective_type_definition(data, shift)
+            if not definition.get('supervision') or not trainee_intervals(data, shift, participants[key]):
+                tiered_trainee_flags[key] = None
+            else:
+                tiered_trainee_flags[key] = model.new_bool_var('fill_tiered_trainee')
+        return tiered_trainee_flags[key]
+
+    fill_priority = FillPriority(model, ranks, choices, include_unranked=options.allocation_order == 'tiered',
+                                 tiered_trainees=tiered_trainee_flag if has_tiered_places else None)
     cover_triggers = {}
     pooled_cover_cells = {}
 
@@ -1830,6 +1851,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
         place_rows = trainee_place_rows(data, place_shifts,
             trainee_place_pairs(data, place_shifts, place_pairs, editable), order_rules, model)
+    for (sid, pid), flag in tiered_trainee_flags.items():
+        if flag is None:
+            continue
+        shift = shifts_by_id[sid]
+        matching_pairs = [
+            pair for supervisor, pair in sorted(pairs_by_trainee[sid, pid].items())
+            if any(trainee_place_placement(policy, options.allocation_order) == 'tier'
+                   for policy in trainee_place_policies(data, shift, pid, {supervisor}, order_rules).values())]
+        if matching_pairs:
+            model.add_max_equality(flag, matching_pairs)
+        else:
+            model.add(flag == 0)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     lead_group_losses, lead_turn_losses = [], []
@@ -1921,7 +1954,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     }
     tier_list = [tier for stage in STAGE_ORDER for tier in stage_tiers[stage]]
     # Fix demand before choosing who fills it, so minimum-seat credits cannot block requested extra seats.
-    tier_list.extend(fill_priority.objectives())
+    for stage in STAGE_ORDER:
+        tier_list.extend(fill_priority.fixed_objectives(stage))
+        tier_list.extend(fill_priority.objectives(stage))
     if staffing_choices and staffing_targets:
         tier_list.append(('staffing_targets', staffing_targets, 0))
     tier_list.extend(first_trainee_place_objectives(place_rows, options.allocation_order, model, editable))
@@ -2778,6 +2813,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         fix(flag, 0)
             objective = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
             model.minimize(objective)
+            allocated_budget = control.search_budget
+            if fill_budget is not None and managed_search and allocated_budget > fill_budget_total:
+                fill_budget += (allocated_budget - fill_budget_total) * options.fill_tier_time_share
+                fill_budget_total = allocated_budget
+            is_fill = names[tier].startswith('fill:')
+            if is_fill and values is not None and (options.fill_tier_time_share == 0
+                    or fill_budget is not None and fill_budget - fill_spent <= 0):
+                outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
+                                 'proven_optimal': False, 'stopped_without_improvement': False,
+                                 'search_status': 'NOT_RUN'}
+                continue
             if values is not None:
                 bound(tier, objective, current())
             if values is not None and current() <= floor():

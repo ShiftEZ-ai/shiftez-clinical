@@ -147,8 +147,23 @@ def check_first_place_choices(data, ids, spec):
     for draft in candidates(another_duty, staffing_order=True):
         [trainee] = [p for p in shift(draft, second)['participants'] if p['person_id'] == ranked]
         assert trainee['supervisor_person_id'] == other
+
+    chosen_supervisor = deepcopy(another_duty)
+    place(chosen_supervisor, second, [])
+    chosen_supervisor['planning_population'] = {
+        **{duty['id']: list(chosen_supervisor['people']) for duty in chosen_supervisor['shifts']},
+        **(chosen_supervisor.get('planning_population') or {}), second: [other, ranked],
+    }
+    for draft in candidates(chosen_supervisor, staffing_order=True):
+        roster = {p['person_id']: p for p in shift(draft, second)['participants']}
+        assert set(roster) == {other, ranked}
+        assert roster[ranked]['supervisor_person_id'] == other
+
     another_duty['generation_options']['allocation_order'] = 'weighted'
     for draft in candidates(another_duty, ((10, 0),)):
+        assert {p['person_id'] for p in shift(draft, second)['participants']} == {other}
+    chosen_supervisor['generation_options']['allocation_order'] = 'weighted'
+    for draft in candidates(chosen_supervisor, ((10, 0),)):
         assert {p['person_id'] for p in shift(draft, second)['participants']} == {other}
 
 
