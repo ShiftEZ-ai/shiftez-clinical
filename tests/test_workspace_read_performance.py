@@ -474,6 +474,9 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
 
     # A cold Home read reaches the same verdict as the workspace list and detail.
     assert [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews'] == [workspace['id']]
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.kind.in_(('home', 'review_currency', 'fingerprint'))))
     warm_all(engine)
     with transaction(engine, write=True) as db:
         db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home'))

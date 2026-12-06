@@ -154,7 +154,8 @@ def test_publish_with_a_late_cap_and_an_approved_specific_line(rota):
     assert h.publish(draft)['publication_id']
 
 
-def test_late_advisory_activation_keeps_approval_current(rota):
+def test_late_advisory_activation_only_makes_approval_stale(rota):
+    """Late advisory activation makes only the stored check/scores stale while keeping the approval current and publishable."""
     h, draft = rota
     submitted = h.lifecycle(draft, 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']

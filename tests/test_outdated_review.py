@@ -22,6 +22,17 @@ def assert_review_currency(h, workspace, *, stale, fresh):
         assert detail['workspace']['validation_current'] is fresh
 
 
+def test_submitted_rota_becomes_outdated_when_inputs_change(h):
+    w = h.lifecycle(h.shift(h.workspace('Outdated review'))['workspace'], 'submit')['workspace']
+    listed = lambda: next(x for x in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces'] if x['id'] == w['id'])
+    assert listed()['outdated'] is False
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    assert listed()['outdated'] is True
+    result = h.command('approver', 'workspace.approve', {'reason': 'Too late'}, w['id'], listed()['revision'], status=409)
+    assert result['error']['code'] == 'STALE_INPUTS'
+    assert 'submit it again before review' in result['error']['message']
+
+
 @pytest.mark.parametrize('change', ['mandatory', 'stored-safety', 'promotion', 'demotion'])
 def test_mandatory_changes_expire_submissions_and_approvals(h, change):
     rule = {'kind': 'max_hours', 'hours': 100, 'window': 'week'}

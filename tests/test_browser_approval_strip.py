@@ -117,8 +117,7 @@ def planner_verdict(page, text, publish):
     expect(bar.get_by_role('button', name='Publish…', exact=True)).to_have_count(1 if publish else 0)
 
 
-@pytest.mark.parametrize('first', ['Week', 'List'])
-def test_approved_stale_rota_keeps_one_verdict_while_switching_week_month_day_and_list(browser, live_server, h, first):
+def _assert_approved_stale_verdict(browser, live_server, h, first):
     w = approved_rota(h, 'Golden-like approved rota')
     h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})  # inputs change after approval
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
@@ -136,6 +135,14 @@ def test_approved_stale_rota_keeps_one_verdict_while_switching_week_month_day_an
         planner_verdict(page, 'Needs resubmitting', False)
     finally:
         context.close()
+
+
+def test_approved_stale_rota_keeps_one_verdict_while_switching_week_month_day_and_list(browser, live_server, h):
+    _assert_approved_stale_verdict(browser, live_server, h, 'Week')
+
+
+def test_approved_stale_rota_keeps_one_verdict_when_opened_from_list_first(browser, live_server, h):
+    _assert_approved_stale_verdict(browser, live_server, h, 'List')
 
 
 def test_approved_current_rota_offers_publish_in_every_planner_view(browser, live_server, h):
