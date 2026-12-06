@@ -88,7 +88,7 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
   const key=(r:Ref)=>r.kind+'|'+r.id,had=new Set(current.map(key));
   const adding=new Map<string,Ref>(),removing=new Map<string,Ref>();
   return (form:HTMLFormElement)=>{
-    const nameField=field('Name','text',tag?.name||'',{required:true,maxLength:24,pattern:'\\S(.*\\S)?',placeholder:'VIP_Clinics'});
+    const nameField=field('Name','text',tag?.name||'',{required:true,maxLength:24,pattern:'\\S(.*\\S)?',placeholder:'On_Call'});
     const colour=colourSwatches(tag?.colour||'',true,'Shown on the tag everywhere it appears.');
     const description=area('Description',tag?.description||'',2);
     const labels=multi('Can label',TAG_KINDS.map(k=>({value:k,label:kindWords(k)[1].replace(/^./,c=>c.toUpperCase())})),tag?.labels||['people']);
@@ -131,7 +131,7 @@ function tagForm(ctx:Context,tag:Row|undefined,canEdit:boolean,current:Ref[]){
         const moved=out.rules.filter(r=>r.people_before!==r.people_after),n=members.add.length+members.remove.length;
         effect.replaceChildren(el('h3',{},'Saving this changes'),el('ul',{class:'tag-effect-list'},
           el('li',{},out.rule_lines?`${plural(out.rule_lines,'line')} in ${plural(out.rules.length,'rule')} ${out.rule_lines===1?'follows':'follow'} the change: ${out.rules.map(r=>r.name).join(', ')}`:'No rule uses this tag.'),
-          ...moved.map(r=>el('li',{},`${r.name}: ${r.people_before} → ${r.people_after} people today`)),
+          ...moved.map(r=>el('li',{},`${r.name}: ${r.people_before} → ${plural(r.people_after,'person','people')} today`)),
           el('li',{},out.saved_views.length?`${plural(out.saved_views.length,'saved view')} ${out.saved_views.length===1?'follows':'follow'} it: ${out.saved_views.map(v=>v.name).join(', ')}`:'No saved view filters on this tag.'),
           el('li',{},out.draft_sessions?`${plural(out.draft_sessions,'session')} in ${plural(out.drafts,'rota')} still being planned ${out.draft_sessions===1?'involves':'involve'} ${n===1?'this record':'these records'}.`:'No session in a rota being planned involves them.')));
       }catch(e){if(version===previewVersion&&form.isConnected)effect.replaceChildren(note((e as Error).message,'error',e));}

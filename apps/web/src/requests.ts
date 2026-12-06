@@ -264,7 +264,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // This response only changes view counts. Rebuilding rows can interrupt Space on a focused checkbox.
       void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refreshToolbar();}},()=>undefined);}
     return every.stages;};
-  const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Type, e.g. annual or wish',
+  const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
     // Read-only readers (auditor, programme lead) see only proposed person facts here, never leave: nothing to ask for.
     empty:team?['Nothing to review','Requests from staff appear here: leave, weekly availability, wishes and swaps.']
       :unlinkedStaff(me)?[UNLINKED_STAFF.title,UNLINKED_STAFF.text]:!canCreateRequest(ctx)?['No person facts waiting','Proposed person facts appear here while they wait for approval.']:['No requests yet',kinds.length?`Ask for leave, a wish or a swap with ${TERMS.newRequest}.`:''],
@@ -458,7 +458,7 @@ function weeklyFields(ctx:Context,form:HTMLElement,chosen=''){
   return async()=>{const weekdays=days.values().map(Number);if(!weekdays.length)throw new Error('Choose at least one day.');
     const ids=coordinator?people.values():[ctx.me.person_id!];if(!ids.length)throw new Error('Choose at least one person.');
     const common={weekdays,start_time:from.input.value,end_time:until.input.value,starts_on:start.input.value,ends_on:end.input.value||null,note:text.input.value};
-    if(ids.length>1){await runBulk({collection:'availability_patterns',noun:['weekly availability','weekly availability'],message:'Weekly availability saved for {n} people.',onDone:()=>ctx.refresh(),
+    if(ids.length>1){await runBulk({collection:'availability_patterns',noun:['weekly availability','weekly availability'],message:n=>`Weekly availability saved for ${plural(n,'person','people')}.`,onDone:()=>ctx.refresh(),
       body:{item_kind:'availability_pattern.propose',common,items:ids.map(id=>({payload:{person_id:id}})),reason:'Weekly availability for several people'}});return;}
     const r=await command<{message:string}>('availability_pattern.propose',{person_id:ids[0],...common});notify(r.message);await ctx.refresh();};
 }
