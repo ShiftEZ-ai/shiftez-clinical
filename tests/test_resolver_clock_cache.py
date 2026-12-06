@@ -185,7 +185,7 @@ def test_resolver_parity_sequential_commitments_cache_isolation_and_freshness(h,
     # A later call with changed dated availability must not inherit the earlier candidate result.
     changed = copy.deepcopy(data)
     person = next(iter(candidates))
-    changed['availability'].append({'person_id': person, 'kind': 'recorded_leave',
+    changed['availability'].append({'id': 'recorded-leave-1', 'person_id': person, 'kind': 'recorded_leave',
                                     'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
     later = issues.best_replacements(changed, targets, candidates)
     assert sum(row['replacement_id'] is not None for row in later) == 1
