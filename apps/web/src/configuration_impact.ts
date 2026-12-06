@@ -2,6 +2,7 @@ import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
+import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
 export type Impact={count?:number;sessions?:Row[]};
@@ -20,6 +21,23 @@ export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false
   // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).
   if(r.cover_limited)return [...lines,note('This preview can only show duties on your schedule.','info')];
   return lines.length?lines:[note('No duties need cover.','info')];
+}
+
+/** Format a credential save's published-impact notice (shared by grant.create, grant.revoke, grant.update_dates,
+ *  eligibility.end and eligibility.update_dates). */
+export function publishedImpactDetails(message:string,result?:Impacts,kind:'grant'|'eligibility'='grant'){
+  const list=result?.published_impact?.sessions||[],hit=Number(result?.published_impact?.count||list.length||0);
+  const duties=plural(hit,'published duty','published duties');
+  const impact=kind==='grant'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
+  return {hit,text:hit?`${message} ${impact} The coordinators are told.`:message,tone:(hit?'warning':'success') as 'warning'|'success',
+    hasPanel:kind==='grant'&&list.length>0};
+}
+/** Announce a credential change and, for grants with affected published duties, offer the shared docked panel. */
+export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant'|'eligibility'='grant',zone=departmentTimeZone()){
+  const {text,tone,hasPanel}=publishedImpactDetails(message,result,kind);
+  const next=hasPanel&&result?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',
+    build:({body})=>{body.append(...coverLines(result,zone,true));}})}:undefined;
+  notify(text,tone,undefined,undefined,next,{undoOnWarning:true});
 }
 
 export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row)=>void|Promise<void>){

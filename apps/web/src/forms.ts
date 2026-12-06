@@ -9,7 +9,7 @@ import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './a
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
-import {configurationImpact} from './configuration_impact.js';
+import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {runBulk} from './bulk_change.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -57,6 +57,27 @@ export function keptAttendance(own:Attendance,was:{start:string;end:string},star
   if(kept.length<2)return {start,end,segments:[],cut:cut||kept.length===1&&(t(kept[0].start)!==s||t(kept[0].end)!==e)};
   kept[0].start=start;kept[kept.length-1].end=end;
   return {start,end,segments:kept,cut};
+}
+const LOCAL_DATETIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const localDateTimeMs=(v:string):number|null=>{if(!LOCAL_DATETIME.test(v))return null;const ms=Date.parse(v+':00Z');return Number.isNaN(ms)?null:ms;};
+const defaultTimingMinutes=(timing:{start_time?:string;end_time?:string}|null|undefined):number=>{
+  if(!timing?.start_time||!timing?.end_time)return 240;
+  const mins=(t:string)=>t==='24:00'?1440:+t.slice(0,2)*60+ +t.slice(3,5);
+  const start=mins(timing.start_time),end=mins(timing.end_time);
+  const diff=end>start?end-start:end+1440-start;
+  return Number.isFinite(diff)&&diff>0?diff:240;
+};
+/** When Session start moves to another day, shift Session end so the duty duration stays intact (falling back to the
+ *  duty type's default duration when Session end was empty or not after the prior start). Same-day start-time edits
+ *  leave Session end alone so extending or trimming a session's start keeps its end. */
+export function shiftedSessionEnd(previousStart:string,nextStart:string,currentEnd:string,fallbackMinutes=240):string|null{
+  const nextMs=localDateTimeMs(nextStart);
+  if(nextMs===null||nextStart===previousStart)return null;
+  const prevMs=localDateTimeMs(previousStart);
+  if(prevMs!==null&&previousStart.slice(0,10)===nextStart.slice(0,10))return null;
+  const endMs=localDateTimeMs(currentEnd);
+  const durationMs=prevMs!==null&&endMs!==null&&endMs>prevMs?endMs-prevMs:Math.max(1,fallbackMinutes)*60000;
+  return new Date(nextMs+durationMs).toISOString().slice(0,16);
 }
 type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
@@ -920,9 +941,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
     const end=field('Session end','datetime-local',base?moved(base.end):`${day}T12:00`,{required:true,step:60});
-    let customTiming=Boolean(base);
+    let customTiming=Boolean(base),lastStart=start.input.value;
     // The end must come after the start: said on the field itself, as the browser shows any field error.
     const order=()=>end.input.setCustomValidity(start.input.value&&end.input.value&&end.input.value<=start.input.value?'The session must end after it starts.':'');
+    // Moving Session start to another day shifts Session end so the duty duration stays intact.
+    start.input.addEventListener('change',()=>{
+      const now=start.input.value;
+      const shifted=shiftedSessionEnd(lastStart,now,end.input.value,defaultTimingMinutes(lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing));
+      if(localDateTimeMs(now)!==null)lastStart=now;
+      if(shifted&&shifted!==end.input.value){end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}
+    });
     for(const input of [start.input,end.input]){input.addEventListener('input',()=>{customTiming=true;});input.addEventListener('change',order);input.addEventListener('input',order);}
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
@@ -931,6 +959,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const day=start.input.value.slice(0,10)||ws.starts_on,next=new Date(day+'T00:00:00Z');
       if(timing.end_time==='24:00'||timing.end_time<timing.start_time)next.setUTCDate(next.getUTCDate()+1);
       start.input.value=day+'T'+timing.start_time;end.input.value=next.toISOString().slice(0,10)+'T'+(timing.end_time==='24:00'?'00:00':timing.end_time);
+      lastStart=start.input.value;
       start.input.dispatchEvent(new Event('change'));end.input.dispatchEvent(new Event('change'));
       return true;
     };
@@ -1104,10 +1133,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:start.input.value,ends_on:end.input.value||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
-      await command(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
+      const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       // Said with Undo (the one Undo registry, api.ts): a record just made is taken back as if never added. Said before the
       // refresh, so a slow refresh cannot hand the Undo to the generic "Saved." fallback.
-      notify(said[kind]);await ctx.refresh();};
+      if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);
+      else notify(said[kind]);
+      await ctx.refresh();};
   },titles[kind]);
 }
 

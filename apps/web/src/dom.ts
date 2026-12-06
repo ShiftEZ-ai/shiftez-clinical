@@ -662,10 +662,27 @@ function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,
  *  never their own query. */
 // Read on first use, not at import: the client's modules also load in Node (tests/test_client_projection.py), with no window.
-let phoneList:MediaQueryList|null=null;
-const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
-export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
-  removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+// Only notify when the 720 px breakpoint is actually crossed: print preview, full-page screenshots and resizes can fire
+// `change` with the same `matches` value, which must not clear the rendered view or redraw sheets/tables.
+let phoneList:MediaQueryList|null=null,lastPhone:boolean|null=null;
+const phoneListeners=new Set<(e:MediaQueryListEvent)=>void>();
+const phoneMedia=()=>{
+  if(phoneList||typeof matchMedia!=='function')return phoneList;
+  phoneList=matchMedia('(max-width: 720px)');
+  lastPhone=phoneList.matches;
+  phoneList.addEventListener?.('change',e=>{
+    const now=typeof e?.matches==='boolean'?e.matches:!!phoneList?.matches;
+    if(now===lastPhone)return;
+    lastPhone=now;
+    for(const listener of [...phoneListeners])listener(e);
+  });
+  return phoneList;
+};
+export const phoneQuery={
+  get matches(){return !!phoneMedia()?.matches;},
+  addEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{if(phoneMedia())phoneListeners.add(listener);},
+  removeEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{phoneListeners.delete(listener);},
+};
 /** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
