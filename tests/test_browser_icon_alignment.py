@@ -123,3 +123,46 @@ def test_phone_targets_are_44px(browser, live_server, h, scheme):
         finally:
             context.close()
     assert not found, '\n'.join(sorted(set(found)))
+
+
+def test_phone_drawer_rows_and_search_fields_are_44px(browser, live_server, h):
+    """W-13 (WCAG 2.2 SC 2.5.5): at 390 x 844, navigation drawer menu rows and search fields each measure >= 44 px
+    tall with zero horizontal overflow."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, 'home')
+        page.get_by_role('button', name='Menu', exact=True).click()
+        expect(page.locator('.sidebar.navigation-open')).to_be_visible()
+        drawer_items = page.evaluate("""() => [...document.querySelectorAll(
+          '.sidebar.navigation-open .nav button, .sidebar.navigation-open .search-trigger, .sidebar.navigation-open .brand-home, .sidebar.navigation-open .drawer-close'
+        )].filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        }).map(el => ({
+          name: (el.getAttribute('aria-label') || el.textContent || el.className).trim().slice(0, 40),
+          height: el.getBoundingClientRect().height,
+        }))""")
+        assert drawer_items, 'expected visible drawer menu rows'
+        short_drawer = [item for item in drawer_items if item['height'] < 44]
+        assert not short_drawer, short_drawer
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        page.keyboard.press('Escape')
+        expect(page.locator('.sidebar.navigation-open')).to_have_count(0)
+
+        for key in ('requests', 'people'):
+            navigate(page, key)
+            expect(page.locator('#main input[type=search]').first).to_be_visible()
+            search_boxes = page.evaluate("""() => [...document.querySelectorAll('#main input[type=search], #main .dt-search-wrap')]
+              .filter(el => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+              }).map(el => ({
+                label: (el.getAttribute('aria-label') || el.className || el.tagName).trim().slice(0, 40),
+                height: el.getBoundingClientRect().height,
+              }))""")
+            assert search_boxes, f'expected visible search field on #{key}'
+            short_search = [box for box in search_boxes if box['height'] < 44]
+            assert not short_search, f'#{key}: {short_search}'
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f'#{key} horizontal overflow'
+    finally:
+        context.close()

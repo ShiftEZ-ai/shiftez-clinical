@@ -416,7 +416,7 @@ export function legend(label='Legend'){
       if(!next)return null;
       if(!next.querySelector(':scope>.lg-more'))legendFits.get(next)?.();  // a key drawn but not painted or fitted yet
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
-  const fit=()=>{
+  const fit=()=>plannerPutBack.fit(()=>{
     width=root.hidden||!root.isConnected?0:root.clientWidth;
     // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
     root.dataset.lgWidth=String(width);
@@ -428,7 +428,7 @@ export function legend(label='Legend'){
     for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
       const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
       more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}};
+      root.append(el('li',{class:'lg-more'},more));}});
   legendFits.set(root,()=>queued?paint():fit());
   observeSize(root,()=>{if(root.clientWidth!==width)fit();});
   const add=(key:string,mark:string|HTMLElement,text:string,order=1,use?:LegendUse)=>{
@@ -634,10 +634,27 @@ function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,
  *  never their own query. */
 // Read on first use, not at import: the client's modules also load in Node (tests/test_client_projection.py), with no window.
-let phoneList:MediaQueryList|null=null;
-const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
-export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
-  removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+// Only notify when the 720 px breakpoint is actually crossed: print preview, full-page screenshots and resizes can fire
+// `change` with the same `matches` value, which must not clear the rendered view or redraw sheets/tables.
+let phoneList:MediaQueryList|null=null,lastPhone:boolean|null=null;
+const phoneListeners=new Set<(e:MediaQueryListEvent)=>void>();
+const phoneMedia=()=>{
+  if(phoneList||typeof matchMedia!=='function')return phoneList;
+  phoneList=matchMedia('(max-width: 720px)');
+  lastPhone=phoneList.matches;
+  phoneList.addEventListener?.('change',e=>{
+    const now=typeof e?.matches==='boolean'?e.matches:!!phoneList?.matches;
+    if(now===lastPhone)return;
+    lastPhone=now;
+    for(const listener of [...phoneListeners])listener(e);
+  });
+  return phoneList;
+};
+export const phoneQuery={
+  get matches(){return !!phoneMedia()?.matches;},
+  addEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{if(phoneMedia())phoneListeners.add(listener);},
+  removeEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{phoneListeners.delete(listener);},
+};
 /** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
@@ -682,7 +699,7 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
   const now=performance.now();
   for(const ref of fittedRows){const r=ref.deref(),f=r&&fitting.get(r);
     if(!r||!f)fittedRows.delete(ref);else if(!r.isConnected&&(r.dataset.fitted||f.seen||now-f.born>30000)){f.stop();fittedRows.delete(ref);fitting.delete(r);}}
-  const fit=()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}};
+  const fit=()=>plannerPutBack.fit(()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}});
   // Any report means the row's container was laid out (shown), including the last one when the page removed it.
   const kids=new MutationObserver(fit);
   // A ResizeObserver reports every observed element once after its first layout: the first fit happens then, without
@@ -860,12 +877,92 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
+/** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
+ *  the person's input, another view, the next draw or the client's own scroll of the planner. After fitting, a newer
+ *  scroll without input becomes the kept position for that scroller. A fit samples either side of a layout measurement
+ *  that temporarily changes what is visible or how much room the grid has. */
+export const plannerPutBack={end:()=>{},fit:(measure:()=>void)=>measure()};
+declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
+export const PLANNER_BOX_CHANGE='planner-box-change';
+export type PlannerScrollAxes={top?:number;left?:number};
+type PlannerScrollWrite={axes:PlannerScrollAxes;relative:boolean;smooth:boolean;finished?:Promise<unknown>};
+export const plannerScrollWrites=new WeakMap<HTMLElement,(write:PlannerScrollWrite)=>void>();
+function plannerBoxScrolled(box:HTMLElement,behavior:string,axes:PlannerScrollAxes,relative:boolean,result:unknown){
+  const watch=plannerScrollWrites.get(box);if(!watch)return;
+  const smooth=behavior==='smooth'||(behavior==='auto'&&getComputedStyle(box).scrollBehavior==='smooth');
+  watch({axes,relative,smooth,finished:result instanceof Promise?result:undefined});
+}
+const scrollNumber=(value:number)=>Number.isFinite(value)?value:0;
+// A custom element reacts inside a style write. Read the actual range before a second write can grow it again.
+if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box')){
+  class PlannerScrollBox extends HTMLElement{
+    static observedAttributes=['style','class','hidden'];
+    private changed(){this.dispatchEvent(new Event(PLANNER_BOX_CHANGE));}
+    attributeChangedCallback(){if(this.isConnected)this.changed();}
+    connectedCallback(){this.changed();}
+    disconnectedCallback(){this.changed();}
+  }
+  // The native scroll event is queued. Sample a completed CSSOM move before the caller can erase its offset.
+  for(const axis of ['scrollTop','scrollLeft'] as const){
+    Object.defineProperty(PlannerScrollBox.prototype,axis,{
+      configurable:true,enumerable:true,
+      get(this:HTMLElement){return Reflect.get(Element.prototype,axis,this);},
+      set(this:HTMLElement,value:number){
+        if(!plannerScrollWrites.has(this)){Reflect.set(Element.prototype,axis,value,this);return;}
+        const axes=axis==='scrollTop'?{top:scrollNumber(+value)}:{left:scrollNumber(+value)};
+        // The native method uses the same auto behavior as the setter and can signal completion even without motion.
+        const result=Reflect.apply(Element.prototype.scrollTo,this,[axes]);
+        plannerBoxScrolled(this,'auto',axes,false,result);
+      }
+    });
+  }
+  for(const name of ['scroll','scrollTo','scrollBy'] as const){
+    PlannerScrollBox.prototype[name]=function(this:HTMLElement,...args:unknown[]){
+      const native=Element.prototype[name];
+      if(!plannerScrollWrites.has(this))return Reflect.apply(native,this,args);
+      const options=args[0],axes:PlannerScrollAxes={};let behavior='auto',converted=false;
+      // Observe each Web IDL conversion once, and commit intent only after the last coordinate succeeds.
+      const convert=(axis:keyof PlannerScrollAxes,value:unknown)=>{
+        const offset=+(value as number);
+        axes[axis]=scrollNumber(offset);
+        if(axis==='top')converted=true;
+        return offset;
+      };
+      if(args.length>=2){
+        const top=args[1];
+        if(typeof options==='number'&&typeof top==='number'){
+          convert('left',options);convert('top',top);
+        }else{
+          args[0]={valueOf:()=>convert('left',options)};
+          args[1]={valueOf:()=>convert('top',top)};
+        }
+      }else if(options==null)converted=true;
+      else if(typeof options==='object'||typeof options==='function'){
+        args[0]=new Proxy({},{get:(_,key)=>{
+          const value=Reflect.get(options,key);
+          if(key==='behavior'&&value!==undefined){behavior=`${value}`;return behavior;}
+          if((key==='left'||key==='top')&&value!==undefined)return convert(key,value);
+          if(key==='top')converted=true;
+          return value;
+        }});
+      }
+      const result=Reflect.apply(native,this,args);
+      if(converted)plannerBoxScrolled(this,behavior,axes,name==='scrollBy',result);
+      return result;
+    };
+  }
+  customElements.define('planner-scroll-box',PlannerScrollBox);
+}
+/** The client's own scroll of anything in the Schedule's planner (a session or cell brought into view): the put-back ends
+ *  first, or the next size change would put the older place back. Every such scroll goes through here. */
+export function scrollPlannerTo(n:Element|null|undefined,how:ScrollIntoViewOptions){
+  if(!n?.isConnected)return;if(n.closest('#main .planner-main'))plannerPutBack.end();n.scrollIntoView(how);}
 let explained:Element[]=[];
 /** Side panels: the item a panel explains stays highlighted (where it is drawn) while the panel is open. */
 export const panelHighlight={
   /** `scroll`: bring the first one into view (a side panel's ↑ ↓ moving through a list). Rows and cards are outlined. */
   highlight(elements:Iterable<Element>,scroll=false){panelHighlight.clear();explained=[...elements];for(const n of explained)n.classList.add('is-explained');
-    if(scroll)explained[0]?.scrollIntoView({block:'nearest'});},
+    if(scroll)scrollPlannerTo(explained[0],{block:'nearest'});},
   clear(){for(const n of explained)n.classList.remove('is-explained');explained=[];},
 };
 /** Anchored popover. Closes on Escape, outside click or when another opens; focus returns to the anchor.
@@ -1397,12 +1494,12 @@ export function enhanceTooltips(){
     if(!hoverNode?.contains(e.target as Node))dismiss();
   },true);
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
-    const modal=e.target instanceof Element?e.target.closest('dialog[open]'):null;
-    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard. Nor may help on
-    // a control behind that modal (shown while the modal was still loading; the next frame's hit test drops it).
-    const modalEscape=!!modal&&(!hoverTarget||!modal.contains(hoverTarget)
+    const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
+    // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
+    // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
+    const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
       ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
-    if(!helpFromFocus&&!modalEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+    if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
@@ -1675,7 +1772,7 @@ const OVER='footer-over',watched=new WeakSet<HTMLElement>(),FOOTER_MORE:MoreWord
 // The first item (a list's count, a rota's health pills as one) always stays.
 const statusItems=(status:HTMLElement)=>[...status.children].flatMap(n=>n.classList.contains('footer-key')?[]:n.classList.contains('health-pills')?[...n.children]:[n])
   .filter(n=>n.children.length||n.textContent?.trim()) as HTMLElement[];
-function fitFooter(slot:HTMLElement){
+function fitFooter(slot:HTMLElement){plannerPutBack.fit(()=>{
   const status=slot.querySelector<HTMLElement>(':scope>.footer-status');
   if(!status||status.dataset.lending!==undefined)return;
   const items=statusItems(status);items.forEach(i=>i.classList.remove(OVER));
@@ -1698,7 +1795,7 @@ function fitFooter(slot:HTMLElement){
   for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
   status.classList.remove('measuring');
   if(focused&&key&&!key.hidden)key.focus({preventScroll:true});
-}
+});}
 /** The key button's popover lists the hidden items (moved in while it is open, back in place when it closes). */
 function lendOverflow(key:HTMLElement,panel:HTMLElement){
   const status=key.closest<HTMLElement>('.footer-status'),over=status?statusItems(status).filter(i=>i.classList.contains(OVER)):[];
@@ -1733,12 +1830,12 @@ export function trackStatusFooter(footer:HTMLElement|null){
     .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
+  const place=()=>plannerPutBack.fit(()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
     if(topbar)document.documentElement.style.setProperty('--topbar-height',`${topbar.getBoundingClientRect().height}px`);
     document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
     document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
     document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
-    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
+    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
   let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};
@@ -2301,19 +2398,23 @@ export function askDirtyDialog(then?:()=>void){
   const d=open[at];guards.get(d)!.tryCloseThen(()=>{closers.get(d)?.();then?.();});
   return true;
 }
-/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button;
- *  never on the header's Close, which the browser would pick. Fields a form draws a moment later still get the focus,
- *  unless the person already moved it. */
+/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
+ *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
+ *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
+ *  first other control is taken only once that moment has passed. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
-  const pick=()=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>visible(n)&&!n.closest('[inert],[hidden]'))
-    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible);
+  const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
+  const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
+    ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
-  const settle=()=>{if(!dialog.open)return false;const target=pick();if(!target)return false;
+  const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
-  if(!settle())requestAnimationFrame(()=>{settle();});
+  if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog, noted when it opens: the control, its row key, the record row it sits in and its name. */
 type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string};

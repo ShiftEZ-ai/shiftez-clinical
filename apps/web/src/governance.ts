@@ -466,7 +466,7 @@ function urgentSection(ctx:Context,routes:Row[],phone=false):HTMLElement{
   const who=steps.map(st=>`${plural(st.approvals_required||1,roleLabel(st.role||APPROVER_ROLE).toLowerCase())}`).join(', then ');
   const change=permitted(ctx,CAPABILITY.ADMIN)&&!phone?button(live?'Change…':'Set up…',()=>routeForm(ctx,live,!!live,true),'secondary'):null;
   return el('section',{class:'urgent-route'},sectionHead('Urgent approval','',change),
-    el('p',{class:'panel urgent-route-state'},steps.length?badge('On','ok'):badge('Off','neutral'),
+    el('div',{class:'panel urgent-route-state'},steps.length?badge('On','ok'):badge('Off','neutral'),
       el('span',{},steps.length?`${who} notified at once`:'Urgent is not offered on published rotas')));
 }
 
