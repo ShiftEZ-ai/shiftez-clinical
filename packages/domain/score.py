@@ -712,7 +712,7 @@ def placement_effects(data, validation, shift_id, person_ids, options=None, *, b
     the caller bounds the work. No stability baseline is invented for saved rotas."""
     from .validation import evaluate, prepare_assignment_trials, supervision_commitments
     # Retained assignments keep their times/segments throughout these add/remove trials.
-    data = {**prepare_assignment_trials(data), '_participation_cache': {}}
+    data = {**prepare_assignment_trials(data), '_participation_cache': {}, '_assignment_presence_cache': {}}
     shift = next(s for s in data['shifts'] if s['id'] == shift_id)
     base = base_score if base_score is not None else schedule_score(data, validation, options, baseline=baseline, limit=0)
     granted = wish_outcomes(data)

@@ -105,7 +105,8 @@ def test_replace_prepared_trials_match_fresh_verdicts_and_leave_the_snapshot_int
 
     def fresh(view, **kwargs):
         view = {key: value for key, value in view.items() if key not in {
-            '_trial_boundary_inputs', '_participation_cache', '_reuse_supervision_commitments'}}
+            '_trial_boundary_inputs', '_participation_cache', '_assignment_presence_cache',
+            '_reuse_supervision_commitments'}}
         if '_partial' in view:
             view['_partial'] = {key: value for key, value in view['_partial'].items() if key != 'setup_cache'}
         return evaluate(view, **{key: value for key, value in kwargs.items() if key not in {'trial_cache', 'session_cache'}})
@@ -122,6 +123,60 @@ def test_replace_prepared_trials_match_fresh_verdicts_and_leave_the_snapshot_int
     removal = {**data, 'shifts': [{**shift, 'participants': [p for p in shift['participants'] if p is not seat]}]}
     checked = evaluate(trial(removal, removal['shifts'][0], proposal))
     assert not checked['valid'] and any(f['rule_id'] == quota['id'] for f in checked['findings'])
+
+
+@pytest.mark.parametrize('staff_on_peer', [True, False], ids=['peer-retained', 'peer-omitted'])
+def test_weekly_cover_on_fixed_supervised_duties_matches_fresh_replacement_trials(h, monkeypatch, staff_on_peer):
+    from packages.domain.feasibility import compare_findings
+    from packages.domain.validation import participation_for
+    from .test_source_parity_staffing import policy, tree
+
+    w, _, target, trainee, supervisor, staff = world(h)
+    result = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00',
+                     people=[staff] if staff_on_peer else [], typ=target['assignment_type_id'])
+    data = h.snapshot(result['workspace'])
+    target, peer = data['shifts']
+    data['organisation']['week_start'] = 6
+    substitute, outgoing = m.uid(), m.uid()
+    for pid, original, name in ((substitute, trainee, 'Candidate B'), (outgoing, staff, 'Outgoing')):
+        data['people'][pid] = {**data['people'][original], 'id': pid, 'display_name': name}
+        for key in ('memberships', 'eligibilities'):
+            data[key].extend([{**row, 'id': m.uid(), 'person_id': pid}
+                              for row in data[key] if row['person_id'] == original])
+    data['people'][staff]['display_name'] = 'Candidate A'
+    seat = {**target['participants'][0], 'id': m.uid(), 'person_id': outgoing}
+    target['participants'].append(seat)
+    for shift in (target, peer):
+        shift['series_snapshot'] = {'definition': {
+            'usual_assignees_fixed': True, 'default_person_ids': [supervisor, staff, outgoing]}}
+    # The higher tier has a structural opening on the peer duty only. Neither replacement fills it.
+    data['availability'].append({'id': m.uid(), 'person_id': trainee, 'kind': 'actual_absence',
+                                 'start': target['start'], 'end': target['end']})
+    rule = policy(data, {'kind': 'minimum_cover', 'minimum': 1, 'when_person_ids': [staff, substitute],
+                         'selection_period': 'week', 'selection_order': [tree('person_ids', trainee),
+                                                                         tree('person_ids', supervisor)]})
+    data['policies'] = [rule]
+    before = copy.deepcopy(data)
+    index = staffing.people_index(data)
+    monkeypatch.setattr(staffing, 'people_index', lambda _: index)
+    rows, slot = staffing.check_people(data, target, seat, {staff, substitute})
+    assert [row['person_id'] for row in rows] == [staff, substitute]
+
+    a, b = aware(peer['start']), aware(peer['end'])
+    assert index['fast']['_participation_cache'][(trainee, peer['id'], a, b)] == 'trainee'
+    assert participation_for(index['fast'], trainee, peer, a, b) == participation_for(data, trainee, peer, a, b)
+    baseline = evaluate(data, explain_findings=False)
+    removal = {**data, 'shifts': [{**target, 'participants': target['participants'][:1]}, peer]}
+    for row in rows:
+        proposal = (row.get('supervision') or {}).get('proposal') or {**slot, 'person_id': row['person_id']}
+        evaluated = evaluate(trial(removal, target, proposal), explain_findings=False)
+        expected = compare_findings(baseline, evaluated, severities=('error', 'warning'))['new_or_worse_findings']
+        assert [(f['code'], f['shift_id']) for f in expected] == [('SCOPED_COVERAGE_GAP', target['id'])]
+        assert row['status'] == 'blocked' and not row['fills'], row
+        fields = ('code', 'severity', 'rule_id', 'detail', 'start', 'end')
+        assert [{k: f[k] for k in fields} for f in row['findings']] == [{k: f[k] for k in fields} for f in expected]
+    assert rows[1]['supervision']['proposal']['supervisor_person_id'] == supervisor
+    assert data == before
 
 
 @pytest.mark.parametrize('pairing_only', [True, False], ids=['choices', 'whole-rota'])

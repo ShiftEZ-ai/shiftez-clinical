@@ -2269,11 +2269,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         data['_supervision_commitments'].setdefault(pid, []).append((shift['id'], a, b))
     else:
         presence = {}
-        # Swap trials change only person IDs: reservation times and planned presence stay immutable for the lookup.
-        participation_cache = data.get('_participation_cache')
+        # Assignment-copy trials retain each cached seat's reservation times and planned presence.
+        presence_cache = data.get('_assignment_presence_cache')
         for shift in shifts:
             for person in shift["participants"]:
-                cached = participation_cache.get(person['id']) if participation_cache is not None else None
+                cached = presence_cache.get(person['id']) if presence_cache is not None else None
                 if cached is None:
                     a, b = aware(person['start']), aware(person['end'])
                     try:
@@ -2281,8 +2281,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     except ValueError:
                         intervals = None
                     cached = a, b, intervals
-                    if participation_cache is not None:
-                        participation_cache[person['id']] = cached
+                    if presence_cache is not None:
+                        presence_cache[person['id']] = cached
                 a, b, intervals = cached
                 pid = person['person_id']
                 commitments[pid].append((shift, person, a, b))

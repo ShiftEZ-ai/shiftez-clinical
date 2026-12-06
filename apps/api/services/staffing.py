@@ -543,9 +543,11 @@ def people_index(source):
     fast = prepare_assignment_trials(source)
     for key in ('_restriction_interval_cache', '_scope_matches_cache',
                 '_coverage_availability_cache', '_candidate_absence_cache',
-                '_qualification_failures_cache'):
+                '_qualification_failures_cache', '_participation_cache',
+                '_categories_cache', '_capabilities_cache', '_series_candidate_cache', '_staffing_selection_cache'):
         # Keep measured trial reuse inside this request-local snapshot only.
         fast[key] = {}
+    fast.pop('_assignment_presence_cache', None)  # Multi-session indexes can try the same candidate with different times.
     # A read-only caller may have carried a private prepared index from an earlier snapshot; facts must be current.
     fast['_person_rows'] = index_person_rows(fast)
     fast['_supervision_commitments'] = supervision_commitments(fast)
@@ -777,7 +779,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     if index is None:
         index = people_index(source)
         # All trials for this session keep reservation times and planned presence, including across pairings.
-        index['fast']['_participation_cache'] = {}
+        index['fast']['_assignment_presence_cache'] = {}
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced)
@@ -928,6 +930,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                                for row in index['fast']['shifts'] if row['id'] in baseline_ids]
             baseline_data = {**index['fast'], 'shifts': baseline_shifts, 'focus_ids': sorted(baseline_ids),
                              '_skip_staffing_quota': True,
+                             '_staffing_selection_source': index['fast'],
                              '_supervision_commitments': supervision_commitments(
                                  {**index['fast'], 'shifts': baseline_shifts}),
                              '_reuse_supervision_commitments': True}
@@ -1152,7 +1155,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         reduced.update(_active_policies=reduced['policies'], _counted_policies=counting_views(reduced, reduced['policies']),
                        _person_rows=index_person_rows(reduced), _policy_group_tiers=policy_group_tiers(reduced['policies']),
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache=policy_applies_cache,
-                       _staffing_selection_cache={})
+                       _participation_cache={}, _series_candidate_cache={}, _categories_cache={}, _capabilities_cache={},
+                       _staffing_selection_source=index['fast'])
         base_trial = {**reduced, 'shifts': keep}
         candidate_commitments = _trial_supervision_commitments(
             {**base_trial, '_supervision_commitments': supervision_commitments(base_trial)},
@@ -1209,8 +1213,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,
                     '_skip_staffing_quota': True,
-                    'focus_ids': [shift['id']], '_policy_group_tiers': index['fast']['_policy_group_tiers'],
-                    '_staffing_selection_cache': {}}
+                    'focus_ids': [shift['id']], '_policy_group_tiers': index['fast']['_policy_group_tiers']}
             covered = evaluate({**trial_data, **full},
                                explain_findings=False, session_cache=session_cache_for(full['policies']),
                                trial_cache=trial_cache)
@@ -1343,7 +1346,7 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
                 return False
         return True
 
-    source = {**source, '_participation_cache': {}}
+    source = {**source, '_participation_cache': {}, '_assignment_presence_cache': {}}
     best, session_cache, trial_cache = None, {}, {}
     for row in checked:
         if row['person_id'] == selected_score['person_id'] or row['status'] == 'blocked':
