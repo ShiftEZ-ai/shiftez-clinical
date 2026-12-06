@@ -7,7 +7,7 @@ import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.j
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelWords,levelTip} from './rule_view.js';
+import {levelWords,levelTip,UNRESOLVED} from './rule_view.js';
 import {TERMS} from './terms.js';
 import {get} from './api.js';
 import {linesOf,lineWords,settingsOf,specificFirst,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
@@ -33,6 +33,8 @@ const termField=(f:string)=>f==='eligible_service_ids'?'service_ids':f;
 const FIELD=new Map<string,{label:string;kind:string}>(CONDITION_FIELD_DEFINITIONS.map(d=>[d.key,{label:d.label,kind:d.kind}]));
 const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 const REVIEW='This record does not approve, change or activate any rule.';
+// Above the rules when any printed strength couldn't be read (UNRESOLVED): the pack is not ready to sign.
+const UNREAD='Some strengths couldn’t be read. Reload the pack before signing it.';
 const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
 /** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists
@@ -41,16 +43,19 @@ export type RuleScope={name:string;entries:Entry[];filters:string[];all?:boolean
 type Printed={r:RuleSummary;e?:Entry;name:string;level:string;lines:RuleLine[];words:string[]};
 
 /** The pack's content for a scope: the rules in force among those the view lists, and the generated definitions. */
-function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer){
+function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer,captured:boolean){
   const byId=new Map(scope.entries.map(e=>[e.id,e])),rules=d.rules??[],returned=new Set(rules.map(r=>r.rule_id));
+  // Heading, lines and Definitions read the catalogue's applied strengths for the rule in force; a captured source keeps
+  // its stored levels.
+  const applied=(e:Entry)=>captured?undefined:e.applied_strengths;
   const printed:Printed[]=rules.map(r=>{const e=byId.get(r.catalogue_id||''),ids=new Set(r.line_ids??[]);
     const lines=e?linesOf(e).filter(l=>ids.has(l.id)).sort((a,b)=>specificFirst(a)-specificFirst(b)):[];
-    const level=(e&&ruleLevels(e,lines).map(levelWords).join(' and '))||levelWords(r.level);
-    return {r,e,name:e?.name||r.summary_short||r.summary_sentence,level,lines,words:e?lines.map(l=>lineWords(e,l,names,Infinity,settingsOf(e))):[]};});
+    const level=(e&&ruleLevels(e,lines,applied(e)).map(levelWords).join(' and '))||levelWords(r.level);
+    return {r,e,name:e?.name||r.summary_short||r.summary_sentence,level,lines,words:e?lines.map(l=>lineWords(e,l,names,Infinity,settingsOf(e),applied(e)?.[l.id])):[]};});
   // The view can list rules not in force (a proposal, unsaved changes, off or ended): they are left out and counted.
   const left=scope.entries.filter(e=>!e.rule||!returned.has(String(e.rule.id))).length;
   // Reading these rules: each strength the printed lines use (mandatory first), Safety, and how lines combine.
-  const strengths=[...new Set(printed.flatMap(p=>p.e?p.lines.flatMap(l=>ruleLevels(p.e!,[l])):[p.r.level]))].sort((a,b)=>Number(b==='mandatory')-Number(a==='mandatory'));
+  const strengths=[...new Set(printed.flatMap(p=>p.e?p.lines.flatMap(l=>ruleLevels(p.e!,[l],applied(p.e!),true)):[p.r.level]))].sort((a,b)=>Number(b==='mandatory')-Number(a==='mandatory'));
   const used=[...new Map(printed.filter(p=>p.e).map(p=>[p.e!.id,p.e!])).values()];
   const combine=[[true,'Lines of a safety rule'],[false,'Lines of other rules']] as const;
   const reading:[string,string][]=[...strengths.map(l=>[levelWords(l),levelTip(l)] as [string,string]),
@@ -64,7 +69,7 @@ function packOf(d:DepartmentRules,scope:RuleScope,ctx:Context,names:Namer){
     const row=f==='tags'?names.tag(value):(ctx.catalogues[def.kind]||[]).find(r=>String(r.id)===value);
     terms.set(key,[`${def.label} · ${names.label(field,value).replace(/^#/,'')}`,String(row?.description||'')]);}
   const termList=[...terms.values()].sort((a,b)=>a[0].localeCompare(b[0]));
-  return {printed,left,reading,kinds,terms:termList,bare:termList.filter(([,t])=>!t).length};
+  return {printed,left,reading,kinds,terms:termList,bare:termList.filter(([,t])=>!t).length,unread:strengths.includes(UNRESOLVED)};
 }
 
 /** The Rules host: `scope` reads a view (null: the one on screen) without changing the page behind the dialog. */
@@ -80,7 +85,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
   async function pages(s:Print):Promise<Paged>{
     const scope=o.scope(s.view_id),ids=scope.all?null:[...new Set(scope.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[]))].sort();
     if(ids&&ids.length>DEPARTMENT_EXPLAINED_RULE_ID_LIMIT)throw new Error(`This view lists more than ${DEPARTMENT_EXPLAINED_RULE_ID_LIMIT} rules. Narrow it with Search or Filter to print it.`);
-    const d=await read(ids),pack=packOf(d,scope,ctx,names),inc=(k:Include)=>s.include.includes(k);
+    const d=await read(ids),pack=packOf(d,scope,ctx,names,captured),inc=(k:Include)=>s.include.includes(k);
     const day=formatDate(d.at,'UTC'),fp=ruleSet(d.fingerprint),n=pack.printed.length;
     // Approved person exceptions in force on the day are part of the rule set; none, and the wording stays as it was.
     const rules=`${plural(n,'rule')}${d.person_exception_count>0?` · ${plural(d.person_exception_count,'person exception')}`:''}`;
@@ -92,7 +97,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
       const name=`Rules ${d.at} ${scope.name}${captured?' (draft, not in force)':''}.txt`;
       const defs=(label:string,rows:[string,string][])=>rows.length?[label,...rows.map(([a,b])=>`- ${a}${b?`: ${b}`:''}`),'']:[];
       const head=[...(inc('title')?[scope.name]:[]),[inc('title')?ctx.me.department.name:'',`Rules on ${day}`,inc('status')?status:''].filter(Boolean).join(' · '),
-        ...(inc('filters')&&scope.filters.length?['Filtered: '+scope.filters.join(' · ')]:[]),set,''];
+        ...(inc('filters')&&scope.filters.length?['Filtered: '+scope.filters.join(' · ')]:[]),set,'',...(pack.unread?[UNREAD,'']:[])];
       const tail=[...(inc('key')?['Definitions','',...defs('Reading these rules',pack.reading),...defs('Rule kinds',pack.kinds),...defs('Terms',pack.terms)]:[]),
         ...(inc('signature')?['Review',REVIEW,'Reviewer: ________________  Role: ________________','Date: ________________  Signature: ________________',
           `Decision: ${DECISIONS.map(x=>`[ ] ${x}`).join('  ')}`,'Comments: ________________________________','________________________________',signed,'']:[]),
@@ -106,7 +111,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;views:{i
         p.r.safety?el('span',{class:'rp-safety'},icon('lock'),'Safety'):'',el('span',{class:'grow'}),p.r.revision!=null?el('span',{class:'rp-rev'},`rev ${p.r.revision}`):''),
       el('p',{},p.r.unexplained?TERMS.ruleUnexplained:p.r.summary_sentence),p.words.length?el('ul',{},...p.words.map(w=>el('li',{},w))):'');
     const groups=[...d.groups??[]].sort((a,b)=>a.order-b.order),known=new Set(groups.map(g=>g.key));
-    const blocks:HTMLElement[]=[...groups.flatMap(g=>keep(el('h3',{},`${g.letter}. ${g.label}`),pack.printed.filter(p=>p.r.question_group===g.key).map(rule))),
+    const blocks:HTMLElement[]=[...(pack.unread?[el('p',{class:'rp-unread',role:'note'},UNREAD)]:[]),...groups.flatMap(g=>keep(el('h3',{},`${g.letter}. ${g.label}`),pack.printed.filter(p=>p.r.question_group===g.key).map(rule))),
       ...pack.printed.filter(p=>!known.has(p.r.question_group)).map(rule),
       ...keep(el('h3',{},'Conflicts'),(d.conflicts??[]).map(c=>el('p',{class:'rp-conflict'},`${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`)))];
     if(inc('key')){const part=(label:string,rows:[string,string][])=>keep(el('div',{class:'rp-k'},label),rows.map(([a,b])=>el('div',{class:'rp-def'},el('strong',{},a),el('span',{},b))));

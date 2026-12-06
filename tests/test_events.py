@@ -758,14 +758,15 @@ def input_revisions(h):
 
 def semantic_fingerprints(h, workspace):
     from apps.api import snapshots
-    from apps.api.services import planning, reviews
+    from apps.api.services import planning
     from packages.domain.input_manifest import manifest
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, workspace['id'])
         data = snapshots.domain_snapshot(db, row)
         check = planning.revalidate(db, row, store=False)
-        return (check['fingerprint'], reviews.fingerprint(db, row),
-                snapshots.fingerprints(db, [row])[row.id], manifest(data)['token'])
+        semantic = manifest(data, include_review=True)
+        return (check['fingerprint'], snapshots.fingerprint(db, row),
+                snapshots.fingerprints(db, [row])[row.id], semantic['token'], semantic['review_token'])
 
 
 def test_nonblocking_event_create_edit_and_rsvp_leave_rota_inputs_current(h):

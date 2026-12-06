@@ -83,7 +83,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
-  rule's strength one wording (`levelWords`: Mandatory, Advisory · high); "open places", "Fix list" and "session" are the
+  rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
+  couldn’t be read); "open places", "Fix list" and "session" are the
   only names for those things. `tests/test_web_copy.py` refuses the old synonyms (Blocking, Rule issue, Rule broken,
   Needs review, need staff, fix list, shift) in user-visible text. Counts, plurals and times read `plural` and `duration`.
 - One status per record: a rota shows exactly one state badge (`rotaStatusPill`); a review the server
@@ -265,6 +266,7 @@ and a desktop window narrowed below it gets the same rule at once.
   approval review at once (`#schedule?approve=<rota>`, the one `phone` exception for approvers and programme leads):
   the combined rota in one section per scheduling group, each adjustment and acknowledged gap quoted with its author,
   Accept / Reject per item (a rejection needs its reason) and one primary, Approve rota or Return to coordinator.
+  The workspace's decision permission controls review actions and direct opening on every view.
   Private drafts, merging, group planning and Submit stay desktop work.
 - **Everything else is for a desktop** (Schedule planning and the Fix list's All checks table, People, Programmes, Insights, Rules,
   Configuration, Access & approvals, System): it shows "Best on a desktop", one line naming the page ("Rules is built
@@ -1164,7 +1166,7 @@ cleared at sign-out.
   A schema refusal from the server shows the server's field messages, never "the highlighted fields" when none are.
 - Required and optional fields are marked in words, the fewer kind only (`markFields`, `fieldCue` in dom.ts; WCAG
   3.3.2): when most fields are required, the optional ones say "(optional)"; otherwise the required ones say
-  "(required)". No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
+  "(required)" (when every field is required or every field is optional, nothing is stamped on the labels). No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
   required state is the field's own `required`, "(optional)" is its description. Switches, read-only fields and choice
   groups that always hold a value are neither. A label that already says "(optional)" by hand counts and stays.
 - Names are isolated: a shown name or label sits in a `<bdi>` (`bidi` in dom.ts; each " · " part of a label

@@ -124,8 +124,8 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                     expect(sections).to_have_count(len(permitted))
                     assert set(sections.evaluate_all('ns => ns.map(n => n.dataset.section)')) == permitted
                     page.evaluate("location.hash='configuration/department'")
-                    expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'integrations')
-                    expect(page).to_have_url(re.compile(r'#configuration/integrations$'))
+                    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+                    expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
                     expect(page.locator('#main .config-pane[data-kind=department]')).to_have_count(0)
                 if key in ROLE_TABS.get(role, {}):
                     # A tab may carry a count beside its name (Access & approvals: People & roles · N).

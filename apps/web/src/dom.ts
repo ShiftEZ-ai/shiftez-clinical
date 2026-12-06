@@ -634,10 +634,27 @@ function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,
  *  never their own query. */
 // Read on first use, not at import: the client's modules also load in Node (tests/test_client_projection.py), with no window.
-let phoneList:MediaQueryList|null=null;
-const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
-export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
-  removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+// Only notify when the 720 px breakpoint is actually crossed: print preview, full-page screenshots and resizes can fire
+// `change` with the same `matches` value, which must not clear the rendered view or redraw sheets/tables.
+let phoneList:MediaQueryList|null=null,lastPhone:boolean|null=null;
+const phoneListeners=new Set<(e:MediaQueryListEvent)=>void>();
+const phoneMedia=()=>{
+  if(phoneList||typeof matchMedia!=='function')return phoneList;
+  phoneList=matchMedia('(max-width: 720px)');
+  lastPhone=phoneList.matches;
+  phoneList.addEventListener?.('change',e=>{
+    const now=typeof e?.matches==='boolean'?e.matches:!!phoneList?.matches;
+    if(now===lastPhone)return;
+    lastPhone=now;
+    for(const listener of [...phoneListeners])listener(e);
+  });
+  return phoneList;
+};
+export const phoneQuery={
+  get matches(){return !!phoneMedia()?.matches;},
+  addEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{if(phoneMedia())phoneListeners.add(listener);},
+  removeEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{phoneListeners.delete(listener);},
+};
 /** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
@@ -2473,11 +2490,13 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
   const said=(e as {code?:string}).code==='SCHEMA_INVALID'&&Array.isArray(d)?[...new Set(d.map(x=>detailWords(x as {field?:unknown;message?:unknown},label).trim()).filter(Boolean))]:[];
   return said.length?said.slice(0,3).join(' · '):(e as Error).message;
 }
-/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind. When most
- *  fields are required, the optional ones say "(optional)"; otherwise the required ones say "(required)". A switch or a
- *  choice group that always holds a value is neither; a read-only field is not counted. Pure, for Node tests. */
+/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind (the exception, not the rule). When most
+ *  fields are required, the optional ones say "(optional)"; when most are optional (or tied), the required ones say
+ *  "(required)". When every field is required or every field is optional, nothing is stamped on the labels (native
+ *  `required` still carries the required state). A switch or a choice group that always holds a value is neither; a
+ *  read-only field is not counted. Pure, for Node tests. */
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
-  return !required?null:optional&&required>optional?'optional':'required';
+  return !required||!optional?null:required>optional?'optional':'required';
 }
 const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.

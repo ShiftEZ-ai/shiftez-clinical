@@ -522,8 +522,7 @@ def test_publish_rejects_inputs_changed_after_read_basis(backend, monkeypatch):
         return result
     monkeypatch.setattr(commands, 'expected', changed)
     result = h.lifecycle(w, 'publish', status=409)
-    # Scheduling-only drift retains the actual approval refusal of the previous publish path.
-    assert result['error']['code'] == 'STALE_APPROVAL'
+    assert result['error']['code'] == 'STALE_INPUTS'
     assert changed_inputs == [True]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, w['id']).status == 'approved'
