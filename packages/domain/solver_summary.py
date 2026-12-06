@@ -70,6 +70,8 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s) and s['id'] in focus}
     policy_names = {p['id']: p['name'] for p in data['policies']}
+    categories = data.get('_duty_categories') or data.get('categories', {})
+    capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
     reasons = {}
     decisive = set()
     proven_places = defaultdict(dict)
@@ -94,11 +96,11 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
             service = data.get('services', {}).get(exclusion.get('service_id'), {}).get('name')
             return label + (f' for {service}' if service else '')
         if code == 'RANK_NOT_ALLOWED':
-            ranks = [data.get('categories', {}).get(cid, {}).get('name')
+            ranks = [categories.get(cid, {}).get('name')
                      for cid in exclusion.get('allowed_category_ids', [])]
             return label + (' (allowed: ' + ', '.join(rank for rank in ranks if rank) + ')' if any(ranks) else '')
         if code == 'CAPABILITY_NOT_GRANTED':
-            capability = data.get('capabilities', {}).get(exclusion.get('capability_id'), {}).get('name')
+            capability = capabilities.get(exclusion.get('capability_id'), {}).get('name')
             return f'missing required skill: {capability}' if capability else label
         if code == 'RESTRICTION' and policy_names.get(exclusion.get('rule_id')):
             return 'restricted by ' + policy_names[exclusion['rule_id']]
