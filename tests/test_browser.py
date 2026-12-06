@@ -232,7 +232,12 @@ def browser(chromium,request):
     gc_was_enabled=gc.isenabled()
     gc.disable()
     request.addfinalizer(lambda:(gc.collect(),gc_was_enabled and gc.enable()))
-    clocked=Clocked(raw)
+    coverage=None
+    if coverage_folder:=os.getenv("UI_COVERAGE_DIR"):
+        from .ui_coverage import UICoverage
+        coverage=UICoverage(coverage_folder,request.node.nodeid)
+        request.addfinalizer(coverage.write)
+    clocked=Clocked(raw,coverage)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -264,15 +269,19 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser):
+    def __init__(self,browser,coverage=None):
         self._browser=browser
+        self.coverage=coverage
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
+        if self.coverage is not None or coverage_inventory:
+            from .ui_coverage import install
+            install(context, None if coverage_inventory else self.coverage)
         context.set_default_timeout(ACTION_MS);context.set_default_navigation_timeout(PAGE_LOAD_MS)
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
@@ -331,8 +340,9 @@ class Traced:
         if self.trace_folder:
             context.tracing.start(snapshots=True,sources=False)
         close=context.close
+        flush_coverage = getattr(self, "coverage", None) is not None and not options.get("coverage_inventory")
         def close_keeping_trace(**kwargs):
-            self.close_context(context, close, **kwargs)
+            self.close_context(context, close, flush_coverage=flush_coverage, **kwargs)
         context.close=close_keeping_trace
         self.open[context]=pending
         return context
@@ -341,7 +351,7 @@ class Traced:
         return any(getattr(self.node, "rep_"+phase, None) and getattr(self.node, "rep_"+phase).failed
                    for phase in ("setup", "call"))
 
-    def close_context(self, context, close, **kwargs):
+    def close_context(self, context, close, *, flush_coverage=False, **kwargs):
         error = sys.exception()
         failed = error is not None or self.failed()
         if error is not None:
@@ -353,6 +363,12 @@ class Traced:
             message = f"{detail}. Closing the browser context."
             self.node.user_properties.append(("browser_cleanup", message))
             print(message)
+        if flush_coverage:
+            for page in context.pages:
+                try:
+                    browser_cleanup_call(page.evaluate, "window.__uiCoverage?.flush?.()")
+                except (PlaywrightError, TimeoutError) as exc:
+                    print(f"UI coverage could not be flushed: {type(exc).__name__}")
         # Runs even after an artifact timeout: closing aborts in-flight route.fetch calls, so ignore those handlers'
         # errors first or Playwright forwards "Request context disposed" to the next test's first command.
         for owner in (*getattr(context, "pages", ()), context):
