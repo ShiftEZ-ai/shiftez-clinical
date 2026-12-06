@@ -16,9 +16,9 @@ GRID = """async () => {
   // Each session at its own time: its own row, so each cell holds one selection box.
   const hour = {s1: '08', s2: '13', s3: '18'};
   const session = (id, participants, extra = {}) => ({id, workspace_id: 'w', assignment_type_id: 't', location_id: 'l', service_ids: ['v'],
-    start: `2026-10-04T${hour[id]}:00:00+03:00`, end: `2026-10-04T${hour[id]}:30:00+03:00`, attributes: {}, participants,
+    start: `2026-10-04T${hour[id]}:00:00+02:00`, end: `2026-10-04T${hour[id]}:30:00+02:00`, attributes: {}, participants,
     type_snapshot: {name: 'Clinic duty', definition: {fields: [], requirements: []}}, ...extra});
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: [{id: 'p1', display_name: 'Pat One'}, {id: 'p2', display_name: 'Sam Two'}, {id: 'p3', display_name: 'Lee Three'}],
       services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const drawn = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',

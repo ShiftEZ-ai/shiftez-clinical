@@ -21,7 +21,7 @@ def test_postgres_publication_keeps_each_quota_buckets_and_frozen_counts(pg):
     policy = pg.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
                         'metric': 'duties', 'comparison': 'maximum', 'amount': 6}, scope)
     workspace = pg.shift(pg.workspace(), people=[person])['workspace']
-    workspace = pg.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    workspace = pg.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                          people=[person], service=1)['workspace']
     issued = pg.publish(workspace)
     path = '/api/reports/' + issued['publication_id']

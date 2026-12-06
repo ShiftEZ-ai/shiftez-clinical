@@ -48,8 +48,8 @@ def projection(h, workspace):
 def baseline_draft(h):
     policy = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     workspace = h.shift(h.workspace(), people=[h.seed['people'][0]])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     retained_check(h, workspace)
     return h, workspace, policy
 

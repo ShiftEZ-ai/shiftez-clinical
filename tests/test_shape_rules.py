@@ -8,7 +8,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
 
-DAY = '2026-10-{:02}T{}:00+03:00'  # 4 October 2026 is a Sunday; Friday 9 and Saturday 10 are a weekend (Fri-Sat)
+DAY = '2026-10-{:02}T{}:00+02:00'  # 4 October 2026 is a Sunday; Friday 9 and Saturday 10 are a weekend (Fri-Sat)
 
 
 def duty(h, name):

@@ -60,28 +60,28 @@ def test_audit_kind_is_the_action_namespace_on_each_database(both, action, kind)
 
 
 def test_schedule_tree_reuses_session_ancestors_and_department_dates():
-    data = {'organisation': {'timezone': 'Asia/Riyadh'},
+    data = {'organisation': {'timezone': 'Etc/GMT-2'},
             'locations': {'building': {'parent_id': None}, 'room': {'parent_id': 'building'}}}
     row = {'id': 'session', 'workspace_id': 'draft', 'location_id': 'room', 'service_ids': ['clinic'],
            'assignment_type_id': 'duty', 'participants': [{'person_id': 'visible-person'}],
-           'start': '2026-10-04T21:30:00+00:00', 'end': '2026-10-04T23:00:00+00:00'}
+           'start': '2026-10-04T22:30:00+00:00', 'end': '2026-10-05T00:00:00+00:00'}
     tree = {'conditions': [{'field': 'location_ids', 'values': ['building']}, {'match': 'any', 'conditions': [
         {'conditions': [{'field': 'person_ids', 'values': ['visible-person']},
                         {'field': 'date', 'op': 'is', 'value': '2026-10-05'}]},
         {'field': 'service_ids', 'values': ['other-clinic']}]}]}
-    context = conditions.EvaluationContext(timezone='Asia/Riyadh', week_start=6, today=date(2026, 10, 3), table_key='schedule')
+    context = conditions.EvaluationContext(timezone='Etc/GMT-2', week_start=6, today=date(2026, 10, 3), table_key='schedule')
     tree = collection_filters.validate(tree, {field['key'] for field in s.table_condition_definitions('schedule')}, context)
-    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Asia/Riyadh'}
+    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Etc/GMT-2'}
     assert schedule_view._schedule_holds(row, data)('location_ids') == {'building', 'room'}
     assert schedule_view._filter_shifts([row], filtering, s.CollectionFilter()) == [row]
     assert schedule_view._filter_shifts([{**row, 'participants': []}], filtering, s.CollectionFilter()) == []
 
 
 def test_schedule_multikey_order_uses_real_instants_and_local_days():
-    rows = [{'id': 'later', 'workspace_id': 'w', 'start': '2026-10-05T00:30:00+03:00', 'end': '2026-10-05T01:30:00+03:00'},
-            {'id': 'earlier', 'workspace_id': 'w', 'start': '2026-10-04T21:00:00+00:00', 'end': '2026-10-04T22:00:00+00:00'}]
+    rows = [{'id': 'later', 'workspace_id': 'w', 'start': '2026-10-05T00:30:00+02:00', 'end': '2026-10-05T01:30:00+02:00'},
+            {'id': 'earlier', 'workspace_id': 'w', 'start': '2026-10-04T22:00:00+00:00', 'end': '2026-10-04T23:00:00+00:00'}]
     filtering = s.CollectionFilter(sort=('date', 'asc'), then_sort=[('start', 'asc')])
-    assert [row['id'] for row in schedule_view._filter_shifts(rows, {'tree': None, 'zone': 'Asia/Riyadh'}, filtering)] == ['earlier', 'later']
+    assert [row['id'] for row in schedule_view._filter_shifts(rows, {'tree': None, 'zone': 'Etc/GMT-2'}, filtering)] == ['earlier', 'later']
 
 
 def test_schedule_tree_round_trips_in_the_existing_planner_saved_view(both):
@@ -112,7 +112,7 @@ def test_schedule_api_filters_hierarchy_day_summaries_privacy_and_etags(both):
         room.parent_id = parent.id
         parent_id = parent.id
     w = h.shift(h.workspace('Synthetic filtered Schedule'))['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                 people=[h.seed['people'][1]], location=1)['workspace']
     publication = h.publish(w)['publication_id']
     tree = {'conditions': [{'field': 'source', 'values': [publication]}, {'match': 'any', 'conditions': [
@@ -147,13 +147,13 @@ def test_schedule_api_filters_hierarchy_day_summaries_privacy_and_etags(both):
 
 
 def test_schedule_participant_set_filter_keeps_a_duty_with_both_people():
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'locations': {}}
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'locations': {}}
     row = {'id': 'session', 'workspace_id': 'draft', 'location_id': None, 'service_ids': ['clinic'],
            'assignment_type_id': 'duty', 'participants': [{'person_id': 'p'}, {'person_id': 'q'}],
-           'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00'}
-    context = conditions.EvaluationContext(timezone='Asia/Riyadh', week_start=6, table_key='schedule')
+           'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
+    context = conditions.EvaluationContext(timezone='Etc/GMT-2', week_start=6, table_key='schedule')
     tree = {'conditions': [{'conditions': [{'field': 'person_ids', 'op': 'all', 'values': ['p', 'q']}]}]}
-    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Asia/Riyadh'}
+    filtering = {'tree': tree, 'data': data, 'context': context, 'zone': 'Etc/GMT-2'}
     assert schedule_view._filter_shifts([row], filtering, s.CollectionFilter()) == [row]
     assert schedule_view._filter_shifts([{**row, 'id': 'other', 'participants': [{'person_id': 'p'}]}],
                                       filtering, s.CollectionFilter()) == []

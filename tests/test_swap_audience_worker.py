@@ -170,7 +170,7 @@ def test_no_recipients_refusal_and_worker_notice_share_the_audience_reason(h):
     row = h.command('staff', 'swap.offer', payload(pid, first, 'give'))['swap']
     on_leave, protected = h.seed['people'][1:]
     h.command('coordinator', 'availability.record', {'person_id': on_leave, 'kind': 'recorded_leave',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'private_reason': 'Synthetic leave note'})
     h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
              {'person_id': protected})

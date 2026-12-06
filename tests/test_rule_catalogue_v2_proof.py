@@ -49,7 +49,7 @@ def real_shaped_rules(people, typ, service):
 
 def fixture(h, *, people=150, sessions=12):
     workspace = h.workspace(start='2026-10-01', end='2026-11-01')
-    h.shift(workspace, start='2026-10-01T08:00:00+03:00', end='2026-10-01T12:00:00+03:00')
+    h.shift(workspace, start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')
     programme = h.configure('programmes', {'name': 'Synthetic medical-student rotation', 'starts_on': '2026-01-01'})['record']
     programme_membership = h.configure('programme_memberships', {'person_id': h.seed['people'][0], 'programme_id': programme['id'],
         'starts_on': '2026-09-01', 'ends_on': '2026-10-01'})['record']
@@ -90,7 +90,7 @@ def fixture(h, *, people=150, sessions=12):
     base['shifts'] = []
     for i in range(sessions):
         day = date(2026, 10, 1) + timedelta(days=i % 30)
-        start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+        start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
         pid = person_ids[i % people]
         base['shifts'].append({**copy.deepcopy(shift_template), 'id': uid(2000 + i), 'assignment_type_id': typ, 'service_ids': [service], 'location_id': location,
             'start': start, 'end': end, 'cancelled': False, 'locked': False, 'attributes': {},
@@ -101,7 +101,7 @@ def fixture(h, *, people=150, sessions=12):
     base['policies'] = real_shaped_rules(person_ids, typ, service)
     # All synthetic commitments in this complete source window are loaded above.
     # The source API snapshot had no quotas until this pure fixture added them.
-    base['quota_context'] = {'start': '2026-09-01T00:00:00+03:00', 'end': '2026-12-01T00:00:00+03:00',
+    base['quota_context'] = {'start': '2026-09-01T00:00:00+02:00', 'end': '2026-12-01T00:00:00+02:00',
                              'complete': True, 'limit_exceeded': False, 'publications': []}
     for policy in base['policies']:
         policy['department_id'] = base['workspace']['department_id']
@@ -330,7 +330,7 @@ def counted_obligations_measurement(scale_harness):
     for i, shift in enumerate(data['shifts']):
         day = date(2026, 10, 1) + timedelta(days=i // len(clinics))
         shift.update(service_ids=[clinics[i % len(clinics)]], location_id=places[i % len(places)], participants=[],
-                     start=f'{day}T08:00:00+03:00', end=f'{day}T12:00:00+03:00')
+                     start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00')
     for policy in data['policies']:
         if policy['kind'] == 'allocation_overtime':
             policy['definition']['scope']['service_ids'] = [clinics[0]]

@@ -50,20 +50,20 @@ def _snapshot(h, scenario, balance_measure='reserved_hours'):
         for day, end in ((4, 12), (6, 16)):
             if scenario == 'protected_overlap':
                 day, end = 4, 12
-            start_at = f'2026-10-{day:02}T08:00:00+03:00'
-            end_at = f'2026-10-{day:02}T{end:02}:00:00+03:00'
+            start_at = f'2026-10-{day:02}T08:00:00+02:00'
+            end_at = f'2026-10-{day:02}T{end:02}:00:00+02:00'
             participant = {'person_id': first, 'start': start_at, 'end': end_at,
                            'fixed': scenario in {'fixed', 'protected_overlap'},
                            'overtime': scenario == 'overtime'}
             if scenario == 'segments':
                 participant['segments'] = [
-                    {'start': start_at, 'end': f'2026-10-{day:02}T10:00:00+03:00'},
-                    {'start': f'2026-10-{day:02}T11:00:00+03:00', 'end': end_at}]
+                    {'start': start_at, 'end': f'2026-10-{day:02}T10:00:00+02:00'},
+                    {'start': f'2026-10-{day:02}T11:00:00+02:00', 'end': end_at}]
             workspace = h.shift(workspace, typ=typ, start=start_at, end=end_at,
                                 people=[participant] if assigned else [])['workspace']
         if scenario == 'scoped':
-            workspace = h.shift(workspace, typ=typ, start='2026-10-07T08:00:00+03:00',
-                end='2026-10-07T12:00:00+03:00', people=[])['workspace']
+            workspace = h.shift(workspace, typ=typ, start='2026-10-07T08:00:00+02:00',
+                end='2026-10-07T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     count = 0 if scenario == 'zero' else 1 if scenario in {'single', 'protected_overlap'} else 2
     ids = h.seed['people'][:count]

@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rule, route_fetch, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_rule, route_fetch, sign_in  # noqa: F401
 from .test_rule_templates import activate, propose
 
 pytestmark = pytest.mark.browser
@@ -69,4 +69,43 @@ def test_rule_page_loads_draft_effect_on_demand_and_retries_a_failed_read(browse
         assert len(map_calls) == 2
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_rule_page_offers_the_open_schedule_draft_ahead_of_a_sooner_upcoming_draft_without_reading_early(browser, live_server, h):
+    a = h.seed['people'][0]
+    activate(h, propose(h, {'kind': 'max_hours', 'hours': 6, 'window': 'day'},
+                        name='Schedule draft effect rule'))
+    sooner = h.workspace('November upcoming draft', '2026-11-01', '2026-11-08')
+    selected = h.workspace('December upcoming draft', '2026-12-01', '2026-12-08')
+    selected = h.shift(selected, '2026-12-03T08:00:00+03:00', '2026-12-03T16:00:00+03:00', people=[a])['workspace']
+    h.lifecycle(selected, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    effect_reads = []
+
+    def record_effect_read(request):
+        if request.url.endswith('/rule-map') or request.url.endswith('/baseline/refresh-preview'):
+            effect_reads.append(request.url)
+
+    try:
+        open_rota(page, selected['id'])
+        expect(page.get_by_role('button', name=f"Switch draft · {selected['name']}", exact=True)).to_be_visible()
+        page.mouse.move(0, 0)
+        page.on('request', record_effect_read)
+        navigate(page, 'rules')
+        sheet = open_rule(page, 'Schedule draft effect rule')
+
+        section = sheet.locator('.rl-sec').filter(has=page.get_by_role('heading', name=f"In {selected['name']}", exact=True))
+        expect(section).to_be_visible()
+        show = section.get_by_role('button', name=f"Show effect in {selected['name']}", exact=True)
+        expect(show).to_be_visible()
+        expect(show).to_have_text('Show effect')
+        assert not effect_reads, effect_reads
+
+        with page.expect_request(re.compile(r".*/api/workspaces/" + re.escape(selected['id']) + r"/rule-map$")):
+            show.click()
+        expect(section.locator('.rl-day.short')).to_have_count(1)
+        assert all(sooner['id'] not in url for url in effect_reads), effect_reads
+    finally:
+        page.remove_listener('request', record_effect_read)
         context.close()
