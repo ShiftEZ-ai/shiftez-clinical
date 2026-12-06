@@ -677,7 +677,7 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
             requests.append(route)
             if len(requests) == 1:
                 page.evaluate('window.calendarWriteHeld = true')
-            else:
+            elif len(requests) > 2:
                 route.abort('failed')
 
         def status(route):
@@ -716,9 +716,11 @@ def test_unknown_calendar_write_waits_for_current_evidence(browser, live_server,
         current = h.get('staff', '/api/calendar-feed')
         route.abort('failed')
         page.wait_for_function('() => window.checkingCalendar')
+        # Keep a replay in flight before advancing past the confirmation window.
+        wait_held(page, requests, count=2)
         with page.expect_response(lambda r: r.url.endswith('/api/calendar-feed') and r.status == 500):
             page.clock.set_system_time(page.evaluate('Date.now()') + 181_000)
-            page.evaluate("window.dispatchEvent(new Event('online'))")
+            requests[1].abort('failed')
         page.wait_for_function("() => window.calendarFailure === 'SAVE_UNCONFIRMED'")
         assert len(requests) >= 2 and len({r.request.headers['idempotency-key'] for r in requests}) == 1
         reload_settings = page.get_by_role('button', name='Reload calendar settings', exact=True)
