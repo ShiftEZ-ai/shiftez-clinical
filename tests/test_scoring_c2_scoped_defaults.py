@@ -59,8 +59,17 @@ def test_explicit_lead_goal_keeps_defaults_outside_its_coverage(h, seeder, cover
                               date.fromisoformat(workspace['starts_on']), date.fromisoformat(workspace['ends_on']))
 
     if coverage == 'bounded':
-        assert default_intervals(workspace) == [(date(2026, 10, 4), date(2026, 10, 6)),
-                                                (date(2026, 10, 8), date(2026, 10, 11))]
+        assert default_intervals(workspace) == []
+        earlier = h.workspace(start='2026-09-27', end='2026-10-04')
+        assert default_intervals(earlier) == [(date(2026, 9, 27), date(2026, 10, 4))]
+        later = h.workspace(start='2026-10-11', end='2026-10-18')
+        assert default_intervals(later) == [(date(2026, 10, 11), date(2026, 10, 18))]
+        legacy = {**h.snapshot(workspace), 'fairness_semantics': 1}
+        [legacy_default] = [p for p in balance_goals(legacy)
+                            if (p.get('template_line') or {}).get('id', p['id']) == default_id]
+        assert goal_intervals(legacy, legacy_default, h.seed['people'][0],
+                              date(2026, 10, 4), date(2026, 10, 11)) == [
+            (date(2026, 10, 4), date(2026, 10, 6)), (date(2026, 10, 8), date(2026, 10, 11))]
     elif coverage == 'rota':
         assert default_intervals(workspace) == []
         other = h.workspace()

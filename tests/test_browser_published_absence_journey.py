@@ -259,3 +259,23 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
         expect(card).not_to_contain_text('Rules: all pass')
     finally:
         context.close()
+
+
+def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
+    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    pub, amendment = two_person_duty_amendment(h, end=duty_end)
+    [draft_duty] = h.detail(amendment)['shifts']
+    [issued_duty] = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    absence(h, 'leave', start=leave_start, end=duty_end)
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            color_scheme='light')
+    try:
+        person = h.seed['people'][0]
+        for edit, duty in ((amendment['id'], draft_duty), ('none', issued_duty)):
+            navigate(page, f'schedule/week/2026-10-04?edit={edit}')
+            chip = page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']")
+            expect(chip).to_be_visible()
+            expect(chip).to_have_accessible_name(re.compile(r', absent, breaks a rule:'))
+    finally:
+        context.close()

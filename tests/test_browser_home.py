@@ -1212,3 +1212,31 @@ def test_recipient_home_swap_item_says_waiting_for_your_reply(browser, live_serv
         expect(mine.locator('.home-request-list li .badge').first).to_have_text(f'Waiting for {colleague_name}')
     finally:
         context.close()
+
+
+def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h):
+    """S-03 (WCAG 1.4.10): at 390 px phone width the Home greeting wraps cleanly with zero ellipsis truncation
+    and zero horizontal page overflow."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, h.seed['identities']['staff']).display_name = 'Coordinator Example'
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE, phone_notice=True)
+    try:
+        navigate(page, 'home')
+        heading = page.locator('.topbar h1')
+        expect(heading).to_have_text(re.compile(r'^Good (morning|afternoon|evening), Coordinator$'))
+        metrics = heading.evaluate("""el => {
+          const style = getComputedStyle(el);
+          return {
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            textOverflow: style.textOverflow,
+            whiteSpace: style.whiteSpace,
+          };
+        }""")
+        assert metrics['scrollWidth'] <= metrics['clientWidth'] + 1, metrics
+        assert metrics['textOverflow'] != 'ellipsis', metrics
+        assert metrics['whiteSpace'] != 'nowrap', metrics
+        assert page.locator('.topbar').bounding_box()['height'] <= 64
+        no_horizontal_scroll(page)
+    finally:
+        context.close()

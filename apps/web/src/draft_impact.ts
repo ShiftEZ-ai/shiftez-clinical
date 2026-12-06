@@ -6,6 +6,7 @@ import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
+import {missingSetup} from './setup_guide.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
 // once a finding carries its next step apart, drop this.
@@ -78,7 +79,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
       const ids=focus(),near=findings.filter(f=>ids.includes(f.shift_id)||ids.includes(f.detail?.overlap?.other_shift_id)),touching=near.length?near:findings;
       if(said)refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
-      output.replaceChildren(note((error as Error).message,'error',error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),JSON.parse(body).kind==='draft.swap')]:[]));}
+      const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
+      output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),JSON.parse(body).kind==='draft.swap')]:[]));}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
