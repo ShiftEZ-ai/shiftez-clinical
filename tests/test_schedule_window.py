@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import events, schedule_view
 from packages.contracts import schemas as s
-from .governance_support import add_department_people, identity, second_department
+from .governance_support import add_department_people, identity, second_department, without_current_duty_revisions
 from .test_event_calendar import event_row
 from .test_leave_disclosure import setting
 
@@ -196,10 +196,12 @@ def test_schedule_viewer_queries_are_batched_and_still_resolve_each_event_date(h
 
 def test_events_never_add_duties_cover_or_workload_to_a_published_schedule(h):
     pub_id = published_rota(h)
-    before_days, before_sessions = days(h), sessions(h)
+    before_days = days(h)
+    before_sessions = without_current_duty_revisions(h, 'coordinator', sessions(h))
     before_workload = h.get('coordinator', f'/api/reports/{pub_id}')['rows']
     event_row(h)
-    after_days, after_sessions = days(h), sessions(h)
+    after_days = days(h)
+    after_sessions = without_current_duty_revisions(h, 'coordinator', sessions(h))
     assert {key: value for key, value in without_operational_timestamp(after_days).items() if key != 'events'} == {
         key: value for key, value in without_operational_timestamp(before_days).items() if key != 'events'}
     assert {key: value for key, value in without_operational_timestamp(after_sessions).items() if key != 'events'} == {

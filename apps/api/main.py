@@ -1,5 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import copy
@@ -1106,7 +1106,7 @@ def create_app(settings: Settings | None = None, engine=None):
                       service_id: str | None = None, location_id: str | None = None, mode: str | None = None):
         from .services.calendar import calendar
         from .services.conditional_reads import conditional_json
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             value = calendar(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
                              service_id, location_id, mode)
@@ -1159,7 +1159,7 @@ def create_app(settings: Settings | None = None, engine=None):
         `exclude`: publication or rota ids to leave out (the rota a draft amends).
         `session_id`: keep only the matching visible session in the window."""
         from .services import schedule_view
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['schedule.read_team'])
             require(start < end and (end - start).days <= s.SCHEDULE_SESSIONS_MAX_DAYS, "VALUE_INVALID",
@@ -2979,16 +2979,27 @@ def create_app(settings: Settings | None = None, engine=None):
         data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
         return data
 
+    @contextmanager
+    def duty_reader():
+        """Read the duties, their current attendance and their revision stamps in one snapshot."""
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+        with transaction(reader) as db:
+            if not postgres:
+                db.execute(text('BEGIN'))
+            yield db
+
     @app.get("/api/publications/{publication_id}")
     def get_publication(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor)
             data = public_projection(actor, pub, db)
             from .services.schedule_view import publication_session_flags
-            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone)
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            zone = data.get('timezone') or organisation.timezone
+            data['shifts'] = publication_session_flags(db, actor, pub, data['shifts'], zone)
             # Qualification evidence is retained in the immutable publication for audit,
             # but is not part of the read contract used by the schedule UI.  It can be
             # hundreds of times larger than the sessions themselves.
@@ -2996,10 +3007,10 @@ def create_app(settings: Settings | None = None, engine=None):
             data.get('workspace', {}).pop('fairness_qualification', None)
             from .services.published_operational import project
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
-                data.get('timezone') or db.get(m.Organisation, actor.organisation_id).timezone,
-                pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
+                zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
-            body = {"operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
+            body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
+                    "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
                     "original_validation": pub.validation if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
@@ -3056,7 +3067,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
-        with transaction(engine) as db:
+        with duty_reader() as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(
@@ -3095,8 +3106,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.fairness import personal_goals
                 result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
                 result["valid"] = result["error_count"] == 0
-            org = db.get(m.Organisation, actor.organisation_id)
-            return {"evaluation": result, "publication_id": pub.id, "availability_revision": org.availability_revision,
+            return {"evaluation": result, "publication_id": pub.id,
+                    "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
@@ -3239,18 +3250,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 audience_values=('requests', representation))
         return JSONResponse(jsonable_encoder(body), headers=cached)
 
-    @app.get("/api/availability")
-    def availability_list(request: Request):
+    @app.get("/api/availability", response_model=s.AvailabilityList)
+    def availability_list(request: Request, start: date, end: date):
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "staff", "coordinator", "approver")
-            query = select(m.Availability).where(m.Availability.department_id == actor.department_id,
-                                                 availability.visible_record_clause())
-            if not actor.permits("coordinator", "approver"):
-                query = query.where(m.Availability.person_id == actor.person_id)
-            from .services.leave_types import names
-            return {"availability": names(db, actor.department_id,
-                [record(r, exclude=("private_reason",)) for r in db.scalars(query.order_by(m.Availability.start.desc()).limit(500))])}
+            return availability.list_for_window(db, actor_for(request, db), start, end)
 
     @app.get("/api/fairness/goals")
     def fairness_goals(request: Request, response: Response, workspace_id: str | None = None, who: str | None = Query(None, max_length=20000),
@@ -3429,6 +3432,14 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             return leave_balances.balances(db, actor, actor.person_id) if actor.person_id else []
+
+    @app.get('/api/requests/{request_id}/absence-replacement')
+    def absence_replacement(request: Request, request_id: s.ID):
+        from .services.published_changes import current_absence_replacements
+        with duty_reader() as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return {'replace_action': current_absence_replacements(db, actor, [request_id]).get(request_id)}
 
     @app.get('/api/requests/{request_id}/leave-balances', response_model=list[s.LeaveBalance])
     def request_leave_balances(request_id: s.ID, request: Request):

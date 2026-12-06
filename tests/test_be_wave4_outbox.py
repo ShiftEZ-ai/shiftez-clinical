@@ -61,7 +61,7 @@ def test_availability_update_undo_and_retract_restore_cancel_their_exact_pending
     with transaction(h.app.state.engine, write=True) as db:
         for event in db.scalars(select(m.Outbox)):
             event.state = 'available_in_app'
-    current = h.get('coordinator', '/api/availability')['availability'][0]
+    current = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'][0]
     removed = h.command('coordinator', 'availability.retract', {'reason': 'Remove'}, current['id'], current['revision'])
     undo(h, removed['undo'])
     assert events(h, f"availability-retracted:{row['id']}")[0][1] == 'superseded'

@@ -38,7 +38,7 @@ def test_author_changes_waiting_request_and_undo_restores_it(h):
     assert 'private_undo_note' not in after
     assert detail['history'][-1]['action'] == 'request.edit'
     assert edited['private_reason'] not in str(detail['history'])
-    assert not h.get('staff', '/api/availability')['availability']
+    assert not h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
 
     coordinator = h.client('coordinator')
     selection = {'collection': 'requests', 'include_ids': [row['id']]}
@@ -203,7 +203,7 @@ def test_nonleave_approval_does_not_invent_absence_or_publish(h, kind):
                          request['id'], request['revision'])['record']
     assert decision['status'] == 'approved'
     assert decision['kind'] == kind
-    assert not h.get('staff', '/api/availability')['availability']
+    assert not h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     assert not h.get('staff', '/api/publications')['publications']
 
 
@@ -230,7 +230,7 @@ def test_approved_meeting_opens_cover_in_a_reloaded_draft(request, database):
 
     approved = approve_meeting(h, meeting)
     assert (approved['status'], approved['kind']) == ('approved', 'meeting')
-    first, = h.get('staff', '/api/availability')['availability']
+    first, = h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     assert (first['kind'], first['request_id']) == ('protected_time', meeting['id'])
     summary = h.get('coordinator', url + '/summary')
     assert (summary['places_filled'], summary['places_open']) == (0, 1)
@@ -250,7 +250,7 @@ def test_approved_meeting_opens_cover_in_a_reloaded_draft(request, database):
     reapproved = h.get('coordinator', url + '/summary')
     assert reapproved['places_open'] == 1
     assert [row['person_id'] for row in reapproved['findings'] if row['code'] == 'UNAVAILABLE'] == [person]
-    rows = h.get('staff', '/api/availability')['availability']
+    rows = h.get('staff', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     assert len(rows) == 2 and all(row['request_id'] == meeting['id'] and row['kind'] == 'protected_time' for row in rows)
     assert [(row['id'], row['retracted']) for row in rows if row['id'] == first['id']] == [(first['id'], True)]
     assert sum(not row['retracted'] for row in rows) == 1
@@ -347,14 +347,14 @@ def test_overlapping_leave_warns_without_changing_existing_records(pg, state):
             {'decision': {'approved': 'approve', 'withdrawn': 'withdraw', 'rejected': 'reject'}[state],
              'reason': 'Synthetic leave decision'}, old['id'], old['revision'])['record']
     before = h.get('coordinator', '/api/requests')['requests']
-    absences = h.get('coordinator', '/api/availability')['availability']
+    absences = h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability']
     result = h.command('staff', 'request.create', {**payload, 'start': '2026-10-05T12:00:00+03:00',
                                                 'end': '2026-10-07T00:00:00+03:00'})
     assert bool(result['warnings']) == (state in ('submitted', 'approved'))
     assert ('Warning:' in result['message']) == bool(result['warnings'])
     assert result['record']['status'] == 'submitted'
     assert [r for r in h.get('coordinator', '/api/requests')['requests'] if r['id'] != result['record']['id']] == before
-    assert h.get('coordinator', '/api/availability')['availability'] == absences
+    assert h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'] == absences
 
 
 @pytest.mark.postgres

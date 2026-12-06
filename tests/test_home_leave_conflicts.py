@@ -6,12 +6,14 @@ from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import home
 from packages.contracts.schemas import FINDING_MESSAGES, ROLE_NAMES
 from packages.domain.finding_causes import COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE, MINIMUM_SHORTFALL_CODES
 from packages.domain.rota_summary import fix_list
 from packages.domain.score import NOT_BREACHES
 from packages.domain.solver_summary import REASON_KIND
 from packages.domain.time import aware
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_home import keys
 
@@ -21,7 +23,8 @@ def database(request):
     return request.getfixturevalue(request.param)
 
 
-def test_approved_leave_names_the_draft_duty_only_for_coordinators(database):
+def test_approved_leave_names_the_draft_duty_only_for_coordinators(database, monkeypatch):
+    freeze_clock(monkeypatch)
     h = database
     w = h.shift(h.workspace('Duty needing replacement'))['workspace']
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0],
@@ -35,6 +38,17 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database):
         duty = db.scalar(select(m.Assignment).where(m.Assignment.shift_id == shift.id))
         expected = {'person': 'Staff 01(test)', 'person_id': duty.person_id, 'assignment_id': duty.id, 'start': aware(duty.start).isoformat(), 'end': aware(duty.end).isoformat(),
                     'rota_id': w['id'], 'rota_name': w['name'], 'shift_id': shift.id, 'request_id': request['id']}
+    build = home._home_uncached
+
+    def old_home(*args, **kwargs):
+        value = build(*args, **kwargs)
+        return {**value, 'attention': [row for row in value['attention'] if row['key'] != 'leave_conflicts']}
+
+    with monkeypatch.context() as before_upgrade:
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 9)
+        before_upgrade.setattr(home, '_home_uncached', old_home)
+        assert 'leave_conflicts' not in keys(h.get('coordinator', '/api/home'))
+
     item = next(i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'leave_conflicts')
     assert item == {'key': 'leave_conflicts', 'count': 1, 'classification': DUTIES_DURING_APPROVED_LEAVE, 'sample': [expected]}
     impact = h.get('coordinator', '/api/requests/all?id=' + request['id'])['item']['schedule_impact']

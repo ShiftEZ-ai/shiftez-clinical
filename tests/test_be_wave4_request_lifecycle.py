@@ -32,7 +32,7 @@ def test_creation_undo_hides_record_and_totals_but_keeps_audit(h):
         assert row['id'] not in {item['id'] for item in listed['items']}
         assert listed['total'] == before
         assert listed['counts']['stages'].get('withdrawn', 0) == 0
-        assert row['id'] not in {item['id'] for item in h.get(role, '/api/availability')['availability']}
+        assert row['id'] not in {item['id'] for item in h.get(role, '/api/availability?start=2026-10-01&end=2026-11-01')['availability']}
     person = h.get('coordinator', f"/api/people/{row['person_id']}/availability?start=2026-10-01&end=2026-11-01")
     assert person['availability'] == []
     h.get('coordinator', '/api/requests/all?id=' + row['id'], status=404)
@@ -66,7 +66,7 @@ def test_creation_undo_checks_creator_receipt_and_unchanged_revision(h):
     edited = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+03:00',
         'reason': 'Later correction'}, first['record']['id'], first['record']['revision'])['record']
     h.command('coordinator', 'availability.undo_create', first['undo']['payload'], edited['id'], edited['revision'], status=409)
-    assert all(not row['retracted'] for row in h.get('coordinator', '/api/availability')['availability'])
+    assert all(not row['retracted'] for row in h.get('coordinator', '/api/availability?start=2026-10-01&end=2026-11-01')['availability'])
 
 
 def test_bulk_creation_undo_uses_server_receipt_and_excludes_selection(h):
