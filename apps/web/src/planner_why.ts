@@ -111,12 +111,17 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const said=el('p',{class:'sr-only',role:'status'});
   root.append(chips,said,list);
   const shifts=new Map(data.shifts.map(s=>[s.id,s])),runnerUp=new Map<string,Row>(),firstFree=new Map<string,Row>();
+  const incomplete=new Set<string>();
   const sessionLabel=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);
     return `${formatDay(d,'UTC')} · ${s.type_snapshot.name} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;};
   cache.get(key)!.then(result=>{
     const rows:{r:Row;s:Row}[]=(result.sessions as Row[]).flatMap(x=>(x.rows as Row[]).map(r=>({r:{...r,source_fingerprint:result.source_fingerprint},s:shifts.get(x.shift_id)!}))).filter(x=>x.s);
     for(const {r,s} of rows)if(r.group==='free'&&!firstFree.has(s.id))firstFree.set(s.id,r);
-    for(const x of result.sessions as Row[])if(x.runner_up)runnerUp.set(x.shift_id,x.runner_up);
+    for(const x of result.sessions as Row[]){
+      if(x.runner_up)runnerUp.set(x.shift_id,x.runner_up);
+      // A scored row can lack a comparison when quota evidence is incomplete.
+      if(mode==='person'&&x.score_status==='not_applicable'&&x.rows.some((r:Row)=>r.effect))incomplete.add(x.shift_id);
+    }
     // The server stops comparing scores when a session's work runs out: say so rather than leave the gaps unexplained.
     const cut=(result.sessions as Row[]).some(x=>x.score_status==='work_limit');
     const render=()=>{if(!list.isConnected)return;
@@ -168,7 +173,8 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     const leave=(r.findings as Row[]|undefined)?.find(x=>x.leave)?.leave;
     const supervisor=supervisedBy(r,id=>people.get(id)?.display_name||'');
     return el('li',{class:'why-row'},title,act||none||el('span',{}),el('small',{class:'why-text'},leavePill(leave),leave?' ':'',supervisor?'With '+supervisor+' · ':'',reason(r,hooks.rules?.policy),link?' · ':'',link||'',
-      r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):''));
+      incomplete.has(s.id)?el('span',{class:'why-runner-up'},' · Comparison incomplete because quota checks could not be completed.')
+        :r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):''));
   }
   return root;
 }

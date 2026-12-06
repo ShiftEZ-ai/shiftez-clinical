@@ -19,7 +19,7 @@ import {missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
-import {CONTACT_KINDS,CONTACT_VISIBILITY} from './contacts.js';
+import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
 import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -130,7 +130,7 @@ export function staffNeeded(type:Row|undefined){const q=(type?.definition?.requi
 /** The fewest people a session of this duty type needs at its busiest (0: no minimum). */
 export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.requirements||[]) as Row[]).map(x=>x.minimum||0));
 // SW3-D-12: a section's explanation sits behind ⓘ beside its heading, not as a paragraph under every heading.
-const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('h3',{class:'form-section-head'},title,description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
+const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
   const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
@@ -270,9 +270,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     let clashes:ReturnType<typeof liveClashCheck>|null=null;
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:start.input.value,ends_on:end.input.value||null,active:active.input.checked});
     if(kind==='people'){
+      const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
       const title=field('Job title','text',row?.title||'',{maxlength:160}),section=field('Directory section','text',row?.directory_section||'',{maxlength:160});
-      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80});
-      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
+      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80,autocomplete:contactAutocomplete('phone',own)}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80,autocomplete:contactAutocomplete('extension',own)});
+      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40,autocomplete:contactAutocomplete('pager',own)}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
       const initialPhone=phone.input.value,initialExtension=extension.input.value,initialPager=pager.input.value;
       const code=field('Short code','text',row?.short_code||'',{maxlength:6,pattern:'[A-Z0-9]{0,6}',autocomplete:'off'});
       const codeHint=el('small',{class:'hint'}),syncCode=()=>{code.input.value=code.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');const auto=autoCode(name.input.value);codeHint.textContent=code.input.value?'Shown on dense rota views instead of the automatic code.':auto?`Leave empty to use the automatic code ${auto}.`:'';codeHint.hidden=!codeHint.textContent;};
@@ -372,7 +373,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
-      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…'});
+      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…',autocomplete:'off'});
       const join=select('Then',[{value:'wait',label:'Wait, then dial the code'},{value:'pause',label:'Pause, then dial the code'}],row?.dial?.join||'wait');
       const required=check('Required',!!row?.required,'Every person needs a value.');
       const pattern=field('Format (pattern)','text',row?.format?.pattern||'',{maxlength:500,placeholder:'Optional, e.g. ^[0-9]{4}$',autocomplete:'off'});
@@ -449,6 +450,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:start.input.value,ends_on:end.input.value||null,colour:colour.input.value});
       }else if(kind==='locations'){
         const type=select('Location type',options(all(ctx,'location_types')),row?.location_type_id||'');
+        const missingType=missingSetup(ctx,'location_types');if(missingType)type.wrap.append(missingType);
         const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
         const calendar=openingHours(ctx,row),code=codeField('locations',row);
@@ -470,6 +472,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const d:TypeDefinition=row?.definition||{};
         const shortCode=codeField('assignment_types',row);
         const purpose=select('Purpose',[{value:'staffed',label:'Staffed timed duty'},{value:'group',label:'Group activity'},{value:'protected',label:'Protected time'}],d.purpose||'staffed');
+        const missingService=missingSetup(ctx,'services','Staffed duties need a service before you can add sessions.');
+        if(missingService)purpose.wrap.append(missingService);
         const colour=colourSwatches(d.colour||'',true,'Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.');
         const maximumDuration=field('Maximum duration · minutes','number',d.maximum_duration_minutes||720,{required:true,min:15,max:2160});
         // These times are the duty's set hours: every session of it must book the whole span (not just a suggestion).
@@ -512,7 +516,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         for(const n of [name.input,colour.input,defaultStart.input,defaultEnd.input]){n.addEventListener('input',drawPreview);n.addEventListener('change',drawPreview);}drawPreview();
         for(const w of [allowedCategories.wrap,allowedLocations.wrap,traineeCategories.wrap,training.wrap])w.classList.add('span-2');
         form.append(part('Participation and time','All supported purposes reserve the participant’s time. There is no unchecked overlap exemption.',preview,purpose.wrap,shortCode.wrap,maximumDuration.wrap,defaultStart.wrap,defaultEnd.wrap,colour.wrap,allowedCategories.wrap,allowedLocations.wrap,shared.wrap,sharedReason.wrap),requirements.wrap,extraCoverPart,resources.wrap,supervisionPart,leadPart,part('Counting','Session units count once for the complete assignment. Configure a separate duty type and unit value for shorter duties.',sessionUnits.wrap,workload.wrap,training.wrap),custom.wrap);
-        function sync(){const protectedTime=purpose.input.value==='protected';requirements.wrap.hidden=protectedTime;supervisionPart.hidden=protectedTime;for(const root of [requirements.wrap,supervisionPart])root.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(control=>control.disabled=protectedTime);sharedReason.input.disabled=!shared.input.checked;sharedReason.input.required=shared.input.checked;supervisorCap.input.disabled=protectedTime||!supervise.input.checked;supervisorCap.input.required=!protectedTime&&supervise.input.checked;ratio.input.disabled=protectedTime||!supervise.input.checked;
+        function sync(){const protectedTime=purpose.input.value==='protected';if(missingService)missingService.hidden=purpose.input.value!=='staffed';requirements.wrap.hidden=protectedTime;supervisionPart.hidden=protectedTime;for(const root of [requirements.wrap,supervisionPart])root.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(control=>control.disabled=protectedTime);sharedReason.input.disabled=!shared.input.checked;sharedReason.input.required=shared.input.checked;supervisorCap.input.disabled=protectedTime||!supervise.input.checked;supervisorCap.input.required=!protectedTime&&supervise.input.checked;ratio.input.disabled=protectedTime||!supervise.input.checked;
           traineeCategories.wrap.hidden=pairing.wrap.hidden=protectedTime||!supervise.input.checked;
           leadPart.hidden=protectedTime;extraCoverPart.hidden=protectedTime;unfilled.wrap.hidden=!extraCover.input.checked;unfilled.input.disabled=protectedTime||!extraCover.input.checked;const lead=!protectedTime&&needsLead.input.checked,range=leadCount.input.value==='range';
           leadCount.input.disabled=!lead;leadMin.wrap.hidden=leadMax.wrap.hidden=!range;leadMin.input.disabled=leadMax.input.disabled=!lead||!range;
@@ -541,6 +545,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const needsPeople=()=>fixed.input.setCustomValidity(fixed.input.checked&&!assignees.values().length?'Choose the usual assignees first.':'');
         fixed.input.addEventListener('change',needsPeople);assignees.wrap.addEventListener('change',needsPeople);needsPeople();
         const services=multi('Clinics and services',options(all(ctx,'services')),d.service_ids||[]);
+        for(const [wrap,need] of [[typ.wrap,'assignment_types'],[location.wrap,'locations'],[services.wrap,'services']] as const){const missing=missingSetup(ctx,need);if(missing)wrap.append(missing);}
         const anchor=field('First week of the pattern','date',d.anchor||start.input.value,{required:true});
         const interval=field('Repeat every (weeks)','number',d.interval_weeks||1,{min:1,max:12,required:true});
         const occurrence=select('Monthly weekday',[{value:'',label:'Every matching week'},{value:'1',label:'First'},{value:'2',label:'Second'},{value:'3',label:'Third'},{value:'4',label:'Fourth'},{value:'5',label:'Fifth'},{value:'-1',label:'Last'}],d.month_occurrence==null?'':String(d.month_occurrence),false);
@@ -700,7 +705,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
-    const name=field('Rota name','text',base?`Amendment · ${base.name||'publication '+base.sequence}`:preset?.name||'',{required:true,maxlength:160});
+    // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
+    const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
     // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
     // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
     // must not stop the name from following.
@@ -904,11 +910,14 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const serviceChoices=options(all(ctx,'services'));
     // The shared multi-choice field (dom.ts multi: ticks for a short list, the multi-select once it is long).
     const services=multi('Clinics',serviceChoices,base?.service_ids||(serviceChoices.length===1?[serviceChoices[0].value]:[]));
+    const missingServices=missingSetup(ctx,'services','Staffed duties need a service.');
+    if(missingServices)services.wrap.append(missingServices);
     // D-074: required exactly when the server requires it (needsClinic), so the field never reads "(optional)" for a staffed
     // duty and Save stops at the field; the cue follows the duty type. A tick list has no required state: its first box
     // carries the message.
-    const needService=()=>{const need=needsClinic(lookup(ctx,'assignment_types',typ.input.value)),
-        holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
+    const needService=()=>{const need=needsClinic(lookup(ctx,'assignment_types',typ.input.value));
+      if(missingServices)missingServices.hidden=!need;
+      const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
       const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
       holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic.':'');
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
@@ -936,7 +945,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     for(const input of [start.input,end.input])input.addEventListener('input',syncTiming);
     typ.input.addEventListener('change',()=>{renderAttrs();if(!customTiming)useDefaultTiming();syncTiming();});renderAttrs();syncTiming();
     // Nothing to choose from yet (a new department): said under the field, with where it is set up.
-    for(const [wrap,kind] of [[typ.wrap,'assignment_types'],[location.wrap,'locations'],[services.wrap,'services']] as const){const missing=missingSetup(ctx,kind);if(missing)wrap.append(missing);}
+    for(const [wrap,kind] of [[typ.wrap,'assignment_types'],[location.wrap,'locations']] as const){const missing=missingSetup(ctx,kind);if(missing)wrap.append(missing);}
     // Duty type, clinic, place, then when (SR-12).
     form.append(typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox);
     // Held (sessionsHeld): what defines the session (guard_changes compares all of it: duty type, clinics, place, times,
@@ -1041,7 +1050,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
-    return async()=>{const next=assignNext;assignNext='';const result=await save();
+    return async()=>{if(needsClinic(lookup(ctx,'assignment_types',typ.input.value))&&!services.values().length)
+        throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
+      const next=assignNext;assignNext='';const result=await save();
       // Saved: the panel holds nothing unsaved while the refresh runs, so the message's Assign (or any other way out)
       // closes it and goes on at once instead of asking about changes the save already kept.
       d.clean();
@@ -1059,6 +1070,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
   const said={membership:'Rank added.',eligibility:'Clinic authorised.',grant:'Skill granted.'};
   formDialog(titles[kind],'Membership labels do not establish clinical authority. Clinical records require an authorised credentialer.',form=>{
     const who=select('Person',peopleChoices(ctx),person?.id||'');
+    if(!person&&!all(ctx,'people').length){const missingWho=missingSetup(ctx,'people');if(missingWho)who.wrap.append(missingWho);}
     const category=select(kind==='membership'?TERMS.rank:'Skill',options(all(ctx,list)));
     const start=field('From','date',today(ctx),{required:true}),end=field('Last day (optional)','date','');lastDayIncluded(end.input);
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
@@ -1069,8 +1081,27 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Judged by the choices offered: a retired rank or skill is still a choice for historical dates.
     const none=!all(ctx,list).length,missing=none?missingSetup(ctx,list)||el('p',{class:'hint missing-setup',role:'status'},`No ${kind==='grant'?'skills':kind==='membership'?'ranks':'clinics'} yet. An admin sets these up in Configuration.`):null;
     if(missing)choice.append(missing);
+    // Scheduling requires a current rank (department membership) as well as clinic eligibility: surface it only when missing.
+    const rankHint=kind==='eligibility'?el('div',{class:'span-2'}):null;
+    if(rankHint){
+      const syncRankHint=()=>{
+        rankHint.replaceChildren();
+        const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
+        if(missingRanks){rankHint.hidden=false;rankHint.append(missingRanks);return;}
+        const pid=person?.id||who.input.value;
+        if(!pid){rankHint.hidden=true;return;}
+        const target=person||lookup(ctx,'people',pid),day=today(ctx);
+        const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
+        if(ranked){rankHint.hidden=true;return;}
+        const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>{const d=line.closest('dialog');d?.close();d?.remove();relationshipForm(ctx,'membership',target);},'link-button'));
+        rankHint.hidden=false;rankHint.append(line);
+      };
+      if(!person)who.input.addEventListener('change',syncRankHint);
+      syncRankHint();
+    }
     // SW3-D-14: opened from a person's panel, the person is fixed: said, never a picker.
-    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,choice,dateRange('Dates',start,end));
+    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,choice,dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
     if(kind==='grant'){evidence.input.required=true;evidence.input.minLength=3;evidence.input.maxLength=500;form.append(service.wrap,evidence.wrap);}
     if(services)return async()=>{
       const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
