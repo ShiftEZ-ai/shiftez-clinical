@@ -74,7 +74,7 @@ def _wait_for_live_server(origin,alive,log_path,*,process=None):
         except httpx.HTTPError as exc:
             last_status=None
             last_error=type(exc).__name__[:80]
-        time.sleep(.05)
+        time.sleep(.01)
 
 
 def _observe_session_activity(original, logger):
@@ -535,12 +535,13 @@ def fix_list_reply(route,body):
     return route.fulfill(json=body)
 
 
-def open_app(context,origin):
+def open_app(context,origin,route=None):
     """The app's first page. PW_CPU_THROTTLE=4: it runs as on a 4x slower CPU (a busy CI runner) without loading this machine."""
     page=context.new_page()
     if os.getenv("PW_CPU_THROTTLE"):context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate",{"rate":float(os.environ["PW_CPU_THROTTLE"])})
     # App readiness is asserted by the caller; unrelated resources need not finish loading first.
-    page.goto(origin,wait_until="domcontentloaded")
+    target=f"{origin}/#{route.lstrip('#')}" if route else origin
+    page.goto(target,wait_until="domcontentloaded")
     return page
 
 
@@ -556,9 +557,10 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,*,credentials=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
     """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
-    the app. The form itself is exercised by sign_in_with_form and the account and session tests."""
+    the app (optionally directly on `#route`, avoiding an unused Home load). The form itself is exercised by
+    sign_in_with_form and the account and session tests."""
     context=new_context(browser,viewport,**options)
     from tests.browser_seed import authenticated
     try:
@@ -567,6 +569,13 @@ def sign_in(browser,origin,role,viewport=None,*,credentials=None,**options):
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        if route is not None:
+            context.add_init_script("try{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',JSON.stringify({forms:'all'}))}catch(e){}")
+            page=open_app(context,origin,route=route)
+            expect(page.get_by_role("button",name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
+            expect_loaded(page,route)
+            expect(page.locator("#main [role=alert]")).to_have_count(0)
+            return context,page
         return _signed_in(context,open_app(context,origin))
     except BaseException:
         context.close()
