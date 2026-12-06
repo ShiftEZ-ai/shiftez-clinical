@@ -65617,6 +65617,37 @@
         },
         "title": "Line Replaces",
         "type": "object"
+      },
+      "applied_strengths": {
+        "description": "Live display levels by source line and number on the read day or the line\u2019s effective start. Null means unresolved.",
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "mandatory",
+                      "critical",
+                      "high",
+                      "medium",
+                      "low",
+                      "off"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "title": "Applied Strengths",
+        "type": "object"
       }
     },
     "required": [
@@ -65754,6 +65785,26 @@
       "catalogue_counts"
     ],
     "title": "RuleCatalogueInForce",
+    "type": "object"
+  },
+  "RuleCatalogueCheckContext": {
+    "additionalProperties": false,
+    "properties": {
+      "day": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Day"
+      }
+    },
+    "title": "RuleCatalogueCheckContext",
     "type": "object"
   },
   "CatalogueCounts": {

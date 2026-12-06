@@ -1,11 +1,16 @@
 """Drafts and senders share safe MIME; invitations preserve the subscribed event identity."""
 from email import policy
 from email.parser import BytesParser
+from functools import partial
 
 import pytest
 
 from packages.domain.email import build_message
-from packages.domain.reports import calendar_feed, event_calendar
+from packages.domain import reports
+from packages.domain.reports import event_calendar
+
+
+calendar_feed = partial(reports.calendar_feed, detail="generic")
 
 
 def occurrence(**changes):
@@ -54,7 +59,7 @@ def test_event_invitation_matches_feed_uid_revision_times_and_cancellation(cance
     method = "CANCEL" if cancelled else "REQUEST"
     assert attachment.get_content_type() == "text/calendar" and attachment.get_param("method") == method
     invitation = attachment.get_content().replace("\r\n ", "")
-    feed = calendar_feed([], "person", "Schedule", detail="generic", events=[event]).replace("\r\n ", "")
+    feed = calendar_feed([], "person", "Schedule", events=[event]).replace("\r\n ", "")
     assert "DTSTAMP:20261001T060000Z" in feed
     for prop in ["UID:event-canonical-occurrence@rota.invalid", "SEQUENCE:3", "DTSTART:20261004T060000Z",
                  "DTEND:20261004T070000Z", "RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20261011T060000Z",
