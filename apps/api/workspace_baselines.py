@@ -9,7 +9,7 @@ from sqlalchemy.orm import defer, object_session
 
 from . import models as m
 from .errors import require
-from .serialization import generation_defaults_record, json_value, record
+from .serialization import clear_generation_recovery_marker, generation_defaults_record, json_value, record
 from .settings import Settings
 from .snapshots import snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
@@ -1229,6 +1229,7 @@ def retain_terminal_generation_manifest(job):
     """Settle the verified launch manifest even when the run produces no candidate."""
     from packages.domain.generation_outcome import unvalidated_checkpoint
 
+    job.result = clear_generation_recovery_marker(job.result)
     snapshot = job.input_snapshot
     manifest = snapshot.get('generation_manifest')
     if not manifest or manifest['job']['id'] != job.id or manifest['input_fingerprint'] != job.input_fingerprint:

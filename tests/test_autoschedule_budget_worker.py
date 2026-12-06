@@ -880,13 +880,15 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     with transaction(engine) as db:
         spent = (db.get(m.Job, job_id).search_control or {}).get('spent_seconds', 0)
     expected_error = {**error, 'search_elapsed_seconds': spent} if spent else error
-    assert retry_write(engine, lambda db: worker.finish_job(db, claim, error, None))
+    prepared = worker.prepare_generation_finish(engine, claim, error, None, progress=None, error_detail=None)
+    assert retry_write(engine, lambda db: worker.finish_job(db, {**claim, '_generation_finish': prepared}, error, None))
     recovered = checkpoint == 'valid' and not stale
     resumable = recovered and condition == 'current'
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         result = row.result
         if recovered:
+            assert '_checkpoint_recovery' not in result
             assert result['status'] == 'candidate_feasible' and result['validation']['valid']
             assert result['additions'] == additions
             assert result['checkpointed'] and not result['optimality_proven']
@@ -922,6 +924,141 @@ def test_finish_preserves_translation_error_without_a_populated_valid_checkpoint
     if recovered:
         assert detail['result']['checkpointed'] and detail['result']['optimality_proven'] is False
     assert bool((detail['result'] or {}).get('resume_available')) is resumable
+
+
+@pytest.mark.parametrize('solver_status', ['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID'])
+@pytest.mark.parametrize('failure_stage', ['stage', 'finish'])
+def test_failed_terminal_write_preserves_the_returned_solver_status(budget_h, monkeypatch, solver_status, failure_stage):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': workspace['id']},
+                       revision=workspace['revision'])['job']['id']
+    if failure_stage == 'finish' and solver_status in {'OPTIMAL', 'FEASIBLE'}:
+        result_status = 'candidate_feasible'
+    else:
+        result_status = 'model_invalid' if solver_status == 'MODEL_INVALID' else 'translation_error'
+    solver_result = {'status': result_status, 'solver_status': solver_status, 'weighted_status': 'UNKNOWN',
+                     'additions': [], 'removals': [], 'score_completed': False}
+    monkeypatch.setattr(cp_sat, 'generate', lambda snapshot, **kwargs: {
+        **solver_result, 'input_fingerprint': snapshot['fingerprint']})
+
+    def fail_commit(_):
+        raise RuntimeError('Interrupted before the terminal commit')
+
+    if failure_stage == 'stage':
+        store = worker.store_generation_candidate
+
+        def fail_stage(job, *args, **kwargs):
+            from sqlalchemy.orm import object_session
+
+            store(job, *args, **kwargs)
+            event.listen(object_session(job), 'before_commit', fail_commit, once=True)
+
+        monkeypatch.setattr(worker, 'store_generation_candidate', fail_stage)
+    else:
+        finish = worker.finish_job
+
+        def fail_finish(db, claim, result, error, **kwargs):
+            stored = finish(db, claim, result, error, **kwargs)
+            if error is None:
+                event.listen(db, 'before_commit', fail_commit, once=True)
+            return stored
+
+        # Exercise a failure before either writer commits the solver receipt.
+        monkeypatch.setattr(worker, 'persist_generation_terminal', lambda *args, **kwargs: None)
+        monkeypatch.setattr(worker, 'finish_job', fail_finish)
+
+    assert h.process_jobs(solver_workers=1)
+    path = f'/api/jobs/{job_id}'
+    for suffix in ('', '?full=true', '/status'):
+        row = h.get('coordinator', path + suffix)['job']
+        assert row['status'] == 'failed' and row['error_code'] == 'RuntimeError'
+        assert row['solver_status'] == row['result']['solver_status'] == solver_status
+        if suffix != '/status':
+            assert row['result']['weighted_status'] == 'UNKNOWN'
+        assert row['result']['status'] == ('failed' if result_status == 'candidate_feasible' else result_status)
+
+
+def test_failed_terminal_write_keeps_status_from_a_private_checkpoint(budget_h, monkeypatch):
+    h = budget_h
+    _, created = start(h)
+    terminal = {'status': 'translation_error', 'checkpointed': True, 'solver_status': 'UNKNOWN',
+                'weighted_status': 'FEASIBLE', 'checkpoint_assignments': [{'person_id': h.seed['people'][0]}],
+                'additions': [{'person_id': h.seed['people'][0]}], 'removals': []}
+    monkeypatch.setattr(cp_sat, 'generate', lambda *args, **kwargs: terminal)
+
+    def fail_stage(*args, **kwargs):
+        raise RuntimeError('Interrupted before staging the terminal receipt')
+
+    monkeypatch.setattr(worker, 'persist_generation_terminal', fail_stage)
+    assert h.process_jobs(solver_workers=1)
+    with transaction(h.app.state.engine) as db:
+        job = db.get(m.Job, created['id'])
+        assert job.status == 'failed' and job.error_code == 'RuntimeError'
+        assert job.result == {'status': 'failed', 'score_completed': False,
+                              'solver_status': 'UNKNOWN', 'weighted_status': 'FEASIBLE'}
+
+
+@pytest.mark.parametrize('change', ['none', 'checkpoint', 'model', 'lease', 'cancel'])
+def test_terminal_checkpoint_is_restored_outside_the_write_and_fenced(budget_h, monkeypatch, change):
+    from packages.domain import solver_resume
+
+    h = budget_h
+    engine = h.app.state.engine
+    _, created = start(h)
+    job_id = created['id']
+    claim = retry_write(engine, worker.claim_job)
+    assert claim['id'] == job_id
+    state = native_checkpoint(claim['input'])
+    assert state['result']['additions']
+    original = deepcopy(state)
+    restore = solver_resume.restore
+    restored = []
+    active_writers = set()
+
+    def begin_write(connection, cursor, sql, parameters, context, executemany):
+        if sql == 'BEGIN IMMEDIATE' or 'FOR UPDATE' in sql:
+            active_writers.add(connection)
+
+    def end_write(connection):
+        active_writers.discard(connection)
+
+    def restore_unlocked(*args, **kwargs):
+        assert not active_writers, 'The solver model was restored while a writer held the job row'
+        restored.append(True)
+        if len(restored) == 1 and change in {'checkpoint', 'model', 'lease'}:
+            with transaction(engine, write=True) as db:
+                job = db.get(m.Job, job_id, with_for_update=True)
+                if change == 'checkpoint':
+                    job.resume_checkpoint = {**job.resume_checkpoint, 'has_solution': False, 'confirmed': None}
+                elif change == 'model':
+                    job.resume_state = {**job.resume_state, 'data': 'changed under the same key'}
+                else:
+                    job.attempts += 1
+        return restore(*args, **kwargs)
+
+    terminal = {'status': 'translation_error', 'solver_status': 'INFEASIBLE', 'score_completed': False,
+                'additions': [], 'removals': []}
+    event.listen(engine, 'before_cursor_execute', begin_write)
+    event.listen(engine, 'commit', end_write)
+    event.listen(engine, 'rollback', end_write)
+    monkeypatch.setattr(solver_resume, 'restore', restore_unlocked)
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+    worker.persist_generation_terminal(engine, claim, terminal, deadline=claim['lease_started'] + JOB_LEASE_SECONDS)
+    assert restored and state == original
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        if change == 'lease':
+            assert job.result is None and job.attempts == claim['attempt'] + 1
+        elif change in {'checkpoint', 'model'}:
+            assert job.result['status'] == 'translation_error'
+        else:
+            assert job.result['status'] == 'candidate_feasible' and job.result['_checkpoint_recovery'] == 'translation_error'
+    if change == 'cancel':
+        h.command('coordinator', 'job.cancel', {'reason': 'Cancel the running attempt'}, job_id)
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            assert job.status == 'cancelled' and '_checkpoint_recovery' not in job.result
 
 
 def test_translation_fallback_tries_populated_provisional_after_empty_confirmed(budget_h):
@@ -1159,6 +1296,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         assert view['result']['search_stop']['reason'] == 'failed'
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
+        assert '_checkpoint_recovery' not in row.result
         assert row.result['optimality_proven'] is False and row.result['score_completed'] is False
         manifest = row.input_snapshot['generation_manifest']
         assert manifest['result']['status'] == expected and manifest['result']['hash']

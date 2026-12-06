@@ -16,6 +16,7 @@ JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
 CANDIDATE_EVIDENCE_VERSION = 1
+GENERATION_RECOVERY_MARKER = '_checkpoint_recovery'
 JOB_RESULT_VISIBILITY = '_result_visible'
 JOB_INPUT_FIELDS = ('generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                     'generation_scope', 'generation_scope_source', 'run_context', 'currency_hint', 'input_manifest',
@@ -328,13 +329,19 @@ def public_generation_result(result, *, can_resume=None):
     return value
 
 
+def clear_generation_recovery_marker(result):
+    if result is None or GENERATION_RECOVERY_MARKER not in result:
+        return result
+    return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
         return None
     value = {k: v for k, v in result.items()
              if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
-                          'checkpoint_assignments', '_checkpoint_recovery'}}
+                          'checkpoint_assignments', GENERATION_RECOVERY_MARKER}}
     if (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
     if result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict',
