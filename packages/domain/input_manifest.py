@@ -95,7 +95,7 @@ def generation_input(value):
     return GenerationOptions.model_validate(value or {}).model_dump(mode='json', exclude=GENERATION_RUNTIME_OPTIONS)
 
 
-def manifest(data, *, content_revision=None, include_sources=True):
+def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
     period, zone = data['workspace'], data['organisation']['timezone']
     focus = set(data['focus_ids'])
     lo = local_midnight(date.fromisoformat(str(period['starts_on'])), zone) - timedelta(days=32)
@@ -174,7 +174,7 @@ def manifest(data, *, content_revision=None, include_sources=True):
         add('mandatory_inputs', 'place_capacity', 'place_capacity',
             {'duties': external_capacity, 'limits': capacity['limits']})
     # The resolver owns catalogue lines, precedence and safety; do not hash retired parent blobs.
-    registries = set()
+    registries, mandatory_registries = set(), {}
     bound_exceptions = {e['policy_id'] for e in data.get('exceptions', []) if e.get('status') == 'approved'}
     for row in active_rules(data['policies'], context=data):
         if row['department_id'] not in departments or not dated(row):
@@ -196,7 +196,10 @@ def manifest(data, *, content_revision=None, include_sources=True):
             for source_id, source in registry.items():
                 if dated(source):
                     add('mandatory_inputs', 'rule_lines', source_id, source, {**source, 'id': row['id']})
-        add('mandatory_inputs' if row['definition']['severity'] == 'mandatory' else 'objective_inputs', 'policies', key, value, row)
+        mandatory = row['definition']['severity'] == 'mandatory'
+        if include_review and mandatory and registry is not None:
+            mandatory_registries[id(registry)] = registry
+        add('mandatory_inputs' if mandatory else 'objective_inputs', 'policies', key, value, row)
     if data.get('applied_planning_population') is not None:
         add('mandatory_inputs', 'applied_planning_population', period['id'], data['applied_planning_population'])
     if context := data.get('context_draft'):
@@ -234,6 +237,25 @@ def manifest(data, *, content_revision=None, include_sources=True):
             'dirty_hint': dirty_hint,
             'sources': sources, 'selection': {'workspace_id': period['id'], 'start': lo.isoformat(), 'end': hi.isoformat(),
                                             'department_ids': sorted(departments), 'person_ids': sorted(people)}}
+    if include_review:
+        # Preserve full check and generation fingerprints for recorded evidence.
+        # Review binds catalogue applicability for mandatory copies and live
+        # obligations masked by stricter captured rules.
+        mandatory_lines = {f'rule_lines:{key}' for registry in mandatory_registries.values() for key in registry}
+        review_inputs = {key: value for key, value in components['mandatory_inputs'].items()
+                         if not key.startswith('rule_lines:') or key in mandatory_lines}
+        if live := data.get('_live_safety_staleness'):
+            live_policies = [row for row in (live.get('policies') or ()) if row['status'] in ('active', 'proposed')]
+            # A pending mandatory proposal also changes review evidence. Resolve severity
+            # as if each source were active, while hashing its actual governance state.
+            candidates = [row if row['status'] == 'active' and row.get('active', True)
+                          else {**row, 'status': 'active', 'active': True} for row in live_policies]
+            mandatory_ids = {row['id'] for row in active_rules(candidates, overrides=False)
+                             if row['definition']['severity'] == 'mandatory'}
+            review_inputs['live_safety:live_safety'] = digest({**live, 'policies': [
+                row for row in live_policies if row['id'] in mandatory_ids]})
+        base['review_token'] = digest({'purpose': 'rota_review', 'content': hashes['content'],
+                                       'mandatory_inputs': digest(review_inputs), 'toolchain': hashes['toolchain']})
     return bind_generation_admission(base, data)
 
 

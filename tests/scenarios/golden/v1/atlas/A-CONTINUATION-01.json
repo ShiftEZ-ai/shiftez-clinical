@@ -1,7 +1,7 @@
 {
   "id": "A-CONTINUATION-01",
   "check": "check_continuation",
-  "revision": 2,
+  "revision": 3,
   "title": "Feasible continuation across drafts",
   "intent": "A proposed earlier duty leaves no way to meet the later draft minimum.",
   "pressure": "Only the clinician with the quota can meet it. Short rest excludes the morning duty and a forbidden next-day combination excludes the afternoon duty.",
@@ -46,6 +46,7 @@
     {"key": "quota_active", "role": "approver", "kind": "policy.activate", "payload": {"reason": "Independent synthetic scenario approval"}, "target": "$quota", "revision": "$quota.revision"}
   ],
   "expect": {
+    "sequence_error": "CONTINUATION_CONFLICT",
     "binding_rules": [
       "rest",
       "transition",
