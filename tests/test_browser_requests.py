@@ -92,13 +92,20 @@ def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, l
     "Loading" for about ten seconds). Drawn twice on one open, it reads the leave balances once."""
     request = leave(h)
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
-    held, balances, answered = [], [], []
+    held, balances, answered, holding_detail = [], [], [], [True]
 
     def hold_detail(route):
-        if 'id' in parse_qs(urlparse(route.request.url).query):
+        if holding_detail and 'id' in parse_qs(urlparse(route.request.url).query):
             held.append(route)
         else:
             route.continue_()
+
+    def release():
+        # Release each held read once before unrouting: unroute itself resumes held routes in Playwright,
+        # so calling continue_() after unroute raises "Route is already handled!".
+        holding_detail.clear()
+        while held:
+            held.pop(0).continue_()
     # Counted as each read starts (a second one still on its way counts too); `answered` as each finishes.
     page.on('request', lambda req: balances.append(req.url) if req.url.endswith('/leave-balances') else None)
     page.on('requestfinished', lambda req: answered.append(req.url) if req.url.endswith('/leave-balances') else None)
@@ -110,7 +117,8 @@ def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, l
         # have to read them again rather than share the read on its way.
         wait_held(page, held)
         wait_until(page, lambda: len(answered) >= 1, 'the leave balances were never read')
-        held.pop().continue_()
+        while held:
+            held.pop(0).continue_()
         expect(panel.locator('.request-history')).to_be_visible()
         assert len(balances) == 1, balances
         panel.get_by_role('button', name='Withdraw request', exact=True).click()
@@ -122,16 +130,13 @@ def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, l
         expect(panel.locator('.request-status')).to_contain_text('Withdrawn')
         expect(panel.get_by_role('button', name='Withdraw request', exact=True)).to_have_count(0)
         # Let go: a later redraw's detail read is not held again.
+        release()
         page.unroute('**/api/requests/all?*', hold_detail)
-        for route in held:
-            route.continue_()
-        held.clear()
         expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
         assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'withdrawn'
     finally:
-        for route in held:
-            route.continue_()
-        page.unroute_all(behavior='wait')
+        release()
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
