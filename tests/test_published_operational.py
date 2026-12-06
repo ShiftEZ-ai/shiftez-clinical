@@ -376,10 +376,10 @@ def update_duty(h, workspace, row, **changes):
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
 
 
-def two_person_duty_amendment(h):
+def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+03:00'):
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
-    draft = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:2])['workspace']
+    draft = h.shift(h.workspace(), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
     pub = h.publish(draft)['publication_id']
     amendment = h.workspace('Leave cover amendment', base=pub)
     return pub, h.lifecycle(amendment, 'validate')['workspace']
@@ -436,6 +436,35 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     assert fix['summary']['must'] == 0
     assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
     assert frozen(h, pub) == before
+
+
+@pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
+def test_partial_leave_checks_unchanged_amendment_duty(h, submitted):
+    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    _, amendment = two_person_duty_amendment(h, end=duty_end)
+    if submitted:
+        amendment = h.lifecycle(amendment, 'submit')['workspace']
+    [duty] = h.detail(amendment)['shifts']
+    role = 'approver' if submitted else 'coordinator'
+    url = f"/api/workspaces/{amendment['id']}"
+    assert h.get(role, url + '/fix-list')['summary']['places_open'] == 0
+    absence(h, 'leave', start=leave_start, end=duty_end)
+
+    view = h.get(role, url + ('/review' if submitted else ''))
+    assert view['change_diff']['sessions'] == []
+    assert view['health']['fresh'] and view['health']['summary']['places_open'] == 1
+    window = h.get(role, url + '/parts?part=validation&start=2026-10-04&end=2026-10-05')
+    for rows in (view['workspace']['validation']['findings'], window['items']):
+        findings = [f for f in finding_observations({'findings': rows})
+                    if f['shift_id'] == duty['id'] and f['severity'] == 'error']
+        for code, person in (('UNAVAILABLE', h.seed['people'][0]), ('COVERAGE_GAP', None)):
+            assert {(aware(f['start']), aware(f['end'])) for f in findings
+                    if f['code'] == code and f.get('person_id') == person} == {(aware(leave_start), aware(duty_end))}
+    fix = h.get(role, url + '/fix-list')
+    assert fix['summary']['places_open'] == 1
+    assert fix['summary']['places_filled'] == 1 and fix['summary']['places_total'] == 2
+    must = [cause for cause in fix['causes'] if cause['level'] == 'must']
+    assert {'UNAVAILABLE', 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
 
 
 def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):

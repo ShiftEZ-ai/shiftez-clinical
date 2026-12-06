@@ -326,7 +326,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'swaps_to_apply':row={tone:'info',title:s(n,'Swap to apply','Swaps to apply'),action:'Review',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
         context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both'};break;
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
-      case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · not for duties open only to some ranks'};break;
+      case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
       case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;

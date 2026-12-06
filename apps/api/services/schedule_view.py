@@ -563,7 +563,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v3"
+    representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v4"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
                organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,

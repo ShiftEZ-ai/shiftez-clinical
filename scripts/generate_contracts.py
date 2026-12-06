@@ -75,6 +75,7 @@ CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
 CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
+CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
