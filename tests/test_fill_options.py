@@ -1290,6 +1290,24 @@ def test_fill_options_offer_reasoned_manual_absence_override_without_waiving_fin
     assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
+def test_fill_options_short_reason_summarises_the_hard_refusal(h):
+    from .test_assignment_override_reason import absence
+
+    person = h.seed['people'][0]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    w = h.shift(h.workspace(), '2026-10-04T04:00:00+03:00', '2026-10-04T07:00:00+03:00', people=[person])['workspace']
+    target = h.shift(w, people=[])
+    leave_code = absence(h, 'approved_leave')
+
+    candidate = next(row for row in options(h, target['workspace'], target['shift_id'])['candidates']
+                     if row['person_id'] == person)
+    hard_refusal, leave = candidate['findings']
+    assert candidate['status'] == 'blocked' and not candidate['override_allowed']
+    assert (hard_refusal['code'], hard_refusal['severity'], hard_refusal['rule_id']) == ('MIN_REST', 'error', rest['id'])
+    assert (leave['code'], leave['severity']) == (leave_code, 'error')
+    assert candidate['reason_short'] == hard_refusal['message']
+
+
 @pytest.mark.parametrize('blocker', ['overlap', 'ineligible'])
 def test_fill_options_keep_overlap_and_ineligible_overrides_refused(h, blocker):
     from apps.api import models as m
