@@ -28,6 +28,11 @@ def unvalidated_checkpoint_column(db):
     return and_(m.Job.kind == 'generation', m.Job.result['checkpointed'].as_boolean().is_(True), valid.is_not(True))
 
 
+def _search_seconds_column(db, field):
+    # SQLite's JSON quoting can round a floating-point scalar before receipt normalization.
+    return field.as_float() if db.get_bind().dialect.name == 'sqlite' else field
+
+
 def legacy_generation_results(db, jobs, *, detail=False):
     # Inspect only already selected generation rows whose compact projection has no classification.
     if not jobs:
@@ -44,7 +49,7 @@ def legacy_generation_results(db, jobs, *, detail=False):
                      job.resume_checkpoint.is_not(None), job.status.in_(['succeeded', 'failed']))
     rows = db.execute(select(job.id, raw['status'].as_string(), raw['algorithm_version'].as_string(),
         raw['on_conflict'].as_string(), unvalidated, raw['stop_reason'].as_string(), stop['reason'].as_string(),
-        stop['search_seconds'], strict, explanation, resumable)
+        _search_seconds_column(db, stop['search_seconds']), strict, explanation, resumable)
         .where(tuple_(job.id, job.revision).in_(jobs), job.kind == 'generation',
                job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean().is_(None))).all()
     # A changed row cannot authorize disclosure through its earlier projection.
@@ -117,11 +122,17 @@ def status_metadata(db, job_id):
              ('error_detail',), ('generation_scope',), ('generation_scope_source',),
              *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
              *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
+    result_columns = []
+    for path in paths:
+        column = m.Job.read_metadata['result', *path]
+        if path == ('search_elapsed_seconds',):
+            column = _search_seconds_column(db, column)
+        result_columns.append(column)
     engine_type = (func.json_type(m.Job.read_metadata, '$.input_snapshot.generation_engine')
                    if db.get_bind().dialect.name == 'sqlite'
                    else func.json_typeof(m.Job.read_metadata['input_snapshot', 'generation_engine']))
     values = db.execute(select(*[m.Job.read_metadata['input_snapshot', key] for key in inputs],
-        *[m.Job.read_metadata[('result', *path)] for path in paths], engine_type,
+        *result_columns, engine_type,
         m.Job.read_metadata['input_fingerprint'].as_string(), m.Job.input_fingerprint,
         m.Job.read_metadata['input_snapshot'].as_string().is_(None),
         m.Job.read_metadata[JOB_RESULT_VISIBILITY].as_boolean(), m.Job.kind, m.Job.status, m.Job.revision
