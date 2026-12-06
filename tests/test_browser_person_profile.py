@@ -137,11 +137,42 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
     target = person(h)  # staff: their own record; everyone else: a colleague
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     reads = []
-    page.on('request', lambda r: reads.append(r.url) if '/api/' in r.url else None)
+    boot_reads = []
+    badge_requests = []
+    badge_done = []
+    reloaded = False
+
+    def on_request(r):
+        nonlocal reloaded
+        if r.is_navigation_request() and r.frame == page.main_frame:
+            reloaded = True
+            boot_reads.clear()
+            badge_requests.clear()
+            badge_done.clear()
+        elif '/api/' in r.url:
+            reads.append(r.url)
+            if reloaded:
+                boot_reads.append(r.url)
+                if '/api/notifications?limit=1' in r.url:
+                    badge_requests.append(r)
+
+    def on_response(r):
+        if r.request in badge_requests:
+            badge_done.append(r.status)
+
+    page.on('request', on_request)
+    page.on('response', on_response)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         stored_theme(page, theme)
+        wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
+        requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
+        if role in ('admin', 'coordinator', 'approver', 'staff'):
+            assert requests_badge, boot_reads
+        else:
+            assert not requests_badge, boot_reads
+        assert not [u for u in boot_reads if any(f in u for f in FORBIDDEN[role])], boot_reads
         reads.clear()
         panel = open_person(page, target)
         tabs = panel.get_by_role('tab')
@@ -231,10 +262,12 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
     if credential == 'eligibility':
         two_person_duty_amendment(h)
         label, verb = 'Clinics', 'End'
+        preview_text = '1 published duty would need cover:'
         name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
     else:
         _role_amendment(h, 'supervisor')
         label, verb = 'Skills', 'Revoke'
+        preview_text = 'This preview can only show duties on your schedule.'
         name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
@@ -243,6 +276,7 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
         dialog = page.get_by_role('dialog', name=f'{verb} {name}')
         dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
         dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
+        expect(dialog).to_contain_text(preview_text)
         dialog.get_by_role('button', name=verb, exact=True).click()
         warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
         expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
@@ -263,6 +297,7 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
         confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
         confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
+        expect(confirm).to_contain_text('This preview can only show duties on your schedule.')
         confirm.get_by_role('button', name='Revoke', exact=True).click()
         expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         page.get_by_role('button', name='View affected duties').click()

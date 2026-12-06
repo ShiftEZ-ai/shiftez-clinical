@@ -26,7 +26,8 @@ SHEET = '''e => {const r=e.getBoundingClientRect(),top=document.querySelector('.
     .find(n=>n.getClientRects().length&&getComputedStyle(n).visibility==='visible')?.getBoundingClientRect();
   const grip=e.querySelector(':scope>.panel-grip'),controls=[...e.querySelectorAll('.button,.icon-button,.link-button,.dt-tool,.step-link,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])')]
     .filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
-  const small=controls.filter(n=>n.getBoundingClientRect().height<43.5).map(n=>(n.getAttribute('aria-label')||n.textContent||n.tagName).trim().slice(0,40));
+  const targetHeight=n=>{let h=n.getBoundingClientRect().height;for(const a of [getComputedStyle(n,'::after'),getComputedStyle(n,'::before')])if(a.content!=='none'&&a.position==='absolute')h=Math.max(h,h-parseFloat(a.top)-parseFloat(a.bottom));return h;};
+  const small=controls.filter(n=>targetHeight(n)<43.5).map(n=>(n.getAttribute('aria-label')||n.textContent||n.tagName).trim().slice(0,40));
   const clipped=controls.filter(n=>{const c=n.getBoundingClientRect();return c.left<-1||c.right>innerWidth+1;}).map(n=>(n.getAttribute('aria-label')||n.textContent).trim().slice(0,40));
   return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,limit:top,footer,
     key:key?{top:key.top,bottom:key.bottom,height:key.height}:null,grip:!!grip&&getComputedStyle(grip).display!=='none',

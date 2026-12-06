@@ -12,7 +12,7 @@ from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
-from .serialization import json_strings, json_value, record, records_many, rows_many, shift_link_rows
+from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
@@ -74,6 +74,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     ('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset()),
     ('people', m.Person, 'general', 'organisation', 'people', frozenset()),
     ('departments', m.Department, 'general', 'organisation', 'departments', frozenset({'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
+        'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
         *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS)})),
     ('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset()),
     ('rotations', m.Rotation, 'general', 'department', None, frozenset()),
@@ -748,28 +749,18 @@ def tag_data(db, department_ids, *, acquired=None) -> dict:
     return tags
 
 
-def _policy_json_array(db, value, name, *, strings=False):
-    from sqlalchemy import JSON, Text, case, column, literal
-
-    if db.bind.dialect.name == 'sqlite':
-        return func.json_each(value).table_valued(column('value', Text if strings else JSON)).alias(name)
-    array = case((func.json_typeof(value) == 'array', value), else_=literal([], JSON))
-    expand = func.json_array_elements_text if strings else func.json_array_elements
-    return expand(array).table_valued(column('value', Text if strings else JSON)).render_derived(name=name)
-
-
 def _policy_lineage_ids(db, policies, bindings):
     """Find reachable IDs without materializing unrelated policy content or adding a round trip."""
     from sqlalchemy import Text, cast, true, union
 
     child = cast(policies.c.policy_id, Text)
     replaces = policies.c.definition['replaces_id'].as_string()
-    merged = _policy_json_array(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
+    merged = json_array_rows(db, policies.c.definition['merged_ids'], 'merged_policy', strings=True)
     edges = select(child.label('child'), cast(replaces, Text).label('parent')).where(replaces.is_not(None)).union(
         select(child, cast(merged.c.value, Text)).select_from(policies.join(merged, true()))
         .where(merged.c.value.is_not(None))).cte('policy_lineage_edges')
 
-    destinations = _policy_json_array(db, bindings.c.data['destinations'], 'bound_policy')
+    destinations = json_array_rows(db, bindings.c.data['destinations'], 'bound_policy')
     descendants = select(cast(destinations.c.value['id'].as_string(), Text).label('id')).select_from(
         bindings.join(destinations, true())).where(
             destinations.c.value['kind'].as_string() == 'policy').cte('policy_bound_descendants', recursive=True)
@@ -805,7 +796,7 @@ def policies_as_of(db, policies, when, *, keep_catalogue_lineage=False, departme
         if bindings:
             from sqlalchemy import JSON, literal
 
-            bound = _policy_json_array(db, literal(bindings, JSON), 'issued_binding')
+            bound = json_array_rows(db, literal(bindings, JSON), 'issued_binding')
             bound = select(bound.c.value['source_policy_id'].as_string().label('source_policy_id'),
                            bound.c.value.label('data')).cte('policy_bindings')
             linked = select(versions.c.policy_id, versions.c.status, versions.c.definition).where(
@@ -1135,6 +1126,19 @@ def _snapshot_policy_where(db, department_ids, binding_where):
     return department & P.id.in_(_policy_lineage_ids(db, policies, bindings))
 
 
+def _scheduling_rule_sources(db, department_ids):
+    sources = scheduling_sources(department_ids)
+    sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    return sources
+
+
+def scheduling_rule_inputs(db, department_ids):
+    """Resolve current policy sources without loading people or duty inputs."""
+    acquired = records_many(db, _scheduling_rule_sources(db, department_ids),
+                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
+    return {'policies': acquired['policies'], **scheduling_inputs(db, department_ids, acquired=acquired)}
+
+
 def _snapshot_inputs(db, org):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
@@ -1145,8 +1149,7 @@ def _snapshot_inputs(db, org):
                in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'keyed', 'listed'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
-    sources.update(scheduling_sources(department_ids))
-    sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    sources.update(_scheduling_rule_sources(db, department_ids))
     sources.update({name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
                     in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'date_set', 'tag', 'tag_member'}})
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.

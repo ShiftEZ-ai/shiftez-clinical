@@ -42,9 +42,10 @@ class Recheck:
     resources and session setup, which do not depend on who works) cannot change a decision. The candidate is still
     checked whole at the end. tests/test_generation_recheck.py compares every trial with a whole check."""
 
-    def __init__(self, data):
+    def __init__(self, data, *, on_scoped_cover_gap=None):
         self.data = data
         self.prepared = data  # The current driver passes this unchanged input to the old precheck.
+        self.on_scoped_cover_gap = on_scoped_cover_gap
         focus = set(data['focus_ids'])
         live = [s for s in data['shifts'] if not inactive(s) and s['id'] in focus]
         self.spans = [(aware(s['start']), aware(s['end']), s['id']) for s in live]
@@ -52,7 +53,8 @@ class Recheck:
         self.parts = self._check({s['id'] for s in live}, people)
 
     def _check(self, shift_ids, people):
-        r = evaluate({**self.data, '_partial': {'shifts': shift_ids, 'people': people}}, explain_findings=False)
+        r = evaluate({**self.data, '_partial': {'shifts': shift_ids, 'people': people},
+                      '_on_scoped_cover_gap': self.on_scoped_cover_gap}, explain_findings=False)
         sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
             sessions[f['shift_id']].append(f)

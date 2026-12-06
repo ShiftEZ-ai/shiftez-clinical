@@ -482,7 +482,7 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     else:
         shifts = [{**shift, 'absence_reports': []} for shift in shifts]
     from .series_conflicts import session_actions
-    shifts = session_actions(db, actor, shifts, disclose=team)
+    shifts = session_actions(db, actor, shifts, own_only=not team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
@@ -549,10 +549,10 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         shifts = [shift for shift in shifts if shift['id'] == session_id]
     # Source warnings and the rendered duties share one current overlap evaluation, before display filtering.
     rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=True)
-    representation = "sessions-v2" if planner else "sessions-with-duty-colleague-directory-v2"
+    representation = "sessions-v2" if planner else "sessions-with-duty-colleague-directory-v3"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
-               organisation.availability_revision, department.leave_reason_display,
+               organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'], *([session_id] if session_id is not None else []))

@@ -348,7 +348,11 @@ def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme)
         [saved] = entry(h, 'workload_limit')['proposed']['definition']['rule']['lines']
         assert saved['settings']['block_quota']['proration_basis'] == 'rotation_weekdays'
         activate(h, 'workload_limit')
-        navigate(page, f'rules/workload_limit/{line_id}')
+        detail = re.compile(rf'/api/rules/catalogue/workload_limit/detail\?.*\bline_id={re.escape(line_id)}(?:&|$)')
+        with page.expect_response(detail):
+            navigate(page, f'rules/workload_limit/{line_id}')
+        expect(page.locator('.rc-waiting')).to_have_count(0)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
         restart_app(page)
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Rotation weekdays')
     finally:
@@ -619,7 +623,7 @@ def test_person_rota_name_and_aliases_save_and_are_searchable(browser, live_serv
         shot(page, f'person-rota-names-{theme}')
         dialog.get_by_role('button', name=re.compile('^Save')).click()
         expect(dialog).to_have_count(0, timeout=15000)
-        saved = next(r for r in h.get('admin', '/api/catalogues')['people'] if r['id'] == person['id'])
+        saved = next(r for r in h.get('admin', '/api/catalogues?people_scope=department')['people'] if r['id'] == person['id'])
         assert saved['rota_name'] == 'Dr F. Alias (Paeds)' and saved['rota_aliases'] == ['FALIAS, consultant', 'Fictional A.']
         navigate(page, 'people')
         page.get_by_role('searchbox').first.fill('FALIAS')

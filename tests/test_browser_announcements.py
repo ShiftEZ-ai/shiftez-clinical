@@ -2,7 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 from tests.outbox_support import process_one_after_undo as process_one
-from .test_browser import department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
+from .test_browser import condition, department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
 from .governance_support import identity
 from .test_browser_collection_toolbars import choose_view
 
@@ -51,6 +51,29 @@ def test_coordinator_announces_to_a_rank_and_only_they_are_told(browser, live_se
         expect(page.locator('.home-notice-list li').filter(has_text='North clinic closed Thursday')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_coordinator_can_target_a_colleague_with_access_and_no_rank(browser, live_server, h):
+    recipient = h.configure('people', {'display_name': 'Unranked recipient'})['record']
+    identity(h, 'recipient', ['staff'], recipient['id'])
+    title = 'Message for one colleague'
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'inbox')
+        page.get_by_role('button', name='New announcement', exact=True).click()
+        form = page.get_by_role('dialog')
+        form.get_by_label('Title', exact=True).fill(title)
+        form.get_by_label('Message', exact=True).fill('The room is ready.')
+        form.get_by_label('For', exact=True).select_option('some')
+        condition(form, 'Person', [recipient['display_name']])
+        form.get_by_label('Change reason', exact=True).fill('Tell the intended recipient')
+        form.locator('button[type=submit]').click()
+        expect(page.get_by_text('Announcement saved.', exact=False)).to_be_visible()
+    finally:
+        context.close()
+    process_one(h.app.state.engine)
+    assert any(item['name'] == title for item in h.get('recipient', '/api/content')['items'])
+    assert all(item['name'] != title for item in h.get('staff', '/api/content')['items'])
 
 
 def test_must_acknowledge_survives_edits_and_staff_acknowledge_on_home_and_in_the_inbox(browser, live_server, h):

@@ -68,9 +68,13 @@ def choose(select, label):
     select.select_option(label=next(w for w in words if label.search(w)))
 
 
-def submit(page):
+def submit(page, *, direct=False):
     """The Change form's button: "Apply N changes" when a clean result applies at once, else "Preview →"."""
-    panel(page).locator('.bulk-form .bulk-foot .button.primary').click()
+    button = panel(page).locator('.bulk-form .bulk-foot .button.primary')
+    if direct:
+        # Wait for settings() to load bulk_direct_max and switch the button from "Preview →" to "Apply N changes".
+        expect(button).to_have_text(re.compile(r'^Apply \d+ changes?$'))
+    button.click()
 
 
 def change_row(page, what, how=None):
@@ -246,7 +250,7 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')
         row.locator('input').fill('Walk-in, no appointment')
-        submit(page)
+        submit(page, direct=True)
         toast = page.locator('.toast', has_text='changed')
         expect(toast).to_be_visible()
         expect(panel(page)).to_have_count(0)  # the light path: no panel left open
@@ -446,7 +450,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast', has_text='changed')).to_be_visible()
         expect(more).to_be_empty()
         for route in held:
@@ -681,7 +685,10 @@ def test_preview_failure_keeps_the_form_with_try_again(browser, live_server, h):
 
 
 def test_child_list_empty_and_filtered_empty(browser, live_server, h):
+    from .governance_support import add_current_rank
+
     newcomer = h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})['record']
+    add_current_rank(h, newcomer['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:
         navigate(page, 'people')
@@ -864,7 +871,7 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if r['person_id'] == person_id]
         assert len(made) == 1
@@ -894,7 +901,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Until', exact=True).fill('10/03/2027')
         row.get_by_label('Until time', exact=True).fill('13:30')
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
-        submit(page)  # clean and small: applied at once (the light path)
+        submit(page, direct=True)  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
         assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T06:00') and made[0]['end'].startswith('2027-03-10T10:30'), made  # +03:00
@@ -905,7 +912,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row = change_row(page, 'From', 'Set to')
         row.get_by_label('From', exact=True).fill('01/02/2027')
         row.get_by_label('From time', exact=True).fill('10:15')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
         assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T07:15'), moved
@@ -1415,7 +1422,7 @@ def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live
         row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
         row.get_by_label('From', exact=True).fill('01/01/2027')
         row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         changes = sent[0]['payload']['changes']
         assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes
@@ -2647,6 +2654,14 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
 
 
 
+def held_choice(route):
+    """A held re-check's one group choice ('skip', another 'fix', or None once undone) and whether it sent `only`."""
+    payload = route.request.post_data_json['payload']
+    chosen = list(payload['resolutions'].values())
+    assert len(chosen) <= 1, payload['resolutions']
+    return (('skip' if chosen[0] == 'skip' else 'fix') if chosen else None), 'only' in payload
+
+
 def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_server, h):
     """Pre-review 2 #6: the overlap's best fix, then Skip all, while the first re-check is slow: Apply waits for the
     re-checks, and when their replies arrive in reverse order the newer choice (Skip) is what Preview shows."""
@@ -2674,12 +2689,14 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.locator('.bulk-split .button').first.click()
         expect(apply).to_be_disabled()  # waits for the re-check
         group.get_by_role('button', name='Skip all').click()
         expect(apply).to_be_disabled()
         assert len(held) == 2, len(held)
+        # A shortened end reaches published cover: each re-check is the full preview (no `only`), carrying the choice made.
+        assert [held_choice(r) for r in held] == [('fix', False), ('skip', False)], [r.request.post_data_json for r in held]
         for route in (held[1], held[0]):  # the newer reply first, then the older
             with page.expect_response(lambda r: '/api/commands/preview' in r.url):
                 route.continue_()
@@ -2696,8 +2713,11 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
 def test_pasting_a_shared_name_in_a_child_list_selects_the_chosen_persons_records(browser, live_server, h):
     """Pre-review 3 #7: two people named Twin, each with a clinic permission; Paste names "Twin" in their permissions and
     choose the second Twin: that Twin's permission is selected (the choice is a person, read as their records)."""
+    from .governance_support import add_current_rank
+
     service = h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})['record']
     twins = [h.configure('people', {'display_name': 'Twin', 'short_code': code})['record'] for code in ('TW1', 'TW2')]
+    add_current_rank(h, *(person['id'] for person in twins))
     permits = [h.command('credentialer', 'eligibility.create', {'person_id': t['id'], 'service_id': service['id'],
                          'starts_on': '2026-10-01', 'ends_on': '2026-12-01'})['record'] for t in twins]
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
@@ -2753,16 +2773,18 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.get_by_role('button', name='Skip all').click()   # A: skip
         group.locator('.bulk-split .button').first.click()      # B: the best fix
         assert len(held) == 2, len(held)
+        assert [held_choice(r) for r in held] == [('skip', False), ('fix', False)], [r.request.post_data_json for r in held]
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[1].continue_()                                 # B's reply
         expect(panel(page).locator('.badge', has_text='Fixed').first).to_be_visible()
         expect(apply).to_be_enabled()
         panel(page).get_by_role('button', name='Undo fix').first.click()   # C
         assert len(held) == 3, len(held)
+        assert held_choice(held[2]) == (None, False), held[2].request.post_data_json
         expect(apply).to_be_disabled()
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[0].continue_()                                 # A's (older) reply
@@ -2989,7 +3011,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         settled(page)
         assert [i['target_id'] for i in sent[-1]['payload']['items']] == [ids[jordan]], sent[-1]
         assert not errors, errors
