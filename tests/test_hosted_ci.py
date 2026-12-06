@@ -282,7 +282,7 @@ def test_duration_shards_accounts_for_pytest_workers(monkeypatch, seconds, cap, 
     shards = duration_shards(list(seconds), seconds, cap, smaller_count, workers=workers)
     assert len(shards) == expected
     assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
-    assert max(row["expected_seconds"] for row in shards) >= max(seconds.values())
+    assert all(row["expected_seconds"] == sum(seconds[path] for path in row["files"]) for row in shards)
 
 
 @pytest.mark.parametrize("workers", [0, False, -1, "4"])
