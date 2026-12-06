@@ -2750,7 +2750,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker-add{width:100%;border:0;background:none;font:inherit;color:var(--accent);font-weight:500;text-align:left}
 .picker-empty,.picker-more{margin:0;padding:10px 8px;font-size:13px;color:var(--muted)}
 .picker-done{display:none}
-.picker-chips{flex:none;display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:thin}
+.picker-chips{flex:none;display:flex;flex-wrap:wrap;gap:6px;overflow-x:visible;padding-bottom:0}
 .picker-chip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:3px 10px;border:1px solid var(--line-2);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:12.5px;cursor:pointer}
 .picker-chip:hover{border-color:var(--faint)}
 .picker-chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text,var(--ink))}
@@ -6170,6 +6170,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fix-fill-box{margin:0 4px 12px 36px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
 .fix-fill-head{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 10px;border-bottom:1px solid var(--line-soft);font-size:12.5px}
 .fix-fill-day{white-space:nowrap;flex:none}
+.fix-session-meta{margin:0;padding:8px 10px 0;font-size:12.5px}
+.fix-session-box>.actions{padding:8px 10px}
 .fix-fill .wk-cands{display:flex;flex-direction:column;gap:6px;padding:8px}
 .fix-fill .wk-cand{padding:7px 9px}
 /* L21: a name is never cut; it wraps between words (a single very long word breaks only when it must). */
