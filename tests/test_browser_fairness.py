@@ -46,6 +46,28 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
         context.close()
 
 
+def test_least_used_lead_is_a_relative_share_aim_in_the_rule_form(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        page.get_by_role('button', name='Add rule', exact=True).click()
+        form = page.get_by_role('dialog')
+        form.get_by_role('radio', name='Balance goal', exact=True).check()
+        builder = form.locator('[data-goal-builder]')
+        count, aim = (builder.get_by_label(label, exact=True) for label in ('Count', 'Aiming for'))
+        lead_choice = aim.locator('option[value="least_used_lead"]')
+        expect(lead_choice).to_have_count(0)
+        count.select_option('lead_turns')
+        expect(lead_choice).to_have_text('Prefer the lead with fewer turns')
+        aim.select_option('least_used_lead')
+        expect(builder.get_by_label('Share by', exact=True)).to_be_visible()
+        count.select_option('duties')
+        expect(aim).to_have_value('equal_share')
+        expect(lead_choice).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_preference_balancing_converts_to_a_goal(browser, live_server, h):
     preference = h.policy({'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'duties', 'balance_window': 'rolling',
                            'balance_window_days': 14}, severity='advisory')

@@ -1,4 +1,5 @@
 """SR-25: a timed-out attempt can keep its private model and continue with more time."""
+import json
 from copy import deepcopy
 from datetime import timedelta
 
@@ -212,6 +213,22 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
             assert result['checkpointed'] and result['validation']['valid'] and result['validation']['fingerprint']
             assert result['resume_available'] and not result['optimality_proven']
             assert 'checkpoint_assignments' not in result
+            # Older workers could duplicate resume-only pairs in both public result sources.
+            legacy_pairs = [['checkpoint-session', 'checkpoint-person']]
+            with transaction(engine, write=True) as db:
+                row = db.get(m.Job, job_id)
+                row.result = {**row.result, 'checkpoint_assignments': legacy_pairs}
+                db.flush()
+                row.result_summary = {**row.result_summary, 'result': {
+                    **row.result_summary['result'], 'checkpoint_assignments': legacy_pairs}}
+            for suffix in ('', '?full=true', '/status'):
+                view = h.get('coordinator', f'/api/jobs/{job_id}{suffix}')['job']
+                assert view['outcome'] == 'partial'
+                public = json.dumps(view)
+                assert all(value not in public for value in (
+                    'checkpoint_assignments', 'checkpoint-person', 'checkpoint-session',
+                    '_checkpoint_recovery', '_scoped_cover_key', '_scoped_cover_policy',
+                    '_advisory_catalogue_slot', '_candidate_preparation_key', 'candidate_digest'))
             continued = h.command('coordinator', 'job.continue',
                 {'minutes': 10, 'reason': 'Continue the confirmed schedule'}, job_id)['job']
             assert continued['status'] == 'queued'
