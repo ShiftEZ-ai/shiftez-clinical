@@ -37,8 +37,7 @@ from .generation_scope import pooled_anchor, selected_session_ids
 # 56: invalidate warning-only checks for mandatory session supervision spread.
 # 60: invalidate checks from before quota comparisons used complete catalogues and distinct overlaid bounds,
 # preserved unresolved global quota findings in scoped checks, and retained ordinary quota counting scopes.
-# 61: refresh saved checks with ranked trainee place reporting.
-ENGINE_VERSION = "manual-core-61"
+ENGINE_VERSION = "manual-core-60"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
