@@ -19,7 +19,7 @@ import {missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
-import {CONTACT_KINDS,CONTACT_VISIBILITY} from './contacts.js';
+import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
 import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -127,7 +127,7 @@ export function staffNeeded(type:Row|undefined){const q=(type?.definition?.requi
 /** The fewest people a session of this duty type needs at its busiest (0: no minimum). */
 export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.requirements||[]) as Row[]).map(x=>x.minimum||0));
 // SW3-D-12: a section's explanation sits behind ⓘ beside its heading, not as a paragraph under every heading.
-const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('h3',{class:'form-section-head'},title,description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
+const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
   const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
@@ -267,9 +267,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     let clashes:ReturnType<typeof liveClashCheck>|null=null;
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:start.input.value,ends_on:end.input.value||null,active:active.input.checked});
     if(kind==='people'){
+      const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
       const title=field('Job title','text',row?.title||'',{maxlength:160}),section=field('Directory section','text',row?.directory_section||'',{maxlength:160});
-      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80});
-      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
+      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80,autocomplete:contactAutocomplete('phone',own)}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80,autocomplete:contactAutocomplete('extension',own)});
+      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40,autocomplete:contactAutocomplete('pager',own)}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
       const initialPhone=phone.input.value,initialExtension=extension.input.value,initialPager=pager.input.value;
       const code=field('Short code','text',row?.short_code||'',{maxlength:6,pattern:'[A-Z0-9]{0,6}',autocomplete:'off'});
       const codeHint=el('small',{class:'hint'}),syncCode=()=>{code.input.value=code.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');const auto=autoCode(name.input.value);codeHint.textContent=code.input.value?'Shown on dense rota views instead of the automatic code.':auto?`Leave empty to use the automatic code ${auto}.`:'';codeHint.hidden=!codeHint.textContent;};
@@ -368,7 +369,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
-      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…'});
+      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…',autocomplete:'off'});
       const join=select('Then',[{value:'wait',label:'Wait, then dial the code'},{value:'pause',label:'Pause, then dial the code'}],row?.dial?.join||'wait');
       const required=check('Required',!!row?.required,'Every person needs a value.');
       const pattern=field('Format (pattern)','text',row?.format?.pattern||'',{maxlength:500,placeholder:'Optional, e.g. ^[0-9]{4}$',autocomplete:'off'});
@@ -696,7 +697,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
-    const name=field('Rota name','text',base?`Amendment · ${base.name||'publication '+base.sequence}`:preset?.name||'',{required:true,maxlength:160});
+    // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
+    const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
     // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
     // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
     // must not stop the name from following.

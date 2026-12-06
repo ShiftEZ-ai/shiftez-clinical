@@ -114,9 +114,10 @@ def finding_actions(db, actor, validation):
     return {**validation, 'findings': [project(row) for row in findings]}
 
 
-def session_actions(db, actor, shifts, *, disclose=True):
+def session_actions(db, actor, shifts, *, disclose=True, own_only=False):
     conflicts = [conflict for shift in shifts for conflict in shift.get('double_booking_conflicts', [])]
-    decorated = iter(cancel_actions(db, actor, overlap_labels(db, actor, conflicts, disclose=disclose)))
+    labeled = overlap_labels(db, actor, conflicts, disclose=disclose, own_only=own_only)
+    decorated = iter(cancel_actions(db, actor, labeled))
     return [{**shift, 'double_booking_conflicts': [next(decorated) for _ in shift['double_booking_conflicts']]}
             if shift.get('double_booking_conflicts') else shift for shift in shifts]
 
