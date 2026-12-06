@@ -18,7 +18,7 @@ def test_missing_overtime_source_line_refuses_request_clearly(h, monkeypatch):
     def missing_source(*args):
         data = context(*args)
         resolved = resolved_overtime_offers(data, h.seed['people'][0],
-            '2026-10-05T00:00:00+03:00', '2026-10-06T00:00:00+03:00')
+            '2026-10-05T00:00:00+02:00', '2026-10-06T00:00:00+02:00')
         assert resolved
         source = data['_overtime_resolved']['_overtime_originals'][resolved[0]['id']]
         source['definition']['rule']['lines'] = []

@@ -85,7 +85,7 @@ def test_expired_projected_blocking_event_refuses_baseline_on_same_day(both, mon
     with transaction(h.app.state.engine, write=True) as db:
         occurrence = db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == series['id'])).one()
         db.delete(occurrence)  # A missing occurrence is projected until its ending instant.
-    now = [datetime(2026, 10, 4, 6, 30, tzinfo=timezone.utc)]
+    now = [datetime(2026, 10, 4, 7, 30, tzinfo=timezone.utc)]
     freeze_clock(monkeypatch, lambda: now[0])
     # Use sessions issued at the pinned clock so the only change is the projected event.
     h.clients.pop('admin').close()
@@ -96,7 +96,7 @@ def test_expired_projected_blocking_event_refuses_baseline_on_same_day(both, mon
     retry_write = main.retry_write
 
     def advance_clock_then_acquire(engine, operation, **kwargs):
-        now[0] = datetime(2026, 10, 4, 7, 1, tzinfo=timezone.utc)
+        now[0] = datetime(2026, 10, 4, 8, 1, tzinfo=timezone.utc)
         return retry_write(engine, operation, **kwargs)
 
     monkeypatch.setattr(main, "retry_write", advance_clock_then_acquire)

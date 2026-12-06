@@ -8,7 +8,7 @@ from packages.domain.conditions import EvaluationContext, evaluate, evaluate_can
 
 
 def context(**kwargs):
-    return EvaluationContext(timezone='Asia/Riyadh', week_start=6, today=date(2026, 10, 18), **kwargs)
+    return EvaluationContext(timezone='Etc/GMT-2', week_start=6, today=date(2026, 10, 18), **kwargs)
 
 
 @pytest.mark.parametrize('token,field,values,display', [

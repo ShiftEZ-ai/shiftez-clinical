@@ -2,6 +2,7 @@
 import copy
 import json
 from collections import Counter
+from datetime import timedelta
 import pytest
 from packages.contracts.schemas import TypeDefinition
 from packages.domain import cp_sat
@@ -61,8 +62,8 @@ def test_advisory_pooled_cover_uses_canonical_session_score_subject(h, intervals
     data['people'] = {person: data['people'][person]}
     # Order the intervals by canonical session identity, independent of generated UUIDs.
     for session, (start, end) in zip(sorted(data['shifts'], key=lambda s: s['id']), intervals):
-        session['start'] = f'2026-10-04T{start:02}:00:00+03:00'
-        session['end'] = f'2026-10-04T{end:02}:00:00+03:00'
+        session['start'] = f'2026-10-04T{start:02}:00:00+02:00'
+        session['end'] = f'2026-10-04T{end:02}:00:00+02:00'
     data['generation_options'] = {'mode': 'fill_gaps'}
 
     result = generate(data, 10, deterministic=True)
@@ -85,7 +86,7 @@ def _pooled_receipt_fixture():
     data['availability'] = []
     template = copy.deepcopy(data['shifts'][0])
     template['participants'] = []
-    template['start'], template['end'] = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    template['start'], template['end'] = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     template['locked'] = False
     template['type_snapshot']['definition']['requirements'] = []
     data['types'][template['assignment_type_id']]['definition']['requirements'] = []
@@ -188,8 +189,10 @@ def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_resto
     services = list(data['services'])[:3]
     assignments = dict(zip(('pooled-a', 'pooled-b', 'pooled-c'), data['people']))
     data['shifts'].append({**copy.deepcopy(data['shifts'][0]), 'id': 'pooled-c', 'service_ids': [services[2]]})
+    start = aware(data['shifts'][0]['start'])
+    end = start + timedelta(hours=1)
     for shift in data['shifts']:
-        shift['end'] = '2026-10-04T09:00:00+03:00'
+        shift['end'] = end.isoformat()
     data['focus_ids'] = data['generation_session_ids'] = list(assignments)
     data['planning_population'] = {sid: [pid] for sid, pid in assignments.items()}
     lines = [line(where=who_where({'service_ids': services[:size]})[1],
@@ -229,7 +232,7 @@ def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_resto
         assert not result['removals']
         gaps = [row for row in finding_observations(result['validation']) if row['code'] == 'SCOPED_COVERAGE_GAP']
         assert {(row['shift_id'], row['rule_id'], row['start'], row['end'], row['severity']) for row in gaps} == {
-            ('pooled-a', 'pooled-policy', '2026-10-04T05:00:00+00:00', '2026-10-04T06:00:00+00:00', 'error')}
+            ('pooled-a', 'pooled-policy', start.isoformat(), end.isoformat(), 'error')}
         assert sorted((row['detail']['line'], row['detail']['required'], row['detail']['available'])
                       for row in gaps) == [(0, 3, 2), (1, 4, 3)]
         coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')
@@ -486,13 +489,13 @@ def test_pooled_cover_with_unselected_session_keeps_solver_validator_units_align
     gap_order = [(finding['shift_id'], finding['start'], finding['detail']['required'] - finding['detail']['available'])
                  for finding in finding_observations(validation)
                  if finding.get('code') == 'SCOPED_COVERAGE_GAP']
-    assert gap_order == [('pooled-a', '2026-10-04T05:00:00+00:00', 1),
-                         ('target', '2026-10-04T05:00:00+00:00', 4)]
+    assert gap_order == [('pooled-a', '2026-10-04T06:00:00+00:00', 1),
+                         ('target', '2026-10-04T06:00:00+00:00', 4)]
     floor_rows = [{'shift_id': 'pooled-a', 'code': 'SCOPED_COVERAGE_GAP',
-                   'start': '2026-10-04T05:00:00+00:00', 'end': '2026-10-04T09:00:00+00:00',
+                   'start': '2026-10-04T06:00:00+00:00', 'end': '2026-10-04T10:00:00+00:00',
                    'rule_id': 'pooled-policy', 'weight': 2},
                   {'shift_id': 'target', 'code': 'SCOPED_COVERAGE_GAP',
-                   'start': '2026-10-04T05:00:00+00:00', 'end': '2026-10-04T09:00:00+00:00',
+                   'start': '2026-10-04T06:00:00+00:00', 'end': '2026-10-04T10:00:00+00:00',
                    'rule_id': 'target-policy', 'weight': 1}]
     validator_total = cp_sat._required_coverage_deficit({**validation, '_coverage_floor_rows': floor_rows})
     record_property('f2_diag', json.dumps({
@@ -550,7 +553,7 @@ def test_pooled_cover_and_later_single_cell_keep_distinct_floor_weights(record_p
     data['generation_session_ids'] = ['pooled-a', 'pooled-b', 'pooled-c', 'target']
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     context = next(shift for shift in data['shifts'] if shift['id'] == 'pooled-c')
-    context['start'] = '2026-10-04T10:00:00+03:00'
+    context['start'] = '2026-10-04T10:00:00+02:00'
     context['participants'][0]['start'] = context['start']
     result = generate(data, 5, workers=1, deterministic=True, diagnostic_proposal=True)
     coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')

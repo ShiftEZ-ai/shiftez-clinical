@@ -43,7 +43,7 @@ def test_rota_target_prorates_canonical_external_rotations_and_exports_calculati
     quota(h, scope={'programme_id': p['id']}, starts_on='2026-01-01', ends_on='2027-01-01',
         comparison='target', severity='advisory', amount=16, prorate_department_days=True, reference_days=28)
     w = h.workspace(start='2026-10-01', end='2026-11-01')
-    w = h.shift(w, start='2026-10-18T08:00:00+03:00', end='2026-10-18T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-18T08:00:00+02:00', end='2026-10-18T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     result = evaluate(data)
     target = row(result)
@@ -113,7 +113,7 @@ def test_rolling_minimum_checks_intermediate_windows_not_disjoint_blocks(h):
     quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, comparison='minimum', amount=1)
     w = h.workspace(start='2026-10-01', end='2026-11-26')
     for day in ('2026-10-01', '2026-11-25'):
-        w = h.shift(w, start=day+'T08:00:00+03:00', end=day+'T12:00:00+03:00')['workspace']
+        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00')['workspace']
     result = evaluate(h.snapshot(w))
     rows = result['quota_report']['rows']
     assert len(rows) == 29
@@ -125,18 +125,18 @@ def test_rolling_minimum_checks_intermediate_windows_not_disjoint_blocks(h):
 
 def test_rolling_quota_loads_cross_period_publications_and_clips_effective_boundaries(h):
     w = h.workspace(start='2026-10-01', end='2026-10-02')
-    w = h.shift(w, start='2026-10-01T08:00:00+03:00', end='2026-10-01T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')['workspace']
     h.publish(w)
     quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, amount=1)
     w = h.workspace(start='2026-10-28', end='2026-10-29')
-    w = h.shift(w, start='2026-10-28T08:00:00+03:00', end='2026-10-28T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-28T08:00:00+02:00', end='2026-10-28T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     result = evaluate(data)
     rows = result['quota_report']['rows']
     assert len(rows) == 28 and min(r['starts_on'] for r in rows) == '2026-10-01'
     assert next(r for r in rows if r['starts_on'] == '2026-10-01')['actual'] == 2
     assert 'QUOTA_ABOVE_MAXIMUM' in codes(result)
-    data['quota_context']['start'] = '2026-10-28T00:00:00+03:00'
+    data['quota_context']['start'] = '2026-10-28T00:00:00+02:00'
     assert 'QUOTA_CONTEXT_MISSING' in codes(evaluate(data))
 
 
@@ -150,7 +150,7 @@ def test_allocation_respects_each_rolling_minimum_and_maximum(h):
     w = h.workspace()
     for offset in range(7):
         day = (date(2026, 10, 4) + timedelta(days=offset)).isoformat()
-        w = h.shift(w, start=day+'T08:00:00+03:00', end=day+'T12:00:00+03:00', people=[], typ=typ['id'])['workspace']
+        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', people=[], typ=typ['id'])['workspace']
     result = generate(h.snapshot(w))
     assert result['status'] == 'candidate_feasible'
     assert len(result['additions']) == 3
@@ -796,8 +796,8 @@ def test_mixed_rotation_requirements_use_only_matching_placement_days(h, nested=
             comparison='target', severity='advisory', amount=amount, prorate_department_days=True, reference_days=28))
     w = h.workspace(start='2026-10-01', end='2026-10-29')
     for day, service in (('2026-10-02', 0), ('2026-10-15', 0), ('2026-10-16', 1)):
-        w = h.shift(w, start=day+'T08:00:00+03:00', end=day+'T12:00:00+03:00', service=service)['workspace']
-    w = h.shift(w, start='2026-10-14T20:00:00+03:00', end='2026-10-15T04:00:00+03:00')['workspace']
+        w = h.shift(w, start=day+'T08:00:00+02:00', end=day+'T12:00:00+02:00', service=service)['workspace']
+    w = h.shift(w, start='2026-10-14T20:00:00+02:00', end='2026-10-15T04:00:00+02:00')['workspace']
     result = evaluate(h.snapshot(w))
     results = {r['policy_id']:r for r in result['quota_report']['rows']}
     assert len(results) == 3
@@ -836,7 +836,7 @@ def test_daily_programme_targets_respect_education_weekends_and_membership(reque
     w = h.workspace()
     for day, hour in [('2026-10-05', '08'), ('2026-10-05', '13'), ('2026-10-07', '08')]:
         end_hour = str(int(hour) + 4).zfill(2)
-        w = h.shift(w, start=day+'T'+hour+':00:00+03:00', end=day+'T'+end_hour+':00:00+03:00',
+        w = h.shift(w, start=day+'T'+hour+':00:00+02:00', end=day+'T'+end_hour+':00:00+02:00',
                     seed_restricted=True)['workspace']
     result = evaluate(h.snapshot(w))
     rows = {r['starts_on']: (r['amount'], r['actual']) for r in result['quota_report']['rows']}
@@ -846,6 +846,6 @@ def test_daily_programme_targets_respect_education_weekends_and_membership(reque
     report = h.get('staff', '/api/reports/'+published['publication_id'])['quotas']
     assert {r['starts_on']: (r['amount'], r['actual']) for r in report['rows']} == rows
     amended = h.workspace(base=published['publication_id'])
-    bad = h.shift(amended, start='2026-10-07T13:00:00+03:00', end='2026-10-07T17:00:00+03:00', seed_restricted=True)['workspace']
+    bad = h.shift(amended, start='2026-10-07T13:00:00+02:00', end='2026-10-07T17:00:00+02:00', seed_restricted=True)['workspace']
     assert not bad['validation']['valid']
     h.lifecycle(bad, 'submit', status=422)

@@ -291,8 +291,8 @@ def test_replay_is_idempotent_and_different_token_with_same_key_conflicts(h, mon
     assert len(calls) == 1 and read(h)["revision"] == first["revision"]
 
 
-@pytest.mark.parametrize("header", ["2030-01-01T09:30:00Z", "Tue, 01 Jan 2030 12:30:00 +0300",
-                                    "2030-01-01 09:30:00 UTC", "2030-01-01 12:30:00 +0300"])
+@pytest.mark.parametrize("header", ["2030-01-01T09:30:00Z", "Tue, 01 Jan 2030 11:30:00 +0200",
+                                    "2030-01-01 09:30:00 UTC", "2030-01-01 11:30:00 +0200"])
 def test_connect_and_test_record_expiry_success_failure_and_current_revision(h, monkeypatch, header):
     configure(h)
     repository_response(monkeypatch, headers={"github-authentication-token-expiration": header})

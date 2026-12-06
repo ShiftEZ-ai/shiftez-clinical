@@ -23,11 +23,11 @@ def absences(h, mode="type"):
         common = {"department_id": h.seed["department_id"], "person_id": h.seed["people"][0]}
         for kind in ("recorded_leave", "approved_leave", "actual_absence", "external_commitment", "protected_time", "off_duty"):
             db.add(m.Availability(**common, kind=kind, leave_type="Synthetic private category", private_reason="Synthetic private reason",
-                start=aware("2026-10-04T00:00:00+03:00"), end=aware("2026-10-05T00:00:00+03:00"),
+                start=aware("2026-10-04T00:00:00+02:00"), end=aware("2026-10-05T00:00:00+02:00"),
                 recorded_by=h.seed["identities"]["coordinator"]))
         for status in ("submitted", "approved", "rejected", "withdrawn"):
             db.add(m.RequestRecord(**common, kind="leave", status=status, private_reason="Synthetic request detail",
-                start=aware("2026-10-05T00:00:00+03:00"), end=aware("2026-10-06T00:00:00+03:00"),
+                start=aware("2026-10-05T00:00:00+02:00"), end=aware("2026-10-06T00:00:00+02:00"),
                 created_by=h.seed["identities"]["staff"]))
         for status in ("proposed", "active", "declined", "ended"):
             db.add(m.AvailabilityPattern(**common, weekdays=[6], start_time="08:00", end_time="12:00",
@@ -72,7 +72,7 @@ def test_person_availability_is_department_scoped_and_period_bounded(h):
         db.flush()
         db.add(m.Availability(department_id=foreign.id, person_id=h.seed["people"][0], kind="recorded_leave",
             leave_type="Foreign private category", private_reason="Foreign private reason",
-            start=aware("2026-10-04T00:00:00+03:00"), end=aware("2026-10-05T00:00:00+03:00"),
+            start=aware("2026-10-04T00:00:00+02:00"), end=aware("2026-10-05T00:00:00+02:00"),
             recorded_by=h.seed["identities"]["coordinator"]))
         person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Synthetic unaffiliated person")
         db.add(person)
@@ -100,7 +100,7 @@ def person_availability_scale(scale_harness):
         db.flush()
         for person_id in (main, *(p.id for p in people)):
             for n in range(20):
-                start = aware("2026-10-01T00:00:00+03:00") + timedelta(days=n)
+                start = aware("2026-10-01T00:00:00+02:00") + timedelta(days=n)
                 db.add(m.Availability(department_id=h.seed["department_id"], person_id=person_id, kind="recorded_leave",
                     private_reason="Synthetic scale note", start=start, end=start + timedelta(hours=1),
                     recorded_by=h.seed["identities"]["coordinator"]))
@@ -133,10 +133,10 @@ def test_person_availability_department_scale_has_bounded_queries_cpu_budget(per
 def test_person_availability_uses_local_midnight_as_utc_query_bounds(h):
     main = h.seed["people"][0]
     with transaction(h.app.state.engine, write=True) as db:
-        for start, end in (("2026-09-30T23:00:00+03:00", "2026-10-01T00:00:00+03:00"),
-                           ("2026-10-01T00:00:00+03:00", "2026-10-01T01:00:00+03:00"),
-                           ("2026-10-31T23:00:00+03:00", "2026-11-01T00:00:00+03:00"),
-                           ("2026-11-01T00:00:00+03:00", "2026-11-01T01:00:00+03:00")):
+        for start, end in (("2026-09-30T23:00:00+02:00", "2026-10-01T00:00:00+02:00"),
+                           ("2026-10-01T00:00:00+02:00", "2026-10-01T01:00:00+02:00"),
+                           ("2026-10-31T23:00:00+02:00", "2026-11-01T00:00:00+02:00"),
+                           ("2026-11-01T00:00:00+02:00", "2026-11-01T01:00:00+02:00")):
             db.add(m.Availability(department_id=h.seed["department_id"], person_id=main, kind="recorded_leave",
                 private_reason="Synthetic boundary", start=aware(start), end=aware(end),
                 recorded_by=h.seed["identities"]["coordinator"]))
@@ -145,4 +145,4 @@ def test_person_availability_uses_local_midnight_as_utc_query_bounds(h):
                 created_by=h.seed["identities"]["staff"]))
     data = h.get("coordinator", path(main))
     assert len(data["availability"]) == len(data["requests"]) == 2
-    assert {row["start"] for row in data["availability"]} == {"2026-09-30T21:00:00+00:00", "2026-10-31T20:00:00+00:00"}
+    assert {row["start"] for row in data["availability"]} == {"2026-09-30T22:00:00+00:00", "2026-10-31T21:00:00+00:00"}

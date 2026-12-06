@@ -281,8 +281,8 @@
         "service_ids": [
           "$service"
         ],
-        "start": "2027-01-03T20:00:00+03:00",
-        "end": "2027-01-04T08:00:00+03:00",
+        "start": "2027-01-03T20:00:00+02:00",
+        "end": "2027-01-04T08:00:00+02:00",
         "participants": []
       },
       "revision": "$workspace.revision"

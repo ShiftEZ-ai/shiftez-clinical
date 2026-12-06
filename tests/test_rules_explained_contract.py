@@ -62,9 +62,9 @@ def test_department_explained_conflicts_are_server_bound_and_reached(h, safety):
         assert any(lines[1]['id'] in item['winner_ids'] for item in proposal['check']['overlaps'])
     policy = approve(h, proposal['record'])
     end_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-    workspace = h.shift(h.workspace('Why department sessions', day, end_day), start=f'{day}T08:00:00+03:00',
-                        end=f'{day}T10:00:00+03:00', people=[person])['workspace']
-    h.shift(workspace, start=f'{day}T11:00:00+03:00', end=f'{day}T13:00:00+03:00', people=[person])
+    workspace = h.shift(h.workspace('Why department sessions', day, end_day), start=f'{day}T08:00:00+02:00',
+                        end=f'{day}T10:00:00+02:00', people=[person])['workspace']
+    h.shift(workspace, start=f'{day}T11:00:00+02:00', end=f'{day}T13:00:00+02:00', people=[person])
 
     first = h.get('coordinator', f'/api/rules-explained?group_by=question&at={day}')
     second = h.get('coordinator', f'/api/rules-explained?group_by=question&at={day}')
@@ -268,8 +268,8 @@ def test_department_people_table_cell_keeps_overtime_place_and_window_qualifiers
     person = h.seed['people'][0]
     service = h.seed['services'][0]
     end_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
-    h.shift(h.workspace('Qualified workload cell', day, end_day), start=f'{day}T08:00:00+03:00',
-            end=f'{day}T10:00:00+03:00', service=0, people=[person])
+    h.shift(h.workspace('Qualified workload cell', day, end_day), start=f'{day}T08:00:00+02:00',
+            end=f'{day}T10:00:00+02:00', service=0, people=[person])
     source = line(where={'conditions': [{'field': 'service_ids', 'values': [service]}]},
                   numbers={'max': {'value': 2, 'level': 'mandatory'}},
                   settings={'block_quota': {'metric': 'duties', 'overtime': 'only',
@@ -288,7 +288,7 @@ def test_department_people_table_cell_keeps_overtime_place_and_window_qualifiers
 
 
 def test_department_explained_uses_rule_dates_and_own_weekday(h):
-    day = '2026-11-11'  # Wednesday in the department's Asia/Riyadh timezone.
+    day = '2026-11-11'  # Wednesday in the department's Etc/GMT-2 timezone.
     undated = approve(h, propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5}})])['record'])
     dated = approve(h, propose(h, 'duties_per_month', [line(
         starts_on='2026-11-10', ends_on='2026-11-15', weekdays=[2], start_time='23:30', end_time='01:30',
@@ -306,7 +306,7 @@ def test_rota_explainer_keeps_clipped_workspace_dates(h):
     policy = approve(h, propose(h, 'duties_per_week', [line(
         starts_on='2026-11-10', ends_on='2026-11-15', numbers={'max': {'value': 4}})])['record'])
     workspace = h.shift(h.workspace('Clipped rule dates', '2026-11-11', '2026-11-13'),
-                        start='2026-11-11T08:00:00+03:00', end='2026-11-11T12:00:00+03:00')['workspace']
+                        start='2026-11-11T08:00:00+02:00', end='2026-11-11T12:00:00+02:00')['workspace']
     result = explain_rules(h.snapshot(workspace))
     sentence = next(rule['summary_sentence'] for rule in result['rules'] if rule['rule_id'] == policy['id'])
     assert '11 November 2026–12 November 2026, every day' in sentence

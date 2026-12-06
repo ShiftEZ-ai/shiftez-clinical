@@ -51,7 +51,7 @@ def mapped(h, rota, policy):
 def test_catalogue_adjustment_is_rota_local_audited_and_undoable(h):
     policy = approve(h, propose(h, 'duties_per_week', [line(numbers={'max': {'value': 6}})])['record'])
     rota = h.shift(h.workspace())['workspace']
-    rota = h.shift(rota, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    rota = h.shift(rota, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     other = h.workspace('Department default unchanged')
     row = mapped(h, rota, policy)
     assert row['adjustable'] and row['number']['value'] == row['department_value'] == 6

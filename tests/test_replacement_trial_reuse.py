@@ -61,8 +61,8 @@ def test_trial_cache_refreshes_changed_people_and_keeps_complete_reports(h, monk
               'metric': 'duties', 'comparison': 'maximum', 'amount': 1})
     workspace = h.workspace()
     for pid, day in ((a, '04'), (a, '05'), (b, '06'), (b, '07')):
-        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+03:00',
-                            f'2026-10-{day}T12:00:00+03:00', people=[pid])['workspace']
+        workspace = h.shift(workspace, f'2026-10-{day}T08:00:00+02:00',
+                            f'2026-10-{day}T12:00:00+02:00', people=[pid])['workspace']
     data = h.snapshot(workspace)
     original = deepcopy(data)
     data = validation.prepare_assignment_trials(data)
@@ -126,7 +126,7 @@ def test_expanded_quota_trial_evidence_is_bounded_by_windows_and_people(h, align
               'window_alignment': alignment, 'window_days': 7 if alignment != 'calendar_week' else None,
               'metric': 'duties', 'comparison': 'maximum', 'amount': 1})
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     data = validation.prepare_assignment_trials(h.snapshot(workspace))
     cache = {}
     expected = validation.evaluate(data)

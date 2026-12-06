@@ -304,11 +304,11 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
 def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_server, h, tmp_path, layout, query):
     workspace, typ = checked_rota(h)
     # Distinct distractors exercise date, person and clinic. Keep the canonical roster for every command.
-    workspace = h.shift(workspace, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00',
                         people=[h.seed['people'][2]], typ=typ)['workspace']
-    workspace = h.shift(workspace, '2026-10-04T14:00:00+03:00', '2026-10-04T18:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-04T14:00:00+02:00', '2026-10-04T18:00:00+02:00',
                         people=h.seed['people'][:2], service=1, typ=typ)['workspace']
-    workspace = h.shift(workspace, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                         people=h.seed['people'][:1], typ=typ)['workspace']
     h.lifecycle(workspace, 'validate')
     catalogues = h.get('coordinator', '/api/catalogues')
@@ -731,7 +731,7 @@ def busy_week(h):
         for start, end in (('08:00', '12:00'), ('13:00', '17:00')):
             for service in (0, 1):
                 crew = [people[(day + service + k) % len(people)] for k in range(3)]
-                w = h.shift(w, f'2026-10-{day:02}T{start}:00+03:00', f'2026-10-{day:02}T{end}:00+03:00', people=crew, service=service)['workspace']
+                w = h.shift(w, f'2026-10-{day:02}T{start}:00+02:00', f'2026-10-{day:02}T{end}:00+02:00', people=crew, service=service)['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 
@@ -824,7 +824,7 @@ def department_week(h):
     for day in range(4, 11):
         for c, service in enumerate(services):
             for t, (start, end) in enumerate(times[:2 + (c % 3)]):
-                a, b = f'2026-10-{day:02}T{start}:00+03:00', f'2026-10-{day:02}T{end}:00+03:00'
+                a, b = f'2026-10-{day:02}T{start}:00+02:00', f'2026-10-{day:02}T{end}:00+02:00'
                 crew = [people[(c * 3 + t * 5 + day + k) % len(people)] for k in range(3 + (c + t + day) % 4)]
                 w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
                     'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
@@ -903,7 +903,7 @@ def small_clinics(h, clinic='Fictional small clinic'):
     w = h.workspace(clinic + 's print week', '2026-10-04', '2026-10-11')
     for day in range(4, 11):
         for c, service in enumerate(services):
-            a, b = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+            a, b = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
             w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'],
                 'location_id': h.seed['locations'][0], 'service_ids': [service], 'start': a, 'end': b,
                 'participants': [{'person_id': people[c], 'start': a, 'end': b}], 'attributes': {},

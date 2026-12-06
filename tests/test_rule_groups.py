@@ -6,8 +6,8 @@ from apps.api.db import transaction
 def rota_with_short_rest(h, people):
     w = h.workspace('Group rota', '2026-10-04', '2026-10-11')
     for i, person in enumerate(people):
-        w = h.shift(w, f'2026-10-0{4 + i}T08:00:00+03:00', f'2026-10-0{4 + i}T20:00:00+03:00', people=[person])['workspace']
-        w = h.shift(w, f'2026-10-0{5 + i}T04:00:00+03:00', f'2026-10-0{5 + i}T10:00:00+03:00', people=[person], location=1)['workspace']
+        w = h.shift(w, f'2026-10-0{4 + i}T08:00:00+02:00', f'2026-10-0{4 + i}T20:00:00+02:00', people=[person])['workspace']
+        w = h.shift(w, f'2026-10-0{5 + i}T04:00:00+02:00', f'2026-10-0{5 + i}T10:00:00+02:00', people=[person], location=1)['workspace']
     return w
 
 
@@ -35,8 +35,8 @@ def test_rule_added_for_one_rota_applies_to_that_rota_only(h):
     a, b, c = h.seed['people'][:3]
     w = rota_with_short_rest(h, (a,))
     other = h.workspace('Other rota', '2026-10-04', '2026-10-11')
-    other = h.shift(other, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[b])['workspace']
-    other = h.shift(other, '2026-10-05T04:00:00+03:00', '2026-10-05T10:00:00+03:00', people=[b], location=1)['workspace']
+    other = h.shift(other, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[b])['workspace']
+    other = h.shift(other, '2026-10-05T04:00:00+02:00', '2026-10-05T10:00:00+02:00', people=[b], location=1)['workspace']
     rest = h.policy({'kind': 'min_rest', 'hours': 12}, workspace_id=w['id'])
     assert hits(h, w, rest) == {a} and hits(h, other, rest) == set()
 

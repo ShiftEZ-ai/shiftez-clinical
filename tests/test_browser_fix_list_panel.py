@@ -23,7 +23,7 @@ SENTENCE = 'Weekend UCC evenings need a 2nd Consultant'
 def two_gaps(h, name):
     """A draft with two empty sessions, the cause's two places to fill."""
     w = h.shift(h.workspace(name), people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     return w, [s['id'] for s in sorted(h.detail(w)['shifts'], key=lambda s: s['start'])]
 
 
