@@ -188,8 +188,9 @@ def suite(path):
     return "browser" if Path(path).name.startswith("test_browser") else "unit"
 
 
-def test_files():
-    return sorted(p.relative_to(ROOT).as_posix() for p in TESTS.rglob("test_*.py"))
+def test_files(root=None):
+    root, tests = (ROOT, TESTS) if root is None else (root, root / "tests")
+    return sorted(p.relative_to(root).as_posix() for p in tests.rglob("test_*.py"))
 
 
 @lru_cache(maxsize=2048)
@@ -393,12 +394,12 @@ def fixture_suites(path, reverse, texts, files):
     return {suite(test) for test in closure(reverse, fixtures) & files.keys()} or {"unit", "browser"}
 
 
-def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=()):
+def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=(), root=None):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
-    reverse, texts, _ = graph(ROOT, test_readers_only=direct_only)
-    files = {test: texts[test] for test in test_files()}
+    reverse, texts, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
+    files = {test: texts[test] for test in test_files(root)}
     # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
-    selected = set() if direct_only else compiled_web_tests(changed) & files.keys()
+    selected = set() if direct_only else compiled_web_tests(changed, root=root) & files.keys()
     for path in changed:
         owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
@@ -441,8 +442,9 @@ def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_
     return selected
 
 
-def web_graph(root=ROOT):
+def web_graph(root=None):
     """The source dependency graph shared by browser and compiled-client readers."""
+    root = ROOT if root is None else root
     web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (root / "apps/web/src").rglob("*.ts")}
     importers = {p: set() for p in web}
     for source, text in web.items():
@@ -462,14 +464,15 @@ def web_graph(root=ROOT):
     return web, importers
 
 
-def compiled_web_tests(changed):
+def compiled_web_tests(changed, *, root=None):
     """Literal compiled-module readers remain owners when their compiler fixture moves."""
     sources = [path for path in changed if path.startswith("apps/web/src/") and path.endswith(".ts")]
     if not sources:
         return set()
-    _, importers = web_graph()
-    modules = {path.with_suffix(".js").name for path in closure(importers, [(ROOT / p).resolve() for p in sources])}
-    reverse, texts, _ = graph(ROOT)
+    root = ROOT if root is None else root
+    _, importers = web_graph(root)
+    modules = {path.with_suffix(".js").name for path in closure(importers, [(root / p).resolve() for p in sources])}
+    reverse, texts, _ = graph(root)
     readers = {path for path, text in texts.items() if not path.endswith("/conftest.py") and any(
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         and node.func.attr in {"as_uri", "read_text", "read_bytes"}

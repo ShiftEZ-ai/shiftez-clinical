@@ -369,6 +369,27 @@ def test_staff_shared_session_exposes_only_duty_and_directory_fields_for_colleag
     assert h.get('staff', f'/api/people/{colleague}/card')['contacts'] == []
 
 
+def test_staff_published_duty_shows_own_leave_type_under_every_disclosure_setting(h):
+    staff, colleague, _ = h.seed['people']
+    shared = h.shift(h.workspace(), *DAY4, people=[staff, colleague])
+    h.publish(shared['workspace'])
+    for person, leave_type in [(staff, 'Annual leave'), (colleague, 'Sick leave')]:
+        h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
+            'leave_type': leave_type, 'start': DAY4[0], 'end': DAY4[1], 'private_reason': 'Synthetic private note'})
+
+    path = '/api/schedule/sessions?start=2026-10-01&end=2026-11-01'
+    for mode in ('none', 'type', 'details'):
+        setting(h, mode)
+        for query in (path, path + '&include_colleagues=true'):
+            body = h.get('staff', query)
+            [duty] = body['shifts']
+            [flag] = duty['double_booking_conflicts']
+            assert (flag['person_id'], flag['label']) == (staff, 'Annual')
+            assert 'leave' not in flag
+            serialized = json.dumps(body)
+            assert 'Synthetic private note' not in serialized and 'Sick' not in serialized
+
+
 def test_staff_open_places_come_from_the_live_whole_session_check(h):
     staff, colleague, outsider = h.seed['people']
     identity(h, 'staff_two', ['staff'], colleague)
@@ -385,6 +406,10 @@ def test_staff_open_places_come_from_the_live_whole_session_check(h):
                        'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
               target=report['id'], revision=report['revision'])
+
+    own = next(row for row in sessions(h, 'staff_two')['shifts'] if row['id'] == gap['shift_id'])
+    [flag] = own['double_booking_conflicts']
+    assert flag['person_id'] == colleague and flag['label'] == 'Unavailable' and 'leave' not in flag
 
     window = sessions(h, 'staff')
     assert {row['id']: [p['person_id'] for p in row['participants']] for row in window['shifts']} == {

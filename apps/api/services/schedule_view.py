@@ -496,7 +496,7 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
         shift['absence_reports'] = sorted(absence.get(shift['id'], []),
             key=lambda row: (row['status'], row['person_id'], row['assignment_id'], row['request_id']))
     from .series_conflicts import session_actions
-    shifts = session_actions(db, actor, shifts, disclose=team)
+    shifts = session_actions(db, actor, shifts, own_only=not team)
     # Closure uses complete usual-assignee evidence before provenance and other people's fields are redacted.
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
@@ -566,7 +566,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     representation = "sessions-with-assignment-reports-v4" if planner else "sessions-with-duty-colleague-directory-v3"
     tag = etag(representation, start, end, actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
-               organisation.availability_revision, department.leave_reason_display,
+               organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
                m.now().astimezone(ZoneInfo(zone)).date().isoformat(),
                [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],

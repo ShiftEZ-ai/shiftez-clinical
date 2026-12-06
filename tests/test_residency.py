@@ -624,12 +624,20 @@ def test_director_reads_and_cache_are_scoped_even_for_dual_membership(r):
     own = h.configure("rotations", rotation_value(people[0], c, types[0]))["record"]
     foreign = h.configure("rotations", rotation_value(people[0], oc, types[0], "2026-11-01", "2026-12-01"))["record"]
     asked = change(h, foreign, types[1])["record"]
+    label = "Synthetic trainee without a rank"
+    trainee = h.configure("people", {"display_name": label})["record"]["id"]
+    h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"],
+        "starts_on": c["starts_on"], "ends_on": c["ends_on"]})
     # Warm every cache in the opposite order to its next reader.
     assert len(h.get("coordinator", "/api/catalogues")["rotations"]) == 2
     assert {x["id"] for x in h.get("other_lead", "/api/catalogues")["rotations"]} == {foreign["id"]}
     own_lists = h.get("programme_lead", "/api/catalogues")
     assert {x["id"] for x in own_lists["rotations"]} == {own["id"]}
     assert {x["programme_id"] for x in own_lists["programme_memberships"]} == {p["id"]}
+    assert trainee not in {x["id"] for x in own_lists["people"]}
+    assert [x["person_name"] for x in own_lists["programme_memberships"] if x["person_id"] == trainee] == [label]
+    other_lists = h.get("other_lead", "/api/catalogues?include=programme_memberships")
+    assert trainee not in {x["person_id"] for x in other_lists["programme_memberships"]}
     board = h.get("programme_lead", "/api/rotation-board?start=2026-10-01&end=2026-12-01")
     assert {x["id"] for x in board["rotations"]} == {own["id"]}
     assert board["changes"] == []
