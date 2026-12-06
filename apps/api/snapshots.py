@@ -14,6 +14,7 @@ from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
+from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, context_padding
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -949,8 +950,7 @@ def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit):
                 or not new_quota.get('complete') or new_quota.get('limit_exceeded')
                 or (old_quota.get('start'), old_quota.get('end')) != (lo.isoformat(), hi.isoformat())):
             return None
-    elif (local_midnight(date.fromisoformat(str(before['starts_on'])), zone) - timedelta(days=32),
-          local_midnight(date.fromisoformat(str(before['ends_on'])), zone) + timedelta(days=32)) != (lo, hi):
+    elif snapshot_window(workspace, zone, padding_days=context_padding(previous)) != (lo, hi):
         return None
     focus = set(previous['focus_ids'])
     external = [row for row in previous['shifts'] if row['id'] not in focus]
@@ -1018,9 +1018,14 @@ def snapshot_department_ids(db, organisation_id):
 SNAPSHOT_WINDOW_PADDING = timedelta(days=32)
 
 
-def snapshot_window(workspace, timezone):
-    return (local_midnight(workspace.starts_on, timezone) - SNAPSHOT_WINDOW_PADDING,
-            local_midnight(workspace.ends_on, timezone) + SNAPSHOT_WINDOW_PADDING)
+def snapshot_window(workspace, timezone, *, padding_days=0):
+    lo = local_midnight(workspace.starts_on, timezone) - SNAPSHOT_WINDOW_PADDING
+    hi = local_midnight(workspace.ends_on, timezone) + SNAPSHOT_WINDOW_PADDING
+    if padding_days:
+        padding = timedelta(days=padding_days)
+        lo = min(lo, local_midnight(workspace.starts_on - padding, timezone))
+        hi = max(hi, local_midnight(workspace.ends_on + padding, timezone))
+    return lo, hi
 
 
 def event_local_date_for_hint(db, workspace, organisation, *, now=None):
@@ -1041,7 +1046,8 @@ def event_local_date_for_hint(db, workspace, organisation, *, now=None):
     now = now or m.now()
     today = now.astimezone(local_zone).date()
     try:
-        lo, hi = snapshot_window(workspace, timezone)
+        # The hint has no resolved rules or baseline, so use the maximum duty-run window.
+        lo, hi = snapshot_window(workspace, timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
     except (AttributeError, TypeError, ValueError):
         # A malformed draft window cannot prove that the clock is irrelevant.
         return today.isoformat()
@@ -1694,11 +1700,11 @@ def line_trial_snapshot(before, workspace, policy, zone):
            for p in active_rules([*previous, trial], context=after)):
         return None  # A changed rule can need history or dated role facts.
     quota = applicable_policies(after)
-    window = snapshot_window(workspace, zone)
+    window = snapshot_window(workspace, zone, padding_days=context_padding(after))
     lo, hi = _quota_window(*window, quota, zone)
     old_context = before.get('quota_context')
     if ((lo.isoformat(), hi.isoformat()) != (old_context['start'], old_context['end'])
-            if old_context else (lo, hi) != window):
+            if old_context else (lo, hi) != snapshot_window(workspace, zone, padding_days=context_padding(before))):
         return None
     if quota:
         if len(after['shifts']) > MAX_SHIFTS or (not old_context and len(after['shifts']) != len(after['focus_ids'])):
@@ -1803,7 +1809,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
     read_quality = result.read_quality
-    lo, hi = coverage_window or snapshot_window(workspace, org.timezone)
+    lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=context_padding(result))
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
     quota_policies = applicable_policies(result) if coverage_window is None else []

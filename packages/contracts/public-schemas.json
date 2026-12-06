@@ -2826,6 +2826,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -5142,6 +5144,39 @@
         "title": "ConsecutiveDays",
         "type": "object"
       },
+      "ConsecutiveDutyDays": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "max_consecutive_duty_days",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "maximum"
+        ],
+        "title": "ConsecutiveDutyDays",
+        "type": "object"
+      },
       "ConsecutiveWeekends": {
         "additionalProperties": false,
         "properties": {
@@ -6260,12 +6295,14 @@
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
+                "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
                 "max_duties": "#/$defs/MaxDuties",
                 "max_hours": "#/$defs/MaxHours",
                 "maximum_participants": "#/$defs/MaximumParticipants",
                 "min_rest": "#/$defs/MinRest",
                 "minimum_cover": "#/$defs/MinimumCover",
+                "rest_after_duty_run": "#/$defs/RestAfterDutyRun",
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
@@ -6296,6 +6333,12 @@
               },
               {
                 "$ref": "#/$defs/ConsecutiveDays"
+              },
+              {
+                "$ref": "#/$defs/ConsecutiveDutyDays"
+              },
+              {
+                "$ref": "#/$defs/RestAfterDutyRun"
               },
               {
                 "$ref": "#/$defs/ConsecutiveWeekends"
@@ -6605,6 +6648,46 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RestAfterDutyRun": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "rest_after_duty_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_days": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Run Days",
+            "type": "integer"
+          },
+          "hours": {
+            "exclusiveMinimum": 0,
+            "maximum": 168,
+            "title": "Hours",
+            "type": "number"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "run_days",
+          "hours"
+        ],
+        "title": "RestAfterDutyRun",
         "type": "object"
       },
       "Restriction": {
@@ -6965,6 +7048,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -18918,6 +19003,39 @@
         "title": "ConsecutiveDays",
         "type": "object"
       },
+      "ConsecutiveDutyDays": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "max_consecutive_duty_days",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "maximum"
+        ],
+        "title": "ConsecutiveDutyDays",
+        "type": "object"
+      },
       "ConsecutiveWeekends": {
         "additionalProperties": false,
         "properties": {
@@ -19796,12 +19914,14 @@
                 "days_off_run": "#/$defs/DaysOffRun",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
+                "max_consecutive_duty_days": "#/$defs/ConsecutiveDutyDays",
                 "max_consecutive_weekends": "#/$defs/ConsecutiveWeekends",
                 "max_duties": "#/$defs/MaxDuties",
                 "max_hours": "#/$defs/MaxHours",
                 "maximum_participants": "#/$defs/MaximumParticipants",
                 "min_rest": "#/$defs/MinRest",
                 "minimum_cover": "#/$defs/MinimumCover",
+                "rest_after_duty_run": "#/$defs/RestAfterDutyRun",
                 "restriction": "#/$defs/Restriction",
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
@@ -19832,6 +19952,12 @@
               },
               {
                 "$ref": "#/$defs/ConsecutiveDays"
+              },
+              {
+                "$ref": "#/$defs/ConsecutiveDutyDays"
+              },
+              {
+                "$ref": "#/$defs/RestAfterDutyRun"
               },
               {
                 "$ref": "#/$defs/ConsecutiveWeekends"
@@ -20080,6 +20206,46 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RestAfterDutyRun": {
+        "additionalProperties": false,
+        "properties": {
+          "assignment_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Assignment Type Ids",
+            "type": "array"
+          },
+          "kind": {
+            "const": "rest_after_duty_run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_days": {
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Run Days",
+            "type": "integer"
+          },
+          "hours": {
+            "exclusiveMinimum": 0,
+            "maximum": 168,
+            "title": "Hours",
+            "type": "number"
+          }
+        },
+        "required": [
+          "assignment_type_ids",
+          "kind",
+          "run_days",
+          "hours"
+        ],
+        "title": "RestAfterDutyRun",
         "type": "object"
       },
       "Restriction": {
@@ -20408,6 +20574,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -32001,6 +32169,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -34311,6 +34481,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -58094,6 +58266,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -59395,6 +59569,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -86013,6 +86189,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -87201,6 +87379,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",
@@ -102087,6 +102267,8 @@
               "min_rest",
               "forbidden_transition",
               "max_consecutive_days",
+              "max_consecutive_duty_days",
+              "rest_after_duty_run",
               "max_consecutive_weekends",
               "travel_buffer",
               "block_quota",

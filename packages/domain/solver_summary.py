@@ -25,6 +25,7 @@ NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotati
 FINDING_NAMES = {'TIME_OVERLAP': 'already working then', 'MIN_REST': 'minimum rest', 'MAX_HOURS': 'hours limit',
                  'MAX_DUTIES': 'duty limit', 'CONSECUTIVE_DAYS': 'consecutive days limit',
                  'CONSECUTIVE_WEEKENDS': 'consecutive weekends limit', 'FORBIDDEN_TRANSITION': 'next-day combination',
+                 'CONSECUTIVE_DUTY_DAYS': 'consecutive duty days limit', 'REST_AFTER_DUTY_RUN': 'rest after a duty run',
                  'TRAVEL_BUFFER': 'travel time', 'QUOTA_ABOVE_MAXIMUM': 'quota maximum',
                  'COVERAGE_TARGET': 'desired cover not reached', 'SUPERVISION_PAIRING': 'supervision',
                  'SUPERVISION_GAP': 'supervision', 'SUPERVISION_LEVEL': 'supervision', 'LEAD_GAP': 'team lead', 'LEAD_NOT_QUALIFIED': 'team lead'}
@@ -35,6 +36,7 @@ FINDING_NAMES = {'TIME_OVERLAP': 'already working then', 'MIN_REST': 'minimum re
 REASON_KIND = {'UNAVAILABLE': 'LEAVE', 'UNAVAILABLE_LEAVE': 'LEAVE', 'EXTERNAL_ROTATION': 'AWAY', 'TIME_OVERLAP': 'CLASH',
                'MIN_REST': 'REST', 'TRAVEL_BUFFER': 'REST', 'FORBIDDEN_TRANSITION': 'REST', 'MAX_HOURS': 'HOURS',
                'MAX_DUTIES': 'HOURS', 'CONSECUTIVE_DAYS': 'HOURS', 'CONSECUTIVE_WEEKENDS': 'HOURS',
+               'CONSECUTIVE_DUTY_DAYS': 'HOURS', 'REST_AFTER_DUTY_RUN': 'REST',
                'QUOTA_ABOVE_MAXIMUM': 'HOURS', 'NOT_ELIGIBLE': 'NOT ELIGIBLE', 'PERSON_INACTIVE': 'NOT ELIGIBLE',
                'MEMBERSHIP_MISSING': 'NOT ELIGIBLE', 'RANK_NOT_ALLOWED': 'NOT ELIGIBLE', 'ELIGIBILITY_MISSING': 'NOT ELIGIBLE',
                 'OVERTIME_NOT_ALLOWED': 'NOT ELIGIBLE',

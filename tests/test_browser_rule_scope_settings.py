@@ -17,6 +17,42 @@ pytestmark = pytest.mark.browser
 VIEWS = [(1440, 'light'), (390, 'dark')]
 
 
+def test_mandatory_duty_run_rest_settings_are_editable(browser, live_server, h):
+    from .test_rule_catalogue_api import approve, line, propose
+
+    flag(h, legacy=False)
+    entry = 'rest_after_duty_run'
+    row = line(numbers={'min': {'value': 12, 'level': 'mandatory'}},
+               settings={entry: {'assignment_type_ids': [h.seed['type']], 'run_days': 2}})
+    approve(h, propose(h, entry, [row], catalogue_version=2)['record'])
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    try:
+        path = f"rules/{entry}/{row['id']}"
+        navigate(page, path)
+        panel = page.locator('.rc-line-panel')
+        expect(panel.locator('.rc-level[data-level="mandatory"]')).to_be_visible()
+        panel.get_by_role('button', name='Edit\u2026', exact=True).click()
+        settings = page.locator('.rc-settings')
+        run = settings.get_by_role('spinbutton', name='Minimum days in the run (needed)', exact=True)
+        expect(run).to_have_value('2')
+        run.fill('3')
+        settings.get_by_role('button', name='Keep', exact=True).click()
+        expect(settings).to_have_count(0)
+        updated = panel.locator('.rc-lp-settings li').filter(has_text='Minimum days in the run')
+        expect(updated.locator('b')).to_have_text('3')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        saved = propose_and_approve(page, h, entry, 'Change the minimum days in a run', version=2)
+        assert saved['lines'][0]['settings'][entry] == {'assignment_type_ids': [h.seed['type']], 'run_days': 3}
+        assert saved['lines'][0]['numbers']['min']['level'] == 'mandatory'
+        page.reload()
+        navigate(page, path)
+        panel.get_by_role('button', name='Edit\u2026', exact=True).click()
+        expect(run).to_have_value('3')
+    finally:
+        context.close()
+
+
 def shot(page, name, width, theme):
     folder = os.getenv('RULES_FE3_SHOTS')
     if folder:

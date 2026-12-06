@@ -502,6 +502,13 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None):
             overtime = ' when either duty is overtime' if rule.get('overtime_only') else ''
             return f'must not schedule {to_text} after {from_text}{overtime}'
         return 'must follow a different duty pattern (conditions apply — see lines)'
+    if kind in {'max_consecutive_duty_days', 'rest_after_duty_run'}:
+        types = _compact_labels(data, 'assignment_type_ids', rule['assignment_type_ids']) if data else 'the selected duty types'
+        if kind == 'max_consecutive_duty_days':
+            days = rule['maximum']
+            return f'at most {days:g} {_singular("days", days)} in a row on {types}'
+        hours, days = rule['hours'], rule['run_days']
+        return f'at least {hours:g} {_singular("hours", hours)} off after {days:g} or more days in a row on {types}'
     if kind == 'supervision_limit':
         maximum = rule.get('maximum')
         if maximum is not None:

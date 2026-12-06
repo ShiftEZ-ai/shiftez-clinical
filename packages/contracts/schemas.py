@@ -3043,6 +3043,32 @@ class MinRest(Schema):
     hours: float = Field(gt=0, le=168)
 
 
+class DutyRun(Schema):
+    assignment_type_ids: list[ID] = Field(min_length=1, max_length=32)
+
+    @field_validator('assignment_type_ids')
+    @classmethod
+    def unique_types(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Select each duty type once')
+        return value
+
+
+class ConsecutiveDutyDays(DutyRun):
+    kind: Literal['max_consecutive_duty_days']
+    maximum: int = Field(ge=1, le=31, strict=True)
+
+
+DUTY_RUN_MAX_DAYS = 31
+DUTY_RUN_MAX_REST_HOURS = 168
+
+
+class RestAfterDutyRun(DutyRun):
+    kind: Literal['rest_after_duty_run']
+    run_days: int = Field(ge=1, le=DUTY_RUN_MAX_DAYS, strict=True)
+    hours: float = Field(gt=0, le=DUTY_RUN_MAX_REST_HOURS, allow_inf_nan=False)
+
+
 class ForbiddenTransition(Schema):
     kind: Literal['forbidden_transition']
     overtime_only: bool = False
@@ -3662,6 +3688,7 @@ class LineNumber(Schema):
 
 WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransition, ConsecutiveDays,
+                    ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
                     WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal)
@@ -4045,6 +4072,7 @@ def line_rule(rule, row, field):
 # Hard safety slots always bind. Advisory-only slots are scored separately by the catalogue.
 ALWAYS_MANDATORY_KINDS = frozenset({
     'restriction', 'min_rest', 'forbidden_transition', 'supervision_limit',
+    'max_consecutive_duty_days', 'rest_after_duty_run',
     'minimum_cover', 'maximum_participants', 'team_lead_requirement',
 })
 SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
@@ -4057,6 +4085,8 @@ NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
 SAFETY_STRICTNESS = {
     'min_rest': {'hours': 'max'},
+    'max_consecutive_duty_days': {'maximum': 'min'},
+    'rest_after_duty_run': {'hours': 'max'},
     'minimum_cover': {'minimum': 'max'},
     'maximum_participants': {'maximum': 'min'},
     'supervision_limit': {'maximum': 'min'},

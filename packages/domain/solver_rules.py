@@ -8,6 +8,7 @@ import json
 
 from pydantic import ValidationError
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, PolicyDefinition, GenerationOptions, GENERATION_SCOPE_CAPABILITY
+from .duty_runs import CODES as DUTY_RUN_CODES
 from .rule_serialization import stored_definition
 
 # Bump when translation semantics change; receipts and proposals bind this version.
@@ -35,7 +36,7 @@ def session_span_days(shifts):
 SUPPORTED_RULES = frozenset({
     'team_lead_requirement', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
-    'forbidden_transition', 'max_consecutive_days', 'travel_buffer',
+    'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
     'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here

@@ -518,8 +518,8 @@ def test_currency_hint_uses_the_shared_snapshot_window(h, monkeypatch):
     calls = []
     original = snapshots.snapshot_window
 
-    def observed(row, timezone):
-        value = original(row, timezone)
+    def observed(row, timezone, **options):
+        value = original(row, timezone, **options)
         calls.append(value)
         return value
 
@@ -527,3 +527,15 @@ def test_currency_hint_uses_the_shared_snapshot_window(h, monkeypatch):
     with transaction(h.app.state.engine) as db:
         snapshots.currency_hint(db, db.get(m.Workspace, workspace["id"]))
     assert calls
+
+
+def test_currency_hint_covers_recurring_events_in_the_extended_duty_run_window(h):
+    event(h, event_type(h, blocks_duties=True, default_audience={"everyone": True}), repeat=repeat())
+    h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
+              'run_days': 31, 'hours': 168})
+    workspace = h.workspace('Extended event currency', start='2026-11-10', end='2026-11-11')
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        now = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
+        assert snapshots.event_local_date_for_hint(db, row, org, now=now) == '2026-10-04'
