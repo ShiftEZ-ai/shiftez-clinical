@@ -26,7 +26,8 @@ def run(client_modules):
 @pytest.mark.parametrize('required,optional,cue', [
     (0, 0, None), (0, 5, None),            # nothing required: nothing to mark
     (8, 3, 'optional'), (3, 1, 'optional'),  # most are required: the few optional ones say so
-    (4, 0, 'required'), (1, 0, 'required'),  # all required: they say so (there is no optional one to mark)
+    pytest.param(4, 0, None, id='4-0-required'),  # all required: mark the exception, never stamp (required) on every label
+    pytest.param(1, 0, None, id='1-0-required'),
     (2, 2, 'required'), (1, 5, 'required'),  # a tie or most optional: the required ones say so
 ])
 def test_the_fewer_kind_of_field_is_marked(run, required, optional, cue):
@@ -80,3 +81,14 @@ def test_no_control_promises_a_dialog_it_does_not_open():
     text = (SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
     assert 'Approve and activate…' not in text
     assert "button('Review and approve',review," in text
+
+
+def test_phone_feedback_empty_state_omits_desktop_footer_and_shortcut(client_modules):
+    node, module = shutil.which('node'), (client_modules / 'feedback.js').as_uri()
+    script = (f"const f=await import({json.dumps(module)});"
+              "console.log(JSON.stringify({phone:f.myFeedbackEmptyCopy(true),desktop:f.myFeedbackEmptyCopy(false)}));")
+    out = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=30)
+    got = json.loads(out.stdout)
+    assert 'account menu' in got['phone']
+    assert 'footer' not in got['phone'].lower() and 'Ctrl' not in got['phone']
+    assert 'account menu' in got['desktop'] and 'footer' in got['desktop'] and 'Ctrl Shift F' in got['desktop']
