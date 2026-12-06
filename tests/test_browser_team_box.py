@@ -550,7 +550,12 @@ def test_every_surface_draws_the_same_person_pill(browser, live_server, h, width
             expect(page.locator('.wk-panel .wk-session')).to_be_visible()
         else:
             open_session(page, 'Fictional teaching clinic')
-        looks['panel'] = page.locator('.wk-panel .wk-session .team-box .pchip').first.evaluate(PILL_STYLE)
+        panel_pill = page.locator('.wk-panel .wk-session .team-box .pchip').first
+        looks['panel'] = panel_pill.evaluate(PILL_STYLE)
+        if width == 390:
+            # Keeps the 24 px pill look while still meeting the 44 px phone touch target via ::after (DESIGN.md).
+            hit_h = panel_pill.evaluate("n=>{const r=n.getBoundingClientRect(),a=getComputedStyle(n,'::after');return a.content!=='none'&&a.position==='absolute'?Math.max(r.height,r.height-parseFloat(a.top)-parseFloat(a.bottom)):r.height;}")
+            assert hit_h >= 43.5, hit_h
         page.keyboard.press('Escape')
         if width == 390:
             open_view(page, w, 'Week', layout='Agenda')

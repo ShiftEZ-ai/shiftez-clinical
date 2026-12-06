@@ -45,6 +45,7 @@ class Actor:
     roles: frozenset[str]
     person_id: str | None
     session_id: str
+    agent_grant_id: str | None = None
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -177,6 +178,23 @@ def _session_roles(db, identity_id, department_id, moment):
     if any(_live_installation_grant(binding, zone, moment) for binding, zone in rows if zone is not None):
         roles |= {INSTALLATION_ADMIN_ROLE}
     return _effective(roles)
+
+
+def agent_roles(db, identity_id, department, moment):
+    """Agents use active department roles and their usual inheritance."""
+    from packages.contracts.schemas import SYSTEM_ROLES
+    day = moment.astimezone(ZoneInfo(db.get(Organisation, department.organisation_id).timezone)).date()
+    return _effective(held_roles(db, identity_id, department.id, day=day)) - {*SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE}
+
+
+def build_agent_actor(db, identity, department, moment, grant_id):
+    roles = agent_roles(db, identity.id, department, moment)
+    require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                  roles, identity.person_id, "", agent_grant_id=grant_id)
+    from .services import workspace_access  # registers the shared graph visibility policy
+    db.info['workspace_actor'] = actor
+    return actor
 
 
 def department_roles(db, department_id: str, effective: bool = True, *, day=None, bindings=None) -> dict[str, frozenset[str]]:
@@ -926,8 +944,10 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             # credential row fails closed and the caller can retry after the edit commits.
             for model, row in ((Account, current_account), (Identity, current_identity)):
                 if row is not None:
+                    # Identity foreign-key checks can proceed while sign-in waits for the previous session.
                     locked_rows[model] = db.scalar(select(model).where(model.id == row.id)
-                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                        .with_for_update(skip_locked=True, key_share=model is Identity)
+                        .execution_options(populate_existing=True))
                     sign_in_busy |= locked_rows[model] is None
         current_account, current_identity = _login_identity(db, data, settings)
         if sign_in_busy:

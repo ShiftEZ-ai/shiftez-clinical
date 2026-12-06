@@ -41,6 +41,8 @@ globalThis.fetch=async(path,options)=>{
   if(how==='uncoded503')return new Response(JSON.stringify({error:{message:'Unavailable'}}),{status:503,headers:{'Content-Type':'application/json'}});
   if(!committed.has(key))committed.set(key,{workspace:{id:'ws-1',revision:committed.size+2,content_revision:1}});
   if(how==='drop')throw new TypeError('Response lost after the commit');
+  if(how==='committed500')return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}}),
+    {status:500,headers:{'Content-Type':'application/json'}});
   return new Response(JSON.stringify(committed.get(key)),{headers:{'Content-Type':'application/json'}});};
 const url=%s;const m=await import(url);
 const events=[];globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout});
@@ -113,6 +115,20 @@ def test_unknown_past_the_bound_is_unconfirmed_and_never_mints_a_new_key(client_
                              {'t': 'rota-saved', 'replayed': False}]
     assert got['after'] and got['writes'] == 1 and got['stored'] is None
     assert len(got['keys']) == 1  # one key for this body: the person's retry and the reloaded tab reused it
+
+
+@pytest.mark.parametrize(('answer', 'code'), [('drop', 'SAVE_UNCONFIRMED'), ('committed500', 'INTERNAL_ERROR')])
+def test_a_committed_write_without_its_reply_leaves_its_live_change_for_the_page_to_read(client_modules, answer, code):
+    got = run(client_modules, f"(n,key)=>{{if(n===1)early=m.ownChange({{command:key}});return '{answer}';}}", """
+let early;
+const r=await assign(m),change={command:keys[0]},failed=m.ownChange(change);
+answer=()=>'ok';
+const retry=await assign(m);
+console.log(JSON.stringify({code:r.code,early,failed,saved:!!retry.ok,confirmed:m.ownChange(change),keys:[...new Set(keys)],
+  writes:committed.size}));""")
+    assert got['code'] == code and got['writes'] == 1
+    assert got['early'] is False and got['failed'] is False  # the pulse can arrive before or after the failure
+    assert got['saved'] and got['confirmed'] and len(got['keys']) == 1  # confirmed receipt, same write
 
 
 def test_the_unconfirmed_words_name_a_rota_only_for_a_rota_command(client_modules):

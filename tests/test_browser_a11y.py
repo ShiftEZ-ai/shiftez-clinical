@@ -894,3 +894,42 @@ def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, liv
         expect(sheet_btn).to_be_focused()
     finally:
         context.close()
+
+
+MORE_ICON_CONTRAST = r"""() => {
+  const rgb = c => c.match(/[\d.]+/g).map(Number).slice(0, 3);
+  const lum = c => { const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+                     return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
+  const under = n => { for (let e = n; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+                       if (!/rgba\(.*,\s*0\)$/.test(c) && c !== 'transparent') return c; } return getComputedStyle(document.body).backgroundColor; };
+  const out = [];
+  for (const svg of document.querySelectorAll('button.icon-button svg[data-icon=dots]')) {
+    const btn = svg.closest('button');
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(btn).visibility === 'hidden') continue;
+    const style = getComputedStyle(svg);
+    out.push({
+      label: btn.getAttribute('aria-label') || btn.className,
+      ratio: ratio(style.stroke === 'none' ? getComputedStyle(btn).color : style.stroke, under(btn)),
+      strokeWidth: parseFloat(style.strokeWidth),
+    });
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_server, h, scheme):
+    """S-13 (WCAG 2.2 SC 1.4.11): visible More (⋯) icon buttons meet >= 3:1 contrast and render solid dots in both themes."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
+        navigate(page, 'people')
+        expect(page.locator('button.dt-more').first).to_be_visible()
+        measured = page.evaluate(MORE_ICON_CONTRAST)
+        assert measured, 'expected at least one visible More icon button'
+        low = [m for m in measured if m['ratio'] < 3.0 or m['strokeWidth'] < 3.0]
+        assert not low, f'{scheme}: {low}'
+    finally:
+        context.close()

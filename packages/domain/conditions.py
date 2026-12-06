@@ -1348,6 +1348,10 @@ class ScopeContextLimit(ValueError):
     """A bounded subject projection could not establish complete scope reach."""
 
 
+class SubjectContextBudgetExhausted(ScopeContextLimit):
+    """The shared budget for subject contexts has been used up."""
+
+
 def _date_predicate_points(lines, a, b, zone):
     from types import SimpleNamespace
     context, points = SimpleNamespace(timezone=zone), set()
@@ -1448,8 +1452,10 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
     points = sorted(points)
     if not clinic_context:
         for n, (lo, hi) in enumerate(zip(points, points[1:] + [b])):
-            if n >= limit or budget is not None and budget[0] <= 0:
-                raise ScopeContextLimit('These date-scoped quota conditions need a narrower scope or separate reconciliation')
+            spent = budget is not None and budget[0] <= 0
+            if n >= limit or spent:
+                error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+                raise error('These date-scoped quota conditions need a narrower scope or separate reconciliation')
             if budget is not None:
                 budget[0] -= 1
             yield lo, hi, {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
@@ -1499,8 +1505,10 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                 for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
                     for clinics in combinations(available_services, size):
                         examined += 1
-                        if examined > limit or budget is not None and budget[0] <= 0:
-                            raise ScopeContextLimit('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+                        spent = budget is not None and budget[0] <= 0
+                        if examined > limit or spent:
+                            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+                            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
                         if budget is not None:
                             budget[0] -= 1
                         # A future quota duty has no frozen usual providers yet.
@@ -1672,10 +1680,14 @@ def _copies(p, replaced_by, line_field, line_rule):
     return out
 
 
+def flat_scope_values(scope, many, single):
+    return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+
+
 def _requirements(scope):
     """A scope as lines that must all hold: the older flat fields as lines, then its own conditions."""
     def one(many, single):
-        return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+        return flat_scope_values(scope, many, single)
     lines = [{'field': f, 'op': 'any', 'values': v} for f, v in (
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
         ('service_ids', one('service_ids', 'service_id')), ('programme_ids', one('', 'programme_id')),
