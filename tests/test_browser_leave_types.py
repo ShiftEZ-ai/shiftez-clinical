@@ -22,8 +22,8 @@ def configure(h, code, **changes):
 
 def ask(h, code, role='staff', person=None, on=None):
     on = on or day()
-    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+03:00',
-        'end': f'{on}T23:59:00+03:00', 'private_reason': 'Synthetic private note', 'leave_type_id': selected(h, code)['id']})['record']
+    return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+02:00',
+        'end': f'{on}T23:59:00+02:00', 'private_reason': 'Synthetic private note', 'leave_type_id': selected(h, code)['id']})['record']
 
 
 def type_choices(dialog):
@@ -41,6 +41,9 @@ def test_admin_adds_archives_restores_and_reorders_leave_types(browser, live_ser
             expect(listed.filter(has_text=name)).to_have_count(1)
         expect(pane.get_by_role('columnheader', name=re.compile('^Blocks duties'))).to_be_visible()
         expect(pane.get_by_role('columnheader', name=re.compile('^Order'))).to_be_visible()
+        # S-24: Order is 1-based for people (Annual starts at 1, never 0).
+        expect(listed.filter(has_text='Annual').locator('td').filter(has_text=re.compile(r'^1$'))).to_be_visible()
+        expect(listed.locator('td').filter(has_text=re.compile(r'^0$'))).to_have_count(0)
 
         # Add: name, code (upper-cased as typed), colour, and a type that does not block duties.
         pane.get_by_role('button', name='New leave type', exact=True).click()
@@ -69,14 +72,21 @@ def test_admin_adds_archives_restores_and_reorders_leave_types(browser, live_ser
         expect(hajj).to_contain_text('Active')
         assert 'Hajj' in [t['name'] for t in h.get('staff', '/api/leave-types')['leave_types']]
 
-        # Reorder in place: the Order cell saves one audited change, and the picker follows it.
-        hajj.locator('td').filter(has_text=re.compile(r'^5$')).click()
+        # Reorder in place: the 1-based Order cell saves one audited 0-based sort_order change, and the picker follows it.
+        hajj.locator('td').filter(has_text=re.compile(r'^6$')).click()
         cell = page.get_by_role('spinbutton', name='Order')
-        cell.fill('0')
+        cell.fill('1')
         cell.press('Enter')
-        expect(hajj.locator('td').filter(has_text=re.compile(r'^0$'))).to_be_visible()
+        expect(hajj.locator('td').filter(has_text=re.compile(r'^1$'))).to_be_visible()
         order = [t['name'] for t in h.get('staff', '/api/leave-types')['leave_types']]
-        assert order.index('Hajj') < order.index('Sick')  # beside Annual (also 0, then by name)
+        assert order.index('Hajj') < order.index('Sick')  # beside Annual (both stored 0 / shown 1, then by name)
+        # Edit form displays the same 1-based order and round-trips sort_order without off-by-one drift.
+        hajj.get_by_role('button', name='Edit', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Edit leave type')
+        expect(dialog.get_by_label('Order in lists', exact=True)).to_have_value('1')
+        save_dialog(dialog, 'Save version')
+        updated = next(t for t in h.get('staff', '/api/leave-types')['leave_types'] if t['name'] == 'Hajj')
+        assert updated['sort_order'] == 0
     finally:
         context.close()
 
@@ -178,8 +188,8 @@ def test_coordinator_records_leave_with_a_type_and_the_timeline_shows_it(browser
         context.close()
     jordan = h.seed['people'][1]
     assert h.get('coordinator', '/api/availability')['availability'][0]['leave_type_id'] == selected(h, 'ANNUAL')['id']
-    h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+03:00',
-        'end': '2026-10-05T16:00:00+03:00', 'private_reason': 'Synthetic course', 'leave_type_id': selected(h, 'STUDY')['id']})
+    h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+02:00',
+        'end': '2026-10-05T16:00:00+02:00', 'private_reason': 'Synthetic course', 'leave_type_id': selected(h, 'STUDY')['id']})
     for mode, blocking, soft in [('type', 'On leave or away · Annual', 'Study/Conference · does not block duties'),
                                  ('none', 'On leave or away', 'Leave · does not block duties')]:
         setting(h, mode)

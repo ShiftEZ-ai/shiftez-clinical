@@ -1,6 +1,7 @@
 """Named proofs describe the strict model and never authorize a safety waiver."""
 import json
 import time
+from dataclasses import replace
 
 import pytest
 from ortools.sat.python import cp_model
@@ -23,10 +24,10 @@ def capacity_fixture(sessions=2, people=3, caps=(2, 1, 0)):
     model = cp_model.CpModel()
     floor = policy('minimum_cover', 7, slot='min', minimum=2)
     variables = {(s, p): model.new_bool_var(f'person-{p}-session-{s}') for s in range(sessions) for p in range(people)}
-    data = {'fingerprint': 'frozen', 'organisation': {'timezone': 'Asia/Riyadh'}, 'policies': [floor],
+    data = {'fingerprint': 'frozen', 'organisation': {'timezone': 'Etc/GMT-2'}, 'policies': [floor],
             'people': {str(p): {'display_name': f'Person {p}'} for p in range(people)}, 'shifts': []}
     for s in range(sessions):
-        start, end = f'2026-12-{4 + s:02}T08:00:00+03:00', f'2026-12-{4 + s:02}T12:00:00+03:00'
+        start, end = f'2026-12-{4 + s:02}T08:00:00+02:00', f'2026-12-{4 + s:02}T12:00:00+02:00'
         model.add(-sum(variables[s, p] for p in range(people)) <= -2).with_name(policy_name(
             floor, data=data, person_ids=map(str, range(people)), session_ids=[str(s)], start=start, end=end))
         data['shifts'].append({'id': str(s), 'type_snapshot': {'name': 'Clinic'}, 'start': start, 'end': end})
@@ -142,8 +143,8 @@ def test_catalogue_compiler_preserves_line_ids_indexes_slots_and_quota_windows(p
     floor = rule('people_per_session', minimum, department_id=workspace['department_id'])
     cap = rule('duties_per_period', maximum, department_id=workspace['department_id'])
     data['policies'] = [floor, cap]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                             'end': '2026-10-11T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                             'end': '2026-10-11T00:00:00+02:00'}
     result = generate(data, 3, deterministic=True, feasibility_only=True)
     assert result['status'] == 'requirements_conflict', result.get('issues')
     proof = result['conflict']
@@ -224,29 +225,32 @@ def test_department_sized_compilation_returns_a_bounded_named_proof(department_c
 
 @pytest.mark.postgres
 def test_worker_and_api_retain_strict_proof_beside_a_diagnostic_proposal(pg, monkeypatch):
-    from apps.api import models as m
-    from apps.api.db import transaction
+    from apps.api.main import create_app
     from apps.worker import main as worker
     from packages.domain import cp_sat
-    from packages.domain.solver_rules import COMPILER_VERSION
     from tests.test_solver_diagnostic_continuation import shortfall
 
+    pg.app.state.engine.dispose()
+    pg.settings = replace(pg.settings, generation_engine='cp_sat')
+    pg.app = create_app(pg.settings)
     data = shortfall(pg, quota=True)
     workspace = pg.detail(data['workspace']['id'])['workspace']
-    job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+    job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+                        'generation_options': {'on_conflict': 'continue_flagged'}},
                         revision=workspace['revision'])['job']['id']
-    with transaction(pg.app.state.engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
     original = cp_sat.generate
+    calls = []
 
     def bounded(snapshot, **kwargs):
-        kwargs['workers'] = 1
+        calls.append(snapshot['workspace']['id'])
         return original(snapshot, 3, deterministic=True, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'generate', bounded)
     assert worker.process_one(pg.app.state.engine)
-    result = pg.get('coordinator', '/api/jobs/' + job_id)['job']['result']
+    job = pg.get('coordinator', '/api/jobs/' + job_id)['job']
+    assert job['status'] == 'succeeded', job.get('error_code')
+    assert calls == [workspace['id']]
+    result = job['result']
     assert result['status'] == 'candidate_with_gaps' and result['diagnostic_proposal']
     assert result['weighted_status'] in {'FEASIBLE', 'OPTIMAL'} and not result['optimality_proven']
     assert result['conflict']['strict_status'] == result['conflict']['explanation_status'] == 'INFEASIBLE'

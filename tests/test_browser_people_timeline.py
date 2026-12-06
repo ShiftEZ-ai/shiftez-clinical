@@ -46,14 +46,14 @@ def answer(people, start, end):
                      item(4, "eligibility", "Eligible: Fictional paediatric clinic", "2026-11-15", None),
                      item(5, "rank", "Rank → Consultant", "2026-12-01", None)]
             conflicts = [{"code": "DUTY_ON_LEAVE", "message": "2 duties on leave", "severity": "error", "person_id": first, "shift_id": "s1",
-                          "start": "2026-10-22T00:00:00+03:00", "end": "2026-10-24T00:00:00+03:00", "detail": {}, "outside_rota": False}]
+                          "start": "2026-10-22T00:00:00+02:00", "end": "2026-10-24T00:00:00+02:00", "detail": {}, "outside_rota": False}]
             density = [{"day": "2026-10-05", "count": 2}, {"day": "2026-10-06", "count": 1}, {"day": "2026-10-22", "count": 1}]
         if p == second:
             items = [item(6, "rotation", "Fictional elective", "2026-10-01", "2027-01-01", rotation_type_id="t2", department_available=False)]
             conflicts = [{"code": "LEAVE_NEEDS_APPROVAL", "message": "Needs approval · leave in Fictional elective", "severity": "warning", "person_id": second,
-                          "start": "2026-11-02T00:00:00+03:00", "end": "2026-11-06T00:00:00+03:00", "detail": {}, "outside_rota": False}]
+                          "start": "2026-11-02T00:00:00+02:00", "end": "2026-11-06T00:00:00+02:00", "detail": {}, "outside_rota": False}]
         rows.append({"id": p, "display_name": "", "short_code": "", "group": None, "items": items, "duty_density": density, "conflicts": conflicts})
-    return {"start": start, "end": end, "timezone": "Asia/Riyadh", "total": len(rows), "offset": 0, "limit": 200, "has_more": False, "group_by": "none",
+    return {"start": start, "end": end, "timezone": "Etc/GMT-2", "total": len(rows), "offset": 0, "limit": 200, "has_more": False, "group_by": "none",
             "sort_by": "name", "sort_direction": "asc", "layers": LAYERS, "people": rows, "names": {}, "can_plan": True}
 
 

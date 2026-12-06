@@ -18,7 +18,7 @@ from .test_rule_skill_precedence import _fixture, _line, _who
 SKILL, CLINICS = U('witness-skill'), [U('witness-clinic-a'), U('witness-clinic-b')]
 
 
-def snapshot(grant='clinic', *, zone='Asia/Riyadh', first='2026-10-04', last='2026-10-11'):
+def snapshot(grant='clinic', *, zone='Etc/GMT-2', first='2026-10-04', last='2026-10-11'):
     source, person = quota_data()
     source['organisation'].update(timezone=zone, week_start=6)
     source['people'] = {person: {**source['people'][person], 'display_name': 'Synthetic clinician'}}
@@ -146,8 +146,8 @@ def test_inherited_level_is_independent_of_duty_evaluation_order(h, order, late_
     inherited = [p for p in source['policies'] if p['template_line']['id'] == own['id']]
     shift = deepcopy(source['shifts'][0])
     for day in order:
-        shift.update(start=f'2026-10-{day:02}T23:00:00+03:00', end=f'2026-10-{day + 1:02}T02:00:00+03:00')
-        a = aware(f'2026-10-{day + 1:02}T00:00:00+03:00') if late_participant else aware(shift['start'])
+        shift.update(start=f'2026-10-{day:02}T23:00:00+02:00', end=f'2026-10-{day + 1:02}T02:00:00+02:00')
+        a = aware(f'2026-10-{day + 1:02}T00:00:00+02:00') if late_participant else aware(shift['start'])
         b = aware(shift['end'])
         strengths = [p['definition']['strength'] for p in inherited
                      if policy_applies(source, p, person, shift, a, b)]
@@ -211,7 +211,7 @@ def test_date_predicates_keep_empty_rota_quota_subjects_resolved(line, expected,
     assert_minimum(source, person, scope, expected)
 
 
-@pytest.mark.parametrize('zone', ['Asia/Riyadh', 'Europe/London'])
+@pytest.mark.parametrize('zone', ['Etc/GMT-2', 'Europe/London'])
 @pytest.mark.parametrize('grant', ['clinic', 'global', 'none'])
 def test_date_witnesses_split_at_local_midnight_across_dst(zone, grant):
     source, person, a, b = snapshot(grant, zone=zone, first='2026-10-24', last='2026-10-27')

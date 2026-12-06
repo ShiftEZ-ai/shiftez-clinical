@@ -2,7 +2,7 @@ import {TERMS} from './terms.js';
 import {openPicker,LONG_LIST} from './picker.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
+import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,onSessionReset,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -316,37 +316,124 @@ export const rankColour=(id:string):string=>!id?'slate':liveRankColours.get(id)
 /** A small coloured tag chip, Notion style: the same tag always gets the same colour. */
 // A tag chip names itself (its words are its meaning): exempt from the legend guard.
 export const tagChip=(text:string)=>el('span',{class:`tag-chip duty-${colourOf(undefined,text.toLowerCase())}`,'data-lg-self':''},bidi(text));
-/** The short tags drawn on an assignment: one map for the chip, its spoken name and the legend. */
-export const MARKS={tr:['TR','Trainee'],sup:['SUP','Supervisor'],lead:['TL','Team lead'],ot:['OT','Overtime']} as const;
-export type MarkKey=keyof typeof MARKS;
-export const markTag=(k:MarkKey)=>el('abbr',{class:'wk-tag '+k,'data-tip':MARKS[k][1]},MARKS[k][0]);
-/** One legend registry entry (docs: design/legends/LEGEND-REGISTRY-SPEC.md; `GET /api/legend`, `LegendEntry` in
- *  generated.ts). `short`: a service's pill label, a duty code, a mark's one letter. `colour`: a palette token name. */
+/** One legend registry entry (shared contract for marks, services, duties, days and status).
+ *  `short`: a service's pill label, a duty code, or a mark's short code. `colour`: a palette token name. */
 export type LegendKind='service'|'duty'|'mark'|'day'|'status';
 export type LegendItem={kind:LegendKind;key:string;label:string;short:string;colour:string;on?:boolean;order?:number};
+export type LegendMarkItem=LegendItem&{kind:'mark';on:boolean;order:number};
+export type LegendMarkPatch={kind?:'mark';key:string;short?:string;label?:string;colour?:string;on?:boolean;order?:number};
 export const LEGEND_KIND_ORDER:LegendKind[]=['service','duty','mark','day','status'];
 const KIND_TITLE:Record<LegendKind,string>={service:'Services',duty:'Duty',mark:'Marks',day:'Days',status:'Status'};
-// shortcut: the registry's mark defaults until LEGEND_KINDS / GET /api/legend land on this branch; then read from there.
-export const MARK_DEFAULTS:LegendItem[]=[['lead','L','Team lead','indigo'],['sup','S','Supervisor','teal'],['tr','T','Trainee','violet'],
-  ['ot','O','Overtime','amber'],['ext','X','External rotator','slate']].map(([key,short,label,colour],order)=>({kind:'mark',key,short,label,colour,on:true,order}));
+const DEFAULT_LEGEND_MARKS=[
+  {kind:'mark',key:'tr',short:'TR',label:'Trainee',colour:'violet',on:true,order:0},
+  {kind:'mark',key:'sup',short:'SUP',label:'Supervisor',colour:'teal',on:true,order:1},
+  {kind:'mark',key:'lead',short:'TL',label:'Team lead',colour:'indigo',on:true,order:2},
+  {kind:'mark',key:'ot',short:'OT',label:'Overtime',colour:'amber',on:true,order:3},
+] as const satisfies readonly LegendMarkItem[];
+export type MarkKey=typeof DEFAULT_LEGEND_MARKS[number]['key'];
+/** Immutable defaults for the shared legend mark registry (one source for marks and legends). */
+export const LEGEND_MARK_DEFAULTS:readonly Readonly<LegendMarkItem>[]=Object.freeze(DEFAULT_LEGEND_MARKS.map(m=>Object.freeze({...m})));
+const DEFAULT_MARK_BY_KEY=new Map<string,Readonly<LegendMarkItem>>(LEGEND_MARK_DEFAULTS.map(m=>[m.key,m]));
+const effectiveLegendMarks=new Map<string,LegendMarkItem>();
+const legendMarkOverrides=new Map<string,Partial<LegendMarkItem>>();
+const seedLegendMarks=()=>{
+  effectiveLegendMarks.clear();
+  legendMarkOverrides.clear();
+  for(const m of LEGEND_MARK_DEFAULTS)effectiveLegendMarks.set(m.key,{...m});
+};
+seedLegendMarks();
+let legendMarkResetBound=false;
+// Wired lazily on first configuration so importing api.ts before dom.ts never hits a circular TDZ on onSessionReset.
+function bindLegendMarkReset(){
+  if(legendMarkResetBound)return;
+  legendMarkResetBound=true;
+  onSessionReset(()=>{resetLegendMarks();});
+}
+/** Restores the effective legend mark registry to its immutable defaults (also run on session reset). */
+export function resetLegendMarks():void{seedLegendMarks();}
+/** Replaces active legend mark overrides on top of LEGEND_MARK_DEFAULTS for the current session. */
+export function configureLegendMarks(entries?:readonly LegendMarkPatch[]|null):void{
+  bindLegendMarkReset();
+  seedLegendMarks();
+  if(!entries)return;
+  let nextOrder=LEGEND_MARK_DEFAULTS.length;
+  for(const raw of entries){
+    if(!raw||typeof raw.key!=='string')continue;
+    const key=raw.key.trim();
+    if(!key||(raw.kind&&raw.kind!=='mark'))continue;
+    const base=effectiveLegendMarks.get(key);
+    const patch:Partial<LegendMarkItem>={};
+    if(typeof raw.short==='string'&&raw.short.trim())patch.short=raw.short.trim();
+    if(typeof raw.label==='string'&&raw.label.trim())patch.label=raw.label.trim();
+    if(typeof raw.colour==='string'&&raw.colour.trim())patch.colour=raw.colour.trim();
+    if(typeof raw.on==='boolean')patch.on=raw.on;
+    if(typeof raw.order==='number'&&Number.isFinite(raw.order))patch.order=raw.order;
+    const short=patch.short??base?.short??key.toUpperCase();
+    const label=patch.label??base?.label??short;
+    const colour=patch.colour??base?.colour??'slate';
+    const on=patch.on??base?.on??true;
+    const order=patch.order??base?.order??nextOrder++;
+    effectiveLegendMarks.set(key,{kind:'mark',key,short,label,colour,on,order});
+    const prior=legendMarkOverrides.get(key);
+    legendMarkOverrides.set(key,{...(prior||{}),...patch});
+  }
+}
+/** Effective legend marks in deterministic order (`includeHidden`: also include marks configured `on: false`). */
+export function legendMarks(o:{includeHidden?:boolean}={}):LegendMarkItem[]{
+  return [...effectiveLegendMarks.values()]
+    .filter(m=>o.includeHidden||m.on)
+    .sort((a,b)=>a.order-b.order)
+    .map(m=>({...m}));
+}
+/** One effective legend mark by key (always a copy, so callers cannot mutate registry state). */
+export function legendMark(key:MarkKey):LegendMarkItem;
+export function legendMark(key:string):LegendMarkItem|undefined;
+export function legendMark(key:string):LegendMarkItem|undefined{
+  const item=effectiveLegendMarks.get(key);
+  return item?{...item}:undefined;
+}
+function resolveLegendItem(e:LegendItem):LegendItem{
+  if(e.kind!=='mark')return e;
+  const override=legendMarkOverrides.get(e.key);
+  if(override)return {...e,...override,kind:'mark',key:e.key};
+  const eff=effectiveLegendMarks.get(e.key);
+  if(!eff)return e;
+  return {...eff,...e,kind:'mark',key:e.key,on:e.on??eff.on,order:e.order??eff.order};
+}
+const markClass=(m:LegendMarkItem)=>{
+  const base=DEFAULT_MARK_BY_KEY.get(m.key);
+  return 'wk-tag '+m.key+(m.colour&&m.colour!==base?.colour?' duty-'+m.colour:'');
+};
+/** Sort slot for tag marks inside legend(): strictly inside the marks band (1, 2), preserving effective order. */
+export const markOrder=(m:Pick<LegendMarkItem,'order'>)=>1+(Math.max(-999,Math.min(999,m.order))+1000)/2000;
+/** The short tag drawn on an assignment and its legend, read from the effective registry (null when configured off). */
+export function markTag(k:MarkKey):HTMLElement|null;
+export function markTag(k:string):HTMLElement|null;
+export function markTag(k:string):HTMLElement|null{
+  const m=effectiveLegendMarks.get(k);
+  if(!m||!m.on)return null;
+  return el('abbr',{class:markClass(m),'data-tip':m.label},m.short);
+}
 export type MarkMode='icons'|'letters'|'off';
-/** The one mark: a 9 px circle in the hue's ink with the letter in its tint (both themes pass, spec §6), or the letter as
- *  plain text. Its accessible name is the mark's label. */
+/** The one mark: a 9 px circle in the hue's ink with the short code in its tint (both themes pass), or plain text.
+ *  Its accessible name is the mark's label. */
 export const markOf=(m:LegendItem,mode:Exclude<MarkMode,'off'>)=>el('abbr',{class:(mode==='icons'?'mi duty-':'ml duty-')+m.colour,'aria-label':m.label,title:m.label},m.short);
 /** A service (or duty type) as its pill: the registry's short label on its hue. */
 export const pillOf=(e:LegendItem,text=e.short||e.label)=>el('span',{class:'badge duty-'+e.colour},text);
 /** A registry entry's symbol as its legend shows it: a service pill, a duty code chip, a mark, a weekend swatch. */
 export function legendSymbol(e:LegendItem,mode:Exclude<MarkMode,'off'>='icons'):HTMLElement{
-  if(e.key==='tree')return el('span',{class:'tree-key','aria-hidden':'true'});  // a mark with no letter: the grid's connector
-  if(e.kind==='mark')return markOf(e,mode);
-  if(e.kind==='service')return pillOf(e);
-  if(e.kind==='duty')return el('span',{class:'d duty-'+e.colour},e.short);
-  return el('span',{class:'sw '+e.key});
+  const item=resolveLegendItem(e);
+  if(item.key==='tree')return el('span',{class:'tree-key','aria-hidden':'true'});  // a mark with no letter: the grid's connector
+  if(item.kind==='mark')return markOf(item,mode);
+  if(item.kind==='service')return pillOf(item);
+  if(item.kind==='duty')return el('span',{class:'d duty-'+item.colour},item.short);
+  return el('span',{class:'sw '+item.key});
 }
 /** The grouped key for registry entries (Services · Duty · Marks · Days · Status), only the entries given (what is drawn),
  *  each kind once. Words beside a service pill only when they add something. */
 export function registryKey(entries:readonly LegendItem[],mode:Exclude<MarkMode,'off'>='icons'):HTMLElement{
-  const group=(k:LegendKind)=>{const list=entries.filter(e=>e.kind===k).sort((a,b)=>(a.order??0)-(b.order??0));
+  const resolved=entries.map(resolveLegendItem).filter(e=>e.on!==false);
+  const group=(k:LegendKind)=>{const list=resolved.filter(e=>e.kind===k).sort((a,b)=>(a.order??0)-(b.order??0));
     return list.length?el('span',{class:'lg'},el('b',{},KIND_TITLE[k]),...list.map(e=>el('span',{class:'li'},legendSymbol(e,mode),e.kind==='service'&&e.label===e.short?'':e.label))):'';};
   return el('div',{class:'legend','aria-label':'Key'},...LEGEND_KIND_ORDER.map(group));
 }
@@ -450,7 +537,11 @@ export function legend(label='Legend'){
      *  same entry as they scroll in, which the guard checks by scrolling through. */
     laidOut:add,
     /** Draws `node` as a registry entry (dom.ts LegendItem): its symbol and words come from the registry, grouped by kind. */
-    entry<T extends Element>(node:T,e:LegendItem):T{return mark(node,e.kind+':'+e.key,legendSymbol(e),e.label,LEGEND_KIND_ORDER.indexOf(e.kind)+(e.order??0)/100);},
+    entry<T extends Element>(node:T,e:LegendItem):T{
+      const item=resolveLegendItem(e);
+      if(item.on===false)return node;
+      return mark(node,item.kind+':'+item.key,legendSymbol(item),item.label,LEGEND_KIND_ORDER.indexOf(item.kind)+(item.order??0)/100);
+    },
     /** Forget every entry (a view that redraws part of itself in place). */
     clear(){items.clear();paint();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
@@ -459,8 +550,11 @@ export function legend(label='Legend'){
     follow(views:readonly Element[],shown=(n:Element)=>!n.closest('[hidden]')){
       const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);paint();};
       const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
-    /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn. */
-    tag(k:MarkKey){return mark(markTag(k),'tag:'+k,markTag(k),MARKS[k][1]);}};
+    /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn (null when configured off). */
+    tag(k:MarkKey){
+      const m=effectiveLegendMarks.get(k),n=markTag(k),sw=markTag(k);
+      return m&&n&&sw?mark(n,'tag:'+k,sw,m.label,markOrder(m)):null;
+    }};
 }
 export type Legend=ReturnType<typeof legend>;
 /** Views that others decorate (the rule map's exception marks, planner_rules.ts) say which key they draw into: a mark
@@ -634,10 +728,27 @@ function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,
  *  never their own query. */
 // Read on first use, not at import: the client's modules also load in Node (tests/test_client_projection.py), with no window.
-let phoneList:MediaQueryList|null=null;
-const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
-export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
-  removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+// Only notify when the 720 px breakpoint is actually crossed: print preview, full-page screenshots and resizes can fire
+// `change` with the same `matches` value, which must not clear the rendered view or redraw sheets/tables.
+let phoneList:MediaQueryList|null=null,lastPhone:boolean|null=null;
+const phoneListeners=new Set<(e:MediaQueryListEvent)=>void>();
+const phoneMedia=()=>{
+  if(phoneList||typeof matchMedia!=='function')return phoneList;
+  phoneList=matchMedia('(max-width: 720px)');
+  lastPhone=phoneList.matches;
+  phoneList.addEventListener?.('change',e=>{
+    const now=typeof e?.matches==='boolean'?e.matches:!!phoneList?.matches;
+    if(now===lastPhone)return;
+    lastPhone=now;
+    for(const listener of [...phoneListeners])listener(e);
+  });
+  return phoneList;
+};
+export const phoneQuery={
+  get matches(){return !!phoneMedia()?.matches;},
+  addEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{if(phoneMedia())phoneListeners.add(listener);},
+  removeEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{phoneListeners.delete(listener);},
+};
 /** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
@@ -717,8 +828,10 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
     const moved=(e:FocusEvent)=>{if(e.target!==b&&e.target!==document.body)restore=false;};
     const pointed=(e:PointerEvent)=>{if(!b.contains(e.target as Node))restore=false;};
     if(hadFocus){document.addEventListener('focusin',moved,true);document.addEventListener('pointerdown',pointed,true);}
+    const ownBusy=buildOpener(b);if(ownBusy)busyOpener=ownBusy;
     b.disabled=true;const done=busy(b);
     try {await r;} catch(e) {reportError(e);} finally {
+      if(busyOpener===ownBusy)busyOpener=null;
       await done();if(hadFocus){document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);}
       if(b.isConnected){b.disabled=false;if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
   return b;
@@ -787,12 +900,13 @@ export function untether(panel:HTMLElement){const t=tethers.get(panel);if(!t)ret
  *  `mark` rings the anchor and draws the arrow (tether), null for neither. */
 export type PlaceOptions={placement?:Placement;gap?:number;width?:{min:number};room?:[number,number];enough?:number;mark?:string|null};
 /** The right edge of what is visible of `n` across: the nearest ancestor that scrolls sideways clips it at the right of
- *  its content box (its own vertical scrollbar excluded). Infinity when nothing does. */
+ *  its content box (its own vertical scrollbar excluded). Infinity when nothing does. Hidden overflow clips its own
+ *  contents (e.g. the collapsed left rail) rather than scrolling, so it never drags floating layers away from their trigger. */
 function scrollerRight(n:Element):number{
   for(let p=n.parentElement;p&&p!==document.body;p=p.parentElement){
     if(p.scrollWidth<=p.clientWidth)continue;
     const x=getComputedStyle(p).overflowX;
-    if(x==='auto'||x==='scroll'||x==='hidden'){const r=p.getBoundingClientRect();return r.left+p.clientLeft+p.clientWidth;}
+    if(x==='auto'||x==='scroll'){const r=p.getBoundingClientRect();return r.left+p.clientLeft+p.clientWidth;}
   }
   return Infinity;
 }
@@ -807,9 +921,12 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   let at='',dirty=false,follow=0,done=false;
   const box=(a:DOMRect)=>`${a.left},${a.top},${a.right},${a.bottom}`;
   const place=()=>{
-    // The visible width: innerWidth includes a classic vertical scrollbar, which a panel must not slide under. An anchor
-    // inside a horizontal scroller (a wide table) also keeps the panel within that scroller's visible right edge.
-    const anchor=target(),a=anchor.getBoundingClientRect(),vw=document.documentElement.clientWidth,right=Math.min(vw,scrollerRight(anchor))-pad;
+    // The visible width: innerWidth includes a classic vertical scrollbar, which a panel must not slide under.
+    // Top-layer tooltips escape ancestor clipping and stay within the viewport; popovers inside a horizontal scroller
+    // keep within that scroller's visible right edge.
+    const anchor=target(),a=anchor.getBoundingClientRect(),vw=document.documentElement.clientWidth;
+    const tooltip=panel.getAttribute('role')==='tooltip';
+    const right=(tooltip?vw:Math.min(vw,scrollerRight(anchor)))-pad;
     // A button off screen (its screen is redrawing; adoptPopover hands the panel to the new one) has no position:
     // measuring it put the panel in the top-left corner. The panel stays where it is until it has a button again.
     if(!anchor.isConnected||(!a.width&&!a.height))return;
@@ -820,6 +937,10 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     // The panel's layout size, not its painted box: its opening animation starts scaled down, which under-measured
     // tall panels by a few pixels and let them overlap what they open above.
     const w=panel.offsetWidth,natural=panel.offsetHeight,[floor,cap]=o.room||[120,Infinity],h=Math.min(natural,cap);
+    // Keep floating layers anchored inside the workspace clear of the fixed left rail / pinned sidebar.
+    const ws=!anchor.closest('dialog')?anchor.closest('.workspace-shell'):null;
+    const leftEdge=(ws?Math.max(0,ws.getBoundingClientRect().left):0)+pad;
+    const minLeft=right-leftEdge>=w?leftEdge:pad;
     // An anchor inside the footer (rota health) may open over it; everything else stays above the footer. Opened upwards
     // from the footer, it ends above the footer's top edge, not just above its button (whose inset in the footer follows
     // font metrics: by ~1.5px on some machines it let the panel cover the footer).
@@ -827,11 +948,30 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     const ceiling=foot?Math.min(a.top-gap,foot.getBoundingClientRect().top):a.top-gap;
     const below=edge-pad-a.bottom-gap,above=ceiling-pad;
     let left:number,top:number,side:string;
-    const besideLeft=o.placement==='beside'?a.right+gap+w<=right?a.right+gap:a.left-gap-w>=pad?a.left-gap-w:null:null;
+    // Tall narrow controls (e.g. a full-height side-panel resize grip), vertically squeezed tips, and collapsed rail icons
+    // sit beside their trigger instead of clipping in a thin strip above/below or overlapping the panel header / rail.
+    const rail=tooltip&&o.placement==='center'?anchor.closest<HTMLElement>('.sidebar:not(.peek):not(.navigation-open)'):null;
+    const railRect=rail?rail.getBoundingClientRect():null;
+    const onRail=!!railRect&&railRect.width>0&&railRect.width<=80;
+    const tallVertical=o.placement==='center'&&a.height>120&&a.height>a.width*3;
+    const squeezed=o.placement==='center'&&above<h&&below<h;
+    let besideLeft:number|null=null;
+    if(o.placement==='beside'){
+      besideLeft=a.right+gap+w<=right?a.right+gap:a.left-gap-w>=minLeft?a.left-gap-w:null;
+    }else if(onRail){
+      const railRight=Math.max(a.right,railRect!.right);
+      besideLeft=railRight+gap+w<=right?railRight+gap:null;
+    }else if(tallVertical||squeezed){
+      const rightOk=a.right+gap+w<=right,leftOk=a.left-gap-w>=minLeft;
+      if(rightOk&&leftOk)besideLeft=right-a.right>=a.left-minLeft?a.right+gap:a.left-gap-w;
+      else besideLeft=leftOk?a.left-gap-w:rightOk?a.right+gap:null;
+    }
     if(besideLeft!=null){
-      // Beside its anchor, top-aligned and kept on screen; scrolls inside when taller than the room.
-      const room=Math.max(1,edge-pad*2);panel.style.setProperty('max-height',room+'px');
-      left=besideLeft;top=Math.max(pad,Math.min(a.top,edge-Math.min(h,room)-pad));side=besideLeft>a.left?'right':'left';
+      // Beside its anchor: rich 'beside' cards top-align; centred/tall/rail tooltips centre on the trigger's visible span.
+      const room=Math.max(1,edge-pad*2),height=Math.min(h,room);panel.style.setProperty('max-height',room+'px');
+      const visTop=Math.max(pad,a.top),visBottom=Math.min(edge-pad,a.bottom);
+      const preferredTop=o.placement==='beside'?a.top:(visTop+visBottom)/2-height/2;
+      left=besideLeft;top=Math.max(pad,Math.min(preferredTop,edge-height-pad));side=besideLeft>a.left?'right':'left';
     }else{
       // Below its button, or above when there is more room there (e.g. from the status footer); never over the button:
       // a panel taller than the room scrolls inside, always capped (maintenance) so content that grows before the next frame
@@ -840,9 +980,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
       const room=Math.min(cap,Math.max(floor,up?above:below)),height=Math.min(h,room);
       panel.style.setProperty('max-height',room+'px');
       left=o.placement==='below-end'?a.right-w:o.placement==='center'||o.placement==='beside'?a.left+(a.width-w)/2:a.left;
-      top=Math.max(pad,up?ceiling-height:a.bottom+gap);side=up?'above':'below';
+      top=Math.max(pad,Math.min(up?ceiling-height:a.bottom+gap,edge-height-pad));side=up?'above':'below';
     }
-    left=Math.max(pad,Math.min(left,right-w));
+    left=Math.max(minLeft,Math.min(left,right-w));
     panel.style.setProperty('left',left+'px');panel.style.setProperty('top',top+'px');
     // Its opening animation moves away from the button, so an upward panel is never painted lower than it is placed.
     panel.dataset.side=side;
@@ -2018,7 +2158,12 @@ function watchErrors() {
       if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
-  const recheck = (e: Event) => recheckProblem(e.target as Element);
+  const recheck = (e: Event) => {
+    const t = e.target as Element;
+    recheckProblem(t);
+    const group = t?.closest?.('fieldset.multi-field');
+    if (group) for (const bad of group.querySelectorAll('[aria-invalid=true]')) if (bad !== t) recheckProblem(bad);
+  };
   document.addEventListener('input', recheck); document.addEventListener('change', recheck);
   document.addEventListener('focusout', e => { const c = e.target as Element;
     if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || probeValidity(c) || c.validity.valueMissing) return;
@@ -2026,7 +2171,11 @@ function watchErrors() {
 }
 /** A field that shows a problem is checked again when its value changes: typed, or put in by the app (suggested). */
 function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (probeValidity(c)) clearProblem(c); else showProblem(c); } }
-const problemHost = (c: Control) => (c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
+/** Re-check a control's displayed validation state after its custom validity changed programmatically. */
+export function syncProblem(c: Control) { recheckProblem(c); }
+const multiField = (c: Control) => c.closest<HTMLElement>('fieldset.multi-field');
+const problemHost = (c: Control) => (multiField(c) || c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
+const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button') || null;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own
  *  parts (aria-labelledby, pinName), so the message is only ever its description, never part of its name (WCAG 4.1.2). */
@@ -2051,15 +2200,21 @@ export function pinName(c: Control, label: HTMLElement | null = namingLabel(c)) 
 }
 function problemNote(c: Control): HTMLElement | null {
   const own = (c.getAttribute('aria-describedby') || '').split(' ').map(id => id ? document.getElementById(id) : null).find(n => n?.classList.contains('field-error'));
-  return own || (namingLabel(c) || problemHost(c))?.querySelector<HTMLElement>(':scope > .field-error[data-auto]') || null;
+  const host = multiField(c) ? problemHost(c) : (namingLabel(c) || problemHost(c));
+  return own || host?.querySelector<HTMLElement>(':scope > .field-error[data-auto]') || null;
 }
 function showProblem(c: Control) {
-  const label = namingLabel(c);
+  const label = multiField(c) ? null : namingLabel(c);
   pinName(c, label);
   let message = problemNote(c);
   if (!message) { message = el('small', {class: 'field-error', id: `field-error-${++fieldSequence}`, 'data-auto': ''}); (label || problemHost(c))?.append(message); }
-  if (!(c.getAttribute('aria-describedby') || '').split(' ').includes(message.id)) c.setAttribute('aria-describedby', [c.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
-  message.textContent = problemWords(c); message.hidden = false; c.setAttribute('aria-invalid', 'true');
+  const btn = pickTrigger(c);
+  for (const target of [c, ...(btn ? [btn] : [])]) {
+    if (!(target.getAttribute('aria-describedby') || '').split(' ').includes(message.id))
+      target.setAttribute('aria-describedby', [target.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
+    target.setAttribute('aria-invalid', 'true');
+  }
+  message.textContent = problemWords(c); message.hidden = false;
 }
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
@@ -2069,6 +2224,19 @@ function fieldName(c: Control): string {
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };
+/** Plain-words summary of a form's invalid controls after reportValidity(), for the visible alert near Save/Calculate. */
+export function validationSummary(form: HTMLFormElement): string {
+  const seen = new Set<Element>(), invalid: Control[] = [];
+  for (const c of form.querySelectorAll<Control>('input,select,textarea')) {
+    if (c.getAttribute('aria-invalid') !== 'true') continue;
+    const host = problemHost(c);
+    if (seen.has(host)) continue;
+    seen.add(host); invalid.push(c);
+  }
+  if (!invalid.length) return '';
+  const first = problemSaid(invalid[0]).replace(/\.$/, '');
+  return invalid.length > 1 ? `${invalid.length} fields to fix. ${first}.` : `${first}.`;
+}
 /** A field's problem in the field's own words: "Choose a leave type", "Add a reason", "At least 3
  *  characters", not the browser's generic bubble text. A message the form set itself (setCustomValidity) stays as it is. */
 function problemWords(c: Control): string {
@@ -2090,20 +2258,28 @@ function problemWords(c: Control): string {
   return c.validationMessage;
 }
 function clearProblem(c: Control) {
-  c.removeAttribute('aria-invalid');
   const message = problemNote(c);
+  const btn = pickTrigger(c);
+  for (const target of [c, ...(btn ? [btn] : [])]) {
+    target.removeAttribute('aria-invalid');
+    if (message?.dataset.auto !== undefined) {
+      // A corrected field no longer describes itself with the old problem; others in the same group may still use it.
+      target.setAttribute('aria-describedby', (target.getAttribute('aria-describedby') || '').split(' ').filter(id => id && id !== message.id).join(' '));
+      if (!target.getAttribute('aria-describedby')) target.removeAttribute('aria-describedby');
+    }
+  }
   if (message?.dataset.auto === undefined) return;  // a rule's own message (inlineCheck) keeps itself up to date
-  // A corrected field no longer describes itself with the old problem; others in the same group may still use it.
-  c.setAttribute('aria-describedby', (c.getAttribute('aria-describedby') || '').split(' ').filter(id => id && id !== message.id).join(' '));
-  if (!c.getAttribute('aria-describedby')) c.removeAttribute('aria-describedby');
   if (![...problemHost(c).querySelectorAll('[aria-invalid=true]')].length) { message.hidden = true; message.textContent = ''; }
 }
-/** The first problem: opened (a closed section, a hidden step is opened by its own form) and focused; a hidden value holder
- *  (a multiple-choice field) gives the focus to its button. */
+/** The first problem: opened (a closed section, a hidden step is opened by its own form), scrolled clearly into view
+ *  (clear of sticky headers and footers) and focused; a hidden value holder (a multiple-choice field) gives focus to its button. */
 function focusProblem(c: Control) {
   for (let d = c.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
   const target = c.offsetParent || c === document.activeElement ? c : c.closest('.pick')?.querySelector<HTMLElement>('button') || problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea,button');
-  target?.focus(); target?.scrollIntoView({block: 'nearest'});
+  const host = problemHost(c);
+  const tall = typeof window !== 'undefined' && (host?.getBoundingClientRect?.().height || 0) > window.innerHeight * 0.6;
+  (tall ? target : host || target)?.scrollIntoView({block: 'center', inline: 'nearest'});
+  target?.focus({preventScroll: true});
 }
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
@@ -2342,6 +2518,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
+  dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
   const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
@@ -2399,48 +2576,116 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
-/** Who opened a dialog, noted when it opens: the control, its row key, the record row it sits in and its name. */
-type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string};
+/** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
+ *  its row key, the record row it sits in and its name. */
+export type Opener={el:WeakRef<HTMLElement>,key:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
 const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
-function openerOf(previous:HTMLElement|null):Opener|null{
-  if(!previous||previous===document.body)return null;
-  return {el:previous,key:previous.getAttribute('data-rk'),row:previous.closest('[data-row]')?.getAttribute('data-row')??null,name:nameOf(previous),tag:previous.tagName};
+const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
+const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
+let busyOpener:Opener|null=null;
+let recentTrigger:{opener:Opener;at:number}|null=null;
+/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. */
+function resolveTrigger(node:HTMLElement|null):HTMLElement|null{
+  let cur=node;
+  while(cur){
+    if(childMenu?.node.contains(cur)){cur=childMenu.anchor;continue;}
+    if(openPopover?.node.contains(cur)){cur=openPopover.anchor;continue;}
+    break;
+  }
+  return cur;
 }
-/** Focus back on the control that opened a dialog. A redraw may have replaced it meanwhile (a polled panel, a saved
+function buildOpener(previous:HTMLElement|null):Opener|null{
+  const resolved=resolveTrigger(previous);
+  if(!resolved||resolved===document.body)return null;
+  if(resolved.id==='main')return {el:new WeakRef(resolved),key:null,row:null,name:'',tag:resolved.tagName,fallback:null};
+  const hostDialog=resolved.closest<HTMLDialogElement>('dialog[open]');
+  return {el:new WeakRef(resolved),key:resolved.getAttribute('data-rk'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
+    name:nameOf(resolved),tag:resolved.tagName,fallback:hostDialog?dialogOpeners.get(hostDialog)??null:null};
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  const rememberTrigger=(target:EventTarget|null)=>{
+    const hit=target instanceof Element?target.closest<HTMLElement>(INTERACTIVE_TRIGGER):null;
+    if(!hit||hit.id==='main')return;
+    const o=buildOpener(hit);if(o&&o.el.deref()?.id!=='main')recentTrigger={opener:o,at:Date.now()};
+  };
+  document.addEventListener('click',e=>rememberTrigger(e.target),true);
+  document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')rememberTrigger(document.activeElement);},true);
+  if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('hashchange',()=>{recentTrigger=null;});
+}
+export function openerOf(previous:HTMLElement|null):Opener|null{
+  const direct=buildOpener(previous);
+  if(direct&&direct.el.deref()?.id!=='main')return direct;
+  if(busyOpener)return busyOpener;
+  if(recentTrigger){
+    if(Date.now()-recentTrigger.at<2000){
+      if(!direct||recentTrigger.opener.el.deref()?.isConnected)return recentTrigger.opener;
+    }else recentTrigger=null;
+  }
+  return direct;
+}
+/** Focus back on the control that opened a dialog or sheet. A redraw may have replaced it meanwhile (a polled panel, a saved
  *  list): then its replacement takes the focus, found by the same row key, else by its name inside the same record
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')});}
-/** On the page, laid out and not inert: somewhere focus may rest. */
-const restable=(n:Element)=>n.isConnected&&n.getClientRects().length>0&&!n.closest('[inert]');
+function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+/** On the page, laid out, enabled and not inert: somewhere focus may rest. */
+const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
 const focusLost=()=>{const a=document.activeElement;return !a||a===document.body||!restable(a);};
 /** maintenance (WCAG 2.4.3): an opener that is gone or hidden hands the focus to its nearest shown focusable region (a
  *  [tabindex] ancestor), else the page's main region: never the body, never a hidden element. */
-function focusRegion(from:Element):HTMLElement|null{
-  for(let n=from.parentElement;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
+function focusRegion(from:Element|null):HTMLElement|null{
+  for(let n=from?.parentElement||null;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
   return document.querySelector<HTMLElement>('#main');
 }
-function returnFocus(o:Opener|null){
-  if(!o)return;
-  const previous=o.el;
-  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==previous&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
+export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
+  if(!o){
+    if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
+    if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
+    return;
+  }
+  const fb=fallbackEl?new WeakRef(fallbackEl):null;
+  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==o.el.deref()&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
   const twin=():HTMLElement|undefined=>{
     if(o.key){const k=document.querySelector<HTMLElement>(`[data-rk="${CSS.escape(o.key)}"]`);if(k)return k;}
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
-  let region:HTMLElement|null=null;
-  const lost=()=>focusLost()||document.activeElement===region;
-  const t0=[previous.isConnected?previous:null,twin()].find(n=>n&&restable(n));
+  const pick=()=>{const prev=o.el.deref()??null,f=fb?.deref()??null;return [prev?.isConnected?prev:null,twin(),f].find(n=>n&&restable(n));};
+  let region:WeakRef<HTMLElement>|null=null;
+  const lost=()=>focusLost()||(!!region&&document.activeElement===region.deref());
+  const t0=pick();
   if(t0)focusBack(t0);
-  if(!t0||document.activeElement!==t0){region=focusRegion(previous);if(region){region.focus({preventScroll:true});if(document.activeElement!==region)region=null;}}
-  // The opener may be redrawn a moment later (a polled panel, a list refreshed after a save): follow it to its
-  // replacement, as long as the person has not moved the focus meanwhile.
-  const watch=new MutationObserver(()=>{if(restable(previous)||!lost())return;const t=twin();if(!t)return;watch.disconnect();focusBack(t);});
-  watch.observe(document.body,{childList:true,subtree:true});window.setTimeout(()=>watch.disconnect(),15000);
+  if(o.el.deref()?.id==='main'&&document.activeElement===t0)return;
+  if(!t0||document.activeElement!==t0){
+    if(o.fallback){returnFocus(o.fallback,fallbackEl);return;}
+    const previous=o.el.deref()??null,r=focusRegion(previous);if(r){r.focus({preventScroll:true});if(document.activeElement===r)region=new WeakRef(r);}
+  }
+  // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
+  // follow it to its replacement, as long as the person has not moved the focus meanwhile.
+  const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
+  watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});window.setTimeout(()=>watch.disconnect(),15000);
   document.addEventListener('focusin',()=>watch.disconnect(),{once:true});
+}
+/** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
+ *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
+export function rovingList(items:readonly HTMLElement[]){
+  if(!items.length)return;
+  const activate=(target:HTMLElement)=>{for(const item of items)item.tabIndex=item===target?0:-1;};
+  activate(items[0]);
+  items.forEach((item,index)=>{
+    item.addEventListener('focus',()=>activate(item));
+    item.addEventListener('keydown',e=>{
+      if(e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
+      const next=e.key==='ArrowDown'?items[Math.min(index+1,items.length-1)]
+        :e.key==='ArrowUp'?items[Math.max(index-1,0)]
+        :e.key==='Home'?items[0]
+        :e.key==='End'?items[items.length-1]:null;
+      if(!next||next===item)return;
+      e.preventDefault();activate(next);next.focus();next.scrollIntoView({block:'nearest'});
+    });
+  });
 }
 /** One version of a row-versioned setting, as the shared history shows it. `by`: a name the caller already has; else
  *  `actor_id` is named from Access (or "—" for someone who may not read it). `restore`: the setting's own restore. */
@@ -2473,11 +2718,13 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
   const said=(e as {code?:string}).code==='SCHEMA_INVALID'&&Array.isArray(d)?[...new Set(d.map(x=>detailWords(x as {field?:unknown;message?:unknown},label).trim()).filter(Boolean))]:[];
   return said.length?said.slice(0,3).join(' · '):(e as Error).message;
 }
-/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind. When most
- *  fields are required, the optional ones say "(optional)"; otherwise the required ones say "(required)". A switch or a
- *  choice group that always holds a value is neither; a read-only field is not counted. Pure, for Node tests. */
+/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind (the exception, not the rule). When most
+ *  fields are required, the optional ones say "(optional)"; when most are optional (or tied), the required ones say
+ *  "(required)". When every field is required or every field is optional, nothing is stamped on the labels (native
+ *  `required` still carries the required state). A switch or a choice group that always holds a value is neither; a
+ *  read-only field is not counted. Pure, for Node tests. */
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
-  return !required?null:optional&&required>optional?'optional':'required';
+  return !required||!optional?null:required>optional?'optional':'required';
 }
 const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
@@ -2512,17 +2759,19 @@ export function markFields(root:HTMLElement){
 }
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
-    const form=el('form',{class:'form-grid'}),error=el('div',{class:'span-2','aria-live':'assertive'});
+    const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
     const save=build(form),submit=el('button',{class:'button primary',type:'submit'},submitLabel);
     markFields(form);
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
+    form.addEventListener('change',()=>error.replaceChildren());
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
     form.addEventListener('impact-calculated',()=>error.replaceChildren());
     form.addEventListener('submit',async event=>{
-      event.preventDefault(); if(submit.disabled||!form.reportValidity())return;
+      event.preventDefault(); if(submit.disabled)return;
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
@@ -2688,6 +2937,18 @@ export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
 export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
 
+/** Keeps the selected tab fully inside a scrolling horizontal tab strip without scrolling the page vertically. */
+export function revealSelectedTab(strip:HTMLElement){
+  const tab=strip.querySelector<HTMLElement>('[role=tab][aria-selected="true"],.active');
+  if(!tab||!strip.isConnected||strip.scrollWidth<=strip.clientWidth)return;
+  const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
+  const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
+  const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
+  const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
+  if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
+  else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+}
+
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
@@ -2699,8 +2960,10 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
     list.append(tab);body.append(panel);return {key,tab,panel,build,built:false};});
   const show=(key:string)=>{for(const e of entries){const on=e.key===key;e.tab.setAttribute('aria-selected',String(on));e.tab.tabIndex=on?0:-1;e.panel.hidden=!on;
-    if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);};
+    if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);
+    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>revealSelectedTab(list));};
   for(const e of entries)e.tab.addEventListener('click',()=>show(e.key));
+  observeSize(list,()=>revealSelectedTab(list));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
   return el('div',{class:'page-tabs-wrap'},list,body);
 }

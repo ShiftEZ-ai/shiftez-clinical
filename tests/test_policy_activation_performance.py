@@ -222,8 +222,8 @@ def test_quota_admission_matches_full_evaluator_report_and_findings(h, variant):
     elif variant == 'quota_limit':
         data['quota_context']['limit_exceeded'] = True
     elif variant == 'invalid_presence':
-        data['shifts'][0]['participants'][0]['segments'] = [{'start': '2026-10-03T00:00:00+03:00',
-                                                            'end': '2026-10-03T01:00:00+03:00'}]
+        data['shifts'][0]['participants'][0]['segments'] = [{'start': '2026-10-03T00:00:00+02:00',
+                                                            'end': '2026-10-03T01:00:00+02:00'}]
     elif variant == 'target_override':
         data['workspace']['target_overrides'] = [{'policy_id': quota['id'], 'policy_revision': quota['revision'] - 1,
                                                 'person_id': h.seed['people'][0], 'amount': 8, 'reason': 'Synthetic stale target'}]
@@ -299,7 +299,7 @@ def test_quota_activation_still_refuses_incomplete_unrelated_existing_quota(h, m
     original = policies.domain_snapshot
     def snapshot(*args, **kwargs):
         data = original(*args, **kwargs)
-        data['quota_context']['start'] = '2026-10-01T00:00:00+03:00'
+        data['quota_context']['start'] = '2026-10-01T00:00:00+02:00'
         return data
     monkeypatch.setattr(policies, 'domain_snapshot', snapshot)
     reply = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'},

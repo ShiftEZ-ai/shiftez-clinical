@@ -437,9 +437,10 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
-    from .fill_priority import allocation_order_rules, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    from .fill_priority import (allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
+                                trainee_place_rows, weighted_trainee_place_rows)
     order_rules = allocation_order_rules(rules)
-    has_trainee_places = assigned and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules)
+    has_trainee_places = assigned and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
     if has_trainee_places and '_supervision_commitments' not in data:
         from .validation import supervision_commitments
         data['_supervision_commitments'] = supervision_commitments(data)
@@ -497,7 +498,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
             total = personal_weight + sum(weight for _, _, _, weight in place_items)
             previous = components.get('preferences', 1)
             place_instances = [('preferences', weight * max(0, available - filled) / (available * total),
-                f"{policy['name']} · {filled} of {available} first trainee places filled",
+                f"{policy['name']} · {filled} of {available} trainee places filled at place {trainee_place_ordinal(policy['definition']['rule'])}",
                 None, None, policy['id'], policy_provenance(policy))
                 for policy, available, filled, weight in place_items]
             instances = [(component, loss * personal_weight / total if component == 'preferences' else loss,

@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone} from './dom.js';
+import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Current operational warnings include leave, recorded absence and unavailable rotations; not all are approvals. */
 export const publishedAbsenceLabel=(count:number,own=false)=>own
@@ -15,7 +15,7 @@ const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
-export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the consultant they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */
@@ -44,6 +44,31 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
   }
   if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
   return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
+}
+/** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
+ *  Never exposes a raw SCREAMING_SNAKE_CASE code. */
+export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
+  STALE_INPUTS:'Inputs changed while it ran — run again',
+  ISSUE_GONE:'Issue is no longer open',
+  SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
+  ACCESS_REVOKED:'Access changed while it ran',
+  FORBIDDEN:'Access was denied',
+  WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
+  WORKER_LOST:'Interrupted before it finished — run again',
+  STALE_SCHEDULER:'Updated while it ran — run again',
+  MERGE_CONFLICT:'Would add a must-fix — preview again',
+  MERGE_RULE_CHANGED:'Rules changed during the merge — preview again',
+  MERGE_STALE:'Rota changed during the merge — preview again',
+  NOT_FOUND:'Record is no longer available',
+  WORKFLOW_STATE:'Rota state changed while it ran',
+  DATABASE_UNAVAILABLE:'Temporarily unavailable — run again',
+  INTERNAL_ERROR:'Stopped unexpectedly — run again',
+  SCORE_READING_INTERRUPTED:'Interrupted before it finished — run again',
+};
+export function jobErrorWords(code:unknown):string{
+  const key=String(code||'').trim();
+  if(!key)return '';
+  return JOB_ERROR_WORDS[key]||'Stopped before it finished — run again';
 }
 // shortcut: the server's generic refusal sentences, matched at the end of its message (planning.py, swaps.py); a reworded
 // one is kept as a prefix, only longer. The patterns are only ever removed, never shown; each one's words say what was not done.
@@ -191,13 +216,30 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
+type ProrationLike=Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
+/** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'>)=>{
+  const basis=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'rotation weekdays'
+    :'working days';
+  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+};
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
-export const prorated=(p?:Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'planned_days'|'window_days'>|null)=>{
+export const prorated=(p?:ProrationLike|null)=>{
   if(!p)return '';
-  const unit=p.basis==='countable_session_days'?'matching session days':p.basis==='rotation_weekdays'?'days by rotation schedule':'days';
+  const unit=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'days by rotation schedule'
+    :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
-  return ` (prorated: ${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan})`;
+  const days=prorationDays(p);
+  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  if(!p.full_working_days)return ` (${body}, configured amount retained)`;
+  if((p.weekdays?.length||p.basis==='eligible_duty_days')&&p.configured_amount!=null&&p.amount!=null&&p.amount===p.configured_amount)return ` (${body})`;
+  return ` (prorated: ${body})`;
 };
 const needs=(c:FindingCause)=>c.proration?num(c.proration.amount)+prorated(c.proration):num(c.required);
 const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:string,dates:string)=>string}>={

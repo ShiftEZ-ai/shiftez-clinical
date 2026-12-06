@@ -23,7 +23,7 @@ def watch(page):
 
 
 def test_participant_switches_are_inline_and_persist(browser, live_server, h):
-    w = h.shift(h.workspace(), start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(), start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:

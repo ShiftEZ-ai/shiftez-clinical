@@ -21,8 +21,8 @@
   ],
   "expect": {
     "binding_rules": ["cover"],
-    "publication": {"starts_at": ["2027-03-02T08:00:00+03:00", "2027-03-03T08:00:00+03:00"],
-      "ends_at": ["2027-03-02T12:00:00+03:00", "2027-03-03T12:00:00+03:00"]},
+    "publication": {"starts_at": ["2027-03-02T08:00:00+02:00", "2027-03-03T08:00:00+02:00"],
+      "ends_at": ["2027-03-02T12:00:00+02:00", "2027-03-03T12:00:00+02:00"]},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   },
   "inputs": {"generation_options": {"mode": "rebalance"}}

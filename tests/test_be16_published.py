@@ -41,7 +41,7 @@ def clinic(h):
     value = candidate(h)
     value['definition']['close_when_all_usual_unavailable'] = True
     w = materialise(h, reviewed(h, value))
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pub = h.publish(w)['publication_id']
     return pub, h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
 
@@ -442,7 +442,7 @@ def test_lineage_migration_preserves_all_existing_columns_and_rows(tmp_path):
 def test_legacy_type_checks_do_not_reappear_and_original_evidence_is_immutable(h):
     from .test_be10_scoped_checks import publish_imported_check
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     detail = h.detail(w)
     frozen_check = copy.deepcopy(detail['workspace']['validation'])
     legacy = {'code': 'TYPE_VERSION_CHANGED', 'severity': 'error', 'rule_id': None, 'person_id': None,
@@ -504,7 +504,7 @@ def test_review_and_personal_delta_ignore_replaced_days(h):
     replacement = h.command('coordinator', 'workspace.create', {
         'name': 'Later replacement', 'starts_on': '2026-10-05', 'ends_on': '2026-10-11',
         'replaces_publication_id': pub})['workspace']
-    replacement = h.shift(replacement, '2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    replacement = h.shift(replacement, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     h.publish(replacement)
     original = h.get('coordinator', '/api/publications/' + pub)['snapshot']
     result = change(h, pub, original['shifts'][0])
@@ -540,7 +540,7 @@ def test_recipient_directory_never_names_a_private_return_duty(h):
     typ = h.configure('assignment_types', {'name': 'PRIVATE RETURN LABEL', 'starts_on': '2020-01-01',
         'definition': {}})['record']['id']
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
         people=[h.seed['people'][1]], typ=typ)['workspace']
     pub = h.publish(w)['publication_id']
     shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
@@ -561,7 +561,7 @@ def test_an_amendment_tells_each_person_once_naming_every_absence(h):
     notices with no dates. One notice per person per amendment now names each absence with its year."""
     person = h.seed['people'][0]
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     pub = h.publish(w)['publication_id']
     shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
     for sh in shifts:

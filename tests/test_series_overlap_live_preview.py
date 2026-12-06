@@ -23,7 +23,7 @@ def live_preview(h, series_month):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).leave_reason_display = 'details'
         db.add_all(m.Availability(department_id=h.seed['department_id'], person_id=pid, kind='recorded_leave',
-            start=aware('2026-10-05T08:00:00+03:00'), end=aware('2026-10-05T12:00:00+03:00'),
+            start=aware('2026-10-05T08:00:00+02:00'), end=aware('2026-10-05T12:00:00+02:00'),
             leave_type='Annual leave', private_reason='Synthetic scale leave note',
             recorded_by=h.seed['identities']['coordinator']) for pid in people)
     value = candidate(h)

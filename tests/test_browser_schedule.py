@@ -21,8 +21,8 @@ pytestmark = pytest.mark.browser
 
 # ---- helpers shared with test_browser_schedule_flows.py ----
 def at(day, start='08', end='12', month=10):
-    """One session's start and end on a day of October 2026 (Riyadh time)."""
-    return f'2026-{month:02}-{day:02}T{start}:00:00+03:00', f'2026-{month:02}-{day:02}T{end}:00:00+03:00'
+    """One session's start and end on a day of October 2026 in the fixed test zone."""
+    return f'2026-{month:02}-{day:02}T{start}:00:00+02:00', f'2026-{month:02}-{day:02}T{end}:00:00+02:00'
 
 
 def checked(h, w):
@@ -91,7 +91,7 @@ def hash_of(page):
 
 
 def today():
-    return clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat()
+    return clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
 
 
 # ---- 1. Views ----
@@ -416,8 +416,8 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
         month = page.get_by_role('region', name='Month view')
         if phone:  # the month as a day list
             mine = month.get_by_role('region', name=re.compile('^4 Oct 2026')).get_by_role('button', name=re.compile('Clinical review session'))
-            # 6 Oct (a colleague's duty) and 15 Oct (a draft) are empty for staff: one folded run of empty days.
-            expect(month.locator('.ag-gap').filter(has_text='Mon 5 Oct – Sat 31 Oct')).to_contain_text('27 days without sessions')
+            # 6 Oct (a colleague's duty) and 15 Oct (a draft) are empty for staff: personal wording, never "without sessions".
+            expect(month.locator('.ag-gap').filter(has_text='Mon 5 Oct – Sat 31 Oct')).to_contain_text('27 days without duties')
         else:  # the week grid once per week
             mine = month.get_by_role('gridcell', name=re.compile(r'^4 Oct 2026 · ')).locator('.pchip')
             expect(mine).to_have_count(1)

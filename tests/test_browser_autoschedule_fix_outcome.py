@@ -53,8 +53,8 @@ def _inject(page, extra):
 
 
 def _workspace(h, name):
-    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
 def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model(browser, live_server, h):
@@ -66,7 +66,8 @@ def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model
             generation_outcome={'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}))
         _run(page, h, panel)
         receipt = panel.locator('.solver-receipt')
-        expect(receipt).to_contain_text('Proposal status: UNKNOWN')
+        expect(receipt).to_contain_text('Solver status: UNKNOWN')
+        expect(receipt).not_to_contain_text('Proposal status:')
         expect(receipt).to_contain_text('Stop reason: search finished, then the checks changed the proposal')
         expect(receipt).not_to_contain_text('proven best')
         expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(

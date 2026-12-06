@@ -29,7 +29,7 @@ def two_versions(h, people=None):
     me = h.get('staff', '/api/me')['person_id']
     for name, day in (('Fictional October rota', '2026-10-04'), ('Fictional November rota', '2026-11-01')):
         end = '2026-10-11' if day == '2026-10-04' else '2026-11-08'
-        h.publish(h.shift(h.workspace(name, start=day, end=end), start=day + 'T08:00:00+03:00', end=day + 'T12:00:00+03:00', people=people or [me])['workspace'])
+        h.publish(h.shift(h.workspace(name, start=day, end=end), start=day + 'T08:00:00+02:00', end=day + 'T12:00:00+02:00', people=people or [me])['workspace'])
     return h.get('coordinator', '/api/publications')['publications']
 
 
@@ -42,7 +42,7 @@ def publication_selector_versions(h):
     first_person, second_person = h.seed['people'][:2]
     first = h.publish(h.shift(h.workspace('October selector source'), people=[first_person])['workspace'])['publication_id']
     second = h.publish(h.shift(h.workspace('November selector source', start='2026-11-01', end='2026-11-08'),
-        start='2026-11-01T08:00:00+03:00', end='2026-11-01T12:00:00+03:00',
+        start='2026-11-01T08:00:00+02:00', end='2026-11-01T12:00:00+02:00',
         people=[second_person], service=1)['workspace'])['publication_id']
     issued = [h.get('coordinator', '/api/publications/' + identifier) for identifier in (first, second)]
     catalogue = h.get('admin', '/api/catalogues')
@@ -126,7 +126,7 @@ def test_personal_calendar_choices_follow_publication_names_and_switch_to_the_do
             assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1
             uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
             assert person_id in uid and all(other not in uid for other in h.seed['people'] if other != person_id)
-            assert 'DTSTART:' + snapshot['shifts'][0]['start'][:10].replace('-', '') + 'T050000Z' in calendar
+            assert 'DTSTART:' + snapshot['shifts'][0]['start'][:10].replace('-', '') + 'T060000Z' in calendar
     finally:
         context.close()
 
@@ -559,7 +559,7 @@ def test_all_export_buttons_download_selected_publication_contents(browser, live
         assert calendar.startswith('BEGIN:VCALENDAR') and calendar.rstrip().endswith('END:VCALENDAR')
         assert 'X-PUBLICATION-ID:' + selected['id'] in calendar
         assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1
-        assert 'DTSTART:20261004T050000Z' in calendar and 'DTEND:20261004T090000Z' in calendar
+        assert 'DTSTART:20261004T060000Z' in calendar and 'DTEND:20261004T100000Z' in calendar
         uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
         assert selected['id'] in uid and mine in uid and other not in uid
         if role == 'staff':

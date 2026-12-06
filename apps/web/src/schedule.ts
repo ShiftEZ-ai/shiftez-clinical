@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -13,7 +13,6 @@ import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type Prop
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
 import {byValue} from './schedule_dimensions.js';
-import {MARKS} from './dom.js';
 import {UNLINKED_STAFF} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords,couldWords} from './fix_list.js';
@@ -34,15 +33,15 @@ export const SCHED_VIEWS:{key:SchedView;label:string;glyph:IconName;letter:strin
 /** Drafts layer: edit one draft, show a second side by side (compare), or overlay the draft on the published days. */
 export type LayerMode='edit'|'side'|'overlay';
 export const LIVE=['draft','submitted','approved'];
-/** The permission keys that let a reader act on a rota in each state (D-001): the same keys the server enforces
- *  (packages/contracts PERMISSIONS / CAPABILITIES), never role names. Closest to publication first. */
-// shortcut: submitted keys on role-shaped UI capabilities (ui.approver/ui.programme_lead); swap to maintenance's "decide a submitted rota" permission when M0 lands.
-export const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],submitted:['ui.approver','ui.programme_lead'],draft:['planning.draft']};
-/** Whether these roles can act on a rota in this state (publish it, decide it, edit it). */
+const ACTS_ON:Readonly<Record<string,readonly Capability[]>>={approved:['workspace.publish'],draft:['planning.draft']};
 export const actsOn=(status:string,roles:readonly string[])=>(ACTS_ON[status]||[]).some(k=>grants(roles,k));
-/** The rota states the Schedule opens on by itself, closest to publication first: only those this reader acts on. Anyone
- *  who acts on none (an auditor, a reader) opens on the published rota; a draft stays one switcher pick away. */
-export const defaultRotaStates=(roles:readonly string[]):string[]=>Object.keys(ACTS_ON).filter(s=>actsOn(s,roles));
+/** Open the next actionable rota, closest to publication first. Submitted rota IDs come from the server. */
+export function defaultRota(rotas:readonly Row[],roles:readonly string[],reviews:ReadonlySet<string>){
+  for(const status of ['approved','submitted','draft']){
+    const rota=rotas.find(w=>w.status===status&&(status==='submitted'?reviews.has(w.id):actsOn(status,roles)));
+    if(rota)return rota;
+  }
+}
 /** The footer's left side for the rota on screen: the published layer's own status (its health, who is now away) unless a
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
 export const footerIsPublished=(w?:{[key:string]:unknown}|null)=>!w||!LIVE.includes(String(w.status));
@@ -338,7 +337,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);if(b<=0||a>=span)continue;
       const ends=lanes[overlay&&s.context?'published':'draft']??=[];let lane=ends.findIndex(e=>e<=a);if(lane<0)lane=ends.length;ends[lane]=b;laneCount=Math.max(laneCount,ends.length);
       // Each supervisor once, their trainees in brackets (planner_teams.ts); the shared TL mark.
-      const tl=(p:Row)=>on('lead')&&p.team_lead?' '+MARKS.lead[0]:'',nameOf=(id:string)=>hooks.name(people.get(id))||'named supervisor';
+      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'',nameOf=(id:string)=>hooks.name(people.get(id))||'named supervisor';
       const drawn=drawnPeople(s),hidden=drawn.hidden.length;  // a person display's others: counted (Search › Show)
       // Teams as one-line team boxes (team_view.ts) where the bar is tall enough; the half bars of an overlay say them in words.
       const sessionErrs=errorsByShift.get(s.id)!;
@@ -369,7 +368,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);
       key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key ${layer==='draft'?'draft':''} duty-${hue}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',0);
-      if(on('lead')&&s.participants.some((p:Row)=>p.team_lead))key.mark(bar,'tag:lead',el('abbr',{class:'wk-tag lead'},MARKS.lead[0]),MARKS.lead[1],2);
+      if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,2);}
       if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',2);
       if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',3);
       bar.style.setProperty('--lane',String(lane));bar.style.setProperty('left',`calc(${(a/span*100).toFixed(2)}% + 3px)`);bar.style.setProperty('width',`calc(${((b-a)/span*100).toFixed(2)}% - 6px)`);

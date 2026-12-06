@@ -46,8 +46,8 @@ def test_work_presence_clauses_match_canonical_overlap_and_consecutive_day_rules
         'definition': {'requirements': [{'minimum': 0, 'maximum': 1}]}})['record']['id']
     workspace = h.workspace(start='2026-10-04', end='2026-10-06')
     for day in (4, 4, 5, 5):
-        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     person = h.seed['people'][0]
     data = one_person(h.snapshot(workspace), person)
     data['policies'] = [policy(data, {'kind': 'max_consecutive_days', 'maximum': 1})]

@@ -193,8 +193,8 @@ def test_fresh_job_staleness_overrides_an_older_rota_snapshot(browser, cp_server
         page.route('**/api/events', lambda route: None)
         h.command('coordinator', 'availability.record', {
             'person_id': completed['result']['additions'][0]['participant']['person_id'], 'kind': 'recorded_leave',
-            'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00',
-            'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic stale-result acceptance'})
+            'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00',
+            'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic stale-result acceptance'})
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['result_stale']
         held.pop().continue_()
         panel = page.locator('#auto-panel')
@@ -485,18 +485,24 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
     try:
         # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
         page.route(stream, lambda route: pending.append(route), times=1)
-        page.clock.install()
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
         wait_held(page, pending)
+        # Boot can finish without an activity baseline. Recheck it while the job stream is held.
+        with page.expect_response(cp_server + '/api/pulse') as baseline:
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+        assert baseline.value.ok
+        pulse = baseline.value.json()
+
         panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
         expect(panel).to_be_hidden()
         original = panel.element_handle()
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))  # hold the footer fallback until the explicit fast-forward
         page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
 
         # A reconnect with an advanced activity value and no change list refreshes the Schedule in full.
-        pulse = h.get('coordinator', '/api/pulse')
         pulse.update(activity=pulse['activity'] + 1, changes=None)
         with page.expect_request(cp_server + '/api/me'):
             pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
@@ -525,7 +531,6 @@ def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_pan
     try:
         # The job's EventSource is held: the only pulse it gives is the one delivered below.
         page.route(stream, lambda route: pending.append(route), times=1)
-        page.clock.install()
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
@@ -572,7 +577,7 @@ def test_an_idle_open_panel_sees_another_coordinators_new_run_without_a_reload(b
 def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_server, h):
     """G-45: Apply is one command whose reply patches the draft; the session, lists and leave types are not read again,
     and the rota is not read before the command (the page holds its revision)."""
-    w = h.shift(h.shift(h.workspace('Apply in place'), people=[])['workspace'], start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.shift(h.workspace('Apply in place'), people=[])['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         open_rota(page, w['id'])

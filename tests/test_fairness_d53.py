@@ -95,8 +95,8 @@ def test_publication_reader_keeps_its_captured_or_pre_d55_default(h, captured, m
         numbers={'apply': {'value': None, 'level': 'medium'}}, settings={'balance_goal': {'metric': 'duties'}})
     saved = approve(h, propose(h, 'fair_share', [row])['record'])
     workspace = h.workspace(start='2026-11-01', end='2026-12-01')
-    workspace = h.shift(workspace, start='2026-11-05T08:00:00+03:00',
-        end='2026-11-05T12:00:00+03:00', people=[person])['workspace']
+    workspace = h.shift(workspace, start='2026-11-05T08:00:00+02:00',
+        end='2026-11-05T12:00:00+02:00', people=[person])['workspace']
     published = h.publish(workspace)
     with transaction(h.app.state.engine) as db:
         before = deepcopy(db.get(m.Publication, published['publication_id']).snapshot)
@@ -206,7 +206,7 @@ def test_newly_activated_line_counts_last_month_without_rewriting_publication(h,
     from tests.test_rule_catalogue_api import approve, propose, line as api_line
     person = h.seed['people'][1]
     old = h.workspace(start='2026-10-01', end='2026-11-01')
-    old = h.shift(old, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    old = h.shift(old, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     published = h.publish(old)
     with transaction(h.app.state.engine) as db:
         before = deepcopy(db.get(m.Publication, published['publication_id']).snapshot)

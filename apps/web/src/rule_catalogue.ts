@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -20,7 +20,7 @@ import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditionsText,sup
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
-import {ruleConditionFields,safetyRule,catalogueEntryOf,type Context} from './forms.js';
+import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
@@ -34,7 +34,7 @@ import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › con
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
-import {routeHash} from './routes.js';
+import {routeHash,writeAddress} from './routes.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
@@ -168,7 +168,8 @@ export function numberParts(line:LineNumbers|undefined,inh?:Inherited,applies='a
     return i&&i.value!=null?{text:shown(i)+'↰',from:i.from,...displayedStrength(line,k,i.level)}:null;};
   const out=rangeParts(get('min'),get('max'),get('target'));
   for(const [k,x] of Object.entries(own)){if(['min','max','target'].includes(k)||x.value==null&&k!=='apply')continue;
-    out.push(...(out.length?[{text:' · '}]:[]),{text:k==='apply'?applies:`${k.replace('_',' ')} ${shown(x)}`,...displayedStrength(line,k,x.level??appliedLevel(applied?.[k]))});}
+    const sep=k==='apply'&&applies.toLowerCase()===MODE_LABELS.allowed_ranks.toLowerCase()?'; ':' · ';
+    out.push(...(out.length?[{text:sep}]:[]),{text:k==='apply'?applies:`${k.replace('_',' ')} ${shown(x)}`,...displayedStrength(line,k,x.level??appliedLevel(applied?.[k]))});}
   return out;
 }
 /** A number's blank strength as the live read applies it (`applied`, the server's applied_strengths for it): one level,
@@ -185,7 +186,9 @@ export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentT
   const valid=line?validFacets(line,today):[];
   if(valid.includes('Starts later')||valid.includes('Ended'))return ruleMark(el('span',{class:'muted'},valid.includes('Ended')?'Ended':'Starts later'),valid.includes('Ended')?'ended':'starts_later');
   const b=ruleMark(badge('⚠ No one','warn'),'no_one');b.dataset.tip='No active person matches its who and where today: change who or where, or end the line';return b;};
-export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':undefined;
+/** Supervision's number-free slot restricts which trainee ranks a supervisor may take (mode: allowed_ranks). */
+export const allowedRanksApply=(e:Pick<RuleCatalogueEntry,'numbers'>)=>!!e.numbers?.apply?.some(s=>s.kind==='supervision_limit'&&s.fixed?.mode==='allowed_ranks');
+export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':allowedRanksApply(e)?MODE_LABELS.allowed_ranks.toLowerCase():undefined;
 /** "Everyone · All clinics": a line named for an inherited number's tooltip. */
 export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const l=lines().find(x=>x.id===id);return l?`${countWords(l.who,names,'Everyone')} · ${countWords(l.where,names,'All clinics')}`:'a broader line';};
 /** Who a line names, in the order the most specific wins: a person (3) › a group or #tag (2) › everyone (1): the
@@ -232,7 +235,7 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
   const r=replaces?.[l.id];if(!r||r.length!==1||!r[0].numbers.length)return '';
   const b=lines.find(x=>x.id===r[0].replaced_line_id);if(!b)return '';
   // The values alone: a strength word is never part of what the line replaces.
-  const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}])),text=numbersText({numbers} as RuleLine);
+  const numbers=Object.fromEntries(r[0].numbers.filter(k=>b.numbers?.[k]).map(k=>[k,{value:b.numbers[k].value}])),text=numbersText({numbers} as RuleLine,undefined,appliesWord(e));
   return text?[text,unitText(e,b,rule)||unitWords(e,b)].filter(Boolean).join(' '):'';
 }
 
@@ -458,7 +461,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const version=catalogueVersion(ctx);
   // An old link to a rule catalogue v2 folded into another (keep_off → workload_limit) opens that rule; Back is not trapped.
   const moved=version===2?folded(o.parts[0]):undefined;
-  if(moved){o={...o,parts:[moved,...o.parts.slice(1)]};history.replaceState(history.state,'',routeHash('rules',o.parts,new URLSearchParams(location.hash.split('?')[1]||'')));}
+  if(moved){o={...o,parts:[moved,...o.parts.slice(1)]};writeAddress(routeHash('rules',o.parts,new URLSearchParams(location.hash.split('?')[1]||'')));}
   // What an advisory strength weighs (the department's, over the defaults), for the strength badges' tooltips.
   void capabilities().then(r=>setAdvisoryWeights({...r.generation_defaults?.scoring?.strengths,...ctx.me.department.generation_defaults?.scoring?.strengths})).catch(()=>undefined);
   const canEdit=editsRules(ctx);
@@ -718,8 +721,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     ...(e.measures?[{key:'measure',label:'Measure',text:(r:LineRow)=>[measureText(r.line),periodText(r.line)].filter(Boolean).join(' '),cell:(r:LineRow)=>[measureText(r.line),periodText(r.line)].filter(Boolean).join(' ')||'—'}]:[]),
     // A Fair share line counts the rule's measure or its own (Supervision, Overtime hours…).
     ...(e.default_settings?.balance_goal?[{key:'measure',label:'Measure',text:goalCell,cell:goalCell}]:[]),
-    {key:'days',label:'Days',class:'rc-col-narrow',text:r=>whenWords(e,r.line,draft.settings),cell:r=>whenWords(e,r.line,draft.settings),edit:edit(r=>daysEditor(r.line),(l,v)=>{l.weekdays=v;})},
-    ...Object.keys(e.numbers).map(k=>({key:'n_'+k,label:numberLabel(e,k),num:k!=='apply',text:(r:LineRow)=>shownNumber(r.line,k,inhOf(r.line.id),appliedOf(r.line.id)),cell:(r:LineRow)=>{if(k==='apply'&&'apply' in (r.line.numbers||{})&&appliesWord(e)==='no duties')
+    {key:'days',label:'Days',class:'rc-col-narrow',text:r=>whenWords(e,r.line,draft.settings),cell:r=>whenCell(whenWords(e,r.line,draft.settings)),edit:edit(r=>daysEditor(r.line),(l,v)=>{l.weekdays=v;})},
+    ...Object.keys(e.numbers).map(k=>({key:'n_'+k,label:numberLabel(e,k),unit:columnUnit(e,k)||undefined,num:k!=='apply',text:(r:LineRow)=>shownNumber(r.line,k,inhOf(r.line.id),appliedOf(r.line.id)),cell:(r:LineRow)=>{if(k==='apply'&&'apply' in (r.line.numbers||{})&&appliesWord(e)==='no duties')
           // one lock per line: beside its who with "Always applies" when it has that, else here.
           return el('span',{class:'rule-num'},...(!proposedIds.has(r.line.id)&&shapeOf(r.line)?.always?[]:[marks.stamp(safetyLock()),' ']),'No duties');
         // each cell keeps its strength, as its accessible name says it (only the Rules list says one strength once per rule).
@@ -763,7 +766,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // that both apply (equal tiers) warn above, as "Both apply".
     return '';
   }
-  const table=dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Person, rank, clinic or #tag',
+  const table=dataTable<LineRow>({id:'rule-line-db',noun:['line','lines'],rows,rowId:r=>r.line.id,searchLabel:'Search lines',searchPlaceholder:'Who, clinic or #tag',
     // Catalogue v2 opens on the lines that apply now or later; clearing the Valid filter shows the ended ones.
     defaults:{group:'clinic',sort:['specific','asc'],hidden:['no'],...(data.catalogue_version===2?{filters:{valid_group:[CURRENT]}}:{})},columns,empty:['No lines yet',editable?'Add a line: who, where and its numbers.':''],
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
@@ -777,7 +780,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const showOn=()=>{onText.textContent=draft.on?'On':'Off';if(onBox)onBox.checked=draft.on;};
   const settingsBtn:HTMLButtonElement=button('Settings',()=>settingsPopover(ctx,e,settingsBtn,draft.settings,editable,(value,balance)=>{draft.settings=value;if(balance!==undefined)draft.balance=balance;changed();},
     draft.lines.filter(l=>ownSettings(l,e)).length,balances(e)?draft.balance:undefined,
-    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day}).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
+    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
@@ -837,7 +840,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       changed();});return box;}
   async function proposeDraft(){
     if(draft.on&&!draft.lines.length){notify('A rule that is on needs at least one line.','warning');return;}
-    if(draft.lines.some(l=>!Object.keys(l.numbers||{}).length)){notify('Every line needs a number (or Applies).','warning');return;}
+    if(draft.lines.some(l=>!Object.keys(l.numbers||{}).length)){notify(`Every line needs a number (or ${numberLabel(e,'apply',true)}).`,'warning');return;}
     const missing=missingNeeds(e,draft.settings,draft.lines);if(draft.on&&missing.length){notify(`Choose ${missing.join(', ')} in Settings first.`,'warning');return;}
     // The server's check first: the same line twice or a line it refuses stops here.
     window.clearTimeout(timer);const [now]=await checkBeforeProposing([{e,body:{...draft,day:data.day}}],proposeDraft)||[];if(!now)return;
@@ -968,7 +971,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // Closed by navigating (leaving), the address is the destination's: a line link followed from here keeps its line.
         // A redraw (a live update) replaces the panel with the same line's: that is not an end, so the link stays.
         if(lineShown===next)lineShown=null;
-        if(!leaving)queueMicrotask(()=>{if(lineShown!==next&&location.hash.startsWith(`#rules/${e.id}/`))history.replaceState(history.state,'',`#rules/${e.id}`);});},
+        if(!leaving)queueMicrotask(()=>{if(lineShown!==next&&location.hash.startsWith(`#rules/${e.id}/`))writeAddress(`#rules/${e.id}`);});},
       build:d=>{
         id=next;dock=d;lineShown=next;
         const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
@@ -1081,7 +1084,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
           // Checked as the rule would be with this line's settings (its issues name lines.<n>.settings).
           const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
-            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
+            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day},undefined,true).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{delete w.settings;settingsSection.replaceWith(settingsSection=lineSettings());d.body.dispatchEvent(new Event('change',{bubbles:true}));paint();reach.changed();},'ghost small'):null;
@@ -1133,7 +1136,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           saysBox,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),
           ...(mode?[section('Mode',mode.wrap)]:[]),side('who'),side('where'),section('Numbers',numbers),countSection||'',settingsSection,
           ...(bound?[section('Source obligations',el('ul',{class:'rc-lp-settings'},...Object.entries(w.source_bindings||{}).map(([k,b])=>el('li',{},
-            el('span',{},NUMBER_LABELS[k]||k),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
+            el('span',{},numberLabel(e,k)),el('b',{},words(b.primitive_kind)),el('span',{class:'muted'},`Revision ${b.revision}`))))),
             note('This line retains its converted source and numeric slots. Add a new line for a different obligation.')]:[]),
           section('When',el('div',{class:'field'},el('label',{},'Days'),days.node),valid.node),section('Note',noteField.wrap),
           // Keep change puts it in the draft and starts the panel afresh (nothing left unsaved); Cancel closes it.
@@ -1238,6 +1241,12 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   const own=(k:string)=>l.numbers?.[k],n=(k:string)=>own(k)?own(k)!.value??null:inh?.[k]?.value??null;
   const min=n('min'),max=n('max'),target=n('target'),main=max??min??target,key=max!=null?'max':min!=null?'min':'target';
   const level=strengthOf(e,key,l,inh,applied);
+  if(allowedRanksApply(e)){
+    const only=!!l.numbers?.apply,ranks=MODE_LABELS.allowed_ranks;
+    if(max!=null)return {main:max,level,text:only?`Up to ${max}; ${ranks.toLowerCase()}`:`Up to ${max}`};
+    if(only)return {main:null,level:strengthOf(e,'apply',l,inh,applied),text:ranks};
+    return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
+  }
   if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
   // A maximum counted over a run says the run ("60 hours in any 14 days"), not the rule's name ("per period").
   const lower=e.name.toLowerCase(),unit=e.unit||'',window=key==='max'?windowText(e,l,rule):'',rest=window||(unit&&lower.startsWith(unit)?lower.slice(unit.length).trim():lower);
@@ -1359,7 +1368,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     }
     const f=field(label,'number',own?.value==null?'':String(own.value),{step:'any',placeholder:got?.value!=null?`${shown(got)}↰`:'—'});f.input.readOnly=!editable;
     if(got?.value!=null)f.input.title=`↰ ${shown(got)} from ${from(got.from)}`;
-    const box=el('div',{class:'rc-lp-num-box'});f.input.before(box);box.append(f.input,...(strength?[strength]:[]));
+    const unit=columnUnit(e,k),box=el('div',{class:'rc-lp-num-box'});f.input.before(box);box.append(f.input,...(unit?[el('span',{class:'rc-num-unit muted'},unit)]:[]),...(strength?[strength]:[]));
     let none=!!own&&own.value==null;
     const inherits=got?.value!=null;
     const toggle=el('button',{type:'button',class:'chip-toggle rc-none','aria-pressed':String(none),disabled:!editable,'data-tip':inherits?`${noNumberText(label)} for this line: don't take ${shown(got!)}`:`${noNumberText(label)} for this line`},'None');
@@ -1473,7 +1482,7 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
-  proration_basis:'Proration basis',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
+  proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
   priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
@@ -1489,7 +1498,8 @@ const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days 
 /** `e`: the catalogue entry, whose own labels (`setting_labels`) come first. */
 export const settingWords=(kind:string,f:string,e?:Pick<RuleCatalogueEntry,'setting_labels'>)=>e?.setting_labels?.[f]||KIND_SETTING_WORDS[`${kind}.${f}`]||SETTING_WORDS[f]||words(f);
 const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person leads from start to end. Hand over: people present for part of the duty may each lead their part.',repeat:'With no counting end, counting follows the line’s Valid dates.',window_anchor_on:'Blocks repeat from this date. Empty: from the first counting date.',prorate_department_days:'Someone in the department for part of the period gets a matching share of the number.',
-  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions. Maximums stay fixed.',
+  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions; eligible duty days count only days with sessions the person is eligible for. Maximums stay fixed.',
+  proration_weekdays:'Limit proration to these weekdays within the department calendar. Empty uses every working day. Maximums stay fixed.',
   reference_days:'Someone in the department this many days gets the whole number.',rounding:'How a part share becomes a whole number.',
   window_days:'Used when counted over any run of days.',balance_window_days:'Used when balanced over any run of days.',period_days:'Days or months back, not both.',period_months:'Days or months back, not both.',
   leave_buffer_days:'Also keep this many days free before and after leave.',overflow_maximum:'Places allowed above the number, for the ranks below.',
@@ -1501,7 +1511,7 @@ const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person 
   selection_order:'Only the first group with someone available counts. None: everyone counts.',selection_period:'Each week keeps one group for all its duties.',
   overtime_extension_days:'With overtime, a run may go this many days past the limit. 0 turns it off.',
   weight:'How much this goal counts against other goals; 1 is usual.',optimize_greedy:'The basic scheduler weighs this goal too.',
-  within:'Needed for a share; the duties each person should do this share of.',partners:'Needed when it counts duties shared with a partner: who the partners are (for example consultants).',target_share:'For example 0.5: half of each person’s duties.',distribution_period:'Used for spread and pair limits.'};
+  within:'Needed for a share; the duties each person should do this share of.',partners:'Needed when it counts duties shared with a partner: who the partners are (for example supervisors).',target_share:'For example 0.5: half of each person’s duties.',distribution_period:'Used for spread and pair limits.'};
 /** When a setting ("kind.field") or one of its choices ("kind.field=value") applies, by the rule's other settings
  *  (field → allowed values). The contract says it (`x-applies-to` on a field, `x-choice-metrics` on its choices, in
  *  /api/policies/capabilities); hidden otherwise, and a hidden setting is not kept. `need`: required while shown.
@@ -1525,6 +1535,7 @@ const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},
   group_by:{all:'To all duties together',supervisor:'Separately with each supervisor',weekday:'Separately for each weekday'},
   overtime:{include:'Counted',exclude:'Not counted',only:'Only overtime is counted'},rounding:{down:'Down',nearest:'To the nearest',up:'Up'},
+  proration_basis:{department_days:'Department days',rotation_weekdays:'Rotation weekdays',countable_session_days:'Countable session days',eligible_duty_days:'Eligible duty days'},
   window:{day:'A day',week:'A calendar week',rolling:'Any run of days'},window_alignment:{rolling:'On any day (rolling)',fixed:'Every few days from the first date',calendar_week:'Each calendar week',calendar_month:'Each calendar month'},
   metric:METRIC_WORDS,
   shape:{complete:'The whole weekend or none of it',identical_types:'The same duty type each day'},mode:{together:'Together',apart:'Apart'},
@@ -1558,7 +1569,7 @@ function orderedTrees(label:string,fields:ConditionField[],given:Conditions[]){
     read:()=>items.map(b=>b.read()).filter((t):t is Conditions=>!!t)};
 }
 /** An empty list that means "all of them" (a filter), not "none". */
-const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics'};
+const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics',proration_weekdays:'Every working day'};
 /** A list setting in words: the names it picks, or what an empty list means (Settings and the line panel say it alike). */
 const idWords=(ctx:Context,f:string,ids:unknown)=>{const rows=ctx.catalogues[listFor(f)]||[];
   return ((ids||[]) as string[]).map(id=>{const r=rows.find(x=>x.id===id);return r?labelOf(r):id;}).join(', ')||ALL_WHEN_EMPTY[f]||'None';};
@@ -1568,13 +1579,15 @@ const choiceWords=(f:string,v:string)=>OPTION_WORDS[f]?.[v]||CHOICE_WORDS[f]?.[v
 const words=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** A Fair share line's share in words: "150% of a fair share", "2 more than a fair share". */
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
-function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
+export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
-    f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?dayBefore(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
+    f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
+    f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?dayBefore(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
-function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
+export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
   const rows=[...new Set([...Object.keys(before),...Object.keys(after)])].flatMap(kind=>[...new Set([...Object.keys(before[kind]||{}),...Object.keys(after[kind]||{})])]
     .filter(f=>JSON.stringify(before[kind]?.[f]??null)!==JSON.stringify(after[kind]?.[f]??null)).map(f=>({kind,f})));
   if(!rows.length)return null;
@@ -1620,14 +1633,17 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
       // A nullable number (Days around leave) is {anyOf:[{type:'integer'},{type:'null'}]}.
       const type=p.type??p.anyOf?.find((x:Row)=>x.type&&x.type!=='null')?.type;
+      const arraySchema=p.type==='array'?p:p.anyOf?.find((x:Row)=>x.type==='array');
+      const nullable=(p.anyOf||[]).some((x:Row)=>x.type==='null');
+      const isWeekdayList=f==='proration_weekdays'&&arraySchema?.items?.type==='integer';
       const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
       const value=f==='supervisor_conditions'&&now.supervisor_ids!==undefined?supervisorConditions(now):now[f];
       const list=listFor(f),choices=list?(ctx.catalogues[list]||[]).map(r=>({value:r.id,label:list==='people'?fullNameOf(r):labelOf(r as Row)})):[];
       const usual=p.default!=null?' (usual)':'';
       // An explicit empty (`null` or `[]`) stays explicit when left empty; absent inherits. A line says which with lineChoice.
-      const cleared=!forLine&&(value===null||Array.isArray(value)&&!value.length)?value:undefined;
-      // What "None for this line" stores: [] for a list, null where the schema allows it, else no such choice.
-      const noneValue=type==='array'||isTreeList(p)?[]:(p.anyOf||[]).some((x:Row)=>x.type==='null')?null:undefined;
+      const cleared=!forLine&&(value===null||Array.isArray(value)&&!value.length&&!arraySchema?.minItems)?value:undefined;
+      // What "None for this line" stores: null when a nullable array forbids [] (minItems), else [] for a list, else null when nullable.
+      const noneValue=nullable&&arraySchema?.minItems?null:type==='array'||isTreeList(p)?[]:nullable?null:undefined;
       const lineFact=!forLine?null:value===undefined?'Same as rule':noneValue!==undefined&&JSON.stringify(value)===JSON.stringify(noneValue)?ALL_WHEN_EMPTY[f]||'None for this line':null;
       // A line's setting is "Same as rule" (absent), "None for this line" (null / []) or its own value: what the
       // control shows is what Keep saves. Emptying the own value goes back to the rule's, never a silent "none".
@@ -1667,15 +1683,23 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?dayBefore(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,d.input.value||cleared]);return withHelp(d.wrap);}
-      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||list&&(type==='array'||type==='string')))return [];
+      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
         const shown=value??p.default;
-        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:enumOf&&shown!=null?choiceWords(f,String(shown))
+        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
           :type==='array'&&list?idWords(ctx,f,value):type==='string'&&list?(value?idWords(ctx,f,[value]):'Not set'):shown!=null&&shown!==''?String(shown):'Not set';
         return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??text),help?el('small',{class:'hint'},help):'')];}
       if(type==='boolean'){const c=check(label,value??p.default??false,help);read.push(()=>[kind,f,!forLine&&c.input.checked===(p.default??false)&&value===undefined?undefined:c.input.checked]);return [own(c.wrap)];}
       if(f==='weekend_start'){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
+      if(isWeekdayList){
+        const minItems=Number(arraySchema.minItems||0),minDay=Number(arraySchema.items?.minimum??0),maxDay=Number(arraySchema.items?.maximum??6);
+        const on=new Set<number>(Array.isArray(value)?value.map(Number).filter(d=>Number.isInteger(d)&&d>=minDay&&d<=maxDay):[]);
+        const box=el('div',{class:'rc-days',role:'group','aria-label':label},...weekOrder().filter(d=>d>=minDay&&d<=maxDay).map(d=>{
+          const b=el('button',{type:'button','aria-pressed':String(on.has(d)),'aria-label':WEEKDAYS[d]},WEEKDAYS[d].slice(0,3));
+          b.addEventListener('click',()=>{if(on.has(d))on.delete(d);else on.add(d);b.setAttribute('aria-pressed',String(on.has(d)));});return b;}));
+        read.push(()=>{const days=[...on].sort((a,b)=>a-b);return [kind,f,days.length&&days.length>=minItems?days:cleared];});
+        return withHelp(el('div',{class:'field rc-tree-field'},el('span',{class:'rc-tree-label'},label),box));}
       if(enumOf){const s=select(label,enumOf.map((v:string)=>({value:v,label:choiceWords(f,v)})),String(value??''),false,p.default!=null?choiceWords(f,String(p.default))+usual:'Not set');read.push(()=>[kind,f,s.input.value||cleared]);return withHelp(s.wrap);}
       if(type==='integer'||type==='number'){const n=field(label,'number',value==null?'':String(value),{placeholder:p.default!=null?String(p.default):'',step:type==='integer'?'1':'any',
         // The schema's bounds, checked before Keep (an exclusive minimum of 0 is "more than 0").
@@ -1714,11 +1738,14 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());
-      panel.querySelectorAll('[aria-invalid]').forEach(x=>x.removeAttribute('aria-invalid'));
+      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');if(x.getAttribute('aria-describedby')?.startsWith('err-'))x.removeAttribute('aria-describedby');});
       let first:HTMLElement|null=null;
-      for(const x of issues){const slot=slots.get(x.field)||null,id='err-'+Math.random().toString(36).slice(2);
+      for(const x of issues){const slot=slots.get(x.field)||slots.get(x.field.split('.').slice(0,2).join('.'))||null,id='err-'+Math.random().toString(36).slice(2);
         const msg=el('p',{class:'field-error rc-setting-error',id,role:'alert'},x.message);
-        if(slot&&!slot.hidden){slot.append(msg);const input=slot.querySelector<HTMLElement>('input,select,button');input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
+        if(slot&&!slot.hidden){slot.append(msg);
+          const input=[...slot.querySelectorAll<HTMLElement>('input,select,.rc-days,button:not([role=radio])')].find(el=>!el.closest('[hidden]'))
+            ||slot.querySelector<HTMLElement>('[role=radiogroup],input,select,button');
+          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}
@@ -1757,8 +1784,21 @@ export const proposeTip=(b:HTMLButtonElement,n:number)=>{b.dataset.tip=n?`Send $
 export function proposeButton(run:()=>unknown):HTMLButtonElement{
   const b=button('',run,'primary',{disabled:true,why:TERMS.nothingToPropose});b.append(el('span',{class:'label'},'Propose'));proposeTip(b,0);return b;}
 /** A rule's unit in words for a line's number when the line itself names none ("people", "1 person"); '' with no number. */
-export const unitWords=(e:RuleCatalogueEntry,l:RuleLine)=>{const n=l.numbers?.max?.value??l.numbers?.min?.value??l.numbers?.target?.value;
+export const unitWords=(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited)=>{const n=l.numbers?.max?.value??l.numbers?.min?.value??l.numbers?.target?.value??inh?.max?.value??inh?.min?.value??inh?.target?.value;
   return n==null?'':n===1?ONE[e.unit||'']||e.unit||'':e.unit||'';};
+/** A number column's fixed unit from the contract (`e.unit`, or a single time/count field on the slot such as
+ *  `min_rest.hours`); '' when lines choose their own measure or the column has no unit. */
+export function columnUnit(e:Pick<RuleCatalogueEntry,'unit'|'measures'|'numbers'>,k:string):string{
+  if(k==='apply'||e.measures)return '';
+  if(e.unit)return e.unit;
+  const fields=[...new Set((e.numbers[k]||[]).map(s=>s.field).filter((f):f is string=>!!f&&f in ONE))];
+  return fields.length===1?fields[0]:'';
+}
+/** Keep short weekday ranges ("Sun–Sat", "Mon–Fri") unbroken on one line, while letting comma-separated day lists
+ *  and trailing conditions wrap when the Days column is wrapped. */
+const whenCell=(text:string)=>{const at=text.indexOf(' · '),head=at<0?text:text.slice(0,at),tail=at<0?'':text.slice(at);
+  if(!head.includes(','))return tail?el('span',{title:text},el('span',{class:'rc-days-nowrap'},head),tail):el('span',{class:'rc-days-nowrap',title:text},head);
+  return el('span',{title:text},text);};
 export const NUMBER_LABELS:Record<string,string>={min:'Min',max:'Max',target:'Target',priority:'Priority',session_priority:'Session priority',lead_priority:'Lead priority',apply:'Applies'};
 /** One number of a line: its own ("3!"), "None", inherited ("2↰") or "—". */
 /** One number of a line in a table cell: its own ("3"), "None", inherited ("2↰") or "—", with its strength. */
@@ -2090,13 +2130,14 @@ export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDut
  *  line's differing cells carry "was …" beneath. "Show N unchanged lines" adds the rest, muted, on demand. */
 function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],names:Namer,openTag:(tag:Row)=>void,rule:Settings={},key?:RuleViewKey):HTMLElement{
   const proposed=(e.proposed?.check as Check|undefined)?.applied_strengths;
-  const unitCell=(l:RuleLine)=>{const u=e.measures&&l.numbers.apply?'':unitText(e,l,rule);return u?el('small',{class:'muted'},' '+u):'';};
+  const unitFor=(l:RuleLine)=>e.measures&&l.numbers.apply||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,rule)||unitWords(e,l);
+  const unitCell=(l:RuleLine)=>{const u=unitFor(l);return u?el('small',{class:'muted'},' '+u):'';};
   const KIND={added:['Added','ok'],changed:['Changed','warn'],removed:['Removed','err']} as const;
   const wasText=(now:string,then:string|undefined)=>then!==undefined&&then!==now?el('small',{class:'rc-prop-was'},'was '+then):'';
   const row=(l:RuleLine,kind:Change['kind']|'same',was?:RuleLine)=>{
     const t=(f:(x:RuleLine)=>string)=>wasText(f(l),was&&f(was));
     const applied=(kind==='removed'?e.applied_strengths:proposed)?.[l.id];
-    const numberWords=(x:RuleLine,levels?:AppliedLine)=>numbersText(x,undefined,appliesWord(e),unitText(e,x,rule),levels);
+    const numberWords=(x:RuleLine,levels?:AppliedLine)=>numbersText(x,undefined,appliesWord(e),unitFor(x),levels);
     const same=was&&['who','where','numbers','apply_max_deficit','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
       el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same?el('small',{class:'rc-prop-note'},'note or settings'):''),
@@ -2105,7 +2146,7 @@ function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],n
       el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l),
         wasText(numberWords(l,applied),was&&numberWords(was,e.applied_strengths?.[was.id])),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):''),
-      el('td',{},el('span',{},daysText(l)),t(daysText)),
+      el('td',{class:'rc-col-narrow'},whenCell(daysText(l)),t(daysText)),
       el('td',{},validNode(l),t(validText)));};
   // A large proposal (a move into the catalogue) lists its first 20 changes, the rest on request.
   const LIMIT=20,first=changes.slice(0,LIMIT),later=changes.slice(LIMIT);
@@ -2127,13 +2168,14 @@ function numberEditor(e:RuleCatalogueEntry,k:string,l:RuleLine,finish:(save:bool
   if(Object.keys(l.source_bindings||{}).length&&!l.source_bindings?.[k])return {node:note('This converted line keeps its source numeric slots. Add a new line for a different obligation.'),read:()=>null};
   const n=l.numbers?.[k],mandatory=mandatoryNumber(e,k),safety=hardSafetyNumber(e,k,l);
   let level:string|null=safety?'mandatory':n?n.level??null:defaultNumberLevel(e,k);
-  const input=el('input',{type:'number',step:'any','aria-label':NUMBER_LABELS[k]||k,value:n?.value??''}) as HTMLInputElement;
+  const input=el('input',{type:'number',step:'any','aria-label':numberLabel(e,k),value:n?.value??''}) as HTMLInputElement;
   input.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();finish(true);}if(ev.key==='Tab'){ev.preventDefault();finish(true,ev.shiftKey?-1:1);}});
   const kinds=[['mandatory','Mandatory'],['medium','Advisory'],...(tier(l)>1||level===null?[['','Inherit']]:[])].filter(([v])=>v==='mandatory'?mandatory:v==='medium'?e.levels.some(x=>x!=='mandatory'):true);
   // Advisory keeps the line's own advisory level (high, medium, low); choosing it fresh is medium.
   const levels=safety?levelBadge('mandatory',safety):segmented('Strength',kinds.map(([v,label])=>[v,label]),level===null?'':level==='mandatory'?'mandatory':'medium',
     v=>{level=v===''?null:v==='mandatory'?'mandatory':level&&level!=='mandatory'?level:'medium';});
-  const node=el('div',{class:'rc-number-edit'},...(k==='apply'?[]:[input]),levels,el('small',{class:'muted'},k==='apply'?'Esc cancels':'Enter saves · Esc cancels · Tab to the next cell · empty removes it'));
+  const unit=columnUnit(e,k),fieldRow=unit?el('div',{class:'rc-number-edit-row'},input,el('span',{class:'rc-num-unit muted'},unit)):input;
+  const node=el('div',{class:'rc-number-edit'},...(k==='apply'?[]:[fieldRow]),levels,el('small',{class:'muted'},k==='apply'?'Esc cancels':'Enter saves · Esc cancels · Tab to the next cell · empty removes it'));
   return {node,read:()=>k==='apply'?{value:null,level}:{value:input.value===''?null:Number(input.value),level}};
 }
 export function daysEditor(l:RuleLine){
@@ -2189,8 +2231,8 @@ const goalOf=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>({...e.default_set
 const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.settings?.balance_goal?.metric)return '';
   const to=l.numbers?.apply&&!['min','max','target'].some(k=>l.numbers?.[k]?.value!=null)?'to ':'';
   return to+goalMeasure(goalOf(e,l,rule));};
-/** The number names a line shows: Workload's Applies keeps people off duty. */
-export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>k==='apply'&&e.modes?.includes('no_duties')?'No duties':(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
+/** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks. */
+export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
 /** "Counting ends 30 Sep 2026, before the line stops applying (no end)": the server's counting_ends facts in words
  *  (rule_lines.counting_attention), for Needs attention, a line's Counts and a person's targets. Ends are exclusive. */
@@ -2502,7 +2544,7 @@ export function otherRulesContext(ctx:Context,kept:Row[],o:Options,refresh:()=>P
       bulk:canDecide?ids=>{const others=pending.filter(p=>ids.includes(p.id)&&p.created_by!==ctx.me.identity_id);if(!others.length)return [];
         return [{label:`Decline ${others.length}`,icon:'close',danger:true,run:(_:string[],done:()=>void)=>confirmAction(`Decline ${plural(others.length,'proposal')}`,'They are kept in History.',
           // One bulk change (one command, one Undo), as the legacy Rules page declines several.
-          async reason=>{await runBulk({collection:'policies',noun:['proposal','proposals'],destructive:true,verb:'Decline',message:'{n} proposals declined.',onDone:async()=>{done();await changed();},
+          async reason=>{await runBulk({collection:'policies',noun:['proposal','proposals'],destructive:true,verb:'Decline',message:n=>`${plural(n,'proposal')} declined.`,onDone:async()=>{done();await changed();},
             body:{item_kind:'policy.decline',items:others.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Decline')}];}:undefined}).root)}),'secondary'),'clock');
   return el('span',{},context,waiting);
 }

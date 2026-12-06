@@ -62,7 +62,7 @@ def scale_department(h, assigned=True):
         people = list(data['people'])
         series_ids, shifts, links, additions = [], [], [], []
         for n in range(30):
-            definition = SeriesDefinition(anchor=START, service_ids=[h.seed['services'][0]],
+            definition = SeriesDefinition(timezone='Etc/GMT-2', anchor=START, service_ids=[h.seed['services'][0]],
                 days=[{'weekday': day, 'start_time': '08:00', 'end_time': '12:00'}
                       for day in (range(7) if n < 27 else [6])], default_person_ids=people[n * 3:n * 3 + 3])
             series = m.RecurringSeries(id=m.uid(), department_id=h.seed['department_id'], name=f'Scale template {n}',
@@ -216,7 +216,8 @@ def interactive_path_measurement(h, monkeypatch):
     monkeypatch.setattr(fairness, 'ledger_facts', ledger_facts)
     observations['published'] = published
     snapshot_work = Counter()
-    snapshot_inputs, shift_records = snapshots.snapshot_inputs, snapshots.shift_records
+    # Draft baseline capture imports snapshot_inputs directly; count the underlying load on every path.
+    snapshot_inputs, shift_records = snapshots._snapshot_inputs, snapshots.shift_records
     def loaded_inputs(*args, **kwargs):
         snapshot_work['snapshot_inputs'] += 1
         return snapshot_inputs(*args, **kwargs)
@@ -243,7 +244,7 @@ def interactive_path_measurement(h, monkeypatch):
     monkeypatch.setattr(planning, 'evaluate', checked)
     # A different month keeps the new draft independent from the published rota.
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         created, create_metrics = measure(h, 'create', lambda: post(h, 'workspace.create',
             {'name': 'Scale recurring draft', 'starts_on': '2026-11-01', 'ends_on': '2026-11-29', 'series_ids': series_ids}),
@@ -276,7 +277,7 @@ def interactive_path_measurement(h, monkeypatch):
     checks.clear()
     work.clear()
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         previewed, preview_metrics = measure(h, 'preview', preview, monkeypatch, (planner_tools, 'preview'))
     observations['previewed'] = previewed
@@ -290,7 +291,7 @@ def interactive_path_measurement(h, monkeypatch):
     work.clear()
     snapshot_work.clear()
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         added, add_metrics = measure(h, 'add', lambda: post(h, 'series.expand',
             {'workspace_id': preview_w['id'], 'series_ids': series_ids}, revision=preview_w['revision'],
@@ -510,7 +511,7 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
     with transaction(h.app.state.engine, write=True) as db:
         series = m.RecurringSeries(department_id=h.seed['department_id'], name='Synthetic shared-input template',
             assignment_type_id=h.seed['type'], location_id=h.seed['locations'][0], starts_on=date(2026, 10, 4),
-            definition=SeriesDefinition(anchor=date(2026, 10, 4), service_ids=[h.seed['services'][0]],
+            definition=SeriesDefinition(timezone='Etc/GMT-2', anchor=date(2026, 10, 4), service_ids=[h.seed['services'][0]],
                 days=[{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}],
                 default_person_ids=[h.seed['people'][0]]).model_dump(mode='json'))
         db.add(series)

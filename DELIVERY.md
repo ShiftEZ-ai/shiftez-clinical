@@ -32,7 +32,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
   own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
   added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
-  the `Changelog:` lines.
+  the `Changelog:` lines. The required `ci-gate` checks the issue line and all four sections on every pull request
+  and on body edits. Queue admission uses that pull-request result.
 - Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
   considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
@@ -133,6 +134,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
+  after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
@@ -149,9 +152,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   merge-group shards build web assets from the exact candidate and installed locks. These shards fetch only the
   browser bundle when they need it.
   The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
-- The CI toolchain build runs on runtime or dependency lock changes. It verifies the locked Python, Node and
-  Chromium image before publishing an attested digest from the default branch. The published digest is the input
-  to wiring Checks and selected test jobs to that image.
+- The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
+  The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
+  indexes and the locked Chromium and FFmpeg archive hashes, then verifies Python, Node and Chromium offline.
+  The build checks the installed dependencies before packaging the ready-to-run image. The image contains the
+  installed dependencies and runtimes. The Python and Node package managers are build tools.
+  The scan blocks publication for fixable high or critical vulnerabilities. Any exception in the
+  [ignore file](.github/ci-toolchain-trivy-ignore.yaml) requires independent review, a reason and an expiry.
+  The default branch publishes and attests the scanned image digest for CI adoption.
 - Workflows use only GitHub-owned and `docker/*` actions pinned by full commit SHA, with a read-only default token.
   A pull-request job has no secret and no write token; never run pull-request code with either, and never use
   `pull_request_target` on untrusted code. Workflows from forks get no secrets and need approval to run.
@@ -240,6 +248,24 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   on failure and saves screenshots in a sibling directory with a `-screenshots` suffix. `PW_CPU_THROTTLE=4` and
   `PW_API_DELAY_MS=800` reproduce a loaded runner.
 - Tests use local services and mocks only: never a remote or paid service, never a real secret.
+
+### Verification
+
+Run verification in hosted CI or on a test seat. Developer PCs are excluded.
+
+```sh
+python scripts/verify.py --journey people-access --width 390 --theme dark --out .run/verification
+```
+
+Use any journey ID in the [JSON feature map](tests/verify_feature_map.json) or `all`, width `1440` or `390`,
+and theme `light` or `dark`. Use `--write-map` to regenerate the map. To use an existing synthetic department
+whose name ends in `(test)`, add `--base-url "$VERIFY_BASE_URL"`. Set `VERIFY_<ACCOUNT>_USERNAME` and
+`VERIFY_<ACCOUNT>_PASSWORD` for `ADMIN`, `COORDINATOR`, `APPROVER`, `STAFF` and `STAFF_PEER`.
+
+Standard output is one JSON document with `journey`, `width`, `theme` and `journeys`. Each journey has an
+`id` and `steps` with `name`, `status`, `ms`, `screenshot` and `error`. A failed step gives a nonzero exit code.
+For a bug fix, show the same reproduction failing before the fix and passing after it, then run it again on
+`main` after merge.
 
 ## Environments
 - **ci** runs on each change with synthetic data.

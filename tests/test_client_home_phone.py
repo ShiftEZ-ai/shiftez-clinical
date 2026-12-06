@@ -78,3 +78,70 @@ def test_an_approvers_phone_lists_requests_and_rota_reviews_and_leaves_rules_to_
     ])
     phone = {r['key']: r['phone'] for r in got['rows']}
     assert phone == {'requests': True, 'scheduling_facts': True, 'reviews': True, 'rules': False, 'exceptions': False, 'to_publish': False}
+
+
+def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(client_modules):
+    """Home my_requests strips recipient_person_id/proposer_person_id/open_offer; the recipient must see
+    'Waiting for your reply' instead of their own name, and a colleague-declined swap must read Declined
+    with the colleague's name while proposer self-withdrawal stays Withdrawn."""
+    script = (
+        f"const req=await import({json.dumps((client_modules/'requests.js').as_uri())});"
+        f"const gov=await import({json.dumps((client_modules/'governance.js').as_uri())});"
+        "const asViewer=(pid,iid)=>({me:{person_id:pid,identity_id:iid,organisation:{timezone:'UTC'}}});"
+        # Home summary row (home.py fields omit recipient_person_id, proposer_person_id, proposer_id, open_offer)
+        "const homeOffer={id:'s1',source:'swap',type:'swap',stage:'reply',status:'offered',effective_status:'offered',"
+        "  person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:'Staff 02(test)'};"
+        "const homeCounter={...homeOffer,id:'s2',status:'counteroffered',effective_status:'counteroffered'};"
+        "const homeOpen={id:'s3',source:'swap',type:'swap',stage:'reply',status:'offered',effective_status:'offered',"
+        "  person_id:'p1',proposer_name:'Staff 01(test)',recipient_name:null,audience_pending:false,audience_failed:false};"
+        # Full Requests row (includes recipient_person_id and proposer_person_id)
+        "const fullOffer={...homeOffer,proposer_person_id:'p1',recipient_person_id:'p2',proposer_id:'i1',open_offer:false};"
+        # Withdrawn swap rows with history (colleague declined vs proposer withdrew)
+        "const closed={id:'s4',source:'swap',type:'swap',stage:'withdrawn',status:'withdrawn',effective_status:'withdrawn',"
+        "  person_id:'p1',proposer_person_id:'p1',recipient_person_id:'p2',proposer_id:'i1',"
+        "  proposer_name:'Staff 01(test)',recipient_name:'Staff 02(test)'};"
+        "const histColleague=[{action:'swap.offered',actor:'Staff 01(test)'},{action:'swap.withdraw',actor:'Staff 02(test)'}];"
+        "const histSelf=[{action:'swap.offered',actor:'Staff 01(test)'},{action:'swap.withdraw',actor:'Staff 01(test)'}];"
+        "console.log(JSON.stringify({"
+        "  homeRecipient:req.requestStageWord(homeOffer,asViewer('p2','i2')),"
+        "  homeProposer:req.requestStageWord(homeOffer,asViewer('p1','i1')),"
+        "  homeCounterProposer:req.requestStageWord(homeCounter,asViewer('p1','i1')),"
+        "  homeCounterRecipient:req.requestStageWord(homeCounter,asViewer('p2','i2')),"
+        "  homeOpen:req.requestStageWord(homeOpen,asViewer('p1','i1')),"
+        "  fullCoordinator:req.requestStageWord(fullOffer,asViewer('p9','i9')),"
+        "  fullRecipient:req.requestStageWord(fullOffer,asViewer('p2','i2')),"
+        "  colleagueDeclinedBy:gov.swapDeclinedBy(closed,histColleague),"
+        "  colleagueStage:req.requestStage(closed,histColleague),"
+        "  colleagueWord:req.requestStageWord(closed,asViewer('p1','i1'),histColleague),"
+        "  colleagueNextProposer:gov.swapNext(closed,asViewer('p1','i1'),histColleague),"
+        "  colleagueNextRecipient:gov.swapNext(closed,asViewer('p2','i2'),histColleague),"
+        "  colleagueEvent:req.eventWord(closed,'swap.withdraw',false,histColleague[1],histColleague),"
+        "  selfDeclinedBy:gov.swapDeclinedBy(closed,histSelf),"
+        "  selfStage:req.requestStage(closed,histSelf),"
+        "  selfWord:req.requestStageWord(closed,asViewer('p1','i1'),histSelf),"
+        "  selfNext:gov.swapNext(closed,asViewer('p1','i1'),histSelf),"
+        "  selfEvent:req.eventWord(closed,'swap.withdraw',false,histSelf[1],histSelf),"
+        "}));"
+    )
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got == {
+        'homeRecipient': 'Waiting for your reply',
+        'homeProposer': 'Waiting for Staff 02(test)',
+        'homeCounterProposer': 'Waiting for your reply',
+        'homeCounterRecipient': 'Waiting for Staff 01(test)',
+        'homeOpen': 'Waiting for a colleague',
+        'fullCoordinator': 'Waiting for Staff 02(test)',
+        'fullRecipient': 'Waiting for your reply',
+        'colleagueDeclinedBy': 'Staff 02(test)',
+        'colleagueStage': 'declined',
+        'colleagueWord': 'Declined',
+        'colleagueNextProposer': 'Declined by Staff 02(test)',
+        'colleagueNextRecipient': 'You declined this swap offer',
+        'colleagueEvent': 'Declined',
+        'selfDeclinedBy': None,
+        'selfStage': 'withdrawn',
+        'selfWord': 'Withdrawn',
+        'selfNext': 'Withdrawn before it was published',
+        'selfEvent': 'Withdrawn',
+    }, got

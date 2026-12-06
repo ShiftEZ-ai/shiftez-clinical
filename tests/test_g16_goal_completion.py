@@ -42,7 +42,7 @@ def _published_complete_goal(h):
 
 def _converted_retired_target(h):
     workspace = h.workspace(start="2026-10-01", end="2026-11-01")
-    h.shift(workspace, start="2026-10-01T08:00:00+03:00", end="2026-10-01T12:00:00+03:00")
+    h.shift(workspace, start="2026-10-01T08:00:00+02:00", end="2026-10-01T12:00:00+02:00")
     data = h.snapshot(workspace)
     person = h.seed["people"][0]
     source = catalogue("fair_share", [
@@ -252,8 +252,8 @@ def test_corrupt_catalogue_goal_weight_still_reaches_defensive_arithmetic(h, mon
     goal = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, severity='advisory')
     workspace = h.workspace()
     for day in (4, 5, 6):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     policy = next(row for row in data['policies'] if row['id'] == goal['id'])
     template = catalogue('fair_share', [line(uid(250), {'apply': {'value': None, 'level': 'medium'}},
