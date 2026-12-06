@@ -94,6 +94,9 @@ const iconPaths = {
   target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
   camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
   external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
 } as const;
 export type IconName=keyof typeof iconPaths;
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */

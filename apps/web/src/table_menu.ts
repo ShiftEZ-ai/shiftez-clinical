@@ -1,11 +1,16 @@
-import {el,icon,popover,menuItem,handOver,refocusItem,type Child} from './dom.js';
+import {el,icon,popover,menuItem,handOver,refocusItem,announce,type Child} from './dom.js';
 import {observeSize} from './loading.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
 // ---- Column width and order: one lifecycle for every table (shared collections, the Rules database, detail tables) ----
-/** The width a person may give a column (px): the shared presentation clamp. */
-export const COL_MIN=64,COL_MAX=800;
+/** The width a person may give a column (px): the shared presentation clamp and resize steps. */
+export const COL_MIN=64,COL_MAX=800,COL_STEP=16,COL_MENU_STEP=32;
+/** Clamp a column width to its valid bounds (single source of truth for drag, keyboard and menu resize). */
+export const clampColumnWidth=(w:number,min=COL_MIN,max=COL_MAX)=>Math.round(Math.max(min,Math.min(max,w)));
+/** Single-pointer resize operations shared between a column's edge grip and its column menu. */
+export interface ColumnResize{min:number;max:number;now:()=>number;step:(delta:number)=>number;reset?:()=>void;}
+const gripResize=new WeakMap<Element,ColumnResize>();
 /** A cell drawn at a chosen width (CSS reads `--dt-w`), or back at its content's width. */
 export function sized(n:HTMLElement,w:number|undefined){n.classList.toggle('dt-sized',!!w);if(w)n.style.setProperty('--dt-w',w+'px');else n.style.removeProperty('--dt-w');}
 /** Every cell of one column (`data-col`) of a table, header included. */
@@ -30,8 +35,12 @@ export function columnGrip(o:{label:string;width:()=>number|undefined;size:(w:nu
   const min=o.min??COL_MIN,max=o.max??COL_MAX;
   const g=el('span',{class:'dt-resize',role:'separator','aria-orientation':'vertical',tabindex:0,'aria-label':`Resize ${o.label}`,
     'aria-valuemin':min,'aria-valuemax':max,'aria-keyshortcuts':'ArrowLeft ArrowRight'});
-  const now=()=>Math.round(g.parentElement!.getBoundingClientRect().width);
-  const apply=(w:number|undefined,keep:boolean)=>{if(w!==undefined)w=Math.round(Math.max(min,Math.min(max,w)));o.size(w,g);if(keep)o.keep(w);showWidth(g,w??now());};
+  const measured=()=>Math.round(g.parentElement?.getBoundingClientRect().width||0);
+  const now=()=>measured()||o.width()||min;
+  const current=()=>o.width()??now();
+  const apply=(w:number|undefined,keep:boolean)=>{if(w!==undefined)w=clampColumnWidth(w,min,max);o.size(w,g);if(keep)o.keep(w);const shown=w??now();showWidth(g,shown);return shown;};
+  const step=(delta:number)=>apply(current()+delta,true);
+  gripResize.set(g,{min,max,now:current,step,reset:()=>apply(undefined,true)});
   let from=0,x0=0,pid=-1,before:number|undefined,drag:{host:Element}|null=null;
   const host=()=>g.closest('table,[role=grid]')||g.parentElement!;
   const end=(how:'keep'|'undo',e?:PointerEvent)=>{const d=drag;if(!d)return;drag=null;
@@ -57,7 +66,7 @@ export function columnGrip(o:{label:string;width:()=>number|undefined;size:(w:nu
   g.addEventListener('dblclick',e=>{e.stopPropagation();apply(undefined,true);});
   g.addEventListener('focus',()=>showWidth(g,now()));
   g.addEventListener('keydown',e=>{if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;e.preventDefault();e.stopPropagation();
-    apply(now()+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?64:16),true);
+    step((e.key==='ArrowRight'?1:-1)*(e.shiftKey?COL_STEP*4:COL_STEP));
     // Focus stays on the grip, also when the new width draws its view again (its successor by name; maintenance).
     const name=g.getAttribute('aria-label')||'';
     requestAnimationFrame(()=>{const at=document.activeElement;if(at&&at!==document.body)return;
@@ -119,6 +128,8 @@ export interface ColumnMenu{
   wrapAll?:{on:boolean;set:(on:boolean)=>void};
   hide?:()=>void;
   move?:{left:boolean;right:boolean;go:(by:-1|1)=>void};
+  /** Single-pointer column width resize; defaults to the sibling .dt-resize grip in the same heading. */
+  resize?:ColumnResize;
   /** Given when the column was resized: back to the width its contents need. */
   resetWidth?:()=>void;
   /** D-057: a selector for this heading's button that holds across redraws (its table's id and the column's key). An
@@ -136,6 +147,7 @@ export function columnHeader(m:ColumnMenu):HTMLButtonElement{
   const dir=m.sort?.dir;
   const b=el('button',{type:'button',class:'dt-sort'+(m.compact?' dt-column-options':''),...popup('menu'),...(m.compact?{'aria-label':`${m.label} column options`}:{})},m.compact?null:m.content??el('span',{class:'dt-column-label'},m.label),
     dir?icon(dir==='asc'?'chevronUp':'chevronDown'):null,el('span',{class:'dt-col-caret','aria-hidden':'true'},icon('chevronDown')));
+  const resizeOf=():ColumnResize|undefined=>{if(m.resize)return m.resize;const g=b.parentElement?.querySelector(':scope>.dt-resize');return g?gripResize.get(g):undefined;};
   // The menu's contents for this heading as drawn; also what a kept menu is filled with again (D-057, `keep`).
   const fill=(panel:HTMLElement,close:()=>void)=>{
     // Pressed between a redraw and the hand-over: the same item of the new heading's menu runs instead (dom.ts handOver).
@@ -144,6 +156,11 @@ export function columnHeader(m:ColumnMenu):HTMLButtonElement{
       const x:HTMLElement=menuItem(label,glyph,()=>{if(stale(x))return;if(closes)close();run();},attrs);return x;};
     const check=(label:string,glyph:Parameters<typeof icon>[0],on:boolean,run:()=>void,role='menuitemcheckbox')=>{
       const x=item(label,glyph,run,{role,'aria-checked':String(on)});if(role==='menuitemcheckbox')x.append(el('span',{class:'switch-mark','aria-hidden':'true'}));else if(on)x.append(icon('check'));return x;};
+    const resize=resizeOf(),width=resize?.now();
+    const stepWidth=(delta:number)=>{const next=resize!.step(delta);announce(`${m.label} column width ${next} pixels`,true);
+      const focusTarget=delta>0?(next<resize!.max?'Widen':'Narrow'):(next>resize!.min?'Narrow':'Widen');
+      panel.replaceChildren();fill(panel,close);refocusItem(panel,focusTarget);};
+    const reset=m.resetWidth;
     const list=el('div',{class:'menu-list',role:'menu','aria-label':`${m.label} column`},
       ...(m.sort?[check('Sort A → Z','chevronUp',dir==='asc',()=>m.sort!.set(dir==='asc'?null:'asc'),'menuitemradio'),
         check('Sort Z → A','chevronDown',dir==='desc',()=>m.sort!.set(dir==='desc'?null:'desc'),'menuitemradio')]:[]),
@@ -155,7 +172,9 @@ export function columnHeader(m:ColumnMenu):HTMLButtonElement{
       ...(m.wrapAll?[check('Wrap all columns','menu',m.wrapAll.on,()=>m.wrapAll!.set(!m.wrapAll!.on))]:[]),
       ...(m.hide?[item('Hide column','eyeOff',m.hide)]:[]),
       ...(m.move?[item('Move left','chevronLeft',()=>m.move!.go(-1),{disabled:!m.move.left}),item('Move right','chevronRight',()=>m.move!.go(1),{disabled:!m.move.right})]:[]),
-      ...(m.resetWidth?[item('Reset width','reset',m.resetWidth)]:[]));
+      ...(resize?[item('Widen','widen',()=>stepWidth(COL_MENU_STEP),{disabled:width!>=resize.max},false),
+        item('Narrow','narrow',()=>stepWidth(-COL_MENU_STEP),{disabled:width!<=resize.min},false)]:[]),
+      ...(reset?[item('Reset width','reset',()=>{reset();announce(`${m.label} column width reset`,true);})]:[]));
     // No footnote: the menu was just opened that way (X-18).
     panel.append(list);
   };
@@ -227,7 +246,7 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean}={}):Siz
   }
   if(reorder&&kept.o.length&&kept.o.every(k=>cols.some(c=>c.key===k)))arrange(kept.o);
   trackWidths(head);
-  const sizing:Sizing={reset:key=>kept.w[key]?()=>{delete kept.w[key];write();sizeColumn(table,key,undefined);}:undefined,
+  const sizing:Sizing={reset:key=>kept.w[key]?()=>{const c=cols.find(x=>x.key===key),g=c?.th.querySelector(':scope>.dt-resize');if(g&&gripResize.get(g)?.reset)gripResize.get(g)!.reset!();else{delete kept.w[key];write();sizeColumn(table,key,undefined);}}:undefined,
     move:key=>{if(!reorder)return undefined;const k=keys(),i=k.indexOf(key);
       return {left:i>0,right:i<k.length-1,go:by=>{const n=keys(),j=n.indexOf(key);[n[j],n[j+by]]=[n[j+by],n[j]];setOrder(n);}};}};
   sizings.set(table,sizing);return sizing;
