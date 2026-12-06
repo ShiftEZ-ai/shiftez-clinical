@@ -1126,9 +1126,20 @@ def workload_windows(a, b, rule, zone, week_start):
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone):
+    week_start = data['organisation']['week_start']
     windows = {window for _, _, a, b in selected
-               for window in workload_windows(a, b, rule, zone, data['organisation']['week_start'])}
-    return ((a, b) for a, b in sorted(windows) if any(overlaps(a, b, c, d) for _, _, c, d in focal))
+               for window in workload_windows(a, b, rule, zone, week_start)}
+    intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))
+    interval = next(intervals, None)
+    for a, b in sorted(windows):
+        # A duty ending at or before this window cannot intersect any later window.
+        while interval is not None and interval[1] <= a:
+            interval = next(intervals, None)
+        if interval is None:
+            break
+        # This is the earliest start among the duties that can still intersect.
+        if interval[0] < b:
+            yield a, b
 
 
 def _max_hours_observations(data, rule, selected, focal, zone, cache):
