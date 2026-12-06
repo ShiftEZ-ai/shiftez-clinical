@@ -181,7 +181,12 @@ def test_live_safety_inputs_reject_another_organisation_at_matching_revisions(re
                                input_revision=own.input_revision, availability_revision=own.availability_revision)
         db.add(other)
         db.flush()
+        other.input_revision = own.input_revision
+        other.availability_revision = own.availability_revision
+        db.flush()
         foreign = snapshot_inputs(db, other)
+        assert foreign["organisation"]["input_revision"] == own.input_revision
+        assert foreign["organisation"]["availability_revision"] == own.availability_revision
         frozen = verify(latest(db, workspace.id))
 
         with pytest.raises(ValueError, match="Snapshot inputs belong to another organisation"):
