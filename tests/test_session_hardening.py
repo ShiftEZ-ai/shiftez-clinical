@@ -786,7 +786,8 @@ def test_new_department_defaults_preserve_legacy_inheritance(request, database, 
         department = db.get(m.Department, h.seed["department_id"])
         assert auth.session_limits(department, configured) == (60, 4)
         from apps.api.services.accounts import session_view
-        assert session_view(department, configured)["defaults"] == {"idle_minutes": 240, "max_hours": 4}
+        assert session_view(department, configured)["defaults"] == {"idle_minutes": 240, "max_hours": 4,
+            "agent_idle_days": configured.agent_idle_days, "agent_max_days": configured.agent_max_days}
     monkeypatch.setenv("ROTA_SESSION_IDLE_MINUTES", "15")
     monkeypatch.setenv("ROTA_SESSION_HOURS", "3")
     configured = Settings.from_env()
