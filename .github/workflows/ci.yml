@@ -246,12 +246,13 @@ jobs:
       run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/tests/test_readme_empty.py"
     - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       id: dependency-cache
-      # Without Browser shards, the default-branch PR build runs on a Unit shard or in Static checks.
+      # Default-branch PRs with Unit shards and no Browser shards build web inputs on the shards.
       if: &prepare_shard_inputs >-
         steps.affected-scope.outputs.scope == ''
         && !(github.event_name == 'pull_request'
         && github.event.pull_request.base.ref == github.event.repository.default_branch
-        && steps.plan.outputs.browser_count == '0')
+        && steps.plan.outputs.browser_count == '0'
+        && steps.plan.outputs.unit_count != '0')
       with:
         path: |-
           ${{ runner.temp }}/public-ci-wheels
@@ -335,6 +336,7 @@ jobs:
       if: steps.affected-scope.outputs.scope == ''
       env:
         BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
+        UNIT_COUNT: ${{ steps.plan.outputs.unit_count }}
         DEPENDENCY_SETUP: ${{ steps.install-shard-dependencies.outcome }}
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
@@ -343,7 +345,7 @@ jobs:
           exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
         fi
         if [ "$DEPENDENCY_SETUP" = skipped ]; then
-          test "$BROWSER_COUNT" = 0
+          test "$BROWSER_COUNT" = 0 && test -n "$UNIT_COUNT" && test "$UNIT_COUNT" != 0 || exit 1
           exit 0
         fi
         build_web() {
@@ -973,14 +975,6 @@ jobs:
             raise SystemExit('Exactly one migration head is required')
         print(heads[0])
         PY
-    - name: Build web inputs when no PR shards are planned
-      if: >-
-        github.event_name == 'pull_request'
-        && github.event.pull_request.base.ref == github.event.repository.default_branch
-        && needs.checks.outputs.browser_count == '0' && needs.checks.outputs.unit_count == '0'
-      run: |
-        python scripts/build_web.py
-        python scripts/compiled_client.py stamp
     - name: Pipeline tests under the merge-group event
       if: github.event_name == 'pull_request'
       env:

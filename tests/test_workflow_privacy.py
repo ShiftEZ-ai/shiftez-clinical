@@ -55,6 +55,8 @@ class WorkflowPrivacyTests(unittest.TestCase):
                       "&& github.event.pull_request.base.ref == github.event.repository.default_branch")
         ordinary_plan = "steps.affected-scope.outputs.scope == ''"
         prepare = steps["dependency-cache"]["if"]
+        self.assertEqual(prepare, f"{ordinary_plan} && !({default_pr}"
+                         " && steps.plan.outputs.browser_count == '0' && steps.plan.outputs.unit_count != '0')")
         for name in ("Install the committed runtime pins", "Prepare the hash-locked wheel downloads",
                      "Install hash-locked dependencies"):
             with self.subTest(step=name):
@@ -67,24 +69,25 @@ class WorkflowPrivacyTests(unittest.TestCase):
         checks_build = steps["Build web assets and compiled client modules"]
         setup_id = steps["Install hash-locked dependencies"]["id"]
         self.assertEqual(checks_build["env"]["DEPENDENCY_SETUP"], f"${{{{ steps.{setup_id}.outcome }}}}")
+        self.assertEqual(checks_build["env"]["UNIT_COUNT"], "${{ steps.plan.outputs.unit_count }}")
         script = 'python() { printf "%s\\n" "$*"; }\n' + checks_build["run"]
-        for setup, count, status, commands in (
-            ("skipped", "0", 0, []),
-            ("skipped", "1", 1, []),
-            ("success", "0", 0, ["scripts/build_web.py", "scripts/compiled_client.py stamp"]),
+        for setup, browsers, units, status, commands in (
+            ("skipped", "0", "1", 0, []),
+            ("skipped", "0", "0", 1, []),
+            ("skipped", "0", "", 1, []),
+            ("skipped", "1", "1", 1, []),
+            ("success", "0", "0", 0, ["scripts/build_web.py", "scripts/compiled_client.py stamp"]),
         ):
-            with self.subTest(setup=setup, browser_count=count):
-                env = {**os.environ, "DEPENDENCY_SETUP": setup, "BROWSER_COUNT": count, "GITHUB_EVENT_NAME": "pull_request"}
+            with self.subTest(setup=setup, browser_count=browsers, unit_count=units):
+                env = {**os.environ, "DEPENDENCY_SETUP": setup, "BROWSER_COUNT": browsers,
+                       "UNIT_COUNT": units, "GITHUB_EVENT_NAME": "pull_request"}
                 result = subprocess.run([SHELL, "-ec", script], env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), commands)
 
-        build = next(step for step in jobs["static"]["steps"]
-                     if step.get("name") == "Build web inputs when no PR shards are planned")
-        self.assertEqual(build["if"], default_pr + " && needs.checks.outputs.browser_count == '0'"
-                         " && needs.checks.outputs.unit_count == '0'")
-        self.assertEqual(build["run"].splitlines(),
-                         ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"])
+        for step in jobs["static"]["steps"]:
+            self.assertNotIn("scripts/build_web.py", step.get("run", ""))
+            self.assertNotIn("scripts/compiled_client.py stamp", step.get("run", ""))
 
     def test_only_reviewed_trigger_names_are_accepted_in_each_form(self):
         names = ["push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"]

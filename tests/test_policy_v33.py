@@ -123,7 +123,8 @@ class V33Tests(unittest.TestCase):
                         self.assertEqual(step['if'], "steps.affected-scope.outputs.scope == ''"
                                          " && !(github.event_name == 'pull_request'"
                                          " && github.event.pull_request.base.ref == github.event.repository.default_branch"
-                                         " && steps.plan.outputs.browser_count == '0')")
+                                         " && steps.plan.outputs.browser_count == '0'"
+                                         " && steps.plan.outputs.unit_count != '0')")
                         restores.add(job_id)
                     else:
                         self.assertEqual(action, 'actions/cache/save')
