@@ -1,6 +1,7 @@
 """Pipeline regression: the public-pattern privacy check finds every shape it names and never prints a value."""
 import ipaddress
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,8 +12,18 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/privacy_check.py"
+POLICY = ROOT / ".github/privacy-identities.json"
 sys.path.insert(0, str(SCRIPT.parent))
 import privacy_check  # noqa: E402
+
+PUBLISHER = "neutral-release-publisher[bot]"
+NO_REPLY = "users.noreply.github.com"
+PUBLISHER_EMAIL = f"12001+{PUBLISHER}@{NO_REPLY}"
+BOT_USER = {"login": PUBLISHER, "type": "Bot", "id": 12001}
+HELPER_BOT = "release-helper[bot]"
+HELPER_DOMAIN = "noreply.example"
+HELPER_EMAIL = f"{HELPER_BOT}@{HELPER_DOMAIN}"
+UTC = "2026-10-01 12:00:00 +0000"
 
 # Every planted value is joined at run time, so no secret- or host-shaped literal sits in the tree.
 A36 = "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1bC3"
@@ -156,19 +167,17 @@ def run_event(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
     event = tmp_path / "event.json"
 
-    def check(payload, *, script=SCRIPT):
+    def check(payload, *revisions, script=SCRIPT):
         event.write_text(json.dumps({"repository": {"default_branch": "main"}, **payload}), encoding="utf-8")
-        return run("--event", str(event), cwd=tmp_path, script=script)
+        return run(*revisions, "--event", str(event), cwd=tmp_path, script=script)
 
     return check
 
 
 def test_event_mode_reads_title_and_body(run_event):
-    allowed = json.loads((ROOT / ".github/privacy-pr-openers.json").read_text(encoding="utf-8"))
-    user = {"login": allowed[0], "type": "Bot"}
-    result = run_event({"pull_request": {"title": "Fix " + PLANTED["ipv4"], "body": None, "user": user}})
+    result = run_event({"pull_request": {"title": "Fix " + PLANTED["ipv4"], "body": None, "user": BOT_USER}})
     assert (result.returncode, result.stdout) == (1, "pull_request.title:1: ipv4\n")
-    result = run_event({"pull_request": {"title": "Fix it", "body": "line\r\n" + PLANTED["private-tld"], "user": user}})
+    result = run_event({"pull_request": {"title": "Fix it", "body": "line\r\n" + PLANTED["private-tld"], "user": BOT_USER}})
     assert (result.returncode, result.stdout) == (1, "pull_request.body:2: private-tld\n")
     assert run_event({"merge_group": {}}).returncode == 0
 
@@ -202,11 +211,24 @@ def trusted_checker(tmp_path):
     return script, policy
 
 
+@pytest.fixture
+def checker_with_release_helper(trusted_checker):
+    script, opener_policy = trusted_checker
+    opener_policy.write_bytes((ROOT / ".github/privacy-pr-openers.json").read_bytes())
+    identities = json.loads(POLICY.read_text(encoding="utf-8"))
+    identities.append({"domain": HELPER_DOMAIN, "mailbox": HELPER_BOT, "names": [HELPER_BOT], "github_app": True})
+    opener_policy.with_name(POLICY.name).write_text(json.dumps(identities), encoding="utf-8")
+    return script
+
+
 def test_event_mode_requires_an_allowed_bot(run_event, trusted_checker):
     script, policy = trusted_checker
     login = "fixture-publisher[bot]"
     policy.write_text(json.dumps([login]), encoding="utf-8")
-    user = {"login": login, "type": "Bot"}
+    policy.with_name(POLICY.name).write_text(json.dumps([
+        {"domain": "noreply.example", "mailbox": login, "names": [login], "github_app": True},
+    ]), encoding="utf-8")
+    user = {"login": login, "type": "Bot", "id": 12002}
     assert run_event({"pull_request": {"user": user}}, script=script).returncode == 0
     user["type"] = "User"
     result = run_event({"pull_request": {"user": user}}, script=script)
@@ -233,9 +255,11 @@ def test_pr_event_refuses_missing_or_invalid_trusted_allowlist(
     assert run_event({"merge_group": {}}, script=script).returncode == 0
 
 
-def git(repo, *args, data=None):
-    return subprocess.run(["git", "-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
-                           *args], cwd=repo, check=True, capture_output=True, input=data).stdout
+def git(repo, *args, data=None, **git_env):
+    env = {**os.environ, "GIT_AUTHOR_DATE": UTC, "GIT_COMMITTER_DATE": UTC, **git_env}
+    return subprocess.run(["git", "-c", "user.name=" + PUBLISHER, "-c", "user.email=" + PUBLISHER_EMAIL,
+                           "-c", "commit.gpgsign=false", *args],
+                          cwd=repo, check=True, capture_output=True, input=data, env=env).stdout
 
 
 @pytest.fixture
@@ -341,7 +365,155 @@ def test_author_and_committer_are_scanned(tmp_path):
     host = "build" + ".co" + "rp"
     git(tmp_path, "-c", "user.email=ops@" + host, "commit", "-q", "--allow-empty", "-m", "change")
     lines = run("HEAD~1", "HEAD", cwd=tmp_path).stdout.splitlines()
-    assert [line.split(" ", 2)[2] for line in lines] == ["author:1: private-tld", "committer:1: private-tld"]
+    assert [line.split(" ", 2)[2] for line in lines] == [
+        "author:1: unapproved-commit-identity", "author:1: private-tld",
+        "committer:1: unapproved-commit-identity", "committer:1: private-tld",
+    ]
+
+
+def test_neutral_commit_and_bot_trailers_pass(repo, checker_with_release_helper):
+    message = (f"Change\n\nCo-authored-by: {PUBLISHER} <{PUBLISHER_EMAIL}>\n"
+               f"co-authored-by: {HELPER_BOT}\n <12003+{HELPER_EMAIL}>\n"
+               f"Reviewed-by: {HELPER_BOT} <{HELPER_EMAIL}>\n"
+               f"Signed-off-by: {PUBLISHER} <{PUBLISHER_EMAIL}>")
+    git(repo, "commit", "-qm", message, "--allow-empty", GIT_COMMITTER_NAME="GitHub",
+        GIT_COMMITTER_EMAIL="noreply@github.com")
+    result = run("HEAD~1", "HEAD", cwd=repo, script=checker_with_release_helper)
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize(("field", "value", "role", "finding"), [
+    ("GIT_AUTHOR_EMAIL", "fixture@example.invalid", "author", "unapproved-commit-identity"),
+    ("GIT_COMMITTER_EMAIL", "fixture@example.invalid", "committer", "unapproved-commit-identity"),
+    ("GIT_AUTHOR_NAME", "Fixture Person", "author", "unapproved-commit-identity"),
+    ("GIT_COMMITTER_NAME", "Fixture Person", "committer", "unapproved-commit-identity"),
+    ("GIT_AUTHOR_EMAIL", f"12001+fixture@{NO_REPLY}", "author", "unapproved-commit-identity"),
+    ("GIT_AUTHOR_EMAIL", f"{PUBLISHER_EMAIL}.example", "author", "unapproved-commit-identity"),
+    ("GIT_COMMITTER_EMAIL", "fixture@github.com", "committer", "unapproved-commit-identity"),
+    ("GIT_AUTHOR_DATE", UTC.replace("+0000", "+0200"), "author", "non-utc-commit-offset"),
+    ("GIT_COMMITTER_DATE", UTC.replace("+0000", "-0500"), "committer", "non-utc-commit-offset"),
+])
+def test_unapproved_commit_identity_or_offset_fails(repo, field, value, role, finding):
+    git(repo, "commit", "-qm", "change", "--allow-empty", **{field: value})
+    head = git(repo, "rev-parse", "--short=12", "HEAD").decode().strip()
+    result = run("HEAD~1", "HEAD", cwd=repo)
+    assert (result.returncode, result.stdout) == (1, f"commit {head} {role}:1: {finding}\n")
+    assert value not in result.stdout + result.stderr
+
+
+def test_negative_zero_offset_is_rejected_even_if_git_normalizes_it(repo):
+    git(repo, "commit", "-qm", "change", "--allow-empty")
+    raw = git(repo, "cat-file", "commit", "HEAD").replace(b" +0000\n", b" -0000\n", 1)
+    sha = git(repo, "hash-object", "-w", "-t", "commit", "--stdin", data=raw).decode().strip()
+    result = run("HEAD~1", sha, cwd=repo)
+    assert (result.returncode, result.stdout) == (1, f"commit {sha[:12]} author:1: non-utc-commit-offset\n")
+
+
+def test_new_range_does_not_recheck_the_offset_of_its_published_base(repo):
+    git(repo, "commit", "-qm", "published change", "--allow-empty",
+        GIT_COMMITTER_DATE=UTC.replace("+0000", "+0200"))
+    git(repo, "commit", "-qm", "new change", "--allow-empty")
+    assert (result := run("HEAD~1", "HEAD", cwd=repo)).returncode == 0, result.stdout
+    result = run("HEAD~2", "HEAD", cwd=repo)
+    assert result.returncode == 1
+    assert result.stdout.endswith("committer:1: non-utc-commit-offset\n")
+
+
+@pytest.mark.parametrize("trailer", ["Co-authored-by", "Signed-off-by", "Reviewed_by"])
+def test_identity_trailers_reject_personal_email_and_scan_intermediate_commits(repo, trailer):
+    address = "fixture@example.invalid"
+    git(repo, "commit", "-qm", f"change\n\n{trailer}: {PUBLISHER} <{address}>", "--allow-empty")
+    previous = git(repo, "rev-parse", "--short=12", "HEAD").decode().strip()
+    git(repo, "commit", "-qm", "another change", "--allow-empty")
+    result = run("HEAD~2", "HEAD", cwd=repo)
+    assert (result.returncode, result.stdout) == (1, f"commit {previous}:3: unapproved-trailer-identity\n")
+    assert address not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("contents", [None, "{", "null", "[]"])
+def test_diff_rejects_missing_or_invalid_trusted_identity_policy(repo, trusted_checker, contents):
+    script, opener_policy = trusted_checker
+    policy = opener_policy.with_name(POLICY.name)
+    if contents is not None:
+        policy.write_text(contents, encoding="utf-8")
+    candidate_policy = repo / ".github" / POLICY.name
+    candidate_policy.parent.mkdir()
+    candidate_policy.write_bytes(POLICY.read_bytes())
+    git(repo, "add", ".github")
+    git(repo, "commit", "-qm", "change")
+    result = run("HEAD~1", "HEAD", cwd=repo, script=script)
+    assert (result.returncode, result.stdout) == (
+        1, ".github/privacy-identities.json:1: missing-or-invalid-commit-identity-policy\n")
+
+
+@pytest.mark.parametrize("changes", [
+    {"domain": "*.example"}, {"mailbox": "fixture@example.invalid"}, {"names": [1]},
+    {"github_app": "true"}, {"github_app": True}, {"unexpected": False},
+])
+def test_invalid_policy_error_locates_the_row(repo, trusted_checker, changes):
+    script, opener_policy = trusted_checker
+    rows = json.loads(POLICY.read_text(encoding="utf-8"))
+    rows[1].update(changes)
+    opener_policy.with_name(POLICY.name).write_text(json.dumps(rows), encoding="utf-8")
+    result = run("HEAD", "HEAD", cwd=repo, script=script)
+    assert (result.returncode, result.stdout) == (
+        1, ".github/privacy-identities.json:1: invalid-commit-identity-row (row 2)\n")
+
+
+def pr_payload(repo):
+    return {"pull_request": {
+        "user": BOT_USER.copy(),
+        "base": {"sha": git(repo, "rev-parse", "HEAD~1").decode().strip()},
+        "head": {"sha": git(repo, "rev-parse", "HEAD").decode().strip()},
+    }}
+
+
+def test_pr_validates_squash_identities_from_the_actual_pr_range(repo, run_event, monkeypatch, checker_with_release_helper):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    git(repo, "commit", "-qm", f"change\n\nCo-authored-by: {HELPER_BOT} <{HELPER_EMAIL}>", "--allow-empty")
+    event = pr_payload(repo)
+    base = event["pull_request"]["base"]["sha"]
+    # CI can scan the PR's synthetic merge commit or the source head.
+    merged = git(repo, "commit-tree", "HEAD^{tree}", "-p", base, "-p", "HEAD",
+                 data=b"Synthetic test merge\n").decode().strip()
+    result = run_event(event, base, merged, script=checker_with_release_helper)
+    assert result.returncode == 0, result.stdout
+
+    result = run_event(event, base, base, script=checker_with_release_helper)
+    assert (result.returncode, result.stdout) == (1, "pull_request.head:1: unverified-squash-commit-range\n")
+    result = run_event(event, "HEAD", merged, script=checker_with_release_helper)
+    assert (result.returncode, result.stdout) == (1, "pull_request.head:1: unverified-squash-commit-range\n")
+
+
+def test_pr_opener_allowlist_alone_cannot_qualify_squash_identity(repo, run_event, trusted_checker):
+    script, policy = trusted_checker
+    login = "fixture-publisher[bot]"
+    policy.write_text(json.dumps([login]), encoding="utf-8")
+    policy.with_name(POLICY.name).write_bytes(POLICY.read_bytes())
+    git(repo, "commit", "-qm", "change", "--allow-empty")
+    event = pr_payload(repo)
+    event["pull_request"]["user"]["login"] = login
+    result = run_event(event, "HEAD~1", "HEAD", script=script)
+    assert (result.returncode, result.stdout) == (1, "pull_request.user:1: unapproved-squash-opener-identity\n")
+
+
+def test_pr_rejects_an_unapproved_prospective_author_and_coauthor(repo, run_event, checker_with_release_helper):
+    message = f"change\n\nCo-authored-by: Fixture Person <{HELPER_EMAIL}>"
+    git(repo, "commit", "-qm", message, "--allow-empty", GIT_AUTHOR_EMAIL="fixture@example.invalid")
+    event = pr_payload(repo)
+    result = run_event(event, "HEAD~1", "HEAD", script=checker_with_release_helper)
+    sha = event["pull_request"]["head"]["sha"][:12]
+    assert (result.returncode, result.stdout.splitlines()) == (1, [
+        f"commit {sha} author:1: unapproved-commit-identity",
+        f"commit {sha}:3: unapproved-trailer-identity",
+    ])
+
+
+def test_pr_rejects_an_unapproved_coauthor_in_the_squash_description(run_event):
+    result = run_event({"pull_request": {
+        "user": BOT_USER, "body": "Description\n\nCo-authored-by: Fixture Person <fixture@example.invalid>",
+    }})
+    assert (result.returncode, result.stdout) == (1, "pull_request.body:3: unapproved-trailer-identity\n")
 
 
 @pytest.fixture
