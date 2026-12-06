@@ -64,7 +64,11 @@ def test_mandatory_changes_expire_submissions_and_approvals(h, change):
 
 def test_advisory_changes_keep_review_current_but_require_a_fresh_check(h):
     submitted = h.lifecycle(h.shift(h.workspace('Review with changed scores'))['workspace'], 'submit')['workspace']
-    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'}, severity='advisory')
+    proposal = h.command('coordinator', 'policy.create', {'name': 'Advisory workload target', 'owner': 'Test',
+        'source': 'Test fixture', 'starts_on': '2026-01-01',
+        'definition': {'rule': {'kind': 'max_hours', 'hours': 100, 'window': 'week'}, 'severity': 'advisory'}})['record']
+    assert_review_currency(h, submitted, stale=False, fresh=False)
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'}, proposal['id'], proposal['revision'])
     assert_review_currency(h, submitted, stale=False, fresh=False)
     review, = [row for row in h.get('approver', '/api/home')['attention'] if row['key'] == 'reviews']
     assert review['rota_ids'] == [submitted['id']]
@@ -87,6 +91,18 @@ def test_existing_full_fingerprint_submissions_keep_their_review_evidence(h):
         row.review_snapshot = {key: value for key, value in row.review_snapshot.items() if key != 'input_fingerprint'}
         manifest = {key: value for key, value in row.validation['input_manifest'].items() if key != 'review_token'}
         row.validation = {**row.validation, 'input_manifest': manifest}
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    assert h.lifecycle(approved, 'publish')['publication_id']
+
+
+def test_mandatory_rule_retired_before_submission_stays_out_of_review_currency(h):
+    rule = h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})
+    draft = h.shift(h.workspace())['workspace']
+    retired = h.command('approver', 'policy.retire', {'reason': 'Retire the synthetic workload limit'},
+                        rule['id'], rule['revision'])['record']
+    assert retired['status'] == 'retired'
+    submitted = h.lifecycle(draft, 'submit')['workspace']
     assert_review_currency(h, submitted, stale=False, fresh=True)
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     assert h.lifecycle(approved, 'publish')['publication_id']

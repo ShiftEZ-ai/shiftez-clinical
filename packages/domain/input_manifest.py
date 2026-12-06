@@ -245,12 +245,15 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         review_inputs = {key: value for key, value in components['mandatory_inputs'].items()
                          if not key.startswith('rule_lines:') or key in mandatory_lines}
         if live := data.get('_live_safety_staleness'):
-            live_policies = live.get('policies') or []
-            mandatory_ids = {row['id'] for row in active_rules(live_policies, overrides=False)
+            live_policies = [row for row in (live.get('policies') or ()) if row['status'] in ('active', 'proposed')]
+            # A pending mandatory proposal also changes review evidence. Resolve severity
+            # as if each source were active, while hashing its actual governance state.
+            candidates = [row if row['status'] == 'active' and row.get('active', True)
+                          else {**row, 'status': 'active', 'active': True} for row in live_policies]
+            mandatory_ids = {row['id'] for row in active_rules(candidates, overrides=False)
                              if row['definition']['severity'] == 'mandatory'}
             review_inputs['live_safety:live_safety'] = digest({**live, 'policies': [
-                row for row in live_policies if row['id'] in mandatory_ids
-                and row['status'] == 'active' and row.get('active', True)]})
+                row for row in live_policies if row['id'] in mandatory_ids]})
         base['review_token'] = digest({'purpose': 'rota_review', 'content': hashes['content'],
                                        'mandatory_inputs': digest(review_inputs), 'toolchain': hashes['toolchain']})
     return bind_generation_admission(base, data)

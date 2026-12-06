@@ -195,8 +195,8 @@ def withdraw(db, actor, workspace, reason, *, return_note=None):
 
 def _inputs_match(workspace, submitted_gate, current):
     full, gate = current
-    return bool(workspace.submitted_fingerprint and (
-        submitted_gate == gate if submitted_gate else workspace.submitted_fingerprint == full))
+    submitted = workspace.submitted_fingerprint
+    return bool(submitted and (submitted == full or (submitted_gate and submitted_gate == gate)))
 
 
 def inputs_match(workspace, data):
