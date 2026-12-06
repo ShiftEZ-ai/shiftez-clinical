@@ -349,7 +349,10 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open'); placer?.dispose();
     try { (panel as HTMLElement & {hidePopover?: () => void}).hidePopover?.(); } catch { /* already hidden */ }
     panel.remove();
-    if (refocus) { if (anchor.isConnected) anchor.focus(); else returnFocus(trigger); }
+    if (refocus) {
+      if (anchor.isConnected) anchor.focus();
+      else if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) returnFocus(trigger);
+    }
   }
   // A page redraw that took the panel away closes it (the engine follows scrolling itself).
   const reposition = () => { if (!panel.isConnected) close(false); };

@@ -1,4 +1,6 @@
 """The shared hover/focus help stays readable at edges and gives way to the user's actual action."""
+import re
+
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
@@ -447,7 +449,7 @@ def test_panel_grip_and_review_tooltips_stay_unclipped_and_clear_of_rail(browser
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'people')
-        page.locator('#main [data-row]').first.get_by_role('button', name='Open', exact=True).click()
+        page.locator('#main [data-row]').first.get_by_role('button', name=re.compile(r'^Open ')).click()
         panel = page.locator('.dock-panel')
         expect(panel).to_be_visible()
         grip = panel.locator(':scope > .panel-grip')

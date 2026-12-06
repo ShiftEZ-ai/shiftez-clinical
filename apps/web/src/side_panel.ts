@@ -241,9 +241,10 @@ function finish(back:boolean,leaving=false){
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');
+  const hadOpener=!!cur.opener?.el.deref()?.isConnected;
   if(cur.opener)returnFocus(cur.opener,rowTarget||null);
   else (rowTarget||fallback)?.focus();
-  if(!row&&cur.mark&&fallback&&document.activeElement===fallback){const to={mark:cur.mark,fallback,route:location.hash};focusReturn=to;
+  if(!hadOpener&&!row&&cur.mark&&fallback&&document.activeElement===fallback){const to={mark:cur.mark,fallback,route:location.hash};focusReturn=to;
     // Its onClose may take the panel's own part off the address once the close settles (a rule line link): same route.
     queueMicrotask(()=>{to.route=location.hash;});}
 }

@@ -829,11 +829,10 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   const place=()=>{
     // The visible width: innerWidth includes a classic vertical scrollbar, which a panel must not slide under.
     // Top-layer tooltips escape ancestor clipping and stay within the viewport; popovers inside a horizontal scroller
-    // keep within that scroller's visible right edge (never pulling left of a visible anchor).
+    // keep within that scroller's visible right edge.
     const anchor=target(),a=anchor.getBoundingClientRect(),vw=document.documentElement.clientWidth;
     const tooltip=panel.getAttribute('role')==='tooltip';
-    const boundRight=tooltip?vw:Math.min(vw,Math.max(scrollerRight(anchor),a.right+pad));
-    const right=boundRight-pad;
+    const right=(tooltip?vw:Math.min(vw,scrollerRight(anchor)))-pad;
     // A button off screen (its screen is redrawing; adoptPopover hands the panel to the new one) has no position:
     // measuring it put the panel in the top-left corner. The panel stays where it is until it has a button again.
     if(!anchor.isConnected||(!a.width&&!a.height))return;
@@ -2447,8 +2446,9 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
-/** Who opened a dialog or sheet, noted when it opens: the control, its row key, the record row it sits in and its name. */
-export type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
+/** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
+ *  its row key, the record row it sits in and its name. */
+export type Opener={el:WeakRef<HTMLElement>,key:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
 const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
 const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
 const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
@@ -2466,15 +2466,17 @@ function resolveTrigger(node:HTMLElement|null):HTMLElement|null{
 }
 function buildOpener(previous:HTMLElement|null):Opener|null{
   const resolved=resolveTrigger(previous);
-  if(!resolved||resolved===document.body||resolved.id==='main')return null;
+  if(!resolved||resolved===document.body)return null;
+  if(resolved.id==='main')return {el:new WeakRef(resolved),key:null,row:null,name:'',tag:resolved.tagName,fallback:null};
   const hostDialog=resolved.closest<HTMLDialogElement>('dialog[open]');
-  return {el:resolved,key:resolved.getAttribute('data-rk'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
+  return {el:new WeakRef(resolved),key:resolved.getAttribute('data-rk'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
     name:nameOf(resolved),tag:resolved.tagName,fallback:hostDialog?dialogOpeners.get(hostDialog)??null:null};
 }
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
   const rememberTrigger=(target:EventTarget|null)=>{
     const hit=target instanceof Element?target.closest<HTMLElement>(INTERACTIVE_TRIGGER):null;
-    const o=buildOpener(hit);if(o)recentTrigger={opener:o,at:Date.now()};
+    if(!hit||hit.id==='main')return;
+    const o=buildOpener(hit);if(o&&o.el.deref()?.id!=='main')recentTrigger={opener:o,at:Date.now()};
   };
   document.addEventListener('click',e=>rememberTrigger(e.target),true);
   document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')rememberTrigger(document.activeElement);},true);
@@ -2482,25 +2484,29 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
 }
 export function openerOf(previous:HTMLElement|null):Opener|null{
   const direct=buildOpener(previous);
-  if(direct)return direct;
+  if(direct&&direct.el.deref()?.id!=='main')return direct;
   if(busyOpener)return busyOpener;
-  if(recentTrigger&&Date.now()-recentTrigger.at<2000)return recentTrigger.opener;
-  return null;
+  if(recentTrigger){
+    if(Date.now()-recentTrigger.at<2000){
+      if(!direct||recentTrigger.opener.el.deref()?.isConnected)return recentTrigger.opener;
+    }else recentTrigger=null;
+  }
+  return direct;
 }
 /** Focus back on the control that opened a dialog or sheet. A redraw may have replaced it meanwhile (a polled panel, a saved
  *  list): then its replacement takes the focus, found by the same row key, else by its name inside the same record
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')});}
+function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
 const focusLost=()=>{const a=document.activeElement;return !a||a===document.body||!restable(a);};
 /** maintenance (WCAG 2.4.3): an opener that is gone or hidden hands the focus to its nearest shown focusable region (a
  *  [tabindex] ancestor), else the page's main region: never the body, never a hidden element. */
-function focusRegion(from:Element):HTMLElement|null{
-  for(let n=from.parentElement;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
+function focusRegion(from:Element|null):HTMLElement|null{
+  for(let n=from?.parentElement||null;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
   return document.querySelector<HTMLElement>('#main');
 }
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
@@ -2509,21 +2515,22 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
     if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
     return;
   }
-  const previous=o.el;
-  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==previous&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
+  const fb=fallbackEl?new WeakRef(fallbackEl):null;
+  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==o.el.deref()&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
   const twin=():HTMLElement|undefined=>{
     if(o.key){const k=document.querySelector<HTMLElement>(`[data-rk="${CSS.escape(o.key)}"]`);if(k)return k;}
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
-  const pick=()=>[previous.isConnected?previous:null,twin(),fallbackEl??null].find(n=>n&&restable(n));
-  let region:HTMLElement|null=null;
-  const lost=()=>focusLost()||document.activeElement===region;
+  const pick=()=>{const prev=o.el.deref()??null,f=fb?.deref()??null;return [prev?.isConnected?prev:null,twin(),f].find(n=>n&&restable(n));};
+  let region:WeakRef<HTMLElement>|null=null;
+  const lost=()=>focusLost()||(!!region&&document.activeElement===region.deref());
   const t0=pick();
   if(t0)focusBack(t0);
+  if(o.el.deref()?.id==='main'&&document.activeElement===t0)return;
   if(!t0||document.activeElement!==t0){
     if(o.fallback){returnFocus(o.fallback,fallbackEl);return;}
-    region=focusRegion(previous);if(region){region.focus({preventScroll:true});if(document.activeElement!==region)region=null;}
+    const r=focusRegion(o.el.deref()??null);if(r){r.focus({preventScroll:true});if(document.activeElement===r)region=new WeakRef(r);}
   }
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
