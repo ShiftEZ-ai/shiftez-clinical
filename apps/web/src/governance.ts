@@ -229,24 +229,16 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
  *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
  *  reason is required and Approve says how many and is pressed twice. */
 /** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `decision_role` and the live `delegation_ids` it may act under), the same ones approve_step enforces. */
-type Decision={can_decide?:boolean;decision_role?:string|null;delegation_ids?:string[]};
-export const decidesStep=(data:WorkspaceData)=>(data.review_progress as Decision|undefined)?.can_decide===true;
-async function stepAuthority(ctx:Context,data:WorkspaceData){
-  const d=(data.review_progress||{}) as Decision,ids=d.delegation_ids||[];
-  const own=decidesStep(data)&&!!d.decision_role&&hasAccess(ctx.me.roles,`ui.${d.decision_role}`);
-  // The delegation rows are read only for their labels (until when), when the server says one applies.
-  const options=ids.length?(await get<{delegations:Row[]}>('/api/review-delegations')).delegations.filter(x=>ids.includes(String(x.id))):[];
-  return {own:own||!ids.length,options,decides:decidesStep(data)};
-}
+ *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
+export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
 /** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
 export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
   notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
-export async function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
+export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
-  const {own,options,decides}=await stepAuthority(ctx,data);
-  // The Approve button shows only to whoever decides the step (app.ts); should one still be pressed, it is said, never an empty dialog.
-  if(!decides){notDecider(data);return;}
+  if(!decidesStep(data)){notDecider(data);return;}
+  const own=data.review_progress.can_decide_as_self===true,options=data.review_progress.decision_delegations||[];
+  if(!own&&!options.length){notDecider(data);return;}
   // SX-17: an amendment is approved as changes, not as a whole rota.
   const noun=w.base_publication_id?'Approve changes':'Approve rota';
   // One Approve at a time: a quick press while the address's own review opens finds it already open.
@@ -256,7 +248,7 @@ export async function approvalDialog(ctx:Context,data:WorkspaceData,summary:(for
   // L11: the review strip beside it already names the step; only what follows it is said here.
   formDialog(noun,pending?(later?`${plural(later,'more review step')} follow${later===1?'s':''} before it can be published.`:''):
     'Approve this version of the rota. Nobody who changed it or swaps in it can approve it.',form=>{
-      const delegation=select('Review authority',[...(own?[{value:'self',label:'Myself'}]:[]),...options.map(d=>({value:d.id,label:`Delegated: ${pending?.label||'this step'} · until ${dateTime(ctx,d.expires_at)}`}))],'self');
+      const delegation=select('Review authority',[...(own?[{value:'self',label:'Myself'}]:[]),...options.map(d=>({value:d.id,label:`Delegated: ${pending?.label||'this step'} · until ${dateTime(ctx,d.expires_at)}`}))],own?'self':'');
       // An independent approval needs no reason (maintenance: an optional note, never a fixed one); approving your own work
       // under a self-approval permission still needs a genuine reason.
       const self=data.reviewer_involved??[w.created_by,w.last_edited_by].includes(ctx.me.identity_id);
