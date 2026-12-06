@@ -9432,7 +9432,7 @@ function auditWords(action:string,n=1,e?:Row){
     return {noun,head,verb,what,chip,colour};
   }
   if(action==='account.invite'){
-    const what=n>1?`${n} people`:title?`“${title}”`:'a person';
+    const what=n>1?plural(n,'person','people'):title?`“${title}”`:'a person';
     return {noun,head,verb,what,chip,colour};
   }
   if(head==='account'&&n===1&&title&&/\bfor$/.test(verb))return {noun,head,verb,what:`“${title}”`,chip,colour};
