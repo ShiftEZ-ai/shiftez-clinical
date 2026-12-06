@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser import TEST_PASSWORD, browser, fonts_ready, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
 
@@ -259,7 +260,7 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
         context.close()
 
 
-def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(browser, live_server, h):
+def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(users_file, browser, live_server, h):
     """Phone (390x844) Access & approvals: secondary header actions keep visible labels, all three tabs and their count
     badges fit unclipped inside the tab bar, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
     the page sideways."""
@@ -331,7 +332,7 @@ def test_review_routes_urgent_card_matches_full_width_at_desktop(browser, live_s
         expect(main).to_have_attribute('data-loaded-tab', 'routes')
         above = main.locator('.route-default, .route-card').first
         urgent = main.locator('.urgent-route-state')
-        below = main.locator('[data-table="self-approval"]')
+        below = main.locator('.panel:has([data-table="self-approval"])')
         expect(above).to_be_visible()
         expect(urgent).to_be_visible()
         expect(below).to_be_visible()
