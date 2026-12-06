@@ -2,8 +2,8 @@ name: CI toolchain
 permissions:
   contents: read
 concurrency:
-  group: ci-toolchain-${{ github.run_id }}
-  cancel-in-progress: false
+  group: ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
     name: Build and verify the CI toolchain

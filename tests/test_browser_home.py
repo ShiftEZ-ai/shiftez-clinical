@@ -836,6 +836,42 @@ def test_a_server_fault_on_several_cards_is_said_once(browser, live_server, h):
         context.close()
 
 
+def test_staff_home_fills_coming_up_across_calendar_windows(browser, live_server, h):
+    person = h.get('staff', '/api/me')['person_id']
+    day = local_today()
+
+    def duty(offset, overnight=False):
+        starts = (day + timedelta(days=offset)).isoformat()
+        ends = (day + timedelta(days=offset + int(overnight))).isoformat()
+        return {'id': f'duty-{offset}', 'source_id': 'published-rota', 'kind': 'duty', 'person_id': person,
+                'start': f'{starts}T08:00:00+03:00', 'end': f'{ends}T12:00:00+03:00',
+                'services': [{'name': f'Clinic {offset}'}]}
+
+    boundary = duty(13, overnight=True)
+    windows = {0: [boundary], 14: [duty(20), boundary], 45: [duty(i) for i in range(51, 45, -1)],
+               76: [duty(78), duty(77)]}
+
+    def lookahead(route):
+        query = calendar_query(route.request.url) or {}
+        if query.get('person_id') != [person]:
+            return route.continue_()
+        offset = (date.fromisoformat(query['start'][0]) - day).days
+        route.fulfill(json={'events': windows[offset], 'pair_names': {}})
+
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        navigate(page, 'requests')
+        page.route('**/api/calendar?**', lookahead)
+        page.evaluate("history.replaceState(null, '', '#home')")
+        restart_app(page)
+        expect(page.locator('.home-hero')).to_contain_text('Clinic 13')
+        upcoming = page.get_by_role('region', name='Coming up')
+        expect(upcoming.locator('.home-duty-list .home-clinic')).to_have_text(
+            [f'Clinic {i}' for i in (20, 46, 47, 48, 49, 50, 51, 77)])
+    finally:
+        context.close()
+
+
 def test_a_later_failed_month_does_not_hide_the_next_duty(browser, live_server, h):
     """The look-ahead months are read together but judged in date order: a duty in the first month shows even when the
     second month's read fails."""
@@ -1136,5 +1172,33 @@ def test_a_rota_months_ahead_is_offered_for_review_on_home(browser, live_server,
         expect(dialog).to_be_visible()
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(page).to_have_url(re.compile('edit=' + re.escape(w['id'])))
+    finally:
+        context.close()
+
+
+def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h):
+    """S-03 (WCAG 1.4.10): at 390 px phone width the Home greeting wraps cleanly with zero ellipsis truncation
+    and zero horizontal page overflow."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, h.seed['identities']['staff']).display_name = 'Coordinator Example'
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE, phone_notice=True)
+    try:
+        navigate(page, 'home')
+        heading = page.locator('.topbar h1')
+        expect(heading).to_have_text(re.compile(r'^Good (morning|afternoon|evening), Coordinator$'))
+        metrics = heading.evaluate("""el => {
+          const style = getComputedStyle(el);
+          return {
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            textOverflow: style.textOverflow,
+            whiteSpace: style.whiteSpace,
+          };
+        }""")
+        assert metrics['scrollWidth'] <= metrics['clientWidth'] + 1, metrics
+        assert metrics['textOverflow'] != 'ellipsis', metrics
+        assert metrics['whiteSpace'] != 'nowrap', metrics
+        assert page.locator('.topbar').bounding_box()['height'] <= 64
+        no_horizontal_scroll(page)
     finally:
         context.close()

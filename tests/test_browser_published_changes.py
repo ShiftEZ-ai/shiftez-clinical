@@ -14,8 +14,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import FINDING_MESSAGES
 from packages.domain.time import now as clock_now
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .governance_support import identity
+from .test_browser import browser, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_schedule import show
 
 pytestmark = pytest.mark.browser
@@ -44,6 +46,7 @@ class FakeChanges:
     """maintenance in the documented shapes: one hidden change list, its revision, the urgent route and the commands sent."""
     def __init__(self, h, urgent=False, closes=False, reach=None):
         self.h, self.changes, self.revision, self.sent, self.prepared, self.closes = h, [], 1, [], 0, closes
+        self.error_count = 0
         self.reach = reach  # the counts the read gives a role that may send; None: omitted, as for any other role
         self.route = {'active': urgent, 'approver_count': 3}
         a, b, c = h.seed['people']
@@ -58,7 +61,7 @@ class FakeChanges:
                            blocked('p-ma', 'Grace Jensen', 'RULE', 'MIN_REST', 'Minimum rest: 9 h since the last duty, needs 11 h', True)]
 
     def set(self):
-        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': 0}} if self.changes else None,
+        return {'workspace': {'id': 'hidden', 'revision': self.revision, 'validation': {'error_count': self.error_count}} if self.changes else None,
                 'changes': [{**c, 'reach': self.reach} for c in self.changes] if self.reach else self.changes, 'urgent_route': self.route}
 
     def install(self, page):
@@ -99,7 +102,8 @@ class FakeChanges:
                     change['sessions'] = [{'id': payload['shift_id'], 'closed': False, 'closes_session': True,
                                            'open_places': 1, 'replace_available': True}]
             self.changes = [*self.changes, change]
-            reply = {'change': change, 'validation': {'error_count': 0, 'warning_count': 0, 'scope': 'published_changes'}, 'issues': {'added': []}}
+            reply = {'change': change, 'validation': {'error_count': self.error_count, 'warning_count': 0,
+                     'scope': 'published_changes'}, 'issues': {'added': []}}
         else:
             ids = ([c['id'] for c in self.changes if c['status'] == 'submitted'] if kind == 'publication.changes.withdraw'
                    else payload.get('change_ids') or ([payload['change_id']] if payload.get('change_id') else [c['id'] for c in self.changes if c['status'] == 'draft']))
@@ -165,7 +169,7 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         # One primary: the first who passes every rule; every Assign says whom.
         expect(panel.locator('.wk-cand .button.primary')).to_have_count(1)
         expect(panel.get_by_role('button', name='Assign Staff 03(test)')).to_have_class(re.compile('primary'))
-        expect(panel.get_by_role('button', name='Luca Davies')).to_be_visible()
+        expect(panel.get_by_role('button', name='Assign Keiko Stone', exact=True)).to_be_visible()
         # A published change never breaks a rule on purpose (maintenance has no override): not even an overridable one.
         expect(panel.get_by_role('button', name=re.compile('^Break rule and assign'))).to_have_count(0)
         assert fake.prepared == 1  # candidates come from the hidden draft's copy of the session
@@ -173,6 +177,10 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         panel.get_by_role('button', name='Assign Staff 03(test)').click()
         # Review: was / now, the scoped check, the route, who is told; the change is in the list, not sent.
         expect(panel.get_by_text('Passes every check')).to_be_visible()
+        scope = panel.get_by_role('button', name='What was checked')
+        expect(scope).to_have_attribute('data-tip', re.compile('This checks the sessions you changed'))
+        expect(scope).to_have_attribute('data-tip', re.compile('availability, eligibility, required skills, supervision, team lead or cover rules now affect'))
+        expect(scope).to_have_attribute('data-tip', re.compile('All other sessions keep their published checks'))
         expect(panel.locator('.change-summary')).to_contain_text('Staff 01(test) · leave')
         expect(panel.locator('.change-summary')).to_contain_text('Staff 03(test)')
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
@@ -196,6 +204,24 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         page.locator('.toast').get_by_role('button', name='Undo').click()
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
         assert fake.sent[-1][0] == 'publication.changes.withdraw' and set(fake.sent[-1][1]) == {'reason'}
+    finally:
+        context.close()
+
+
+def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live_server, h):
+    tomorrow, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    try:
+        fake = FakeChanges(h)
+        fake.error_count = 2
+        fake.install(page)
+        panel = open_session(page, h, tomorrow)
+        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        panel.get_by_role('button', name='Assign Staff 03(test)').click()
+        expect(panel.get_by_text('2 must-fix findings: fix these findings before sending the changes.', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='Send for approval')).to_be_disabled()
+        expect(panel.get_by_text('Passes every check')).to_have_count(0)
     finally:
         context.close()
 
@@ -255,6 +281,40 @@ def test_cancel_session_needs_a_reason_and_the_armed_confirm(browser, live_serve
         expect(page.locator('.toast').filter(has_text='Closing added to the changes')).to_be_visible()
         assert [(k, p['kind'], p['reason']) for k, p, _ in fake.sent] == [('publication.change', 'cancel', 'Clinic closed for an inspection')]
         expect(page.locator('.pc-chip')).to_have_text('1 change · not sent')
+    finally:
+        context.close()
+
+
+def test_a_programme_lead_who_is_also_staff_sees_a_published_duty_must_fix_in_its_panel(browser, live_server, h):
+    """Issue 2091: a programme lead reads the team's stored check, as the day header does. The live re-check answers an
+    account without publications.read_team as a staff member (own duties, no findings): it never stands in for that
+    check. (An admin inherits publications.read_team and reads the full live check.)"""
+    tomorrow, _ = published(h)
+    person = h.seed['people'][0]
+    identity(h, 'lead_staff', ['programme_lead', 'staff'], person=person)
+    words = FINDING_MESSAGES['NOT_ELIGIBLE']
+    context, page = sign_in(browser, live_server, 'lead_staff', DESKTOP)
+    try:
+        def stored_finding(route):  # the issued check holds a Must fix on the person's published duty
+            response = route_fetch(route)
+            body = response.json()
+            body['findings'] = [*body['findings'], *({'shift_id': s['id'], 'person_id': person, 'severity': 'error', 'code': 'NOT_ELIGIBLE',
+                                                      'message': words} for s in body['shifts'] if any(p['person_id'] == person for p in s['participants']))]
+            route.fulfill(response=response, json=body)
+        live = []
+
+        def live_check(route):
+            live.append(route.request.url)
+            route.fallback()
+        page.route('**/api/schedule/sessions?**', stored_finding)
+        page.route('**/api/publications/*/coverage', live_check)
+        panel = open_session(page, h, tomorrow)
+        expect(panel.get_by_role('heading', level=3, name='Checks')).to_be_visible()
+        expect(panel).to_contain_text(words)
+        expect(panel).not_to_contain_text('Passes every check')
+        # On main the schedule asked for the staff-shaped re-check while drawing (before its chips), and the panel then
+        # took its empty findings: the programme lead never asks for it.
+        assert live == []
     finally:
         context.close()
 

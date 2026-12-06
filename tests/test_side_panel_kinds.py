@@ -16,7 +16,7 @@ KINDS = {
     'calendar-protection', 'simplify-rules', 'feedback', 'rotation', 'trainee', 'date-set-dates', 'bulk-change',
     'timeline-item', 'report-duties', 'fix-list', 'close-away',
     # lists and drill-downs moved out of modal dialogs (C26)
-    'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes',
+    'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes', 'affected-duties',
     'matched-automatically', 'self-approved',
     # page panels (sidePanel)
     'auto-schedule', 'rules-in-context', 'schedule', 'day-summary', 'merge', 'notifications', 'published-changes',
@@ -60,6 +60,7 @@ DIALOGS = {
     ('app.ts', "'Keyboard shortcuts'"),
     ('app.ts', '`About ${brand().sho'),
     ('app.ts', "'Print sheet','',(bo"),
+    ('app.ts', "'Calendar subscripti"),  # the subscription panel's small form (one button, its link), as on Exports
     ('app.ts', 'actionLabel(c),c.sen'),
     ('app.ts', "'What this rule chan"),
     ('app.ts', "'Group similar rules"),  # a governed proposal form (LEAD-UIUX, C26)

@@ -1,7 +1,7 @@
 """Known failures never hide missing execution, stale entries or new regressions."""
 from copy import deepcopy
 from functools import partial
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ci"))
 import make_known_failures as ratchet
 import quarantine_registry
-from quarantine_registry import QUARANTINE, decode_registry, utc_today
+from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, decode_registry, utc_calendar_date, utc_today
 
 RED = "tests/test_sample.py::test_red"
 GREEN = "tests/test_sample.py::test_green"
@@ -321,7 +321,7 @@ def test_frozen_baseline_is_required_safe_and_hash_bound(tmp_path):
         ratchet.load_frozen_baseline(path)
     with pytest.raises(ValueError, match="Missing frozen baseline"):
         ratchet.preflight({"bootstrap": True, "base": None, "current": None}, smoke=False, limit=80,
-                          issue=123, expires_on=(datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+                          issue=123, expires_on=(utc_today() + timedelta(days=30)).isoformat(),
                           baseline_path=path)
     raw = json.dumps([RED]).encode()
     path.write_bytes(raw)
@@ -495,6 +495,9 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
         output = folder / "verdict"
         plan_path = folder / "plan.json"
         plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        nightly_config = folder / "ci/nightly-selection.json"
+        nightly_config.parent.mkdir()
+        nightly_config.write_text("{}\n", encoding="utf-8")
 
         root_evidence = json.loads(sources["ci/root-run-evidence.json"])
         root_evidence["counts"]["cleanup"] = 1  # The synthetic cleanup fixture has one measured failure.
@@ -603,6 +606,7 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
                 patch.setattr(reader, "datetime", PolicyClock)
             patch.setattr(ratchet, "utc_today", lambda: TODAY)
             patch.setattr(trusted_ci, "utc_today", lambda: date(2026, 11, 19))
+            patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(target, "git", git)
             patch.setattr(target.policy, "git", git)
             patch.setattr(target.policy, "event", lambda: data)
@@ -610,16 +614,14 @@ def trusted_result(monkeypatch, tmp_path, capsys, historical_verdict_sources):
             patch.setattr(target.policy, "accepted_dev_commit", lambda tree, tip: base)
             patch.setattr(target.policy, "read_file", read_file)
             patch.setattr(target.hardening, "load", lambda: {"canaries": False, "node_census": False})
-            settings = {"unit_shards": 1, "browser_shards": 1, "unstable_limit": 80,
-                        "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
+            settings = {"unit_shards": 1, "browser_shards": 1, "unit_workers": 1, "browser_workers": 1,
+                        "unstable_limit": 80, "unstable_issue": 1, "unstable_expires_on": "2026-12-19", "cleanup_issue": 1}
             if merge_group_shards is None:
                 patch.setattr(target, "settings", lambda **_: settings)
             else:
                 config = folder / "ci/bootstrap-settings.json"
-                config.parent.mkdir()
                 config.write_text(json.dumps({"schema": 1, **settings, "merge_group_shards": merge_group_shards}),
                                   encoding="utf-8")
-                patch.setattr(trusted_ci, "TRUSTED", folder)
             patch.setattr(sys, "argv", ["trusted_verdict", "--plan", str(plan_path), "--reports", str(folder / "reports"),
                                        "--output", str(output)])
             patch.delenv("GH_TOKEN", raising=False)
@@ -1429,7 +1431,7 @@ def test_bootstrap_class_is_checked_against_the_exported_baseline_file(tmp_path,
     removed.write_text(json.dumps({"schema": 1, "removed": []}))
     ctx = {"bootstrap": True, "base": None, "current": listing([RED]), "base_sha": "a" * 40}
     args = {"smoke": False, "limit": 80, "issue": 123,
-            "expires_on": (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat(),
+            "expires_on": (utc_today() + timedelta(days=30)).isoformat(),
             "baseline_path": baseline, "removed_path": removed}
     with pytest.raises(ValueError, match="class disagrees with the frozen baseline"):
         ratchet.preflight(ctx, **args)
@@ -1476,11 +1478,12 @@ def test_bootstrap_cli_produces_then_accepts_the_exact_add_only_file(tmp_path):
             receipt.update(sha=plan["sha"], tree=plan["tree"], plan_sha256=ratchet.digest(plan))
             path.write_text(json.dumps(receipt))
 
+    allowance_date = utc_calendar_date()
     env = {**os.environ, "GITHUB_RUN_ID": "fixture", "GITHUB_RUN_ATTEMPT": "1",
-           "GITHUB_EVENT_NAME": "workflow_dispatch"}
+           "GITHUB_EVENT_NAME": "workflow_dispatch", ALLOWANCE_DATE_ENV: allowance_date.isoformat()}
     command = [sys.executable, "ci/make_known_failures.py", "--plan", str(plan_path),
                "--reports", str(evidence), "--unstable-issue", "123", "--cleanup-issue", "456",
-               "--unstable-expires-on", (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat()]
+               "--unstable-expires-on", (allowance_date + timedelta(days=30)).isoformat()]
 
     def run(*extra):
         done = subprocess.run([*command, "--base-sha", base, *extra], cwd=repo, env=env,

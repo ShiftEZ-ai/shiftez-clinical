@@ -100,7 +100,7 @@ def test_preview_savepoint_restores_queued_evidence_revisions_and_cached_context
 
 
 def test_completed_preview_does_not_reuse_simulated_recipient_or_approval_context(h, monkeypatch):
-    def simulate(db, *args):
+    def simulate(db, *args, **kwargs):
         db.info["event_recipient_contexts"]["existing"]["name"] = "Simulated recipient"
         db.info["scheduling_fact_approval_goals"] = {"simulated-policy": {"revision": 2}}
         return [], [], []

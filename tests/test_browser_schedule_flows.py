@@ -183,19 +183,21 @@ def test_change_the_published_rota_opens_an_amendment_that_supersedes_it(browser
         fit.get_by_role('radio', name=re.compile('^Change the published rota')).check()
         dialog.get_by_role('button', name='Change the published rota', exact=True).click()
         amendment = page.get_by_role('dialog', name='Create amendment')
-        expect(amendment.get_by_label('Rota name', exact=True)).to_have_value('Amendment · October rota')
+        expect(amendment.get_by_label('Rota name', exact=True)).to_have_value('October rota')
         expect(amendment.get_by_label('First day', exact=True)).to_be_disabled()
         expect(amendment.get_by_label('First day', exact=True)).to_have_value('Sun 4 Oct 2026')
         expect(amendment.get_by_label('Last day', exact=True)).to_have_value('Tue 13 Oct 2026')
         amendment.get_by_role('button', name='Create draft', exact=True).click()
         expect(amendment).to_have_count(0, timeout=15000)
         settled(page)
-        w = created(h, 'Amendment · October rota')
+        w = next(x for x in h.get('coordinator', '/api/workspaces?limit=50&offset=0')['workspaces'] if x.get('base_publication_id') == pid)
         assert (w['starts_on'], w['ends_on'], w['base_publication_id']) == ('2026-10-04', '2026-10-14', pid)
         assert not any(x['name'] == 'Ignored name' for x in h.get('coordinator', '/api/workspaces?limit=50&offset=0')['workspaces'])
         pubs = submit_approve_publish(browser, live_server, h, page, w, 6)
         old = next(p for p in h.get('coordinator', '/api/publications')['publications'] if p['id'] == pid)
         assert not old['current'] and pubs[w['id']]['current'] and pubs[w['id']]['starts_on'] == '2026-10-04'
+        # The published amendment carries the rota's own name; the amendment shows in its status and history.
+        assert pubs[w['id']]['name'] == 'October rota'
         assert not errors, errors
     finally:
         context.close()

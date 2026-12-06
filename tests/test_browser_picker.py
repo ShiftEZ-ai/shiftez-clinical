@@ -4,10 +4,42 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES
 from .governance_support import second_department
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, expect_loaded, holding, live_server, sign_in, navigate, route_fetch  # noqa: F401
 from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
+
+
+def test_drafts_picker_survives_schedule_redraw_before_the_grid_mounts(browser, live_server, h):
+    draft = h.workspace("Picker draft")
+    context, page = sign_in(browser, live_server, "coordinator")
+    try:
+        days = "**/api/schedule/days*"
+        switcher = page.get_by_role("button", name="Switch draft · Picker draft", exact=True)
+        picker = page.get_by_role("dialog", name="Drafts", exact=True)
+        search = picker.get_by_role("combobox", name="Search Drafts")
+        with holding(page) as held:
+            held.hold(days)
+            with page.expect_request(days):
+                page.evaluate("route => location.hash = route", f"schedule/year/2026-10-04?edit={draft['id']}")
+            # The Year bar is usable while its calendar read is held and the body is still detached.
+            expect(page.locator("#main .planner-main")).to_have_count(0)
+            switcher.click()
+            search.fill("Picker")
+            old_switcher = switcher.element_handle()
+            page.evaluate("window.dispatchEvent(new Event('rota-recheck'))")
+            page.wait_for_function("button => !button.isConnected", arg=old_switcher)
+            expect(switcher).to_have_attribute("aria-expanded", "true")
+            expect(picker).to_be_visible()
+            expect(search).to_have_value("Picker")
+            expect(search).to_be_focused()
+            held.release(days)
+        expect_loaded(page, "schedule")
+        expect(search).to_be_focused()
+        navigate(page, "schedule/week/2026-10-04?edit=none")
+        expect(picker).to_have_count(0)
+    finally:
+        context.close()
 
 
 def test_popover_keyboard_selection_returns_focus_without_taking_it_from_the_next_control(browser, live_server, h):
@@ -292,11 +324,14 @@ def test_a_group_option_is_reached_and_chosen_by_keyboard(browser, live_server, 
         context.close()
 
 
-def synthetic_people(h):
-    """Ten people added out of name order, one of them in lower case. None holds a rank, so they share one group."""
+def synthetic_people(h, *, ranked=False):
+    """Ten people added out of name order, one in lower case, all in the same picker group."""
     name = lambda n: f'synthetic person {n}' if n == 3 else f'Synthetic person {n}'
     for n in (7, 10, 2, 9, 1, 4, 8, 3, 6, 5):
-        h.configure('people', {'display_name': name(n)})
+        person = h.configure('people', {'display_name': name(n)})['record']
+        if ranked:
+            h.command('coordinator', 'membership.create', {'person_id': person['id'],
+                'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
     return [name(n) for n in range(1, 11)]
 
 
@@ -328,13 +363,27 @@ def test_the_participant_picker_lists_people_by_name_whatever_order_they_were_ad
 
 
 def test_the_invite_profile_picker_lists_people_by_name_whatever_order_they_were_added(users_file, browser, live_server, h):
-    expected = synthetic_people(h)
+    expected = synthetic_people(h, ranked=True)
+    unranked = 'Synthetic person without a rank'
+    h.configure('people', {'display_name': unranked})
     context, page = sign_in(browser, live_server, 'admin')
     try:
+        def access_with_provider(route):
+            response = route_fetch(route)
+            assert response.ok
+            route.fulfill(response=response, json={**response.json(), 'institutional_provider': {
+                'issuer': 'https://identity.example.test', 'enabled': True}})
+
+        page.route('**/api/access', access_with_provider)
         navigate(page, 'access/people')
-        page.get_by_role('button', name='Invite person', exact=True).click()
-        page.get_by_role('dialog').get_by_label('Their staff profile', exact=True).click()
-        assert listed(page.locator('.picker')) == expected
+        for action in ('Invite person', 'Add institutional sign-in'):
+            page.get_by_role('button', name=action, exact=True).click()
+            page.get_by_role('dialog').get_by_label('Their staff profile', exact=True).click()
+            picker = page.locator('.picker')
+            assert listed(picker) == expected
+            expect(picker.get_by_role('option', name=unranked, exact=True)).to_have_count(0)
+            page.keyboard.press('Escape')
+            page.keyboard.press('Escape')
     finally:
         context.close()
 

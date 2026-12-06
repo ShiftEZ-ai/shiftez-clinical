@@ -16,7 +16,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import add_department_people, developer, identity
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, fonts_ready, wait_held, wait_until  # noqa: F401
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
@@ -137,11 +137,42 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
     target = person(h)  # staff: their own record; everyone else: a colleague
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     reads = []
-    page.on('request', lambda r: reads.append(r.url) if '/api/' in r.url else None)
+    boot_reads = []
+    badge_requests = []
+    badge_done = []
+    reloaded = False
+
+    def on_request(r):
+        nonlocal reloaded
+        if r.is_navigation_request() and r.frame == page.main_frame:
+            reloaded = True
+            boot_reads.clear()
+            badge_requests.clear()
+            badge_done.clear()
+        elif '/api/' in r.url:
+            reads.append(r.url)
+            if reloaded:
+                boot_reads.append(r.url)
+                if '/api/notifications?limit=1' in r.url:
+                    badge_requests.append(r)
+
+    def on_response(r):
+        if r.request in badge_requests:
+            badge_done.append(r.status)
+
+    page.on('request', on_request)
+    page.on('response', on_response)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         stored_theme(page, theme)
+        wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
+        requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
+        if role in ('admin', 'coordinator', 'approver', 'staff'):
+            assert requests_badge, boot_reads
+        else:
+            assert not requests_badge, boot_reads
+        assert not [u for u in boot_reads if any(f in u for f in FORBIDDEN[role])], boot_reads
         reads.clear()
         panel = open_person(page, target)
         tabs = panel.get_by_role('tab')
@@ -220,6 +251,140 @@ def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser,
         expect(section(panel, 'Skills').locator('.ph-row').filter(has_text='Profile clinic skill')).to_contain_text(clinic['name'])
         no_page_overflow(page)
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('credential', ['eligibility', 'skill'])
+def test_published_credential_impact_is_a_warning_with_undo(browser, live_server, h, credential):
+    from .test_published_operational import _role_amendment, two_person_duty_amendment
+
+    catalogue = h.get('credentialer', '/api/catalogues')
+    if credential == 'eligibility':
+        two_person_duty_amendment(h)
+        label, verb = 'Clinics', 'End'
+        preview_text = '1 published duty would need cover:'
+        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
+    else:
+        _role_amendment(h, 'supervisor')
+        label, verb = 'Skills', 'Revoke'
+        preview_text = 'This preview can only show duties on your schedule.'
+        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        panel = open_person(page, person(h))
+        section(panel, label).get_by_role('button', name=f'{verb} {name}', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'{verb} {name}')
+        dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
+        dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
+        expect(dialog).to_contain_text(preview_text)
+        dialog.get_by_role('button', name=verb, exact=True).click()
+        warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_server, h):
+    from .test_published_operational import _role_amendment
+
+    _role_amendment(h, 'supervisor')
+    p = person(h)
+    skill = next(row for row in h.get('credentialer', '/api/catalogues')['capabilities']
+                 if row['id'] == h.seed['supervisor_capability'])
+    context, page = sign_in(browser, live_server, 'credentialer')
+    try:
+        panel = open_person(page, p)
+        section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
+        confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
+        confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
+        expect(confirm).to_contain_text('This preview can only show duties on your schedule.')
+        confirm.get_by_role('button', name='Revoke', exact=True).click()
+        expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        page.get_by_role('button', name='View affected duties').click()
+        impact = page.get_by_role('region', name='Affected published duties')
+        duties = impact.locator('.impact-list li')
+        expect(duties).to_have_count(1)
+        expect(duties.first).to_contain_text('Dated cover qualification')
+        expect(duties.first).to_contain_text('6 Oct 2026')
+        assert impact.evaluate('n => n.contains(document.activeElement)')
+        page.keyboard.press('Escape')
+        expect(impact).to_have_count(0)
+        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
+                             " || a?.textContent?.trim() === 'View affected duties'; }")
+    finally:
+        context.close()
+
+
+def test_granting_a_skill_opens_the_affected_published_duties(browser, live_server, h):
+    p = person(h)
+    plain_skill = h.configure('capabilities', {'name': 'Synthetic plain grant skill', 'starts_on': '2020-01-01'})['record']
+    impact_skill = h.configure('capabilities', {'name': 'Synthetic impact grant skill', 'starts_on': '2020-01-01'})['record']
+    context, page = sign_in(browser, live_server, 'credentialer')
+
+    def with_grant_impact(route):
+        payload = route.request.post_data_json if route.request.method == 'POST' else None
+        if not isinstance(payload, dict) or payload.get('kind') != 'grant.create':
+            return route.continue_()
+        reply = route.fetch()
+        body = reply.json()
+        if (payload.get('payload') or {}).get('capability_id') == impact_skill['id']:
+            body['published_impact'] = {
+                'count': 1,
+                'sessions': [{
+                    'person': p['display_name'],
+                    'type': 'Dated cover qualification',
+                    'start': '2026-10-06T08:00:00+00:00',
+                    'end': '2026-10-06T16:00:00+00:00',
+                }],
+            }
+        else:
+            body['published_impact'] = {'count': 0, 'sessions': []}
+        route.fulfill(response=reply, json=body)
+
+    try:
+        page.route('**/api/commands', with_grant_impact)
+        panel = open_person(page, p)
+
+        # Empty published_impact keeps the normal success toast without an affected-duties panel action.
+        section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(plain_skill['id'])
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic plain qualification')
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        plain_toast = page.locator('.toast.success').filter(has_text='Skill granted.')
+        expect(plain_toast).to_be_visible()
+        expect(plain_toast).not_to_contain_text('The coordinators are told.')
+        expect(plain_toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        expect(plain_toast.get_by_role('button', name='View affected duties', exact=True)).to_have_count(0)
+        plain_toast.get_by_role('button', name='Dismiss message', exact=True).click()
+
+        # Non-empty published_impact shows the warning notice with Undo and opens the shared docked panel.
+        section(panel, 'Skills').get_by_role('button', name='Grant skill', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Grant skill')
+        dialog.get_by_label('Skill', exact=True).select_option(impact_skill['id'])
+        dialog.get_by_label('Evidence you checked', exact=True).fill('Synthetic impact qualification')
+        dialog.locator('.form-footer button[type=submit]').click()
+        expect(dialog).to_have_count(0)
+        warning = page.locator('.toast.warning').filter(
+            has_text='Skill granted. 1 published duty affected. The coordinators are told.'
+        )
+        expect(warning).to_be_visible()
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        warning.get_by_role('button', name='View affected duties', exact=True).click()
+        impact = page.get_by_role('region', name='Affected published duties')
+        expect(impact).to_contain_text(f"{p['display_name']}’s 1 published duty affected.")
+        duties = impact.locator('.impact-list li')
+        expect(duties).to_have_count(1)
+        expect(duties.first).to_contain_text('Dated cover qualification')
+        expect(duties.first).to_contain_text('6 Oct 2026')
+        assert impact.evaluate('n => n.contains(document.activeElement)')
+        page.keyboard.press('Escape')
+        expect(impact).to_have_count(0)
+        assert page.evaluate("() => { const a = document.activeElement; return a?.id === 'main'"
+                             " || a?.textContent?.trim() === 'View affected duties'; }")
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
@@ -743,5 +908,45 @@ def test_person_schedule_reads_rotations_older_than_the_catalogue(browser, live_
             panel.get_by_role('tab', name='Schedule', exact=True).click()
             work_dates(panel, '2024-01-01', '2024-01-31')
             expect(section(panel, 'Rotations')).to_contain_text(text)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}],
+                         ids=['desktop-1440', 'phone-390'])
+def test_person_overview_add_contact_and_more_share_one_compact_row(browser, live_server, h, viewport):
+    """Person profile Overview (#people?open=...): Add contact and More sit side by side on one compact horizontal
+    action row at both 1440px and 390px without horizontal overflow."""
+    p = person(h)
+    context, page = sign_in(browser, live_server, 'admin', viewport=viewport)
+    try:
+        navigate(page, f"people?open={p['id']}")
+        panel = page.get_by_role('region', name=p['display_name'], exact=True)
+        expect(panel).to_be_visible()
+        expect(panel.locator('.pc .loading')).to_have_count(0)
+        add_btn = panel.get_by_role('button', name='Add contact', exact=True)
+        more_btn = panel.get_by_role('button', name='More', exact=True)
+        expect(add_btn).to_be_visible()
+        expect(more_btn).to_be_visible()
+        fonts_ready(page)
+
+        add_box = add_btn.bounding_box()
+        more_box = more_btn.bounding_box()
+        assert add_box and more_box
+        add_mid_y = add_box['y'] + add_box['height'] / 2
+        more_mid_y = more_box['y'] + more_box['height'] / 2
+        assert abs(add_mid_y - more_mid_y) <= 4, (add_box, more_box)
+        assert add_box['y'] < more_box['y'] + more_box['height'] and more_box['y'] < add_box['y'] + add_box['height']
+        assert add_box['x'] + add_box['width'] < more_box['x'], (add_box, more_box)
+        if viewport['width'] <= 720:
+            assert add_box['height'] >= 43.5 and more_box['height'] >= 43.5, (add_box, more_box)
+        no_page_overflow(page)
+
+        more_btn.click()
+        body = panel.locator('.pc-more-body')
+        expect(body).to_be_visible()
+        body_box = body.bounding_box()
+        assert body_box and body_box['y'] >= max(add_box['y'] + add_box['height'], more_box['y'] + more_box['height']) - 1
+        no_page_overflow(page)
     finally:
         context.close()

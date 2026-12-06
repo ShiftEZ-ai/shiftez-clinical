@@ -89,7 +89,8 @@ def test_bulk_flush_conflict_is_a_row_issue_and_atomic_failed_index(h, monkeypat
     monkeypatch.setattr(commands, "dispatch", conflicting)
     value = people_change(h)
     value["items"][1]["changes"][0]["value"] = "Synthetic conflict"
-    before = h.get("coordinator", "/api/catalogues")["people"]
+    path = "/api/catalogues?include=people&people_scope=department"
+    before = h.get("coordinator", path)["people"]
     check = preview(h, "coordinator", value)
     assert check["items"][1]["result"] == "problem"
     issue = check["items"][1]["issues"][0]
@@ -97,7 +98,7 @@ def test_bulk_flush_conflict_is_a_row_issue_and_atomic_failed_index(h, monkeypat
     result = h.command("coordinator", "bulk.apply", value, status=409)
     assert result["error"]["code"] == "INTEGRITY_CONFLICT"
     assert result["error"]["details"]["failed_index"] == 1
-    assert h.get("coordinator", "/api/catalogues")["people"] == before
+    assert h.get("coordinator", path)["people"] == before
 
 
 @pytest.mark.parametrize("malformed", [{"action": "tag"}, {"action": "tag", "value": {"unexpected": []}}])

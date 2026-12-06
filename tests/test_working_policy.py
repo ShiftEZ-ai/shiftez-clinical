@@ -36,6 +36,26 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("body", [
+    "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+])
+def test_pr_body_accepts_documented_section_formats(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (None, "What, Why, Test, Changelog"),
+    ("## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
+])
+def test_pr_body_requires_all_visible_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
 def git_bash():
     return 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
 
@@ -570,11 +590,56 @@ def pytest_runtest_makereport(item, call):
             self.assertIn("needs.checks.result == 'success'", jobs[job]["if"])
         standalone = yaml.load((workflows / "working-policy.yml").read_bytes(), Loader=yaml.BaseLoader)
         standalone_steps = standalone["jobs"]["policy"]["steps"]
-        self.assertIn("python -I .github/scripts/working_policy.py guard", [step.get("run") for step in standalone_steps])
-        self.assertEqual(next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")["env"], guard_env)
+        standalone_guard = next(s for s in standalone_steps if s.get("name") == "Enforce target policy without executing PR code")
+        self.assertEqual(
+            standalone_guard,
+            {
+                "name": "Enforce target policy without executing PR code",
+                "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
+                "run": (
+                    'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
+                    '  workdir="$PWD"\n'
+                    '  cd "$CI_MERGE_GROUP_LIVENESS"\n'
+                    '  exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"\n'
+                    'fi\n'
+                    'python -I .github/scripts/working_policy.py guard\n'
+                ),
+            },
+        )
+        self.assertIn("edited", standalone["on"]["pull_request"]["types"])
+        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
+
+    def test_generated_contract_recovery_only_uploads_the_two_files_on_pr_failure(self):
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+        static = workflow["jobs"]["static"]
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+
+        steps = static["steps"]
+        index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
+        check, regenerate, upload = steps[index:index + 3]
+        self.assertEqual(check, {
+            "name": "Generated contracts", "id": "contracts", "run": "python scripts/generate_contracts.py --check",
+        })
+        self.assertEqual(regenerate, {
+            "name": "Regenerate contracts for the author", "id": "regenerate-contracts",
+            "if": "failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'",
+            "run": "python scripts/generate_contracts.py",
+        })
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual({key: value for key, value in upload.items() if key != "uses"}, {
+            "if": "failure() && steps.regenerate-contracts.outcome == 'success'",
+            "with": {
+                "name": "generated-contracts-${{ github.run_attempt }}",
+                "path": "candidate/apps/web/src/generated.ts\ncandidate/packages/contracts/public-schemas.json\n",
+                "if-no-files-found": "error",
+            },
+        })
 
     def run_checks_guard_step(self, guard_source, branch="dev", tier1_path=".github/workflows/ci.yml"):
         import yaml
@@ -1384,10 +1449,28 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         with self.assertRaisesRegex(ValueError,'New failures outside'):
             self.exercise_verdict_materialization('dev',real_reader=True,still_fails=True)
 
+    def test_hosted_census_uses_the_same_rename_proof_for_pr_and_queue(self):
+        before = b'def test_a():\n    assert len("x") == 1\n'
+        renamed = before.replace(b'test_a', b'test_renamed')
+        changed = renamed.replace(b"==", b">=")
+        profile = verifier.hardening.load()
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": True}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed),
+                                                              census_external_change=True)
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": False}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
+
     def exercise_verdict_materialization(self, branch, *, real_reader=False, still_fails=False, event="pull_request",
                                          old_base_pr=False, replicas=(1,), renew_expiry=False,
                                          quarantine_rows=(), quarantine_input=b"[]", expired_summary=None,
-                                         quarantine_node_disappears=False, recovered=None, default="dev"):
+                                         quarantine_node_disappears=False, recovered=None, default="dev",
+                                         census_sources=None, census_external_change=False):
         base, candidate, trusted, tree = (c * 40 for c in "abcd")
         if event == "workflow_dispatch": base = candidate
         head = "7" * 40
@@ -1395,6 +1478,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         target = "9" * 40 if release else base
         payload = {"before": base, "repository": {"full_name": "ShiftEZ-ai/shiftez-clinical", "default_branch": default},
                    "pull_request": {"base": {"ref": branch, "sha": target}, "head": {"sha": head}}}
+        if event == "merge_group":
+            payload["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": target, "head_sha": candidate}
         plan = {"sha": candidate, "tree": tree, "base_sha": base, "smoke": False, "replicas": list(replicas),
                 "suites": {"unit": {"shards": [{"files": ["tests/test_a.py"]}]},
                            "browser": {"shards": [{"files": ["tests/test_browser_a.py"]}]}}}
@@ -1437,9 +1522,13 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if name == policy.QUARANTINE_RETIRED:
                 return b"[]"
             if name == 'ci/removed-tests.json':return b'{"schema":2,"removed":[],"removed_nodes":[]}'
+            if name == "tests/test_a.py" and census_sources:
+                return dict(zip((base, candidate), census_sources))[revision]
             return json.dumps({"origin": revision}).encode()
         def fake_git(*args):
             if args[0] == "ls-tree": return inventory
+            if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
+                return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()
@@ -1454,6 +1543,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             folder = Path(temporary).resolve()
             trusted_root = folder / "trusted"
             (trusted_root / "ci").mkdir(parents=True)
+            (trusted_root / "ci/nightly-selection.json").write_text("{}\n", encoding="utf-8")
             config = {"unit_shards": 1, "browser_shards": 1, "unstable_limit": 80, "unstable_issue": 1,
                       "unstable_expires_on": "2099-01-01", "cleanup_issue": 1}
             self.assertTrue(folder.is_relative_to(scratch_root))
@@ -1472,6 +1562,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             maker.canonical_node=lambda n:n
             maker.SAFE_NODE = re.compile(r"tests/.+::test_.+")
             observed = {"tests/test_a.py::test_a": "passed", "tests/test_browser_a.py::test_a": "passed"}
+            if census_sources:
+                observed["tests/test_a.py::test_renamed"] = observed.pop("tests/test_a.py::test_a")
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
@@ -1522,13 +1614,29 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
                    "UNIT_COUNT": "1", "BROWSER_COUNT": "1", "GITHUB_RUN_ID":"1", "GITHUB_RUN_ATTEMPT":"1"}
-            with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit"), patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
-                 patch.object(verifier, "settings", return_value=config), \
-                 patch.dict(sys.modules, {"make_known_failures": maker}), patch.object(verifier, "git", side_effect=fake_git), \
-                 patch.object(policy, "git", fake_git), patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted) as fetched, \
-                 patch.object(policy, "accepted_dev_commit", return_value=base), \
-                 patch.object(policy, "event", return_value=payload), \
-                 patch.object(policy, "read_file", side_effect=object_read), contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(node_census, "base_nodes", return_value={
+                    "tests/test_a.py::test_a", "tests/test_browser_a.py::test_a"}))
+                stack.enter_context(patch.object(node_census, "removed_nodes", return_value=set()))
+                emit_census = stack.enter_context(patch.object(node_census, "emit"))
+                import trusted_ci as trusted_ci_mod
+                stack.enter_context(patch.object(verifier, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(trusted_ci_mod, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(canaries, "verify_directory"))
+                stack.enter_context(patch.object(sys, "argv", argv))
+                stack.enter_context(patch.object(sys, "path", list(sys.path)))
+                stack.enter_context(patch.dict(os.environ, env))
+                stack.enter_context(patch.object(verifier, "rename_context", return_value=True))
+                stack.enter_context(patch.object(verifier, "settings", return_value=config))
+                stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
+                stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
+                stack.enter_context(patch.object(policy, "git", fake_git))
+                fetched = stack.enter_context(
+                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
+                stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
+                stack.enter_context(patch.object(policy, "event", return_value=payload))
+                stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 if old_base_pr:
                     import trusted_ci
                     with patch.object(trusted_ci, "settings", return_value=config), \
@@ -1542,6 +1650,11 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                             verifier.main()
                 else:
                     verifier.main()
+                census_enabled = verifier.hardening.load()["node_census"]
+                if census_sources and census_enabled:
+                    self.assertEqual(emit_census.call_args.args[0]["renamed"], ["tests/test_a.py::test_renamed"])
+                if not census_enabled:
+                    emit_census.assert_not_called()
                 if verifier.hardening.load()["canaries"]:
                     canaries.verify_directory.assert_called_once_with(
                         reports, allow_product_errors=True, partial=False, allow_retry=first_attempt_gate(plan))
@@ -1554,9 +1667,11 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
+                             if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads
-                                if name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
-            self.assertTrue(all(name in policy.LISTS for _, name in reads))
+                                if name in policy.LISTS and name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
             return fetched.call_args_list
 
 
@@ -1583,26 +1698,38 @@ class BootstrapControlTests(unittest.TestCase):
                 self.assertEqual(scope['id'], 'affected-scope')
                 self.assertEqual(scope['if'].strip(),
                                  "github.event_name == 'pull_request' && steps.bootstrap.outputs.bootstrap == 'false'"
+                                 " && steps.select.outputs.pr_unit_only != 'true'"
                                  " && steps.select.outputs.trusted_sha == github.event.pull_request.base.sha")
                 self.assertLess(context_index + 1, plan_index)
-                plan, upload = checks[plan_index:plan_index + 2]
-                self.assertEqual(plan['id'], 'plan')
+                plan = checks[plan_index]
+                packed = next(step for step in checks if step.get('id') == 'shard-plan')
+                upload_index = next(i for i, step in enumerate(checks)
+                                    if step.get('with', {}).get('name') == 'ci-plan-${{ github.run_attempt }}')
+                upload = checks[upload_index]
                 self.assertEqual(plan['if'], "steps.affected-scope.outputs.scope == ''")
                 self.assertEqual(upload['if'], plan['if'])
+                self.assertEqual(packed['if'],
+                                 "github.event_name == 'pull_request'"
+                                 " && github.event.pull_request.base.ref == github.event.repository.default_branch"
+                                 " && steps.affected-scope.outputs.scope == ''"
+                                 " && steps.bootstrap.outputs.bootstrap != 'true'")
+                self.assertLess(plan_index, checks.index(packed))
+                self.assertLess(checks.index(packed), upload_index)
                 self.assertTrue(plan['run'].startswith('python3 -I -S "$GITHUB_WORKSPACE/.trusted-controls/'))
-                self.assertEqual(upload['with']['name'], 'ci-plan-${{ github.run_attempt }}')
                 for name_after_plan in ('Install the committed runtime pins', 'Install hash-locked dependencies',
                                         'Build web assets and compiled client modules'):
-                    self.assertIn(name_after_plan, [step.get('name') for step in checks[plan_index + 2:]])
+                    self.assertIn(name_after_plan, [step.get('name') for step in checks[upload_index + 1:]])
             for job in doc['jobs'].values():
                 steps = job.get('steps', [])
                 for index, step in enumerate(steps):
                     if step.get('id') != 'bootstrap': continue
                     count += 1
                     fallback = steps[index + 1]
+                    primary = next(prior for prior in reversed(steps[:index])
+                                   if prior.get('uses', '').startswith('actions/checkout@'))
                     self.assertEqual(fallback['if'], "steps.bootstrap.outputs.bootstrap == 'true'")
                     self.assertEqual(fallback['with']['ref'], '${{ github.event.pull_request.head.sha }}')
-                    self.assertEqual(fallback['with'].get('path'), steps[index - 1]['with'].get('path'))
+                    self.assertEqual(fallback['with'].get('path'), primary['with'].get('path'))
                     self.assertEqual(fallback['with']['persist-credentials'], 'false')
                     script = ('.trusted-controls/' if fallback['with'].get('path') else '') + '.github/scripts/'
                     script += 'working_policy.py' if name == 'working-policy.yml' else 'trusted_ci.py'
@@ -1676,6 +1803,59 @@ class BootstrapControlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verifier.bootstrap_verdict({'replicas':replicas}, Path('.'), Path('.'), 'b'*40,
                                                'a'*40, 'a'*40, maker, {'canaries':False,'node_census':False})
+
+    def test_bootstrap_checks_new_removal_rows_against_collected_tests(self):
+        import make_known_failures as maker
+        base, head = "a" * 40, "b" * 40
+        source = "tests/test_a.py"
+        old, renamed, kept = (f"{source}::test_{name}" for name in ("old", "renamed", "kept"))
+        removed_code = b"def test_kept():\n    assert True\n"
+        before_code = b"def test_old():\n    assert True\n\n" + removed_code
+        renamed_code = before_code.replace(b"test_old", b"test_renamed")
+        old_ledger = b'{"schema":1,"removed":[]}'
+        empty = b'{"schema":2,"removed":[],"removed_nodes":[]}'
+
+        def removal(node):
+            return json.dumps({"schema": 2, "removed": [], "removed_nodes": [
+                {"node": node, "owner": "test-owner", "reason": "Reviewed removal"}]}).encode()
+
+        cases = (
+            ("initial_kept", None, removal(kept), renamed_code, {renamed, kept}, "only add nodes"),
+            ("initial_renamed", None, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("appended_renamed", empty, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("unlisted_renamed", None, empty, renamed_code, {renamed, kept}, "Unlisted disappeared"),
+            ("initial_removed", None, removal(old), removed_code, {kept}, None),
+            ("existing_reviewed", removal(old), removal(old), removed_code, {kept}, None),
+            ("legacy_unchanged", old_ledger, old_ledger, before_code, {old, kept}, None),
+        )
+        for name, previous, candidate, after_code, collected, refusal in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+                root = Path(folder)
+                files = {(head, policy.KNOWN): None, (base, source): before_code, (head, source): after_code,
+                         (base, "ci/removed-tests.json"): previous, (head, "ci/removed-tests.json"): candidate}
+                runs = [{node: "passed" for node in collected}] * 2
+                def git(*args):
+                    if args[0] == "diff":
+                        return b".github/scripts/trusted_ci.py\0ci/removed-tests.json\0tests/test_a.py\0"
+                    return b"tests/test_a.py\0"
+                with patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}), \
+                     patch.object(policy, "read_file", side_effect=lambda revision, path: files[revision, path]) as read, \
+                     patch.object(verifier, "git", side_effect=git), \
+                     patch.object(node_census, "base_nodes", return_value={old, kept}), \
+                     patch.object(maker, "collect_reports", return_value=runs):
+                    args = ({"replicas": [1, 2], "tree": "c" * 40}, root, root / "out", head, base, base,
+                            maker, {"canaries": False, "node_census": True})
+                    if refusal is None:
+                        verifier.bootstrap_verdict(*args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, refusal):
+                            verifier.bootstrap_verdict(*args)
+                self.assertIn((base, "ci/removed-tests.json"), [call.args for call in read.call_args_list])
+                self.assertEqual((root / "out/verdict.json").is_file(), refusal is None)
+                if refusal is None:
+                    census = json.loads((root / "out/node-census.json").read_bytes())
+                    self.assertEqual(census["removed"], sorted({old, kept} - collected))
+                    self.assertEqual(census["renamed"], [])
 
 
     def test_findings_request_the_control_label_only_for_tier1_rows(self):
