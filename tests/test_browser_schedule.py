@@ -416,8 +416,8 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
         month = page.get_by_role('region', name='Month view')
         if phone:  # the month as a day list
             mine = month.get_by_role('region', name=re.compile('^4 Oct 2026')).get_by_role('button', name=re.compile('Clinical review session'))
-            # 6 Oct (a colleague's duty) and 15 Oct (a draft) are empty for staff: one folded run of empty days.
-            expect(month.locator('.ag-gap').filter(has_text='Mon 5 Oct – Sat 31 Oct')).to_contain_text('27 days without sessions')
+            # 6 Oct (a colleague's duty) and 15 Oct (a draft) are empty for staff: personal wording, never "without sessions".
+            expect(month.locator('.ag-gap').filter(has_text='Mon 5 Oct – Sat 31 Oct')).to_contain_text('27 days without duties')
         else:  # the week grid once per week
             mine = month.get_by_role('gridcell', name=re.compile(r'^4 Oct 2026 · ')).locator('.pchip')
             expect(mine).to_have_count(1)

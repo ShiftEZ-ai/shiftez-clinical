@@ -261,6 +261,70 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
         context.close()
 
 
+@pytest.mark.parametrize('viewport,scheme', [
+    pytest.param({'width': 1440, 'height': 900}, 'light', id='desktop-light'),
+    pytest.param({'width': 390, 'height': 844}, 'dark', id='phone-dark'),
+])
+def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass(
+        browser, live_server, h, published_absence_case, viewport, scheme):
+    """Issue 2823: staff coverage withholds planner findings, so opening an affected published duty
+    keeps the leave warning and never claims the duty passes every check."""
+    case = published_absence_case
+    own_name = case['names'][case['person_id']]
+    other_name = case['names'][case['other_person_id']]
+    staff_live = h.get('staff', '/api/publications/' + case['publication_id'] + '/coverage')['evaluation']
+    team_live = h.get('coordinator', '/api/publications/' + case['publication_id'] + '/coverage')['evaluation']
+    assert staff_live['findings'] == []
+    assert any(f['shift_id'] == case['shift_id'] and f['severity'] == 'error' for f in team_live['findings'])
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport, color_scheme=scheme)
+    try:
+        navigate(page, 'schedule/week/2026-10-06')
+        grid = page.locator('#schedule-view[data-live-checked]')
+        expect(grid).to_be_attached()
+        if viewport['width'] >= 1024:
+            duty = grid.locator(f'button.pchip[data-assignment][data-shift="{case["shift_id"]}"]').first
+            expect(duty).to_be_visible()
+            duty.hover()
+            card = page.get_by_role('tooltip')
+            expect(card).to_be_visible()
+            expect(card).to_contain_text(own_name)
+            expect(card).not_to_contain_text('Rules: all pass')
+            expect(card).not_to_contain_text('Rules: not checked yet')
+            duty.click()
+        else:
+            duty = grid.locator(f'button.ag-item[data-session="{case["shift_id"]}"]').first
+            expect(duty).to_be_visible()
+            duty.click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        expect(panel.locator('.clash-note')).to_be_visible()
+        expect(panel.locator('.clash-note')).to_contain_text('Someone on this session is away.')
+        expect(panel.locator('.clash-note')).to_contain_text(own_name)
+        expect(panel).not_to_contain_text('Passes every check')
+        expect(panel).not_to_contain_text('Not checked yet')
+        expect(panel.get_by_role('heading', name='Checks', exact=True)).to_have_count(0)
+        expect(panel).not_to_contain_text(other_name)
+        expect(panel).not_to_contain_text('PRIVATE_OTHER_ISSUED_ABSENCE')
+    finally:
+        context.close()
+    if viewport['width'] >= 1024:
+        # Coordinator checks stay intact on the same affected published duty.
+        context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport, color_scheme=scheme)
+        try:
+            navigate(page, 'schedule/week/2026-10-06?edit=none')
+            grid = page.locator('#schedule-view[data-live-checked]')
+            expect(grid).to_be_attached()
+            grid.locator(f'button.pchip[data-assignment][data-shift="{case["shift_id"]}"]').first.click()
+            panel = page.locator('.dock-panel')
+            expect(panel).to_be_visible()
+            expect(panel.locator('.clash-note')).to_contain_text('Someone on this session is away.')
+            expect(panel.get_by_role('heading', name='Checks', exact=True)).to_be_visible()
+            expect(panel.locator('.iss-row.error').first).to_be_visible()
+            expect(panel).not_to_contain_text('Passes every check')
+        finally:
+            context.close()
+
+
 def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
     leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     pub, amendment = two_person_duty_amendment(h, end=duty_end)

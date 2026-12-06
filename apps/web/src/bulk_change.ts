@@ -51,7 +51,7 @@ export type BulkRun={
   /** How the list names a record (its row's first column), for Preview and Results. */labelOf?:(id:string)=>string;
   /** The list's row of a record (as read from the server): the Change form's "now" values and Group by person /
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
-  /** What the toast says once applied ({n}: how many changed), instead of "N records changed". */message?:string;
+  /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
   /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean};
 
 // ---- Words and tones (one each) ----
@@ -249,7 +249,7 @@ async function applyNow(run:BulkRun,body:BulkBody,p:Preview){
 const changedIds=(reply:Reply)=>reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').map(r=>String(r.target_id||r.record?.id||'')).filter(Boolean);
 function said(run:BulkRun,reply:Reply){
   const changed=reply.items.filter(r=>r.result==='changed'||r.result==='ready'||r.result==='fixed').length,waiting=reply.items.filter(r=>r.result==='waiting').length,kept=reply.staged_count||0;
-  return [changed?run.message?run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
+  return [changed?run.message?typeof run.message==='function'?run.message(changed):run.message.replace('{n}',String(changed)):`${plural(changed,run.noun[0],run.noun[1])} changed`:'',waiting?`${waiting} waiting for approval`:'',kept?`${kept} kept to resolve`:''].filter(Boolean).join(' · ')||'Nothing needed changing.';
 }
 function markChanged(run:BulkRun,reply:Reply){if(reply.staged_count)keptHere=true;const table=run.table||actingList;if(table)markRows(table,changedIds(reply),(reply.undo?.payload?.items as unknown[]|undefined)?.length?reply.undo:undefined);}
 
@@ -410,7 +410,7 @@ function openFlow(run:BulkRun,s:State){
           {key:'why',label:'Why',text:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'':'',cell:r=>r.out==='refused'||r.out==='skipped'?r.issues?.[0]?.message||'Kept to resolve':''},
         ]});
       const undo=reply.undo?.payload&&(reply.undo.payload.items as unknown[]|undefined)?.length?button('Undo the whole change',async()=>{
-        const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]).catch(()=>undefined);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary'):null;
+        const r=await command('bulk.apply',reply.undo!.payload);await applyUndone([{kind:'bulk.apply',result:r}]);notify('Undone. The previous values are back.');if(d.body.isConnected)d.close();},'secondary'):null;
       return [el('h3',{tabindex:-1},run.governed?'Proposed · waiting for approval':'Results'),
         el('div',{class:'bulk-tiles',role:'group','aria-label':'What happened'},...(Object.keys(RESULT) as Result[]).map(filter)),
         ...(resolve?[el('div',{class:'bulk-staged-note'},icon('alert'),el('span',{},`${plural(reply.staged_count,'row')} kept to resolve.`),resolve)]:[]),

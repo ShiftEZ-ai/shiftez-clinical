@@ -430,13 +430,6 @@ def golden_case(tmp_path_factory, database_template):
     return run
 
 
-@pytest.fixture(scope="session")
-def golden_receipts(golden_case):
-    from scripts.golden_scenarios import load_pack
-
-    return {spec['id']: golden_case(spec['id']) for spec in load_pack()}
-
-
 @pytest.fixture(scope='session')
 def scenario_cache(tmp_path_factory, database_template):
     """One immutable configured seed per browser scenario/worker; each test still owns its DB and contexts."""

@@ -7,7 +7,8 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import TEST_PASSWORD, browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, fonts_ready, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_accounts import users_file  # noqa: F401  (accounts on: Invite person is offered)
 
 pytestmark = pytest.mark.browser
 
@@ -59,7 +60,7 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         options = dialog.get_by_label('Role', exact=True).locator('option')
         expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
-        expect(dialog.locator('.dialog-head p')).to_have_text('')
+        expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
         dialog.get_by_role('button', name='Give role', exact=True).click()
@@ -255,5 +256,94 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
             expect(main).to_have_attribute('data-loaded-tab', key)
             for name in a_names:
                 expect(main).not_to_contain_text(name)
+    finally:
+        context.close()
+
+
+def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(users_file, browser, live_server, h):
+    """Phone (390x844) Access & approvals: secondary header actions keep visible labels, all three tabs and their count
+    badges fit unclipped inside the tab bar, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
+    the page sideways."""
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, 'access/people')
+        main = page.locator('#main')
+        expect(main).to_have_attribute('data-loaded-tab', 'people')
+        actions = page.locator('.topbar .page-actions')
+        expect(actions).to_have_attribute('data-fitted', '1')
+        fonts_ready(page)
+        page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
+
+        # Secondary add action stays visibly labelled (never collapsed to a bare + icon) with 44px phone targets.
+        add_btn = actions.get_by_role('button', name='Add institutional sign-in', exact=True)
+        invite_btn = actions.get_by_role('button', name='Invite person', exact=True)
+        for btn in (add_btn, invite_btn):
+            expect(btn).to_be_visible()
+            metrics = btn.evaluate("""b => {
+                const r = b.getBoundingClientRect();
+                const label = b.querySelector('.label') || b;
+                const lr = label.getBoundingClientRect();
+                return {text: (label.textContent || '').trim(), width: r.width, height: r.height, right: r.right,
+                        labelWidth: lr.width, clipPath: getComputedStyle(label).clipPath, innerWidth: window.innerWidth};
+            }""")
+            assert metrics['text'], metrics
+            assert metrics['labelWidth'] > 1 and metrics['clipPath'] == 'none', metrics
+            assert metrics['height'] >= 43.5 and metrics['width'] >= 43.5, metrics
+            assert metrics['right'] <= metrics['innerWidth'] + 1, metrics
+
+        # All three tabs and the third tab's count badge fit unclipped inside the tab bar and viewport.
+        tablist = page.get_by_role('tablist', name='Access & approvals')
+        expect(tablist.get_by_role('tab')).to_have_count(3)
+        third_badge = tablist.get_by_role('tab', name='Role history', exact=True).locator('.tab-count')
+        expect(third_badge).to_be_visible()
+        tab_metrics = tablist.evaluate("""list => {
+            const lr = list.getBoundingClientRect();
+            const badge = list.querySelectorAll('[role=tab]')[2].querySelector('.tab-count').getBoundingClientRect();
+            return {scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
+                    listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth};
+        }""")
+        assert tab_metrics['scrollWidth'] <= tab_metrics['clientWidth'] + 1, tab_metrics
+        assert tab_metrics['badgeRight'] <= tab_metrics['listRight'] + 1, tab_metrics
+        assert tab_metrics['badgeRight'] <= tab_metrics['innerWidth'] + 1, tab_metrics
+
+        # Saved-view control shows 'Default view' untruncated without overflowing the toolbar.
+        saved_label = main.locator('.dt-toolbar .dt-saved .dt-tool-label')
+        expect(saved_label).to_have_text('Default view')
+        toolbar_metrics = main.locator('.dt-toolbar').evaluate("""bar => {
+            const label = bar.querySelector('.dt-saved .dt-tool-label');
+            return {barScroll: bar.scrollWidth, barClient: bar.clientWidth,
+                    labelScroll: label.scrollWidth, labelClient: label.clientWidth,
+                    docScroll: document.documentElement.scrollWidth, innerWidth: window.innerWidth};
+        }""")
+        assert toolbar_metrics['labelScroll'] <= toolbar_metrics['labelClient'] + 1, toolbar_metrics
+        assert toolbar_metrics['barScroll'] <= toolbar_metrics['barClient'] + 1, toolbar_metrics
+        assert toolbar_metrics['docScroll'] <= toolbar_metrics['innerWidth'], toolbar_metrics
+    finally:
+        context.close()
+
+
+def test_review_routes_urgent_card_matches_full_width_at_desktop(browser, live_server, h):
+    """Desktop (1440x1000) Review routes: the Urgent approval card aligns to the same width and right edge as the
+    full-width cards above and below it."""
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000})
+    try:
+        navigate(page, 'access/routes')
+        main = page.locator('#main')
+        expect(main).to_have_attribute('data-loaded-tab', 'routes')
+        above = main.locator('.route-default, .route-card').first
+        urgent = main.locator('.urgent-route-state')
+        below = main.locator('.panel:has([data-table="self-approval"])')
+        expect(above).to_be_visible()
+        expect(urgent).to_be_visible()
+        expect(below).to_be_visible()
+        fonts_ready(page)
+
+        a_box = above.bounding_box()
+        u_box = urgent.bounding_box()
+        b_box = below.bounding_box()
+        assert a_box and u_box and b_box
+        assert abs(u_box['width'] - a_box['width']) <= 2, (u_box, a_box)
+        assert abs((u_box['x'] + u_box['width']) - (a_box['x'] + a_box['width'])) <= 2, (u_box, a_box)
+        assert abs((u_box['x'] + u_box['width']) - (b_box['x'] + b_box['width'])) <= 2, (u_box, b_box)
     finally:
         context.close()

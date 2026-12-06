@@ -32,3 +32,15 @@ def test_history_words_never_show_a_raw_command_verb(client_modules):
     got = node(client_modules, 'requests.js', "['availability.record','availability.fictional_verb','person.workload.fictional','request.link_rota']"
                ".map(a=>m.eventWord({source:'availability',stage:'approved'},a))")
     assert got == ['Recorded', 'Changed', 'Changed', 'Rota linked']
+
+
+def test_personal_schedule_empty_days_read_as_duties_not_department_sessions(client_modules):
+    got = node(client_modules, 'planner_week.js',
+               "[m.agendaEmptyWords(1,true),m.agendaEmptyWords(3,true),m.agendaEmptyWords(1,false),m.agendaEmptyWords(3,false)]")
+    assert got == ['No duties', '3 days without duties', 'No sessions', '3 days without sessions']
+
+
+def test_leave_type_order_displays_one_based_and_round_trips_zero_based(client_modules):
+    got = node(client_modules, 'forms.js',
+               "[0,1,4,5,100000].map(s=>[m.displayOrder(s),m.storedOrder(m.displayOrder(s))])")
+    assert got == [[1, 0], [2, 1], [5, 4], [6, 5], [100001, 100000]]
