@@ -1202,3 +1202,105 @@ def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h
         no_horizontal_scroll(page)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_phone_home_opens_rota_to_resubmit_and_overlapping_rota(browser, live_server, h, theme):
+    """Phone Home exposes Open for both Rota to resubmit and Overlapping rota (never under 'more items need a
+    desktop'), and tapping Open displays each target rota cleanly at 390 px without hitting the desktop gate."""
+    today = local_today()
+    start_resubmit = month_start(today, 1)
+    at = lambda d, hour: f'{d.isoformat()}T{hour:02}:00:00+02:00'
+    resubmit_rota = h.workspace('Outdated approved rota', start_resubmit.isoformat(), (start_resubmit + timedelta(days=7)).isoformat())
+    resubmit_rota = h.shift(resubmit_rota, start=at(start_resubmit, 8), end=at(start_resubmit, 12))['workspace']
+    resubmit_rota = h.lifecycle(resubmit_rota, 'submit')['workspace']
+    resubmit_rota = h.lifecycle(resubmit_rota, 'approve', 'approver')['workspace']
+    assert resubmit_rota['status'] == 'approved'
+    # A mandatory rule activated after approval puts the approved rota out of date (resubmit).
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'}, severity='mandatory')
+
+    start_overlap = month_start(today, 2)
+    published_rota = h.workspace('Published month rota', start_overlap.isoformat(), (start_overlap + timedelta(days=7)).isoformat())
+    published_rota = h.shift(published_rota, start=at(start_overlap, 8), end=at(start_overlap, 12))['workspace']
+    h.publish(published_rota)
+    overlap_rota = h.workspace('Overlapping draft rota', start_overlap.isoformat(), (start_overlap + timedelta(days=7)).isoformat())
+    overlap_rota = h.shift(overlap_rota, start=at(start_overlap, 8), end=at(start_overlap, 12))['workspace']
+    h.lifecycle(overlap_rota, 'validate')
+
+    attention = {item['key']: item for item in h.get('coordinator', '/api/home')['attention']}
+    assert attention['resubmit']['rota_id'] == resubmit_rota['id']
+    assert attention['overlap']['rota_id'] == overlap_rota['id']
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    try:
+        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
+        page.reload()
+        expect_loaded(page, 'home')
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        main = page.locator('#main')
+        resubmit_row = main.locator('.home-needs-list li[data-need=resubmit]')
+        overlap_row = main.locator('.home-needs-list li[data-need=overlap]')
+        expect(resubmit_row).to_be_visible()
+        expect(resubmit_row).to_contain_text('Rota to resubmit')
+        expect(resubmit_row).to_contain_text('Outdated approved rota')
+        expect(overlap_row).to_be_visible()
+        expect(overlap_row).to_contain_text('Overlapping rota')
+        expect(overlap_row).to_contain_text('Overlapping draft rota')
+        elsewhere = main.locator('.home-elsewhere')
+        if elsewhere.count():
+            expect(elsewhere).not_to_contain_text('Rota to resubmit')
+            expect(elsewhere).not_to_contain_text('Overlapping rota')
+        resubmit_open = resubmit_row.get_by_role('button', name='Open', exact=True)
+        overlap_open = overlap_row.get_by_role('button', name='Open', exact=True)
+        for btn in (resubmit_open, overlap_open):
+            box = btn.bounding_box()
+            assert box['width'] >= 44 and box['height'] >= 44, box
+        no_horizontal_scroll(page)
+
+        # Open Rota to resubmit on phone: loads the target rota directly with Reopen as draft.
+        resubmit_open.click()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page).to_have_url(re.compile(rf'edit={re.escape(resubmit_rota["id"])}.*rota={re.escape(resubmit_rota["id"])}'))
+        bar = page.locator('.topbar .planner-bar')
+        expect(bar).to_contain_text('Outdated approved rota')
+        expect(bar).to_contain_text('Needs resubmitting')
+        reopen_btn = bar.get_by_role('button', name='Reopen as draft', exact=True)
+        expect(reopen_btn).to_be_visible()
+        reopen_box = reopen_btn.bounding_box()
+        assert reopen_box['width'] >= 44 and reopen_box['height'] >= 44, reopen_box
+        no_horizontal_scroll(page)
+        page.reload()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('.topbar .planner-bar').get_by_role('button', name='Reopen as draft', exact=True)).to_be_visible()
+        no_horizontal_scroll(page)
+
+        # Return to Home and open Overlapping rota on phone: loads target draft and its overlap dialog cleanly.
+        navigate(page, 'home')
+        expect_loaded(page, 'home')
+        main.locator('.home-needs-list li[data-need=overlap]').get_by_role('button', name='Open', exact=True).click()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page).to_have_url(re.compile(rf'edit={re.escape(overlap_rota["id"])}.*rota={re.escape(overlap_rota["id"])}'))
+        expect(page.locator('.topbar .planner-bar')).to_contain_text('Overlapping draft rota')
+        overlap_pill = page.locator('.app-footer').get_by_role('button', name=re.compile(r'overlap', re.I))
+        expect(overlap_pill).to_be_visible()
+        no_horizontal_scroll(page)
+        overlap_pill.click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
+        expect(dialog).to_contain_text('These days already have a published rota')
+        no_horizontal_scroll(page)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        page.reload()
+        expect_loaded(page, 'schedule')
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('.topbar .planner-bar')).to_contain_text('Overlapping draft rota')
+        no_horizontal_scroll(page)
+        assert not errors, errors
+    finally:
+        context.close()

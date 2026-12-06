@@ -226,6 +226,7 @@ function showOffline(e:Error){
 export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
   const zone=ctx.me.organisation.timezone,items=home.attention;
   const rota=(i:Item)=>()=>{ctx.setWorkspace(i.rota_id!);ctx.navigate('schedule');};
+  const phoneRota=(i:Item)=>()=>{ctx.setWorkspace(i.rota_id!);ctx.navigate('schedule?rota='+encodeURIComponent(i.rota_id!));};
   const resolve=(i:Item)=>()=>hooks.fixList?hooks.fixList(i.rota_id!):ctx.navigate(`schedule/issues?draft=${encodeURIComponent(i.rota_id!)}`);
   const named=(i:Item)=>i.rota_name?i.rota_name+((i.rotas||1)>1?` and ${plural(i.rotas!-1,'other')}`:''):'';
   const span=(r:Row)=>leaveDates({type:'',starts_on:toLocal(r.start,zone).slice(0,10),ends_on:toLocal(new Date(Date.parse(r.end)-1).toISOString(),zone).slice(0,10)});
@@ -290,11 +291,11 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // Replace acts on that publication; Show opens the week as published now (a pinned ?source= is left on a superseded
         // version once an amendment is published, SW3-C-13).
         const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${encodeURIComponent(x.publication_id)}&`:''}shift=${encodeURIComponent(x.shift_id)}`:'schedule');
-        // An amendment already open is continued; otherwise Replace opens the published session's own Replace (B1, D13),
-        // which a phone can finish (D10).
+        // An amendment already open is continued; otherwise Replace (or Show for read-only roles) opens the published
+        // session directly, which works on a phone too.
         const amend=a?.amendment_workspace_id?()=>openAmendment(a,path=>ctx.navigate(path)):null,replace=!!a&&!amend;
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
-          action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:replace,
+          action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:!amend,
           context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}
       case 'failed_notifications':row={tone:'err',title:s(n,'Notification not sent','Notifications not sent'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'Delivery failed'};break;
       case 'failed_runs':row={tone:'err',title:s(n,'Auto-schedule run failed','Auto-schedule runs failed'),action:'Open',go:()=>ctx.navigate('system/operations'),context:'In the last 24 hours'};break;
@@ -309,8 +310,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'requests':{const leave=(i.sample||[]).every(r=>r.kind==='leave')&&n<=(i.sample||[]).length;
         row={tone:'warn',title:leave?s(n,'Leave request','Leave requests'):s(n,'Request to decide','Requests to decide'),action:'Review',go:()=>ctx.navigate('requests?status=waiting'),to:'requests',
           context:x?`${x.person} ${span(x)}`+(n>1?` · ${n-1} more`:''):'Waiting for your decision'};break;}  // one short line: the first and how many more
-      case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open'),context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
-      case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open')};break;
+      case 'resubmit':row={tone:'warn',title:s(n,'Rota to resubmit','Rotas to resubmit'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id,context:[named(i),'review out of date'].filter(Boolean).join(' · ')};break;
+      case 'overlap':row={tone:'warn',title:s(n,'Overlapping rota','Overlapping rotas'),...open('Open',i.rota_id?phoneRota(i):rota(i)),phone:!!i.rota_id};break;
       // F7 (maintenance): a staff "Can't make it" reaches the coordinator at once; pending is said, approved asks for cover.
       // Approved: Replace opens on that duty (replace_action); still waiting: its week, the session marked. Each report is its own line (G-02).
       case 'absence_reported':
@@ -348,7 +349,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
-      case 'self_approved':row={tone:'info',title:s(n,'Self-approved decision','Self-approved decisions'),action:'Open',go:hooks.selfApproved,context:'In the last 30 days'};break;
+      case 'self_approved':row={tone:'info',title:s(n,'Self-approved decision','Self-approved decisions'),action:'Open',go:hooks.selfApproved,phone:true,context:'In the last 30 days'};break;
     }
     if(row)out.push({...row,count:n,key:i.key});  // an unknown key (an older client) is skipped
   }

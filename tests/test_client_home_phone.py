@@ -78,3 +78,97 @@ def test_an_approvers_phone_lists_requests_and_rota_reviews_and_leaves_rules_to_
     ])
     phone = {r['key']: r['phone'] for r in got['rows']}
     assert phone == {'requests': True, 'scheduling_facts': True, 'reviews': True, 'rules': False, 'exceptions': False, 'to_publish': False}
+
+
+def test_phone_resubmit_and_overlap_open_their_target_rota(client_modules):
+    """Issue 2283: Rota to resubmit and Overlapping rota both expose Open on phone Home and target ?rota=<id>."""
+    items = [
+        {'key': 'resubmit', 'count': 1, 'rota_id': 'r-stale', 'rota_name': 'Approved rota', 'rotas': 1},
+        {'key': 'overlap', 'count': 1, 'rota_id': 'r-overlap', 'rota_name': 'Overlapping draft', 'rotas': 1},
+        {'key': 'resubmit', 'count': 1, 'rota_name': 'Missing target'},
+        {'key': 'overlap', 'count': 1, 'rota_name': 'Missing overlap'},
+    ]
+    script = (f"const m=await import({json.dumps((client_modules/'home.js').as_uri())});const i=JSON.parse(process.argv[1]);"
+              "const went=[],ws=[];const ctx={me:{organisation:{timezone:'UTC'},person_id:'p0'},catalogues:{},navigate:t=>went.push(t),setWorkspace:id=>ws.push(id)};"
+              "const rows=m.needsOf(ctx,{selfApproved:()=>went.push('self')},{attention:i,rotas:2,my_requests:[],recent_changes:[]});"
+              "rows.slice(0,2).forEach(r=>r.go());"
+              "console.log(JSON.stringify({rows:rows.map(r=>({key:r.key,title:r.title,context:r.context,action:r.action,phone:m.onPhone(r)})),went,ws}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(items)],
+                         capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got['rows'][0] == {'key': 'resubmit', 'title': 'Rota to resubmit', 'context': 'Approved rota · review out of date', 'action': 'Open', 'phone': True}
+    assert got['rows'][1] == {'key': 'overlap', 'title': 'Overlapping rota', 'context': 'Overlapping draft', 'action': 'Open', 'phone': True}
+    assert got['rows'][2]['phone'] is False and got['rows'][3]['phone'] is False
+    assert got['ws'] == ['r-stale', 'r-overlap']
+    assert got['went'] == ['schedule?rota=r-stale', 'schedule?rota=r-overlap']
+
+
+def test_phone_audit_classifies_every_needs_you_item_kind(client_modules):
+    """Every Needs you item whose target screen works on phone opens there; desktop-only screens remain desktop-only."""
+    day = now().date().isoformat()
+    sample = {'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'assignment_id': 'a1', 'person_id': 'p9',
+              'start': f'{day}T13:00:00Z', 'end': f'{day}T16:00:00Z'}
+    items = [
+        {'key': 'blocking', 'count': 2, 'rota_id': 'r1', 'rota_name': 'Draft one', 'rotas': 1, 'fix_list': {'summary': {'must': 2, 'could': 0, 'checked_at': None}}},
+        {'key': 'open_places', 'count': 1, 'rota_id': 'r2', 'rota_name': 'Draft two', 'rotas': 1, 'fix_list': {'summary': {'must': 0, 'could': 1, 'checked_at': None}}},
+        {'key': 'unchecked', 'count': 1, 'rota_id': 'r3', 'rota_name': 'Draft three', 'rotas': 1},
+        {'key': 'leave_conflicts', 'count': 1, 'sample': [{**sample, 'person': 'Staff member', 'rota_id': 'r1', 'rota_name': 'Draft one'}]},
+        {'key': 'published_absence_conflicts', 'count': 1, 'sample': [sample]},  # Show (read-only role): published schedule opens on phone
+        {'key': 'published_absence_conflicts', 'count': 1, 'sample': [sample], 'action': {'key': 'amend_publication', 'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'date': day, 'amendment_workspace_id': 'am1', 'amendment_shift_state': 'matched', 'amendment_shift_id': 's2'}},  # Open amendment: desktop-only
+        {'key': 'failed_notifications', 'count': 1},
+        {'key': 'failed_runs', 'count': 1},
+        {'key': 'my_swaps', 'count': 1, 'sample': []},
+        {'key': 'reviews', 'count': 1, 'rota_id': 'r4', 'rota_name': 'Submitted rota', 'rotas': 1},
+        {'key': 'requests', 'count': 1, 'sample': []},
+        {'key': 'resubmit', 'count': 1, 'rota_id': 'r5', 'rota_name': 'Outdated rota', 'rotas': 1},
+        {'key': 'overlap', 'count': 1, 'rota_id': 'r6', 'rota_name': 'Overlapping rota', 'rotas': 1},
+        {'key': 'absence_reported', 'count': 1, 'sample': [{'person': 'Staff member', 'start': f'{day}T09:00:00Z', 'status': 'approved', 'replace_action': {'shift_id': 's1', 'assignment_id': 'a1'}}]},
+        {'key': 'patterns', 'count': 1},
+        {'key': 'swaps_to_apply', 'count': 1, 'sample': []},
+        {'key': 'no_eligibility', 'count': 1},
+        {'key': 'no_rank', 'count': 1},
+        {'key': 'no_hours', 'count': 1},
+        {'key': 'feedback', 'count': 1},
+        {'key': 'to_publish', 'count': 1, 'rota_id': 'r7', 'rota_name': 'Approved rota', 'rotas': 1},
+        {'key': 'returned', 'count': 1, 'rota_id': 'r8', 'rota_name': 'Returned draft', 'rotas': 1, 'sample': [{'rota_id': 'r8', 'rota_name': 'Returned draft'}]},
+        {'key': 'rules', 'count': 1, 'sample': []},
+        {'key': 'scheduling_facts', 'count': 1, 'sample': []},
+        {'key': 'exceptions', 'count': 1},
+        {'key': 'ready_to_submit', 'count': 1, 'rota_id': 'r9', 'rota_name': 'Ready draft', 'rotas': 1},
+        {'key': 'in_review', 'count': 1, 'rota_id': 'r10', 'rota_name': 'Audit review', 'rotas': 1},
+        {'key': 'rotations_soon', 'count': 1},
+        {'key': 'self_approved', 'count': 1},
+    ]
+    got = needs(client_modules, items)
+    got_pairs = [(r['key'], r['action'], r['phone']) for r in got['rows']]
+    assert got_pairs == [
+        ('blocking', 'Fix list', True),
+        ('open_places', 'Fix list', True),
+        ('unchecked', 'Fix list', True),
+        ('leave_conflicts', 'Replace', False),
+        ('published_absence_conflicts', 'Show', True),
+        ('published_absence_conflicts', 'Open amendment', False),
+        ('failed_notifications', 'Open', False),
+        ('failed_runs', 'Open', False),
+        ('my_swaps', 'Answer', True),
+        ('reviews', 'Review', True),
+        ('requests', 'Review', True),
+        ('resubmit', 'Open', True),
+        ('overlap', 'Open', True),
+        ('absence_reported', 'Replace', True),
+        ('patterns', 'Review', True),
+        ('swaps_to_apply', 'Review', True),
+        ('no_eligibility', 'Show', False),
+        ('no_rank', 'Show', False),
+        ('no_hours', 'Set hours', False),
+        ('feedback', 'Triage', False),
+        ('to_publish', 'Open', False),
+        ('returned', 'Open', False),
+        ('rules', 'Review', False),
+        ('scheduling_facts', 'Review', True),
+        ('exceptions', 'Review', False),
+        ('ready_to_submit', 'Open', False),
+        ('in_review', 'Open', False),
+        ('rotations_soon', 'Open', False),
+        ('self_approved', 'Open', True),
+    ]
