@@ -23,7 +23,14 @@ def person_inactive_from_transition(db, actor, row, active, current):
     if active:
         return None
     if current is None and (row is None or row.active):
-        return _local_today(db, actor.department_id)
+        bulk = db.info.get('bulk')
+        if bulk is None:
+            return _local_today(db, actor.department_id)
+        dates = bulk.setdefault('person_local_dates', {})
+        key = (actor.organisation_id, actor.department_id)
+        if key not in dates:
+            dates[key] = _local_today(db, actor.department_id)
+        return dates[key]
     return current
 
 
@@ -454,9 +461,16 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 m.Category.department_id == actor.department_id, m.Category.id != (row.id if row else '')))
                 if rank_code(record(other)) == code), None)
             require(clash is None, 'RANK_CODE_TAKEN', f'Rank short code {code} is already used in this department', 422)
-    if kind == "people" and value.short_code and (not row or 'short_code' in supplied):
+    if kind == "people" and value.short_code and (not row or value.short_code != row.short_code):
         if reserved_person_short_codes(db, actor.organisation_id, {value.short_code}, excluding_id=row.id if row else None):
             raise person_short_code_taken(value.short_code)
+        if db.info.get('bulk') and any(
+                isinstance(person, m.Person) and person.organisation_id == actor.organisation_id
+                and (value.short_code in inspect(person).attrs.short_code.history.deleted
+                     or person in db.deleted and person.short_code == value.short_code)
+                for person in (*db.dirty, *db.deleted)):
+            # Release the stored code before another person claims it under the unique index.
+            db.flush()
     if kind == "assignment_types" and value.short_code and value.active and \
             (db.get(m.Department, actor.department_id).display_settings or {}).get("avoid_duplicate_codes", True):
         candidates = list(db.scalars(select(m.AssignmentType).where(
@@ -505,7 +519,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         row = CATALOGUES[kind](**values)
         db.add(row)
     if kind == 'people':
-        db.flush()
+        if not update or not db.info.get('bulk'):
+            db.flush()
         sync_legacy(db, actor, row, contact_updates, payload.reason)
     local_contacts = ({**{field: previous[field] for field in LEGACY_FIELDS}, **contact_updates}
                       if kind == 'people' and previous is not None else {})
