@@ -18,8 +18,8 @@ from tests.test_fairness import at, goal, ledger, session
 def test_ledger_metrics_follow_a_manual_oracle_and_calculate_duration_once(monkeypatch):
     from packages.domain import fairness
 
-    person = {'person_id': 'person', 'start': '2026-10-04T08:00:00+03:00',
-              'end': '2026-10-04T12:30:00+03:00', 'overtime': True, 'team_lead': True}
+    person = {'person_id': 'person', 'start': '2026-10-04T08:00:00+02:00',
+              'end': '2026-10-04T12:30:00+02:00', 'overtime': True, 'team_lead': True}
     shift = {'id': 'shift', 'start': person['start'], 'end': person['end'],
              'cancelled': False, 'assignment_type_id': 'type', 'service_ids': ['clinic'],
              'location_id': 'place', 'type_snapshot': {'definition': {'session_units': 1.25}}, 'participants': [person]}
@@ -36,7 +36,7 @@ def test_ledger_metrics_follow_a_manual_oracle_and_calculate_duration_once(monke
 
     calls, real = [], fairness.duration_hours
     monkeypatch.setattr(fairness, 'duration_hours', lambda a, b: calls.append((a, b)) or real(a, b))
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'workspace': {
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'workspace': {
         'department_id': 'department', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05'},
         'focus_ids': ['shift'], 'shifts': [shift], 'memberships': []}
     expected = Counter(('person', None, key + suffix, date(2026, 10, 4), value)

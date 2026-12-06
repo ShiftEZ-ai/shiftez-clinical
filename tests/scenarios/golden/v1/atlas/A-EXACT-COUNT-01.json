@@ -37,11 +37,11 @@
     {"key": "workload", "role": "coordinator", "kind": "rule.propose", "payload": {"catalogue_id": "workload_limit", "catalogue_version": 2, "lines": [{"id": "00000000-0000-4000-8000-000000009172", "who": {"conditions": [{"field": "programme_ids", "values": ["$programme"]}]}, "starts_on": "2027-02-27", "ends_on": "2027-03-14", "measure": "session_units", "period": {"kind": "calendar_week", "starts_on": "2027-02-27", "ends_on": "2027-03-14"}, "settings": {}, "numbers": {"min": {"value": 3, "level": "mandatory"}, "max": {"value": 3, "level": "mandatory"}}}], "reason": "Reviewed synthetic golden scenario"}},
     {"key": "long_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "long type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 2}}, "reason": "Reviewed synthetic golden scenario"}},
     {"key": "clinic_type", "role": "admin", "kind": "catalogue.create", "payload": {"catalogue": "assignment_types", "value": {"name": "clinic type", "starts_on": "2020-01-01", "definition": {"requirements": [], "session_units": 1}}, "reason": "Reviewed synthetic golden scenario"}},
-    {"key": "long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-01T08:00:00+03:00", "end": "2027-03-01T16:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-02T08:00:00+03:00", "end": "2027-03-02T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "extra", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-03T08:00:00+03:00", "end": "2027-03-03T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "later_long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-07T08:00:00+03:00", "end": "2027-03-07T16:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
-    {"key": "later_clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-08T08:00:00+03:00", "end": "2027-03-08T12:00:00+03:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-01T08:00:00+02:00", "end": "2027-03-01T16:00:00+02:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-02T08:00:00+02:00", "end": "2027-03-02T12:00:00+02:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "extra", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-03T08:00:00+02:00", "end": "2027-03-03T12:00:00+02:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "later_long", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$long_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-07T08:00:00+02:00", "end": "2027-03-07T16:00:00+02:00", "participants": []}, "revision": "$workspace.revision"},
+    {"key": "later_clinic", "role": "coordinator", "kind": "shift.create", "payload": {"workspace_id": "$workspace", "assignment_type_id": "$clinic_type", "location_id": "$location", "service_ids": ["$service"], "start": "2027-03-08T08:00:00+02:00", "end": "2027-03-08T12:00:00+02:00", "participants": []}, "revision": "$workspace.revision"},
     {"key": "workload_activate", "role": "approver", "kind": "policy.activate", "target": "$workload", "revision": "$workload.revision", "payload": {"acknowledge_unresolved": true, "reason": "Reviewed synthetic golden scenario"}}
   ],
   "expect": {
@@ -60,7 +60,7 @@
       "one_over": 4,
       "week_start": 6,
       "weeks": [["2027-02-28", "2027-03-07"], ["2027-03-07", "2027-03-14"]],
-      "clinic_after_boundary": "2027-03-07T16:00:00+03:00"
+      "clinic_after_boundary": "2027-03-07T16:00:00+02:00"
     },
     "counterfactual": {
       "with_added_clinic": "requirements_conflict",
@@ -70,8 +70,8 @@
     "separate_scope": {"line": "00000000-0000-4000-8000-000000009174", "maximum": 1, "actual": 2},
     "location_kind": {"field": "location_type_ids"},
     "programme_restrictions": [
-      {"session": "long", "start": "2027-03-01T16:00:00+03:00", "rule": {"start_time": "16:00", "end_time": "24:00"}},
-      {"session": "clinic", "start": "2027-03-06T08:00:00+03:00", "rule": {"weekdays": [4, 5]}}
+      {"session": "long", "start": "2027-03-01T16:00:00+02:00", "rule": {"start_time": "16:00", "end_time": "24:00"}},
+      {"session": "clinic", "start": "2027-03-06T08:00:00+02:00", "rule": {"weekdays": [4, 5]}}
     ],
     "seed_robustness": {
       "seeds": [

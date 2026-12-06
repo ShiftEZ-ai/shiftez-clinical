@@ -515,8 +515,8 @@ def test_import_is_an_editable_normal_draft_with_same_score_and_independent_appr
     refused = change(h, result['batch'], 'save', status=409)
     assert refused['error']['code'] == 'IMPORT_STATE'
     # Ordinary Planner edits keep the imported origin and re-use its normal evaluator.
-    edited = h.shift(detail['workspace'], start='2026-10-05T08:00:00+03:00',
-                     end='2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    edited = h.shift(detail['workspace'], start='2026-10-05T08:00:00+02:00',
+                     end='2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     assert edited['origin'] == 'import' and edited['revision'] > imported['revision']
     submitted = h.lifecycle(edited, 'submit')['workspace']
     h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'],
@@ -545,8 +545,8 @@ def test_inferred_period_fully_contains_overnight_duties(h):
     batch = acknowledge_missing(h, batch)
     saved = change(h, batch, 'save')
     shift, = h.detail(saved['workspace'])['shifts']
-    assert shift['start'].startswith('2026-10-04T17:00:00')
-    assert shift['end'].startswith('2026-10-05T01:00:00')
+    assert shift['start'].startswith('2026-10-04T18:00:00')
+    assert shift['end'].startswith('2026-10-05T02:00:00')
 
 
 @pytest.mark.parametrize('undo_resolution', [False, True])

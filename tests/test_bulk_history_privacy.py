@@ -18,7 +18,7 @@ DATABASES = ["h", pytest.param("pg", marks=pytest.mark.postgres)]
 
 def availability(h, person=None, secret=SECRET):
     return h.command("coordinator", "availability.record", {"person_id": person or h.seed["people"][0],
-        "kind": "recorded_leave", "start": "2026-10-06T08:00:00+03:00", "end": "2026-10-06T12:00:00+03:00",
+        "kind": "recorded_leave", "start": "2026-10-06T08:00:00+02:00", "end": "2026-10-06T12:00:00+02:00",
         "private_reason": secret})["record"]
 
 
@@ -55,7 +55,7 @@ def legacy_history(h, row, *, kind="availability.update"):
 def test_availability_update_restore_and_undo_never_copy_private_reason_into_history(request, database, bulk):
     h = request.getfixturevalue(database)
     row = availability(h)
-    changed = apply(h, "availability.update", row, bulk, {"end": "2026-10-06T13:00:00+03:00", **REASON})
+    changed = apply(h, "availability.update", row, bulk, {"end": "2026-10-06T13:00:00+02:00", **REASON})
     restored = undo(h, changed)
     row = changed_record(restored, bulk)
     retracted = apply(h, "availability.retract", row, bulk)
@@ -82,8 +82,8 @@ def test_anonymise_scrubs_legacy_leave_history_and_staged_payload_without_rewrit
     other = availability(h, h.seed["people"][1], "Another person's retained private reason")
     untouched = legacy_history(h, other)
     staged = h.command("coordinator", "bulk.stage", {"payload": {"item_kind": "availability.record", "items": [
-        {"payload": {"person_id": person["id"], "kind": "recorded_leave", "start": "2026-10-07T08:00:00+03:00",
-                     "end": "2026-10-07T12:00:00+03:00", "private_reason": SECRET}}], **REASON}})["staged"]
+        {"payload": {"person_id": person["id"], "kind": "recorded_leave", "start": "2026-10-07T08:00:00+02:00",
+                     "end": "2026-10-07T12:00:00+02:00", "private_reason": SECRET}}], **REASON}})["staged"]
     person = h.configure("people", {"display_name": person["display_name"], "active": False},
                          person["id"], person["revision"])["record"]
     result = apply(h, "person.anonymise", person, bulk, actor="admin")

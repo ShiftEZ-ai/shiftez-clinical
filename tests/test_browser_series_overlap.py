@@ -185,7 +185,7 @@ def test_leave_clash_reads_as_the_server_words_it(browser, live_server, h, mode)
 def one_monday(h, name, service, person, active=True, ends='2026-10-06'):
     """A fixed recurring session on Mondays from 5 Oct 2026 (one occurrence by default), 08:00-12:00, in its own clinic."""
     return h.configure('recurring_series', {'name': name, 'starts_on': '2026-10-05', 'ends_on': ends, 'active': active,
-        'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][service], 'definition': {'anchor': '2026-10-05',
+        'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][service], 'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-05',
             'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}], 'service_ids': [h.seed['services'][service]],
             'default_person_ids': [person], 'usual_assignees_fixed': True}})['record']
 

@@ -1,7 +1,7 @@
 """Proposed closures: sessions whose usual people are all away are listed for review and close only on apply."""
 import json
 from copy import deepcopy
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -10,8 +10,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.recurrence import closure_proposal
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import prepare_assignment_trials
+from tests.conftest import TEST_ZONE
 from tests.governance_support import identity, second_department
 from tests.test_event_calendar import event_row
 from tests.test_planning_groups_drafts import integrated, private
@@ -358,8 +359,11 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     person = h.seed['people'][0]
     away_all_week(h, person)
     w = materialise(h, series(h, 'Synthetic morning occurrence', 0, [person], 0))
+    [morning] = h.detail(w)['shifts']
+    morning_end = aware(morning['end'])
     w = materialise(h, series(h, 'Synthetic later occurrence', 2, [person], 0), w)
-    peer = h.shift(w, '2026-10-05T10:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[])['shifts'][0]
+    peer = h.shift(w, (morning_end - timedelta(hours=2)).isoformat(),
+                   (morning_end + timedelta(hours=2)).isoformat(), people=[])['shifts'][0]
     captured = []
     acquire = snapshots.workspace_shifts
 
@@ -377,7 +381,7 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     monkeypatch.setattr(input_manifest, 'manifest', unused)
     url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
     [proposed] = h.get('coordinator', url)['sessions']
-    assert captured == [((aware('2026-10-05T00:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
+    assert captured == [((local_midnight(date(2026, 10, 5), TEST_ZONE), morning_end),
                          {proposed['shift_id'], peer['id']})]
 
 

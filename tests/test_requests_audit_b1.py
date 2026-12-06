@@ -65,7 +65,7 @@ def test_recorded_details_and_search_honor_department_policy_and_staff_privacy(b
     h = both
     setting(h, mode)
     row = h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0], "kind": "recorded_leave",
-        "leave_type": "Annual leave", "start": "2026-10-04T00:00:00+03:00", "end": "2026-10-05T00:00:00+03:00",
+        "leave_type": "Annual leave", "start": "2026-10-04T00:00:00+02:00", "end": "2026-10-05T00:00:00+02:00",
         "private_reason": "Recorded confidential needle"})["record"]
     request = leave(h)
     with transaction(h.app.state.engine, write=True) as db:
@@ -95,13 +95,13 @@ def test_request_detail_includes_review_rota_impact_only_for_team(both, state):
     h = both
     published = h.shift(h.workspace())["workspace"]
     publication = h.publish(published)["publication_id"]
-    draft = h.shift(h.workspace("Next rota"), "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00")["workspace"]
+    draft = h.shift(h.workspace("Next rota"), "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00")["workspace"]
     if state in ("submitted", "approved"):
         draft = h.lifecycle(draft, "submit")["workspace"]
     if state == "approved":
         draft = h.lifecycle(draft, "approve", "approver")["workspace"]
     request = h.command("staff", "request.create", {"person_id": h.seed["people"][0], "kind": "leave",
-        "start": "2026-10-04T00:00:00+03:00", "end": "2026-10-06T00:00:00+03:00", "private_reason": "Planned leave"})["record"]
+        "start": "2026-10-04T00:00:00+02:00", "end": "2026-10-06T00:00:00+02:00", "private_reason": "Planned leave"})["record"]
     for role in ("admin", "coordinator", "approver", "staff"):
         item = everything(h, role, id=request["id"])["item"]
         assert item["impact_count"] == 1 and item["impact"][0]["publication_id"] == publication
