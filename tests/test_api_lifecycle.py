@@ -37,7 +37,7 @@ def test_real_shared_publication_and_precise_absence_overlay(h):
     current=h.get("staff","/api/publications/"+pid)["snapshot"]
     flag,=current['shifts'][0]['double_booking_conflicts']
     assert (flag['code'],flag['label'],flag['start'],flag['end']) == (
-        'UNAVAILABLE','Unavailable',gaps[0]['start'],gaps[0]['end'])
+        'UNAVAILABLE','Other',gaps[0]['start'],gaps[0]['end'])
     assert 'leave' not in flag and 'Private detail' not in str(current)
     # The response has live flags; all issued fields and the stored snapshot stay frozen.
     current['shifts']=[{k:v for k,v in row.items() if k!='double_booking_conflicts'} for row in current['shifts']]
@@ -131,6 +131,16 @@ def test_self_approval_is_rejected_even_with_both_roles(h):
     h.command("admin","role.grant",{"identity_id":h.seed["identities"]["coordinator"],"role":"approver","starts_on":"2020-01-01","reason":"Independent access grant fixture"})
     w=h.shift(h.workspace())["workspace"];w=h.lifecycle(w,"submit")["workspace"]
     assert h.lifecycle(w,"approve",status=403)["error"]["code"]=="SELF_APPROVAL"
+
+
+def test_an_approval_reply_carries_the_review_progress_a_rota_read_shows(h):
+    """Issue 1389: the approval's reply carries the approver's review_progress, the same as reading the rota, so the page
+    shows the approved rota from the reply without reading the whole rota again."""
+    w=h.shift(h.workspace())["workspace"];w=h.lifecycle(w,"submit")["workspace"]
+    approved=h.lifecycle(w,"approve","approver")
+    assert approved["workspace"]["status"]=="approved"
+    assert approved["review_progress"]["pending_step"] is None and approved["review_progress"]["can_decide"] is False
+    assert approved["review_progress"]==h.get("approver","/api/workspaces/"+w["id"])["review_progress"]
 
 
 def test_revoked_approver_cannot_authorise_publication(h):

@@ -419,7 +419,7 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
       const r=(label:string,val:(s:api.BenchmarkSide)=>string)=>rows.push(el('tr',{},el('th',{scope:'row',class:'bm-row-label'},label),...b.sides.map(s=>el('td',{},val(s)))));
       grp('Score');r('Schedule score',s=>s.score===null?'—':s.publishable?String(s.score):`${s.score}, capped while anything must be fixed${s.before_cap!==null?` (${s.before_cap} before the cap)`:''}`);
       for(const [k,part] of theirs.parts.entries())r(part.label,s=>{const x=s.parts[k]?.value;return x===null||x===undefined?'No baseline':x.toFixed(1).replace('-','−');});
-      grp('Checks');r('Warnings',s=>String(s.warnings));r('Within fair share',s=>s.within_fair===null?'—':`${s.within_fair} of ${s.people} people`);r('Wishes met',s=>s.wishes_met===null?'—':s.wishes_met+'%');
+      grp('Checks');r('Warnings',s=>String(s.warnings));r('Within fair share',s=>s.within_fair===null?'—':`${s.within_fair} of ${plural(s.people,'person','people')}`);r('Wishes met',s=>s.wishes_met===null?'—':s.wishes_met+'%');
       grp('Time');r('Time it took',s=>s.time_detail||'—');
       if(b.import_summary){const x=b.import_summary;grp('From your files');
         r('Import',s=>s.origin==='import'?`${x.added} added, ${x.left_out} left out, ${x.acknowledged} alarms acknowledged`:'Same sessions copied');}

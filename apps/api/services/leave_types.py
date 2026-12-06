@@ -40,12 +40,16 @@ def resolve(db, actor, type_id=None, text='', required=True):
     return row
 
 
-def names(db, department_id, items):
+def names(db, department_id, items, *, catalogue_only=False):
     """Enrich a page with the same name; the old text remains its own field, never a second catalogue."""
     ids = {i['leave_type_id'] for i in items if i.get('leave_type_id')}
     types = {r.id: r.name for r in db.scalars(select(m.LeaveType).where(
         m.LeaveType.department_id == department_id, m.LeaveType.id.in_(ids)))} if ids else {}
     for item in items:
         kind = item.get('kind', 'leave')
-        item['leave_type_name'] = types.get(item.get('leave_type_id')) or item.get('leave_type') or KIND_LABELS.get(kind, kind.replace('_', ' ').capitalize())
+        name = types.get(item.get('leave_type_id'))
+        if catalogue_only:
+            item['leave_type_name'] = name or (KIND_LABELS.get(kind) if kind not in LEAVE_KINDS else None)
+        else:
+            item['leave_type_name'] = name or item.get('leave_type') or KIND_LABELS.get(kind, kind.replace('_', ' ').capitalize())
     return items

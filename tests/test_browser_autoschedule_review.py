@@ -353,10 +353,9 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         receipt = dialog.locator('.solver-receipt')
         proposal_status = result['generation_outcome']['status']
-        if proposal_status == model_status:
-            expect(receipt).to_contain_text(f'Solver status: {model_status}')
-        else:
-            expect(receipt).to_contain_text(f'Proposal status: {proposal_status}')
+        expect(receipt).to_contain_text(f'Solver status: {proposal_status}')
+        expect(receipt).not_to_contain_text('Proposal status:')
+        if proposal_status != model_status:
             expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(
                 'data-tip', re.compile(rf"The solver's own model ended {re.escape(model_status)},"))
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
@@ -477,6 +476,14 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
         expect(panel.locator('.run-list')).to_contain_text('Could not finish')
+        # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
+        # the screen (OWASP error handling), kept for the page's recent errors and a report.
+        expect(failed).to_have_count(1)
+        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(panel.locator('.notice.error')).to_have_count(0)
+        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel).not_to_contain_text('RuntimeError')
+        expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
     finally:
         context.close()

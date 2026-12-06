@@ -834,12 +834,101 @@ def bootstrap(data, kind, base):
     return True
 
 
+PR_ISSUE = re.compile(r" {0,3}(?:(?:Closes|Refs) #[1-9][0-9]*|No issue:[ \t]*\S.*)")
+PR_SECTIONS = ("What", "Why", "Test", "Changelog")
+PR_SECTION = re.compile(rf"^ {{0,3}}({'|'.join(PR_SECTIONS)}):[ \t]*(.*)$")
+PR_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
+PR_FENCE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}).*$)")
+PR_FENCE_END = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+PR_COMMENT_BLOCK = re.compile(r"^ {0,3}<!--")
+PR_INLINE = re.compile(r"\\[\\`<]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--", re.S)
+
+
+def uncomment_pr_paragraph(lines):
+    # An inline comment can span a paragraph. An unmatched opener cannot consume later lines.
+    text = "\n".join(lines)
+    last_close = text.rfind("-->")
+    visible = []
+    start = scan = 0
+    while token := PR_INLINE.search(text, scan):
+        scan = token.end()
+        if token[0] != "<!--":
+            continue
+        visible.append(text[start:token.start()])
+        if scan <= last_close:
+            scan = text.index("-->", scan) + 3
+            visible.append("\n" * text.count("\n", token.start(), scan))
+        else:
+            scan = text.find("\n", scan)
+            if scan == -1:
+                scan = len(text)
+        start = scan
+    visible.append(text[start:])
+    return "".join(visible).split("\n")
+
+
+def visible_pr_lines(body):
+    fence = ""
+    comment = False
+    paragraph = []
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence:
+            closing = PR_FENCE_END.fullmatch(line)
+            if closing and closing[1].startswith(fence):
+                fence = ""
+            elif line.strip():
+                yield "    " + line  # Code can fill a section, but cannot supply its label.
+            continue
+        if comment:
+            comment = "-->" not in line
+            continue
+        opener = PR_FENCE.fullmatch(line)
+        comment_block = PR_COMMENT_BLOCK.match(line)
+        heading = PR_HEADING.match(line)
+        if line.strip() and not (opener or comment_block or heading):
+            paragraph.append(line)
+            continue
+        yield from uncomment_pr_paragraph(paragraph)
+        paragraph.clear()
+        if opener:
+            fence = opener[1] or opener[2]
+        elif comment_block:
+            comment = "-->" not in line
+        elif heading:
+            yield from uncomment_pr_paragraph([line])
+    yield from uncomment_pr_paragraph(paragraph)
+
+
+def require_pr_body(body):
+    if not isinstance(body, str):
+        raise ValueError("PR body is required")
+    lines = (line.rstrip() for line in visible_pr_lines(body) if line.strip())
+    if not PR_ISSUE.fullmatch(next(lines, "")):
+        raise ValueError("PR body must start with Closes #n, Refs #n or No issue: <reason>")
+    filled = set()
+    section = None
+    for line in lines:
+        if label := PR_SECTION.fullmatch(line):
+            section = label[1]
+            if label[2]:
+                filled.add(section)
+        elif heading := PR_HEADING.match(line):
+            title = re.sub(r"[ \t]+#+$", "", line[heading.end():]).strip().removesuffix(":")
+            section = title if title in PR_SECTIONS else None
+        elif section:
+            filled.add(section)
+    missing = [name for name in PR_SECTIONS if name not in filled]
+    if missing:
+        raise ValueError("PR body has missing or empty sections: " + ", ".join(missing))
+
+
 def guard():
     data = event()
     default = default_branch(data)
     kind = os.environ["GITHUB_EVENT_NAME"]
     if kind == "pull_request":
         pr = data["pull_request"]
+        require_pr_body(pr.get("body"))
         branch = pr["base"]["ref"]
         if branch == "preview" or not working_branch(branch, default):
             print("Policy is not required for this PR target")
@@ -855,6 +944,7 @@ def guard():
         if branch == default and pr["head"]["repo"]["id"] == REPOSITORY and pr["head"]["ref"] == "preview":
             raise ValueError("Preview is never promoted into dev")
     elif kind == "merge_group":
+        # Queue admission already requires the PR's ci-gate, which checked its event body.
         group = data["merge_group"]
         branch = group["base_ref"].removeprefix("refs/heads/")
         if (group["base_ref"] == branch or branch == "preview" or not working_branch(branch, default)):

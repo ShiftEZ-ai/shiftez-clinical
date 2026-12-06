@@ -571,6 +571,7 @@ def test_stability_empty_baseline_is_satisfied_and_filling_costs_nothing():
 @pytest.mark.parametrize('amount', [0, 0.25, 2])
 def test_optional_quota_rule_loss_matches_score_before_and_after_assignment(h, comparison, amount):
     from packages.domain.cp_sat_quotas import add_quotas
+    from packages.domain.quotas import quota_row_deficit
     from packages.domain.score import settings_of
 
     person = h.seed['people'][0]
@@ -608,7 +609,10 @@ def test_optional_quota_rule_loss_matches_score_before_and_after_assignment(h, c
         deviation = (abs(actual - amount) if comparison == 'target' else
                      max(0, amount - actual) if comparison == 'minimum' else max(0, actual - amount))
         expected_loss = min(1, deviation / max(amount, 1)) / 2  # one quota row and one satisfied rule opportunity
-        scored = schedule_score(snapshot, evaluate(snapshot), options, baseline={})
+        validation = evaluate(snapshot)
+        [row] = validation['quota_report']['rows']
+        assert quota_row_deficit(row) == pytest.approx(deviation)
+        scored = schedule_score(snapshot, validation, options, baseline={})
         assert solver.value(present) == 1
         assert solver.value(loss) / SCORE_SCALE == pytest.approx(expected_loss, abs=0.000001)
         assert scored['components']['rules']['value'] == round(1 - expected_loss, 4)

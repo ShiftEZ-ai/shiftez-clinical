@@ -35,11 +35,18 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
+DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_TIMEOUT_MESSAGES = {
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
+    DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+}
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'CATALOGUE_BUSY': 'definite',
-    'COMMAND_WRITE_TIMEOUT': 'unknown',
+    COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',
+    DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
@@ -88,6 +95,8 @@ WorkspacePart = Literal['shifts', 'validation']
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
 
+
+PeopleCatalogueScope = Literal['active', 'department', 'organisation']
 
 # Every catalogue reader must declare its audience; unknown kinds never default open.
 CATALOGUE_READS: dict[str, dict[str, str]] = {
@@ -160,6 +169,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'request.decide', 'request.decide_many',
     ), ('approver', 'coordinator', 'programme_lead')),
     **dict.fromkeys(('availability.record', 'availability.retract', 'availability.restore', 'availability.undo_create'), ('coordinator', 'programme_lead')),
+    'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
     ), ROLE_NAMES),
@@ -301,6 +311,9 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
+    # change it has already received in the write reply.
+    command: str | None = None
 
 
 class LivePulse(Schema):
@@ -406,8 +419,11 @@ class DraftEditDelta(Schema):
     current_availability_revision: int | None = Field(default=None, ge=0)
 
 
+TIME_RESOLVE_BATCH_MAX = 1000
+
+
 class TimeResolveBatchInput(Schema):
-    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=1000)
+    locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
 
 
 class TimeResolveBatchResult(Schema):
@@ -553,6 +569,14 @@ class SystemStatusFiles(Schema):
     model_config = ConfigDict(str_strip_whitespace=False)
     health: str | None
     alerts: list[str]
+
+
+class WorkerSlotUsage(Schema):
+    department_interactive_in_use: int
+    department_long_solve_in_use: int
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]
@@ -1817,6 +1841,13 @@ class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
 
 
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
+
+
 CONTENT_PAGE_SIZE = 200
 
 
@@ -2194,8 +2225,11 @@ class GenerationOptions(Schema):
         return value
 
 
+BULK_MAX_ITEMS = 5000
+
+
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=5000, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
     bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
@@ -2305,6 +2339,7 @@ class DepartmentCreatePreview(Schema):
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
+    agent_access_enabled: bool | None = Field(default=None, strict=True)
     autoschedule_animation: AutoscheduleAnimationSettings | None = None
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
@@ -2736,6 +2771,16 @@ class TeamLead(Schema):
         return self
 
 
+def _validate_staffing_selection(order):
+    for conditions in order:
+        only_fields(conditions, LEAD_FIELDS, 'Staffing selection')
+        check_count_bucket_budget(conditions.model_dump(), 'Staffing selection')
+    return order
+
+
+StaffingSelectionOrder = Annotated[list[Conditions], Field(max_length=20), AfterValidator(_validate_staffing_selection)]
+
+
 class TeamLeadRequirement(Schema):
     """Named leadership: Who qualifies occupants; Where determines the duty obligation.
 
@@ -2747,6 +2792,7 @@ class TeamLeadRequirement(Schema):
     maximum: int | None = Field(default=None, ge=1, le=20)
     continuity: Literal['whole_duty', 'continuous'] = 'whole_duty'
     count_scope: Literal['duty', 'concurrent_duties'] = 'duty'
+    selection_order: StaffingSelectionOrder = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode='after')
     def ordered(self):
@@ -3060,9 +3106,25 @@ def quota_target_amount(metric, amount):
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
-QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days']
+QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
+
+
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
+def _ordered_unique_weekdays(days):
+    if len(days) != len(set(days)):
+        raise ValueError('Proration weekdays must be unique')
+    return sorted(days)
+
+
+QuotaProrationWeekdays = Annotated[
+    list[Annotated[int, Field(ge=0, le=6, strict=True)]],
+    Field(min_length=1, max_length=7, json_schema_extra={'uniqueItems': True}),
+    AfterValidator(_ordered_unique_weekdays),
+]
 
 
 class BlockQuota(Schema):
@@ -3080,7 +3142,7 @@ class BlockQuota(Schema):
     target_amount: float | None = Field(default=None, ge=0, le=100000)
     target_strength: Strength | None = None  # empty: the rule's strength
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
-    participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
+    participation: list[ParticipationKind] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
@@ -3091,6 +3153,7 @@ class BlockQuota(Schema):
     prorate_department_days: bool = False
     proration_basis: QuotaProrationBasis = Field(default=DEFAULT_QUOTA_PRORATION_BASIS,
         exclude_if=lambda value: value == DEFAULT_QUOTA_PRORATION_BASIS)
+    proration_weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     reference_days: int = Field(default=28, ge=1, le=366, strict=True)
     rounding: Literal['down', 'nearest', 'up'] = 'nearest'
     weekend_start: int = Field(default=WEEKEND_START_DEFAULT, ge=0, le=6, json_schema_extra={'x-applies-to': {'metric': ['weekends']}})
@@ -3209,7 +3272,7 @@ class MinimumCover(Schema):
     companion_count: Literal['session', 'supervisor'] = Field(default='session', exclude_if=lambda value: value == 'session')
     credit_conditions: Conditions | None = None
     credit_minimum_others: int = Field(default=0, ge=0, le=100, strict=True)
-    selection_order: list[Conditions] = Field(default_factory=list, max_length=20)
+    selection_order: StaffingSelectionOrder = Field(default_factory=list)
     selection_period: Literal['duty', 'week'] = 'duty'
 
     @model_validator(mode='after')
@@ -3222,9 +3285,6 @@ class MinimumCover(Schema):
             check_count_bucket_budget(self.credit_conditions.model_dump(), 'Conditional credit')
         if not self.selection_order and self.selection_period != 'duty':
             raise ValueError('A selection period needs ordered person conditions')
-        for conditions in self.selection_order:
-            only_fields(conditions, LEAD_FIELDS, 'Staffing selection')
-            check_count_bucket_budget(conditions.model_dump(), 'Staffing selection')
         return self
 
     @field_validator('when_person_ids')
@@ -3411,7 +3471,8 @@ class BalanceGoal(Schema):
     ends_on: date | None = None
     # equal_share: pro rata to days available in the department; target: an amount each (or per person);
     # min_per_pair: at least `amount` with each partner; max_min: lift whoever is furthest below their share.
-    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread'] = 'equal_share'
+    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread', 'least_used_lead'] = Field(
+        default='equal_share', json_schema_extra={'x-choice-metrics': {'least_used_lead': ['lead_turns']}})
     amount: float | None = Field(default=None, ge=0, le=100000)
     person_amounts: dict[ID, float] = Field(default_factory=dict, max_length=500)
     share_by: BalanceShareBy = Field(default='available_days',
@@ -3438,6 +3499,8 @@ class BalanceGoal(Schema):
     @model_validator(mode='after')
     def coherent(self, info: ValidationInfo):
         _balance_share_metric(self.metric, self.share_by)
+        if self.aim == 'least_used_lead' and self.metric != 'lead_turns':
+            raise ValueError('Prefer the lead with fewer turns is only available for Lead turns')
         if (self.metric == 'workload') != (self.aim == 'workload_spread'):
             raise ValueError('Workload uses the workload spread aim, and only workload does')
         if self.metric == 'workload' and self.period != 'rota':
@@ -3657,6 +3720,7 @@ class RuleLine(Schema):
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
     calendar_entry_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
+    apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
@@ -3819,7 +3883,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import catalogue_entry, entry_kinds, slot_for_number, number_range_errors
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, slot_for_number, number_range_errors
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -3847,6 +3911,7 @@ class CatalogueRule(Schema):
                 raise ValueError('Measure and period belong to catalogue v2 Workload limit lines')
             if set(line.settings) - kinds:
                 raise ValueError(f"Line {n}: {entry['name']} has no settings for {', '.join(sorted(set(line.settings) - kinds))}")
+            measured_slots = []
             for key, number in line.numbers.items():
                 slots = entry['numbers'].get(key)
                 if slots is None:
@@ -3856,6 +3921,8 @@ class CatalogueRule(Schema):
                 chosen = slot_for_number(entry, key, {'settings': self.settings},
                                          {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
                                          line.numbers)
+                if line.apply_max_deficit is not None and (number.value is not None or key == 'apply'):
+                    measured_slots.append((key, chosen, number.level))
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
@@ -3876,6 +3943,9 @@ class CatalogueRule(Schema):
                         raise ValueError(f"Line {n}: allocation priority settings conflict with the selected number")
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+                path, message = issue
+                _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
                 _setting_errors([(('numbers', key), 'invalid_number_range', message)
                     for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
@@ -4341,6 +4411,11 @@ class AvailabilityInput(InstantInterval):
     private_reason: str = Field(min_length=3, max_length=1000)
 
 
+class LeaveImportLine(InstantInterval):
+    person_id: ID
+    leave_type_id: ID
+
+
 class AvailabilityUpdate(Schema):
     kind: Literal["recorded_leave", "approved_leave", "actual_absence", "external_commitment", "protected_time", "off_duty"] | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
     start: datetime | None = Field(default=None, json_schema_extra={"bulk": True, "bulk_clear": False})
@@ -4510,12 +4585,13 @@ class QuotaProration(Schema):
     configured_amount: float = Field(ge=0)
     amount: float = Field(ge=0)
     working_days: int = Field(ge=0)
-    full_working_days: int = Field(gt=0)
+    full_working_days: int = Field(ge=0)
     starts_on: date
     ends_on: date
     calendar_id: ID | None
     rounding: Literal['up'] = 'up'
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
+    weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
@@ -4997,9 +5073,32 @@ class ConflictingPlacement(Schema):
     findings: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AllocationQualityScope(Schema):
+    person_id: ID
+    starts_on: date
+    ends_on: date
+    comparison: Literal['minimum', 'maximum', 'target']
+    count_bucket: list[list[str]] | None = None
+
+
+class AllocationQualityReceipt(Schema):
+    policy_id: ID
+    policy_revision: int
+    policy_name: str
+    line_id: ID
+    metric: WorkloadMeasure
+    apply_max_deficit: float
+    worst_deficit: float | None
+    scope: Literal['person_window'] = 'person_window'
+    worst_row: AllocationQualityScope | None
+    decision: Literal['passed', 'over_limit', 'missing_measurement']
+
+
 class ProposalReconciliation(Schema):
     id: str
-    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required', 'undone']
+    status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
+                    'undone', 'allocation_quality_held']
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     format: int = 1
     job_id: ID | None = None
     source_fingerprint: str | None = None
@@ -5077,6 +5176,12 @@ class RuleLineReplacement(Schema):
 class RuleCatalogueInForceEntry(Schema):
     also_in_force: list[RuleInForce]
     line_replaces: dict[ID, list[RuleLineReplacement]] = Field(default_factory=dict)
+    applied_strengths: dict[ID, dict[str, list[Level] | None]] = Field(default_factory=dict,
+        description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
+
+
+class RuleCatalogueCheckContext(Schema):
+    day: date | None = None
 
 
 class RuleCatalogueCounts(Schema):
@@ -5282,7 +5387,7 @@ class WorkspaceInput(Schema):
 
 class ParticipationInterval(InstantInterval):
     fixed: bool = False
-    participation: Literal["staff", "trainee", "supervisor"] = "staff"
+    participation: ParticipationKind = "staff"
     overtime: bool = False
     supervisor_person_id: ID | None = None
     team_lead: bool = False
@@ -6102,6 +6207,8 @@ class SchedulingFactInput(Decision):
 
     @model_validator(mode='after')
     def person_data(self, info: ValidationInfo):
+        if self.line.apply_max_deficit is not None:
+            raise ValueError('Set a maximum apply deficit on an advisory quota rule line')
         if self.kind != 'protected_time' and self.person_id is None:
             raise ValueError('Personal workload and overtime records need a person')
         if self.kind == 'protected_time' and not (self.person_id or self.calendar_entry_id):
@@ -6826,12 +6933,19 @@ SESSION_LIMITS = {"idle_minutes": {"min": SESSION_IDLE_MINUTES_MIN, "max": SESSI
                   "max_hours": {"min": SESSION_MAX_HOURS_MIN, "max": SESSION_DURATION_MAX_HOURS}}
 
 
+AGENT_GRANT_DEFAULTS = {"idle_days": 14, "max_days": 90}
+AGENT_GRANT_LIMITS = {"min": 1, "max": 3650}
+AgentGrantDays = Annotated[int, Field(ge=AGENT_GRANT_LIMITS["min"], le=AGENT_GRANT_LIMITS["max"], strict=True)]
+
+
 class SessionSettingsInput(Schema):
     """Numeric overrides use admin minimums; null retains deployment inheritance."""
     idle_minutes: int | None = Field(ge=SESSION_IDLE_MINUTES_MIN, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int | None = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
     idle_unlimited: bool = Field(default=False, strict=True)
     max_unlimited: bool = Field(default=False, strict=True)
+    agent_idle_days: AgentGrantDays | None = None
+    agent_max_days: AgentGrantDays | None = None
     reason: Reason = "Session settings"
 
     @model_validator(mode="after")
@@ -6839,6 +6953,8 @@ class SessionSettingsInput(Schema):
         if not self.idle_unlimited and not self.max_unlimited and self.idle_minutes is not None \
                 and self.max_hours is not None and self.idle_minutes > self.max_hours * 60:
             raise ValueError("The idle timeout cannot be longer than the maximum session length")
+        if self.agent_idle_days is not None and self.agent_max_days is not None and self.agent_idle_days > self.agent_max_days:
+            raise ValueError("The agent idle timeout cannot be longer than the maximum connection length")
         return self
 
 
@@ -6846,6 +6962,42 @@ class DeploymentSessionSettingsInput(SessionSettingsInput):
     """Existing operator configuration permits 1–4 minute idle limits; admin overrides still start at five."""
     idle_minutes: int = Field(ge=1, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
+
+
+class AgentConsentDetails(Schema):
+    client_name: str
+    client_host: str | None
+    redirect_host: str
+    redirect_loopback: bool
+    scopes: list[str]
+    department_name: str
+    display_name: str
+
+
+class AgentConsentDecision(Schema):
+    allow: bool = Field(strict=True)
+
+
+class AgentConsentResult(Schema):
+    redirect_to: str
+
+
+class AgentGrantRow(Schema):
+    id: ID
+    revision: int
+    person_id: ID
+    display_name: str
+    client_name: str
+    client_host: str | None
+    scopes: list[str]
+    connected_at: datetime
+    last_used_at: datetime | None
+    can_revoke: bool
+
+
+class AgentGrantList(Schema):
+    enabled: bool
+    grants: list[AgentGrantRow]
 
 
 class PasswordSet(Schema):
@@ -8048,6 +8200,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
     'transition_protection': 'Protected duties',
+    'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
@@ -8073,6 +8226,7 @@ class JobResult(BaseModel):
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
+    allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
@@ -10935,17 +11089,19 @@ class BulkItem(Schema):
 class BulkApply(SeriesOverlapAcknowledgement):
     item_kind: BulkItemKind | None = None
     common: dict[str, Any] = Field(default_factory=dict)
-    items: list[BulkItem] = Field(default_factory=list, max_length=5000)
+    items: list[BulkItem] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
     changes: list[BulkChange] = Field(default_factory=list, max_length=100)
     selection: BulkSelection | None = None
     source_selection: BulkSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Original unresolved selection retained when staging exact revision-bound items.')
-    resolutions: dict[str, str] = Field(default_factory=dict, max_length=5000)
+    resolutions: dict[str, str] = Field(default_factory=dict, max_length=BULK_MAX_ITEMS)
     reason: Reason
-    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=5000)
+    only: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
     apply_ready_only: bool = False
     staged_id: ID | None = None
     undo_of: ID | None = None
+    leave_import_retractions: dict[int, str] | None = Field(default=None, max_length=BULK_MAX_ITEMS,
+        description='Reviewed retraction tokens by item index. Present for add-only imports requiring availability.import.')
 
     @model_validator(mode='after')
     def selected_items(self):

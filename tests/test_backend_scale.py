@@ -216,7 +216,8 @@ def interactive_path_measurement(h, monkeypatch):
     monkeypatch.setattr(fairness, 'ledger_facts', ledger_facts)
     observations['published'] = published
     snapshot_work = Counter()
-    snapshot_inputs, shift_records = snapshots.snapshot_inputs, snapshots.shift_records
+    # Draft baseline capture imports snapshot_inputs directly; count the underlying load on every path.
+    snapshot_inputs, shift_records = snapshots._snapshot_inputs, snapshots.shift_records
     def loaded_inputs(*args, **kwargs):
         snapshot_work['snapshot_inputs'] += 1
         return snapshot_inputs(*args, **kwargs)
@@ -243,7 +244,7 @@ def interactive_path_measurement(h, monkeypatch):
     monkeypatch.setattr(planning, 'evaluate', checked)
     # A different month keeps the new draft independent from the published rota.
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         created, create_metrics = measure(h, 'create', lambda: post(h, 'workspace.create',
             {'name': 'Scale recurring draft', 'starts_on': '2026-11-01', 'ends_on': '2026-11-29', 'series_ids': series_ids}),
@@ -276,7 +277,7 @@ def interactive_path_measurement(h, monkeypatch):
     checks.clear()
     work.clear()
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         previewed, preview_metrics = measure(h, 'preview', preview, monkeypatch, (planner_tools, 'preview'))
     observations['previewed'] = previewed
@@ -290,7 +291,7 @@ def interactive_path_measurement(h, monkeypatch):
     work.clear()
     snapshot_work.clear()
     with monkeypatch.context() as snapshot_patch:
-        snapshot_patch.setattr(snapshots, 'snapshot_inputs', loaded_inputs)
+        snapshot_patch.setattr(snapshots, '_snapshot_inputs', loaded_inputs)
         snapshot_patch.setattr(snapshots, 'shift_records', serialized_shifts)
         added, add_metrics = measure(h, 'add', lambda: post(h, 'series.expand',
             {'workspace_id': preview_w['id'], 'series_ids': series_ids}, revision=preview_w['revision'],
@@ -516,14 +517,14 @@ def test_recurring_creation_reuses_immutable_snapshot_inputs(h, monkeypatch):
         db.add(series)
         db.flush()
         series_id = series.id
-    calls, original = [], snapshots.snapshot_inputs
+    calls, original = [], snapshots._snapshot_inputs
 
     def counted(*args):
         data = original(*args)
         calls.append((data, deepcopy(data)))
         return data
 
-    monkeypatch.setattr(snapshots, 'snapshot_inputs', counted)
+    monkeypatch.setattr(snapshots, '_snapshot_inputs', counted)
     # Harness.command also GETs the full check; measure only the recurring-creation request.
     response = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
         json={'kind': 'workspace.create', 'payload': {'name': 'Synthetic shared-input creation',

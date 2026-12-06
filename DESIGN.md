@@ -83,7 +83,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
-  rule's strength one wording (`levelWords`: Mandatory, Advisory · high); "open places", "Fix list" and "session" are the
+  rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
+  couldn’t be read); "open places", "Fix list" and "session" are the
   only names for those things. `tests/test_web_copy.py` refuses the old synonyms (Blocking, Rule issue, Rule broken,
   Needs review, need staff, fix list, shift) in user-visible text. Counts, plurals and times read `plural` and `duration`.
 - One status per record: a rota shows exactly one state badge (`rotaStatusPill`); a review the server
@@ -526,7 +527,7 @@ and a desktop window narrowed below it gets the same rule at once.
   loading · m:ss"; on failure it reads “Couldn’t load <section>.” + Retry, on timeout “Didn’t load in 1:00.” + Retry;
   Still loading in muted text, its clock said once; a failure ending in error tone, a timeout ending in warning tone; it takes its room
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
-  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
+  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
   thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
   300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
@@ -878,6 +879,10 @@ and a desktop window narrowed below it gets the same rule at once.
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
     lines always open the shared Preview (rows marked New) before one apply with one Undo.
+    Leave takes a file as a second source, with a worksheet choice for workbooks. Map one leave per row or one person per
+    row with dates across the columns. The day grid maps written codes to configured leave types and leaves gaps between
+    ranges. The preview starts with findings, keeps matches behind Show matched, and leaves previously retracted rows
+    unchecked unless the coordinator chooses Add again. The import only adds leave, and Results has one Undo.
   - **Read-only**: roles without an edit for the type see the grid with no cell editing, no Paste from Excel and no
     stage bar. At the 5,000-row window a warning note says "Showing the first 5,000 of N … filter to narrow". Phones
     show the "Best on a desktop" notice.
@@ -1104,8 +1109,9 @@ and a desktop window narrowed below it gets the same rule at once.
   reads "This session is closed". There is no month-wide amendment form for these.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
-  assign"), then Review: WAS / NOW, one line "Passes every check" (its help: only the changed sessions and the changed
-  people's other duties are checked; unchanged sessions keep the checks they were published with), Approval (Urgent
+  assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that
+  current availability, eligibility, required skills, supervision, team lead or cover rules now affect, published
+  findings for affected people, and rules that span their duties. All other sessions keep their published checks. Then Approval (Urgent
   "N approvers notified now" only when an urgent route is configured, else Routine), and one primary named after the
   step ("Send for urgent approval").
 - Every change goes into one hidden change list per publication: the top bar shows "N changes · not sent" (amber
@@ -1159,7 +1165,7 @@ cleared at sign-out.
   A schema refusal from the server shows the server's field messages, never "the highlighted fields" when none are.
 - Required and optional fields are marked in words, the fewer kind only (`markFields`, `fieldCue` in dom.ts; WCAG
   3.3.2): when most fields are required, the optional ones say "(optional)"; otherwise the required ones say
-  "(required)". No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
+  "(required)" (when every field is required or every field is optional, nothing is stamped on the labels). No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
   required state is the field's own `required`, "(optional)" is its description. Switches, read-only fields and choice
   groups that always hold a value are neither. A label that already says "(optional)" by hand counts and stays.
 - Names are isolated: a shown name or label sits in a `<bdi>` (`bidi` in dom.ts; each " · " part of a label

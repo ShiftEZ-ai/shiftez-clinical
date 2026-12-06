@@ -4,7 +4,7 @@
  * The server decides every group, reason and score effect (POST /api/planner/why: the fill-options checks and
  * packages/domain/score.py); this file only words and lists them. */
 import {working} from './loading.js';
-import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented} from './dom.js';
+import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
 import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates} from './findings.js';
 import {peopleChoices,type Context} from './forms.js';
@@ -89,7 +89,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const w=data.workspace,zone=ctx.me.organisation.timezone,people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const mode=state.mode||'session',root=el('div',{class:'why'});
   // The one panel search (Esc clears first, then the dock) and the one segmented choice (UX › controls S6, S9).
-  const search=panelSearch(mode==='person'?'Search sessions':'Search people',mode==='person'?'Find a session':'Find a person or code',undefined,'wk-search');search.value=state.q||'';
+  const search=panelSearch(mode==='person'?'Search sessions':'Search people',mode==='person'?'Find a session':'Person or code',undefined,'wk-search');search.value=state.q||'';
   const switcher=segmented<'session'|'person'>('Look at',[['session','This session'],['person','A person']],mode,k=>{state.mode=k;state.group='';state.q='';
     if(k==='person'&&!state.person)state.person=shift.participants[0]?.person_id||'';hooks.redraw();},{cls:'why-mode'});
   root.append(el('div',{class:'why-tools'},search,switcher));
@@ -106,17 +106,22 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const key=[w.id,w.revision,mode,state.person||'',ids.join(',')].join(':');
   if(!cache.has(key))cache.set(key,request<Row>('/api/planner/why',{method:'POST',body:JSON.stringify({workspace_id:w.id,expected_revision:w.revision,shift_ids:ids,...(mode==='person'?{person_id:state.person,runner_up:true}:{})})}).catch(e=>{cache.delete(key);throw e;}));
   const chips=el('div',{class:'why-chips',role:'group','aria-label':'Show'}),list=el('div',{class:'why-list'},
-    working(mode==='person'?'Checking each session…':`Checking ${ctx.catalogues.people.length} people against every active rule…`));
+    working(mode==='person'?'Checking each session…':`Checking ${plural(ctx.catalogues.people.length,'person','people')} against every active rule…`));
   // A screen reader hears a short summary of the result, not the whole list (QA-127c); the list itself is read on demand.
   const said=el('p',{class:'sr-only',role:'status'});
   root.append(chips,said,list);
   const shifts=new Map(data.shifts.map(s=>[s.id,s])),runnerUp=new Map<string,Row>(),firstFree=new Map<string,Row>();
+  const incomplete=new Set<string>();
   const sessionLabel=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);
     return `${formatDay(d,'UTC')} · ${s.type_snapshot.name} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;};
   cache.get(key)!.then(result=>{
     const rows:{r:Row;s:Row}[]=(result.sessions as Row[]).flatMap(x=>(x.rows as Row[]).map(r=>({r:{...r,source_fingerprint:result.source_fingerprint},s:shifts.get(x.shift_id)!}))).filter(x=>x.s);
     for(const {r,s} of rows)if(r.group==='free'&&!firstFree.has(s.id))firstFree.set(s.id,r);
-    for(const x of result.sessions as Row[])if(x.runner_up)runnerUp.set(x.shift_id,x.runner_up);
+    for(const x of result.sessions as Row[]){
+      if(x.runner_up)runnerUp.set(x.shift_id,x.runner_up);
+      // A scored row can lack a comparison when quota evidence is incomplete.
+      if(mode==='person'&&x.score_status==='not_applicable'&&x.rows.some((r:Row)=>r.effect))incomplete.add(x.shift_id);
+    }
     // The server stops comparing scores when a session's work runs out: say so rather than leave the gaps unexplained.
     const cut=(result.sessions as Row[]).some(x=>x.score_status==='work_limit');
     const render=()=>{if(!list.isConnected)return;
@@ -139,7 +144,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
       said.textContent=[`${found.length} ${mode==='person'?(found.length===1?'session':'sessions'):(found.length===1?'person':'people')}`,
         ...GROUPS.map(([g,name])=>[count(g),name] as const).filter(([n])=>n).map(([n,name])=>`${n} ${name.toLowerCase()}`)].join(', ');
       list.replaceChildren(...(shown.length?shown:[q||state.group?emptyLine('Nobody matches.',button('Show everyone',()=>{search.value='';state.q='';state.group='';render();search.focus();},'secondary small')):emptyLine('Nobody to explain here.')]),
-        cut?note(mode==='person'?'Some score comparisons were cut short to keep this quick. Narrow the range for the rest.':`Score effects are worked out for the first ${result.scored_limit} people listed.`):'',
+        cut?note(mode==='person'?'Some score comparisons were cut short to keep this quick. Narrow the range for the rest.':`Score effects are worked out for the first ${plural(result.scored_limit,'person','people')} listed.`):'',
         // How people are compared is help on demand, not a paragraph closing the tab (G-43).
         result.basis?el('details',{class:'wk-basis'},el('summary',{},'How people are compared'),el('p',{},result.basis)):'');
     };
@@ -168,7 +173,8 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     const leave=(r.findings as Row[]|undefined)?.find(x=>x.leave)?.leave;
     const supervisor=supervisedBy(r,id=>people.get(id)?.display_name||'');
     return el('li',{class:'why-row'},title,act||none||el('span',{}),el('small',{class:'why-text'},leavePill(leave),leave?' ':'',supervisor?'With '+supervisor+' · ':'',reason(r,hooks.rules?.policy),link?' · ':'',link||'',
-      r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):''));
+      incomplete.has(s.id)?el('span',{class:'why-runner-up'},' · Comparison incomplete because quota checks could not be completed.')
+        :r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):''));
   }
   return root;
 }

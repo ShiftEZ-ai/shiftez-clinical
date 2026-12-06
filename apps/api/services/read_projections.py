@@ -1,10 +1,11 @@
 """Durable read work, stored best-effort; authoritative command checks never consume it."""
 import logging
-from contextlib import closing
+from copy import deepcopy
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
+from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
+from apps.api.db import request_database, sqlite_no_busy_wait
 from apps.api.settings import Settings, quota_policy_limit
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import digest, toolchain
@@ -81,14 +82,8 @@ def _store(db, audience, kind, values, stamps, seen):
             # Releasing an outermost SAVEPOINT would commit the cache before the caller commits.
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
-            with closing(raw.cursor()) as cursor:
-                timeout = cursor.execute('PRAGMA busy_timeout').fetchone()[0]
-                cursor.execute('PRAGMA busy_timeout=0')
-                try:
-                    with connection.begin_nested():
-                        connection.execute(statement)
-                finally:
-                    cursor.execute(f'PRAGMA busy_timeout={timeout}')
+            with sqlite_no_busy_wait(connection), connection.begin_nested():
+                connection.execute(statement)
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
             if (getattr(exc.orig, 'sqlite_errorcode', 0) & 0xff) not in {SQLITE_BUSY, SQLITE_LOCKED}:
@@ -96,31 +91,51 @@ def _store(db, audience, kind, values, stamps, seen):
             db.info['read_projection_store_skipped'] = True
             log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
         return
+    request_db = request_database.get()
+    if request_db is not None:
+        # The response path can still decorate the values returned by cached().
+        request_db.after_response(_store_postgres, engine, audience, kind, deepcopy(values),
+                                  {wid: stamps[wid] for wid in values}, seen, deferred=True)
+    else:
+        _store_postgres(engine, audience, kind, values, stamps, seen)
+
+
+def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=False):
     from sqlalchemy.dialects.postgresql import insert
+    C = m.WorkspaceReadProjection
     key = (C.audience == audience, C.kind == kind)
+    readonly = engine.get_execution_options().get('postgresql_readonly')
     try:
-        with engine.begin() as connection:
-            # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
-            settings = engine.get_execution_options().get('rota_write_settings') or Settings()
-            connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
-                               {'value': f'{settings.command_lock_timeout_ms}ms'})
-            # A row held by another transaction keeps its value; this one is only a cache refresh.
-            lockable = set()
-            if seen is not None:
-                lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
-                    .with_for_update(skip_locked=True)))
-                for wid in lockable:
-                    # This connection is outside the reader's snapshot: a writer may have committed newer work since.
-                    connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
-                                       C.stamp.is_not_distinct_from(seen.get(wid)))
-                                       .values(value=values[wid], stamp=stamps[wid]))
-            if new := [wid for wid in values if wid not in lockable]:
-                # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
-                connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
-                    'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
-                    index_elements=['workspace_id', 'audience', 'kind']))
-    except (OperationalError, PoolTimeout) as exc:
-        # Disposable: the next read recomputes. Never fail or delay the response for a cache write.
+        with engine.connect() as connection:
+            if readonly:
+                # The reader engine's connect hook makes every new connection read-only (a derived engine runs it
+                # too); options set on the connection apply after it, before the store's transaction begins.
+                connection.execution_options(postgresql_readonly=False,
+                                             isolation_level=engine.dialect.default_isolation_level)
+            with connection.begin():
+                # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
+                settings = engine.get_execution_options().get('rota_write_settings') or Settings()
+                connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),
+                                   {'value': f'{settings.command_lock_timeout_ms}ms'})
+                # A row held by another transaction keeps its value; this one is only a cache refresh.
+                lockable = set()
+                if seen is not None:
+                    lockable.update(connection.scalars(select(C.workspace_id).where(C.workspace_id.in_(values), *key)
+                        .with_for_update(skip_locked=True)))
+                    for wid in lockable:
+                        # This connection is outside the reader's snapshot: a writer may have committed newer work since.
+                        connection.execute(C.__table__.update().where(C.workspace_id == wid, *key,
+                                           C.stamp.is_not_distinct_from(seen.get(wid)))
+                                           .values(value=values[wid], stamp=stamps[wid]))
+                if new := [wid for wid in values if wid not in lockable]:
+                    # DO NOTHING never waits on an existing row's lock, only on a concurrent uncommitted insert.
+                    connection.execute(insert(C).values([{'workspace_id': wid, 'audience': audience, 'kind': kind,
+                        'value': values[wid], 'stamp': stamps[wid]} for wid in new]).on_conflict_do_nothing(
+                        index_elements=['workspace_id', 'audience', 'kind']))
+    except SQLAlchemyError as exc:
+        # Disposable: the next read recomputes.
+        if not deferred and not isinstance(exc, (OperationalError, PoolTimeout)):
+            raise
         log.warning('read_projection_store_skipped', extra={'error_code': type(exc).__name__})
 
 

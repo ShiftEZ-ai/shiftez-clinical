@@ -37,6 +37,32 @@ def blocked_row(page, w, who):
     return row
 
 
+def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, live_server, h):
+    from .test_fill_options import clipped_reasons_rota, options
+
+    w, sid, candidate, _, _ = clipped_reasons_rota(h)
+    result = options(h, w, sid)
+    selected = next(r for r in result['candidates'] if r['person_id'] == candidate)
+    name = selected['display_name']
+    assert (selected['findings'][0]['code'], selected['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.evaluate("""async result => {
+          const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+          const {candidateList} = await import(new URL('planner_week.js', app));
+          const list = document.createElement('section');
+          list.id = 'fill-reasons-fixture';
+          document.body.append(list);
+          candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
+        }""", result)
+        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
+        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
+        expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark')])
 def test_break_rule_needs_a_reason_and_an_armed_confirm(browser, live_server, h, width, scheme):
     w, person, who = on_leave(h)
@@ -128,6 +154,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
             held.release('**/api/me')
         panel = page.get_by_role('dialog').filter(has_text='Can work this session')
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value(order[0])
+        expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_attribute('placeholder', 'Search')  # fits (#2270)
         expect(panel.get_by_role('button', name=f'Break rule and assign {order[0]}', exact=True)).to_be_visible(timeout=20000)
     finally:
         context.close()

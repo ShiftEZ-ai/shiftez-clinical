@@ -1,4 +1,5 @@
 """Late scheduling replies and polling keep the correct rota's setup and result."""
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -352,6 +353,47 @@ def test_apply_updates_the_run_and_grid_before_follow_up_reads(browser, cp_serve
         context.close()
 
 
+def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h):
+    w = h.shift(h.workspace('Check after redo'), people=[])['workspace']
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        footer = page.get_by_role('contentinfo', name='Status')
+        must_fix = footer.get_by_role('button', name=re.compile(r'^1 must fix'))
+        ready = footer.get_by_role('button', name=re.compile(r'^Ready to submit.*score'))
+        expect(must_fix).to_be_visible()
+        _proposal(page, h, panel)
+
+        # Let each check settle through its status response before a live update can refresh the rota separately.
+        with holding(page) as held:
+            held.hold(re.compile(r'/api/events(?:\?|$)'))
+            joined = _joins(page)
+            panel.get_by_role('button', name='Apply 1 change', exact=True).click()
+            expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
+            _finish_rota_check(page, h, w['id'], joined)
+            expect(ready).to_be_visible()
+
+            joined = _joins(page)
+            panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule ')).click()
+            expect(page.locator('.toast').filter(has_text='Undone.')).to_be_visible()
+            _finish_rota_check(page, h, w['id'], joined)
+            expect(must_fix).to_be_visible()
+            expect(footer.locator('[data-check-line]')).to_have_count(0)
+
+            joined = _joins(page)
+            page.locator('.planner-bar').get_by_role('button', name='Redo', exact=True).click()
+            expect(page.locator('.toast').filter(has_text='Redone')).to_be_visible()
+            _finish_rota_check(page, h, w['id'], joined)
+            expect(ready).to_be_visible()
+            expect(must_fix).to_have_count(0)
+            expect(footer.locator('[data-check-line]')).to_have_count(0)
+            expect(footer).not_to_contain_text('Needs a check')
+    finally:
+        context.close()
+
+
 def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_draft_edits_undo(browser, cp_server, h):
     """Review #586: Apply suggestions, the refresh after it is held, then Account › Notifications › Turn off (tab alerts). The applied
     suggestions keep their own Undo; "Desktop alerts are off." offers none (its Undo would have removed the rota edit)."""
@@ -421,6 +463,94 @@ def test_auto_schedule_polls_only_while_a_run_is_going(browser, cp_server, h):
         page.clock.run_for(60_000)
         expect(page.locator('#auto-panel')).to_be_hidden()
         assert len(reads) - before <= 2, reads[before:]  # was 20 at one every 3 s
+    finally:
+        context.close()
+
+
+def one_pulse(pulse):
+    """A held event stream's whole body: one pulse, then a retry far beyond the test, so the browser's own reconnect after
+    the body ends (real time, not the page clock) brings no second pulse."""
+    return f'retry: 3600000\nevent: pulse\ndata: {json.dumps(pulse)}\n\n'
+
+
+def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(browser, cp_server, h):
+    w = h.shift(h.workspace('Close before the run stream reconnects'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
+    status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
+    pending, reads = [], []
+    try:
+        # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
+        page.route(stream, lambda route: pending.append(route), times=1)
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        wait_held(page, pending)
+        # Boot can finish without an activity baseline. Recheck it while the job stream is held.
+        with page.expect_response(cp_server + '/api/pulse') as baseline:
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+        assert baseline.value.ok
+        pulse = baseline.value.json()
+
+        panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+        expect(panel).to_be_hidden()
+        original = panel.element_handle()
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))  # hold the footer fallback until the explicit fast-forward
+        page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
+
+        # A reconnect with an advanced activity value and no change list refreshes the Schedule in full.
+        pulse.update(activity=pulse['activity'] + 1, changes=None)
+        with page.expect_request(cp_server + '/api/me'):
+            pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+        page.wait_for_function('panel => !panel.isConnected', arg=original)
+        expect(panel).to_be_hidden()
+        assert not reads, f'Reconnect read jobs for the closed panel: {reads}'
+
+        with page.expect_request(status_url):
+            page.clock.fast_forward(30_000)
+        assert reads == [status_url], f'Expected only the queued run footer fallback: {reads}'
+    finally:
+        context.close()
+
+
+def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_panel(browser, cp_server, h):
+    """Auto-schedule closed: a job pulse naming the run on screen is read at once, so the Schedule footer shows the run
+    finish without its fallback read (the page clock is paused, so no timer can read it instead)."""
+    w = h.shift(h.workspace('Close before the run finishes'), people=[])['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=w['revision'])['job']
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    stream = re.compile(r'/api/events\?.*\bjob_id=' + re.escape(job['id']) + r'(?:&|$)')
+    status_url = f"{cp_server}/api/jobs/{job['id']}/status?events=true"
+    pending, reads = [], []
+    try:
+        # The job's EventSource is held: the only pulse it gives is the one delivered below.
+        page.route(stream, lambda route: pending.append(route), times=1)
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
+        wait_held(page, pending)
+        panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
+        expect(panel).to_be_hidden()
+        strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
+        expect(strip).to_be_visible()
+        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
+        page.clock.pause_at(clock + timedelta(seconds=1))  # the closed panel's 30 s fallback cannot fire from here
+        h.process_jobs()
+        assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
+        page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
+        pulse = h.get('coordinator', '/api/pulse')
+        pulse.update(changes=[{'scope': 'jobs', 'id': job['id']}])
+        with page.expect_request(status_url):
+            pending.pop().fulfill(status=200, content_type='text/event-stream', body=one_pulse(pulse))
+        expect(strip.get_by_role('status')).to_have_text('Step 5 of 5: Done')
+        expect(panel).to_be_hidden()
+        assert reads[0] == status_url, reads
     finally:
         context.close()
 
