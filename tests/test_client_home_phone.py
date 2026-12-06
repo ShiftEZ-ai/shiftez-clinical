@@ -62,7 +62,36 @@ def test_an_approved_absence_on_a_published_duty_is_a_phone_replace_for_the_coor
     got = json.loads(out.stdout)
     assert got['row']['action'] == 'Replace' and got['row']['phone'] is True
     assert got['row']['context'].startswith('Felix Parker · ')
-    assert got['went'] == [f'schedule/week/{day}?source=pub1&shift=s1']
+    assert got['went'] == [f'schedule/week/{day}?source=pub1&shift=s1&replace=a1']
+
+
+def test_published_absence_replace_uses_duty_local_date_and_assignment_across_month_end(client_modules):
+    """Issue #2753: when leave starts on a later day/month than an overnight duty, Home's Replace without an amendment
+    must open the duty's own local start date (`action.date`) with `&replace=<assignment_id>`, matching the amendment path."""
+    sample = {'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1', 'assignment_id': 'a1', 'person_id': 'p9',
+              'start': '2026-11-01T00:00:00+03:00', 'end': '2026-11-01T06:00:00+03:00'}
+    no_amendment = {'key': 'amend_publication', 'publication_id': 'pub1', 'workspace_id': 'w1', 'shift_id': 's1',
+                    'date': '2026-10-31', 'amendment_workspace_id': None, 'amendment_shift_state': 'not_created'}
+    with_amendment = {**no_amendment, 'amendment_workspace_id': 'am1', 'amendment_shift_id': 'as1',
+                      'amendment_shift_state': 'matched'}
+    script = (f"const m=await import({json.dumps((client_modules/'home.js').as_uri())});"
+              "const [sample,noAmend,withAmend]=JSON.parse(process.argv[1]);"
+              "const run=(action,tz)=>{const went=[];"
+              "const ctx={me:{organisation:{timezone:tz},person_id:'p0'},catalogues:{people:[{id:'p9',display_name:'Felix Parker'}]},navigate:t=>went.push(t),setWorkspace:()=>{}};"
+              "const rows=m.needsOf(ctx,{},{attention:[{key:'published_absence_conflicts',count:1,sample:[sample],action}],rotas:1,my_requests:[],recent_changes:[]});"
+              "rows[0].go();return {action:rows[0].action,phone:m.onPhone(rows[0]),went};};"
+              "console.log(JSON.stringify({riyadh:run(noAmend,'Asia/Riyadh'),"
+              "dst:run(noAmend,'America/New_York'),amended:run(withAmend,'Asia/Riyadh')}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script,
+                          json.dumps([sample, no_amendment, with_amendment])],
+                         capture_output=True, text=True, check=True, timeout=15)
+    got = json.loads(out.stdout)
+    assert got['riyadh'] == {'action': 'Replace', 'phone': True,
+                             'went': ['schedule/week/2026-10-31?source=pub1&shift=s1&replace=a1']}
+    assert got['dst'] == {'action': 'Replace', 'phone': True,
+                          'went': ['schedule/week/2026-10-31?source=pub1&shift=s1&replace=a1']}
+    assert got['amended'] == {'action': 'Open amendment', 'phone': False,
+                              'went': ['schedule/week/2026-10-31?edit=am1&shift=as1&panel=session']}
 
 
 def test_an_approvers_phone_lists_requests_and_rota_reviews_and_leaves_rules_to_a_desktop(client_modules):
