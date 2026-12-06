@@ -86,33 +86,80 @@ def test_multiple_scopes_coexist_replace_by_scope_and_clear_only_the_selected_sc
     assert len(rota['rule_adjustments']) == 2 and original_id not in {r['id'] for r in rota['rule_adjustments']}
 
 
-def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots():
+@pytest.mark.parametrize('number', ['min', 'max'])
+def test_projection_retains_source_strength_precedence_and_dates_without_changing_other_slots(number):
     person_id, policy_id = str(uuid4()), str(uuid4())
     binding = line(numbers={'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 4, 'level': 'high'}},
                    starts_on='2026-10-01', ends_on='2026-11-01')
     policy = {'id': policy_id, 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
-              'definition': {'rule': {'kind': 'catalogue', 'id': 'duties_per_week', 'lines': [binding]}}}
-    # This catalogue has only max; use hours, whose min/max slots both exist.
-    policy['definition']['rule']['id'] = 'hours_per_week'
-    entry = {**scoped_payload(policy, binding, person_id), 'id': str(uuid4()), 'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+              'definition': {'rule': {'kind': 'catalogue', 'id': 'hours_per_week', 'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, person_id, number=number), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
     original = copy.deepcopy(policy)
     result = adjusted_rules(policy, [entry])
     assert policy == original
     copies = active_rules([result])
-    [minimum] = [p['definition']['rule'] for p in copies if p['template_line']['slot'] == 'min']
-    maximum = [p for p in copies if (p.get('template_line') or {}).get('slot') == 'max']
+    minimum = [p for p in copies if p['template_line']['slot'] == 'min']
+    maximum = [p for p in copies if p['template_line']['slot'] == 'max']
     assert maximum and all(p['definition']['severity'] == 'advisory' and p['definition']['strength'] == 'high' for p in maximum)
-    assert (minimum['kind'], minimum['metric'], minimum['comparison'], minimum['amount']) == (
-        'block_quota', 'scheduled_hours', 'minimum', 1)
-    assert {p['definition']['rule']['amount'] for p in maximum} == {2, 4}
-    for p in maximum:
-        bound = p['definition']['rule']
-        assert bound == {**minimum, 'comparison': 'maximum', 'amount': bound['amount'],
-                         'starts_on': p['starts_on'], 'ends_on': p['ends_on']}
+    assert minimum and all(p['definition']['severity'] == 'mandatory' for p in minimum)
+    measures = ('kind', 'metric', 'assignment_type_ids', 'participation', 'overtime',
+                'window_alignment', 'window_days', 'window_anchor_on', 'repeat')
+    authored = active_rules([policy])[0]['definition']['rule']
+    for bounds, comparison, amount, slot in ((minimum, 'minimum', 1, 'min'), (maximum, 'maximum', 4, 'max')):
+        assert {p['definition']['rule']['amount'] for p in bounds} == ({amount, 2} if slot == number else {amount})
+        for p in bounds:
+            bound = p['definition']['rule']
+            assert (bound['kind'], bound['metric'], bound['comparison']) == ('block_quota', 'scheduled_hours', comparison)
+            assert {key: bound[key] for key in measures} == {key: authored[key] for key in measures}
+            assert (bound['starts_on'], bound['ends_on']) == (p['starts_on'], p['ends_on'])
     assert all(p['template_line']['id'] == binding['id'] and p['template_line']['line'] == 0 for p in copies)
-    assert any(p['starts_on'] == '2026-10-10' and p['ends_on'] == '2026-10-20' for p in maximum)
-    assert any(p['ends_on'] == '2026-10-10' for p in maximum)
-    assert any(p['starts_on'] == '2026-10-20' for p in maximum)
+    split, unchanged = (minimum, maximum) if number == 'min' else (maximum, minimum)
+    assert sorted((p['starts_on'], p['ends_on']) for p in split) == [
+        ('2026-10-01', '2026-10-10'), ('2026-10-10', '2026-10-20'),
+        ('2026-10-10', '2026-10-20'), ('2026-10-20', '2026-11-01')]
+    assert [(p['starts_on'], p['ends_on']) for p in unchanged] == [('2026-10-01', '2026-11-01')]
+
+
+@pytest.mark.parametrize('version', [1, 2])
+@pytest.mark.parametrize('number', ['min', 'max'])
+def test_days_in_a_row_adjustment_preserves_range_kind_and_mandatory_limit(version, number):
+    binding = line(numbers={'min': {'value': 2, 'level': 'high'}, 'max': {'value': 4, 'level': 'high'}},
+                   starts_on='2026-10-01', ends_on='2026-11-01')
+    hard = line(numbers={'max': {'value': 6, 'level': 'mandatory'}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': version, 'id': 'days_in_a_row',
+                                      'lines': [binding, hard]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number=number, amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    original = copy.deepcopy(policy)
+    copies = active_rules([adjusted_rules(policy, [entry])])
+    assert policy == original
+    runs = [p for p in copies if p['template_line']['id'] == binding['id']]
+    assert all((p['kind'], p['definition']['severity'], p['definition']['strength']) == ('run_length', 'advisory', 'high')
+               for p in runs)
+    field, amounts = ('minimum', [2, 2, 2, 3]) if number == 'min' else ('maximum', [3, 4, 4, 4])
+    assert sorted(p['definition']['rule'][field] for p in runs if p['template_line']['slot'] == number) == amounts
+    [unchanged] = [p['definition']['rule'] for p in runs if p['template_line']['slot'] != number]
+    assert (unchanged['minimum'], unchanged['maximum']) == ((None, 4) if number == 'min' else (2, None))
+    [limit] = [p for p in copies if p['template_line']['id'] == hard['id']]
+    assert (limit['kind'], limit['definition']['severity'], limit['definition']['rule']['maximum']) == (
+        'max_consecutive_days', 'mandatory', 6)
+
+
+def test_days_in_a_row_minimum_adjustment_keeps_a_mandatory_maximum_on_the_same_line():
+    binding = line(numbers={'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 4, 'level': 'mandatory'}},
+                   settings={'max_consecutive_days': {'include_overtime': False}})
+    policy = {'id': str(uuid4()), 'status': 'active', 'starts_on': '2026-01-01', 'ends_on': None,
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': 2, 'id': 'days_in_a_row',
+                                      'lines': [binding]}}}
+    entry = {**scoped_payload(policy, binding, str(uuid4()), number='min', amount=3), 'id': str(uuid4()),
+             'starts_on': '2026-10-10', 'ends_on': '2026-10-20'}
+    [before] = [p['definition'] for p in active_rules([policy]) if p['template_line']['slot'] == 'max']
+    [after] = [p['definition'] for p in active_rules([adjusted_rules(policy, [entry])]) if p['template_line']['slot'] == 'max']
+    assert after == before
+    assert after['severity'] == 'mandatory'
+    assert after['rule']['kind'] == 'max_consecutive_days'
 
 
 @pytest.mark.parametrize(('number', 'duties', 'expected_status'), [
