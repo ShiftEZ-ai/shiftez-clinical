@@ -211,13 +211,13 @@ const job={...old,status:'applied',revision:3};
 const applyWrote=reply=>reply?.reconciliation?.status==='applied';
 let generationApplyEpoch=0;
 const seenActivity=4;
-const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,jobs:{jobs:[old]}};""" + patch_jobs + r"""return lastJobs;};
+const patched=(kind,r={})=>{let lastJobs={id:'draft',activity:4,outcome:{status:'loaded',data:{jobs:[old]}}};""" + patch_jobs + r"""return lastJobs;};
 console.log(JSON.stringify({
   captured:panel({generation_defaults:{search_minutes:4}}),
   none:panel({generation_defaults:{}}),
   older:panel({jobs:[]}),
   drops:['workspace.baseline.capture','workspace.baseline.refresh.apply','department.settings','generation.apply','shift.update'].map(kind=>patched(kind)===null),
-  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).jobs.jobs[0].status}));""")
+  applied:patched('generation.apply',{reconciliation:{status:'applied'},job}).outcome.data.jobs[0].status}));""")
     assert got['captured'] == {'search_minutes': 4, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['none'] == {'search_minutes': 5, 'max_search_minutes': 60, 'mode': 'fill_gaps'}
     assert got['older'] == {'search_minutes': 6, 'max_search_minutes': 30, 'mode': 'fill_gaps'}
