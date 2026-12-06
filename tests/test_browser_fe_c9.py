@@ -27,7 +27,7 @@ def test_offer_swap_opens_one_new_request_sheet_when_the_page_redraws_during_its
         with page.expect_response(lambda r: r.url.endswith('/api/me') and r.status == 200):
             reconnect(page)  # a refresh redraws the page under its first load
         # The overlapping render shares firstRead and Requests supplies its own badge count (no extra /api/requests/all read).
-        page.wait_for_timeout(300)
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
         assert len(held) == first
         for route in held:  # released once each, before unroute (unroute continues whatever it still holds)
             route.continue_()
