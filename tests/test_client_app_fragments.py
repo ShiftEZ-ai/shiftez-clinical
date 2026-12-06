@@ -20,15 +20,18 @@ def node(script):
 
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
     resumable = cut(source, r'const resumable\s*=\s*(.*?);')
     got = node(r"""
-const check=reason=>{
+const check=(reason,bound=false)=>{
   const editable=true,cpSat=true,currentDraft=true,stale=false,discarded=false,canContinue=false;
-  const latest={currency:'',status:'succeeded'},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const latest={currency:'',status:'succeeded',sequence_bound:bound},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const continuationAllowed=(""" + allowed + r""");
   return (""" + resumable + r""");
 };
-console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau')}));""")
-    assert got == {'optimal': False, 'model': False, 'plateau': True}
+console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau'),bound:check('plateau',true)}));""")
+    # A run bound to a scheduling sequence never offers Continue, even after a plateau.
+    assert got == {'optimal': False, 'model': False, 'plateau': True, 'bound': False}
 
 
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):
@@ -332,3 +335,49 @@ console.log(JSON.stringify(results));""")
             assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
         else:
             assert entry['badge'] is None, (name, entry)
+
+
+def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_sooner_upcoming_draft(client_modules):
+    """Rule effects choose covering-today first, else the open Schedule draft, else nearest upcoming, else newest."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
+const toLocal=()=> '2026-10-03T09:00:00';
+const zone=()=> 'UTC';
+let workspaceId='',allowed=true,workspaces=[],reads=[];
+const permits=()=>allowed;
+const get=async path=>{reads.push(path);return {workspaces};};
+""" + current_drafts + r"""
+async function pick(list,openId='',canRead=true){
+  draftChoice=null;workspaces=list;workspaceId=openId;allowed=canRead;reads=[];
+  const res=await currentDrafts();
+  return {chosen:res?.chosen??null,order:res?.drafts.map(w=>w.id)??[],reads};
+}
+const nov={id:'nov',status:'draft',starts_on:'2026-11-01',ends_on:'2026-12-01',base_publication_id:null};
+const dec={id:'dec',status:'draft',starts_on:'2026-12-01',ends_on:'2027-01-01',base_publication_id:null};
+const cov={id:'cov',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+const cov2={id:'cov2',status:'draft',starts_on:'2026-10-01',ends_on:'2026-10-10',base_publication_id:null};
+const ended={id:'oct',status:'draft',starts_on:'2026-09-01',ends_on:'2026-10-01',base_publication_id:null};
+const amend={id:'amd',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:'pub-1'};
+const pub={id:'pub',status:'published',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+console.log(JSON.stringify({
+  upcoming_open_later:await pick([nov,dec],'dec'),
+  upcoming_none_open:await pick([nov,dec],''),
+  covering_beats_upcoming_open:await pick([cov,dec],'dec'),
+  covering_prefers_open_covering:await pick([cov,cov2],'cov2'),
+  ended_open_beats_upcoming:await pick([ended,nov],'oct'),
+  amendment_skipped_when_not_open:await pick([amend,nov],''),
+  amendment_chosen_when_open:await pick([amend,nov],'amd'),
+  ignores_non_draft:await pick([pub],'pub'),
+  no_permission:await pick([nov,dec],'dec',false),
+}));""")
+    assert got['upcoming_open_later'] == {'chosen': 'dec', 'order': ['dec', 'nov'], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['upcoming_none_open']['chosen'] == 'nov'
+    assert got['covering_beats_upcoming_open']['chosen'] == 'cov'
+    assert got['covering_prefers_open_covering']['chosen'] == 'cov2'
+    assert got['ended_open_beats_upcoming']['chosen'] == 'oct'
+    assert got['amendment_skipped_when_not_open']['chosen'] == 'nov'
+    assert got['amendment_chosen_when_open']['chosen'] == 'amd'
+    assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}

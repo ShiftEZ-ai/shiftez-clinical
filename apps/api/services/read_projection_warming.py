@@ -43,8 +43,8 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         compiler = digest(toolchain(quota_policy_limit()))
         fields = {'input': O.input_revision, 'availability': O.availability_revision,
                   'workspace': W.revision, 'content': W.content_revision, 'department': D.revision}
-        # Revisit submitted rotas warmed before the worker stored their review fingerprints.
-        fields['review_fingerprint'] = case((W.status == 'submitted', 1))
+        # Revisit live reviews warmed before the worker stored their review currency.
+        fields['review_fingerprint'] = case((W.status.in_(('submitted', 'approved')), 2))
         # A source digest changes on every deployment, including API-only
         # changes that cannot alter evaluator output.  The release-versioned
         # toolchain is the durable projection contract; keep warm rows across
@@ -82,9 +82,10 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         stamp = input_stamp(db, workspace)
         department = db.get(D, workspace.department_id)
         organisation = db.get(O, department.organisation_id)
+        under_review = workspace.status in ('submitted', 'approved')
         revisions = {'input': organisation.input_revision, 'availability': organisation.availability_revision,
             'workspace': workspace.revision, 'content': workspace.content_revision, 'department': department.revision,
-            'review_fingerprint': 1 if workspace.status == 'submitted' else None,
+            'review_fingerprint': 2 if under_review else None,
             'source': source, 'toolchain': compiler}
         previous = db.scalar(select(C.value).where(C.workspace_id == workspace.id,
             C.audience == CANONICAL_AUDIENCE, C.kind == 'warm')) or {}
@@ -95,7 +96,7 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                                f"({previous_failure['projection_kind']}: {previous_failure['error_code']}); retry pending")
         from .workspace_reads import stored_checks
         from .rota_summary import summary_check
-        from apps.api.snapshots import fingerprints
+        from apps.api.snapshots import REVIEW_CURRENCY_PROJECTION, fingerprints
         stage = 'source_identity'
         try:
             # Roll back partial local cache writes, but commit a failed-attempt receipt outside the savepoint.
@@ -105,10 +106,12 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
                 stage = 'stored_check'
                 check = stored_checks(db, [workspace])
                 stage = 'fingerprint'
-                tokens = fingerprints(db, [workspace], checks=check)
-                if workspace.status == 'submitted':
-                    # Save the token even when the existing check's cheap hint resolved it.
-                    cached(db, [workspace.id], 'fingerprint', {workspace.id: stamp}, lambda wid: tokens[wid])
+                tokens = fingerprints(db, [workspace], checks=check, review=under_review)
+                if under_review:
+                    # Save both projections even when the stored check's hint resolved them.
+                    cached(db, [workspace.id], REVIEW_CURRENCY_PROJECTION, {workspace.id: stamp},
+                           lambda wid: tokens[wid], audience=CANONICAL_AUDIENCE)
+                    cached(db, [workspace.id], 'fingerprint', {workspace.id: stamp}, lambda wid: tokens[wid][0])
                 stage = 'summary_check'
                 summary_check(db, workspace)
         except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):

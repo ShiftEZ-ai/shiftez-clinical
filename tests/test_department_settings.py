@@ -143,7 +143,7 @@ def test_settings_are_audited_stale_safe_and_preserve_publications(request, data
     saved = h.command('admin', 'department.settings', payload, dept['id'], org['revision'])
     assert saved['organisation']['input_revision'] == org['input_revision'] + 1
     assert saved['organisation']['timezone'] == 'UTC' and saved['organisation']['week_start'] == 0
-    assert h.lifecycle(w, 'publish', status=409)['error']['code'] == 'STALE_APPROVAL'
+    assert h.lifecycle(w, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
     h.command('admin', 'department.settings', payload, dept['id'], org['revision'], status=409)
     payload['department_revision'] = saved['department']['revision']
     unchanged = h.command('admin', 'department.settings', payload, dept['id'], saved['organisation']['revision'])

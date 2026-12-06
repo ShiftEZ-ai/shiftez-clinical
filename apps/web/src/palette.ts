@@ -1,4 +1,4 @@
-import {el,icon,button,releaseToasts,type IconName} from './dom.js';
+import {el,icon,button,releaseToasts,openerOf,returnFocus,type IconName} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 
 export interface PaletteItem {group:string;label:string;hint?:string;icon:IconName;keywords?:string;run:()=>unknown}
@@ -7,7 +7,7 @@ export const compactSearch=(text:string)=>text.normalize('NFKD').replace(/\p{M}/
 /** The caller supplies permitted sources. Remote searches replace results only while this query and menu are current. */
 export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<PaletteItem[]>):(next:PaletteItem[])=>void{
   const stale=document.querySelector<HTMLDialogElement>('dialog.palette');if(stale){stale.close();releaseToasts(stale);stale.remove();}
-  const previous=document.activeElement as HTMLElement|null;
+  const previous=openerOf(document.activeElement as HTMLElement|null);
   const input=el('input',{type:'search','aria-label':'Search pages, people and actions',placeholder:'Search',autocomplete:'off',maxlength:'160',role:'combobox','aria-expanded':'true','aria-controls':'palette-list'});
   const list=el('ul',{class:'palette-list',id:'palette-list',role:'listbox','aria-label':'Results'});
   const status=el('div',{class:'palette-foot',role:'status','aria-live':'polite',hidden:true});
@@ -15,7 +15,7 @@ export function openPalette(items:PaletteItem[],load?:(query:string)=>Promise<Pa
     // No key legend (N-19): the Esc chip says how to leave, on a desktop only (app.css).
     el('div',{class:'palette-search'},icon('search'),input,el('kbd',{},'Esc')),list,status);
   let active=0,shown:PaletteItem[]=[],serial=0,timer:ReturnType<typeof setTimeout>|undefined,loading=false;
-  const close=()=>{serial++;clearTimeout(timer);dialog.close();releaseToasts(dialog);dialog.remove();if(previous?.isConnected)previous.focus();};
+  const close=()=>{serial++;clearTimeout(timer);dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(previous);};
   const run=(item:PaletteItem)=>{
     close();
     // The existing dialog owner decides whether Cancel may close it. A dirty refusal must not run the action.
