@@ -3,7 +3,7 @@
  *  VIEW_PROPERTY_DEFINITIONS); each kind of item starts from the contract's VIEW_ITEM_SHOWN_BY_DEFAULT until the view
  *  chooses. Week/Month cards, People × Days, the Timeline's codes grid, Day's bars and the phone agenda all draw their
  *  items' words through itemParts and itemNodes; print and export copy what they draw. */
-import {el,icon,labelOf,formatTime,colourOf,MARKS,type Legend} from './dom.js';
+import {el,icon,labelOf,formatTime,colourOf,legendMark,markOrder,type Legend} from './dom.js';
 import {dutyTime,personTags} from './schedule_dimensions.js';
 import {VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,VIEW_ITEM_SHOWN_BY_DEFAULT,type ViewProperty} from './generated.js';
 import type {Context} from './forms.js';
@@ -82,8 +82,8 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
       case 'service':named(((s.service_ids||[]) as string[]).map(id=>byId(ctx.catalogues.services,id)));break;
       case 'duty':add(String(s.type_snapshot?.name||''));break;
       case 'hours':{const h=(Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;add(`${Number.isInteger(h)?h:h.toFixed(1)} h`);break;}
-      case 'lead':if(p?.team_lead)add(MARKS.lead[0]);break;
-      case 'overtime':if(p?.overtime)add(MARKS.ot[0]);break;
+      case 'lead':{const m=legendMark('lead');if(p?.team_lead&&m.on)add(m.short);break;}
+      case 'overtime':{const m=legendMark('ot');if(p?.overtime&&m.on)add(m.short);break;}
       case 'tags':if(pid)for(const t of tagsOf(ctx).get(pid)||[])add('#'+t.name,t);break;
       // A session's people, by the view's Person label (an item that is a session, not one person's duty).
       case 'people':if(!pid&&o.name)add(((s.participants||[]) as Row[]).map(x=>o.name!(String(x.person_id))).join(', '));break;
@@ -94,7 +94,7 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
 /** Whether a grid's chips say more than a code and marks (their day columns then widen to fit; app.css .it-words). */
 export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','supervisor','leave'].includes(p.key));
 /** The words an item's accessible name adds (TL and OT by their full names; a short code by the name it stands for). */
-export const itemWords=(parts:ItemPart[])=>parts.map(x=>x.key==='lead'?MARKS.lead[1]:x.key==='overtime'?MARKS.ot[1]:x.name??x.text);
+export const itemWords=(parts:ItemPart[])=>parts.map(x=>x.key==='lead'?legendMark('lead').label:x.key==='overtime'?legendMark('ot').label:x.name??x.text);
 
 /** Marks (TL, OT, tags) sit beside an item's words; the first of its words is its head. */
 const MARK_PARTS=new Set<PropKey>(['lead','overtime','tags']);
@@ -109,11 +109,12 @@ export function itemNodes(parts:ItemPart[],key:Legend,cls:(x:ItemPart)=>string,o
   for(const x of parts){
     let n:HTMLElement;
     if(x.key==='lead'||x.key==='overtime'){
-      const k=x.key==='lead'?'lead':'ot',glyph=x.key==='lead'?'star':'clock';
+      const k=x.key==='lead'?'lead':'ot',m=legendMark(k),glyph=x.key==='lead'?'star':'clock';
+      if(!m.on)continue;
       // Each mark is drawn through the key, which stamps it with its entry (dom.ts legend `mark`: every mark has one).
-      if(x.form==='icon')n=key.mark(el('span',{class:'wk-tag icon '+k,'aria-hidden':'true'},icon(glyph)),'i:'+k,el('span',{class:'wk-tag '+k,'aria-hidden':'true'},icon(glyph)),MARKS[k][1]);
-      else if(x.form==='text')n=key.mark(el('span',{class:cls(x)},MARKS[k][0]),'x:'+k,el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},MARKS[k][0]),MARKS[k][1]);
-      else n=key.tag(k);
+      if(x.form==='icon')n=key.mark(el('span',{class:'wk-tag icon '+k,'aria-hidden':'true'},icon(glyph)),'i:'+k,el('span',{class:'wk-tag '+k,'aria-hidden':'true'},icon(glyph)),m.label,markOrder(m));
+      else if(x.form==='text')n=key.mark(el('span',{class:cls(x)},m.short),'x:'+k,el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},m.short),m.label,markOrder(m));
+      else{const t=key.tag(k);if(!t)continue;n=t;}
     }else if(x.key==='tags'){
       // The person's tags once, together (each part is one tag).
       if(x!==tags[0])continue;
