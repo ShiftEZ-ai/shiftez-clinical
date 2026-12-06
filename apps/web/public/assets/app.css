@@ -565,6 +565,12 @@ td small{font-size:12px;color:var(--muted)}
 .field input:disabled,.field select:disabled,.field textarea:disabled{background:var(--sub);color:var(--muted)}
 .field input[readonly]{background:var(--sub);color:var(--muted)}
 .field>label{text-wrap:balance}
+.field-head{display:flex;align-items:center;gap:4px;min-width:0}
+.field-head>:is(label,.field-label,.pick-label){min-width:0;text-wrap:balance}
+.field-head>.icon-button[data-help],.form-section-head>.field-help{width:24px;height:24px;flex:none}
+.field-head>.icon-button[data-help]{margin-block:-4px}
+.help-tail{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.help-tail>.icon-button[data-help]{width:24px;height:24px;margin-left:0;flex:none}
 .field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea){border-color:var(--err)}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:30px;
@@ -887,7 +893,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 
 /* ---------- Configuration layout ---------- */
-.config-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start}
+.config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
 .config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
@@ -896,6 +902,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .config-nav .button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--line);border:0}
 .nav-count-muted{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .config-pane{min-width:0}
+@media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}}
 /* Configuration › Scheduling groups: the planning settings sit under the groups list (P2-FE). */
 .planning-settings{margin-top:16px}
 @media(max-width:900px){.config-layout{grid-template-columns:1fr}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:8px}}
@@ -2640,6 +2647,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .subscription{display:flex;flex-direction:column;gap:10px}
 /* In a window (Schedule tools, search) the window is the panel and names it. */
 .dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
+.subscription .panel-row>div:first-child{flex:1 1 260px;min-width:0}
+.subscription .panel-row>.grow{display:none}
 .subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
@@ -3133,8 +3142,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-grid .weight-share{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .score-grid .weights-total{grid-column:1/-1;margin:0}
 .score-grid .score-order{grid-column:1/-1;margin:0}  /* SW3-D-13: the order reads on one line, not in the first column */
-.score-grid :is(legend,label) .score-help{width:24px;height:24px;min-width:24px;min-height:24px;vertical-align:middle;margin-left:4px}
-.score-grid label .score-help{margin-block:-4px}  /* a 24 px target that leaves the label row as tall as its neighbours */
+.score-grid :is(legend,label,.field-head) .score-help{width:24px;height:24px;vertical-align:middle;margin-left:4px}
+.score-grid :is(label,.field-head) .score-help{margin-block:-4px}  /* a 24 px target that leaves the label row as tall as its neighbours */
+.score-grid .field-head .score-help,.score-grid .help-tail .score-help{margin-left:0}
 .auto-options .score-grid{grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:10px 14px;margin:0;padding:12px 0 4px;border-top:1px solid var(--line)}
 .auto-options .score-grid legend{float:left;width:100%;font-size:13px;color:var(--ink);margin:0 0 2px}
 .auto-options .group-help{grid-column:1/-1;margin:0;font-size:12px}
@@ -3764,7 +3774,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:24px;margin-bottom:10px;min-width:0}  /* every card head one height: cards with links line up with cards without */
 .home-head h2{margin:0;font-size:14px;font-weight:600}
 .home-aside{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
-.home-links{display:inline-flex;gap:14px}.home-links .link-button{min-width:24px;min-height:24px;text-align:center}  /* "All" is a 24 px target (WCAG 2.5.8) */
+.home-links{display:inline-flex;align-items:center;gap:14px}.home-links .link-button{min-width:24px;min-height:24px;text-align:center}  /* "All" is a 24 px target (WCAG 2.5.8) */
 .home-none{margin:0;font-size:13px}
 .home-clear{margin:0;font-size:13px;color:var(--ok-text)}
 .home-needs-list,.home-duty-list,.home-away-list,.home-notice-list,.home-request-list{list-style:none;margin:0;padding:0}
@@ -6175,7 +6185,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .fix-fill .wk-cand-top{flex-wrap:wrap}.fix-fill .wk-cand-top strong{flex:1 1 calc(100% - 40px)}.fix-fill .wk-cand-top>.button{margin-left:37px}}
 /* SW-27: a field's label, input and hint share their row with the neighbours (subgrid), so a wrapped label never lowers its input. */
 .score-grid.score-aligned>.field{grid-row:span 3;display:grid;grid-template-rows:subgrid;row-gap:4px;align-content:start}
-.score-grid.score-aligned>.field>label{align-self:end}
+.score-grid.score-aligned>.field>:is(label,.field-head){align-self:end}
 /* Installable app and alerts (mockups P1–P5). The emblem sits on white (the app icon's own background, D33/D36). */
 .offer-slot:empty{display:none}
 .app-offer{display:flex;align-items:center;gap:12px;padding:12px 14px}
@@ -6219,11 +6229,29 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .dn-switch .badge{white-space:normal}  /* the readiness reason wraps on a phone instead of widening the page */
 .dn-switch-label{font-weight:600;font-size:13.5px}
 .dn-switch .grow{flex:1}
+.dn-panel{container:dn-panel/inline-size}
 .dn-table td,.dn-table th{vertical-align:middle}
-.dn-table select{width:150px}
+.dn-table select{width:min(150px,100%);min-width:108px}
 .dn-table .who{color:var(--ink-2);font-size:13px}
 .dn-panel>.np-head{justify-content:space-between;margin:0 0 12px}
 .dn-panel h3{margin:0}
+@container dn-panel (max-width:620px){
+  .dn-panel>.table-scroll{border:0;border-radius:0;background:transparent;overflow:visible;max-height:none}
+  .dn-table,.dn-table tbody{display:block;width:100%;min-width:0}
+  .dn-table thead{display:block;position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dn-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;border-top:1px solid var(--line-soft);min-width:0}
+  .dn-table tbody tr:first-child{border-top:0;padding-top:4px}
+  .dn-table tbody tr:hover td{background:transparent}
+  .dn-table td{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;padding:0;border:0;min-width:0}
+  .dn-table td[data-label]::before{content:attr(data-label);font-size:12px;font-weight:600;color:var(--muted)}
+  .dn-table td[data-col=event]{display:block;font-weight:600;color:var(--ink)}
+  .dn-table td[data-col=who]{display:block}
+  .dn-table td:is([data-col=event],[data-col=who])::before{display:none}
+  .dn-table td[data-col=alert]{flex-direction:column;align-items:stretch;gap:4px}
+  .dn-table .dn-alert{width:100%}
+  .dn-table select{width:100%;max-width:100%;min-width:0}
+  .dn-table input.switch{margin-inline-end:6px}
+}
 .lvl-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .lvl-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
 .lvl-card.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
@@ -6255,7 +6283,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Each preview is drawn in its own theme's tokens (the token blocks above include it). */
 .splash-mini.light,.splash-mini.dark{background:var(--bg);color:var(--ink)}
 .splash-mini .ic{width:44px;height:44px;border-radius:11px}
-.dn-alert{display:flex;align-items:center;gap:8px}
+.dn-alert{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.dn-alert .np-lock{white-space:nowrap}
 .brand-icon-bg{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:13px;font-weight:500}
 .icon-swatch{width:30px;height:30px;padding:0;border-radius:var(--r);background:var(--swatch);border:1px solid var(--line-2);cursor:pointer}
 .icon-swatch[aria-checked=true]{outline:2px solid var(--accent);outline-offset:2px}
