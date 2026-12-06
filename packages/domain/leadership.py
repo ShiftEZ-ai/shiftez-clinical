@@ -117,15 +117,20 @@ def lead_turn_pairs(data, shifts=None):
             if marker in seen:
                 continue
             seen.add(marker)
-            leaders = {}
-            for duty, _ in group['duties']:
-                for p in duty.get('participants', ()):
-                    if p.get('team_lead'):
-                        leaders.setdefault(p['person_id'], []).append(duty['id'])
-            for pid, duty_ids in leaders.items():
-                for sid in duty_ids[1:]:
-                    counted.discard((sid, pid))
+            counted.difference_update((duty['id'], p['person_id']) for duty, p in duplicate_lead_turns(group))
     return counted
+
+
+def duplicate_lead_turns(group):
+    """Yield flags already credited to a person on an earlier duty in this shared group."""
+    leaders = set()
+    for duty, _ in group['duties']:
+        for p in duty.get('participants', ()):
+            if not p.get('team_lead'):
+                continue
+            if p['person_id'] in leaders:
+                yield duty, p
+            leaders.add(p['person_id'])
 
 
 def _windows(data, policy, shift, a, b):
@@ -360,6 +365,11 @@ def covers_required(data, participant, shift):
     return all(any(a <= r['start'] and r['end'] <= b for a, b in intervals)
                for r in requirements(data, shift, aware(shift['start']), aware(shift['end']))
                if r['continuity'] == 'whole_duty')
+
+
+def fills_lead_place(data, shift, participant):
+    return (coverage_qualified(data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+            and covers_required(data, participant, shift))
 
 
 def _candidate_groups(data, shift, requirement, candidates, a, b):

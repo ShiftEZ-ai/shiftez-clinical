@@ -31,7 +31,7 @@ from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings
 from apps.api.schema import require_current_schema
-from apps.api.serialization import job_progress_record
+from apps.api.serialization import job_progress_record, job_read_metadata
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
@@ -611,7 +611,7 @@ def recover_checkpoint_candidate(snapshot, result):
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
     return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
-        'optimality_proven': False if diagnostic else result.get('optimality_proven', False),
+        'optimality_proven': False,
         'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
                     if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
 
@@ -631,17 +631,35 @@ def prepare_candidate_write(dialect, result):
              not unvalidated_checkpoint(result)))
 
 
-def set_prepared_candidate(job, prepared):
-    job.result, projections = prepared
-    job.prepare_read_projections(result_projections=projections)
-    inspect(job).info['read_projections_prepared'] = True
-
-
 def generation_preparation_key(snapshot):
     from packages.domain.solver_resume import resume_key
 
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
     return resume_key(snapshot, options, False, bool(snapshot.get('diagnostic_proposal')))
+
+
+def store_generation_candidate(job, result, preparation_key, *, projections=None):
+    job.result = result
+    if projections is not None:
+        job.prepare_read_projections(result_projections=projections)
+        inspect(job).info['read_projections_prepared'] = True
+    if preparation_key is not None:
+        metadata = job.read_metadata
+        if metadata is None:
+            metadata = job_read_metadata(job.input_snapshot, result)
+        # Retain the preparation binding after its disposable model expires.
+        job.read_metadata = {**metadata, '_candidate_preparation_key': preparation_key}
+
+
+def validated_saved_proposal(job, *, preparation_key=None):
+    if not validated_proposal(job.result, job.input_fingerprint):
+        return False
+    if preparation_key is None:
+        snapshot = job.input_snapshot
+        if snapshot.get('generation_engine') != 'cp_sat':
+            return True
+        preparation_key = generation_preparation_key(snapshot)
+    return (job.read_metadata or {}).get('_candidate_preparation_key') == preparation_key
 
 
 def recover_saved_checkpoint(job, terminal):
@@ -776,6 +794,7 @@ def retain_generation_completion(db, job, result):
 
     workspace = db.get(m.Workspace, job.workspace_id)
     baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    result = review_allocation_quality(job.input_snapshot, result)
     result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
     persist_completed_candidate_evidence(db, job, evidence)
     job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
@@ -812,7 +831,10 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     """Durably retain a valid solver candidate before display-only summarisation begins."""
     if not validated_proposal(result, claim.get('input_fingerprint')):
         return False
-    prepared = prepare_candidate_write(engine.dialect, result)
+    prepared, projections = prepare_candidate_write(engine.dialect, result)
+    key = claim.get('generation_preparation_key')
+    if key is None and claim['input'].get('generation_engine') == 'cp_sat':
+        key = generation_preparation_key(claim['input'])
 
     def persist(db):
         job = db.get(m.Job, claim['id'], with_for_update=True,
@@ -829,7 +851,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         if ('generation_scope' in claim['input'] or 'generation_role_bindings' in claim['input']) and (
                 not generation_result_current(db, job)):
             return False
-        set_prepared_candidate(job, prepared)
+        store_generation_candidate(job, prepared, key, projections=projections)
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
         return True
@@ -853,12 +875,13 @@ def persist_generation_terminal(engine, claim, result, *, deadline):
                 return
             saved = job.result or {}
             if staged_generation_result(saved) or (result.get('status') in RESUMABLE_GENERATION_RESULTS
-                                                    and validated_proposal(saved, job.input_fingerprint)):
+                                                    and validated_saved_proposal(job)):
                 return
             recovered = recover_saved_checkpoint(job, result)
             terminal = retain_checkpoint_strict_conflict(job, with_generation_continuation(
                 job.input_snapshot, recovered or result, (job.search_control or {}).get('spent_seconds')))
-            prepared = prepare_candidate_write(engine.dialect, terminal)
+            prepared, projections = prepare_candidate_write(engine.dialect, terminal)
+            key = (job.resume_checkpoint or {}).get('key') if recovered else None
             snapshot = job.input_snapshot
 
         def persist(db):
@@ -870,7 +893,7 @@ def persist_generation_terminal(engine, claim, result, *, deadline):
             authorised, current, _ = generation_finish_context(db, job, claim, snapshot=snapshot)
             if not authorised or not current:
                 return
-            set_prepared_candidate(job, prepared)
+            store_generation_candidate(job, prepared, key, projections=projections)
             job.revision += 1
             live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
 
@@ -963,11 +986,12 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             scoped_input = any(key in old.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
             identity = db.get(m.Identity, old.requested_by)
             authorised = identity is not None and not identity.disabled and may_run(db, identity, old)
+            has_proposal = authorised and validated_saved_proposal(old)
             if not authorised:
                 old.status, old.error_code, old.result = 'failed', 'ACCESS_REVOKED', None
-            elif not current and (scoped_input or not validated_proposal(saved, old.input_fingerprint)):
+            elif not current and (scoped_input or not has_proposal):
                 old.status, old.error_code, old.result = 'failed', 'STALE_INPUTS', None
-            elif validated_proposal(saved, old.input_fingerprint) or staged_generation_result(saved):
+            elif has_proposal or staged_generation_result(saved):
                 old.status, old.error_code, old.completed_at = 'succeeded', None, m.now()
                 result = retain_checkpoint_strict_conflict(old, saved) if current else saved
                 result = with_generation_continuation(old.input_snapshot, result,
@@ -988,7 +1012,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.result = None
                 controls = old.search_control or {}
                 checkpoint = old.resume_checkpoint or {}
-                has_hint = checkpoint.get('has_solution', bool(checkpoint.get('hint')))
+                has_hint = checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint')))
                 if old.status == 'queued' and not has_hint and controls.get('minutes') is not None and (
                         search_seconds(controls.get('spent_seconds')) >= controls['minutes'] * 60):
                     old.status, old.error_code = 'failed', 'WORKER_LEASE_EXPIRED'
@@ -1173,16 +1197,17 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     elif not error and claim.get('input_fingerprint', job.input_fingerprint) != job.input_fingerprint:
         result, error = None, 'STALE_INPUTS'
     can_recover = current and error not in {'ACCESS_REVOKED', 'STALE_INPUTS', 'STALE_SCHEDULER'}
+    has_saved_proposal = error != 'ACCESS_REVOKED' and validated_saved_proposal(job)
     if can_recover and (result or {}).get('status') != 'cancelled':
         saved = job.result or {}
         incoming = (result or {}).get('status')
         if (staged_generation_result(saved) and (not error or incoming == saved.get('status'))
                 or saved.get('_checkpoint_recovery') is not None and saved['_checkpoint_recovery'] == incoming
-                and validated_proposal(saved, job.input_fingerprint)):
+                and has_saved_proposal):
             result = saved
     if not error and not can_recover:
         if (not any(key in job.input_snapshot for key in ('generation_scope', 'generation_role_bindings'))
-                and validated_proposal(job.result, job.input_fingerprint)):
+                and has_saved_proposal):
             result = job.result
         else:
             result, error = None, 'STALE_INPUTS'
@@ -1195,15 +1220,14 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
         recover_current = can_recover and terminal.get('status') != 'cancelled'
         if recover_current and not error and not validated_proposal(result, job.input_fingerprint):
             saved = job.result or {}
-            if (validated_proposal(saved, job.input_fingerprint)
-                    and terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None}):
+            if has_saved_proposal and terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None}:
                 result = saved
             else:
                 result = recover_saved_checkpoint(job, terminal) or result
         if error:
             saved = job.result
             saved_current = recover_current and (
-                result is saved or validated_proposal(saved, job.input_fingerprint)
+                result is saved or has_saved_proposal
                 and terminal.get('status') not in GENERATION_RUN_ERROR_RESULTS)
             result = saved if saved_current else None
         if recover_current:
@@ -1233,7 +1257,8 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     elif retain_resume and job.result and has_generation_checkpoint(job):
         job.result = {**job.result, 'resume_available': True}
     if baseline is not None:
-        job.result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, job.result)
+        result = review_allocation_quality(job.input_snapshot, job.result)
+        job.result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
         job.input_snapshot = {**job.input_snapshot, 'generation_manifest': manifest}
     if error:
         retain_terminal_generation_manifest(job)
@@ -1512,7 +1537,8 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
         return False
     candidate = state.get('result')
     validated = validated_proposal(candidate, job.input_fingerprint)
-    durable_result = staged_generation_result(job.result or {}) or validated_proposal(job.result, job.input_fingerprint)
+    durable_result = staged_generation_result(job.result or {}) or validated_saved_proposal(
+        job, preparation_key=claim.get('generation_preparation_key'))
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):
         clear_generation_resume(db, job_id=job.id)
@@ -1524,10 +1550,11 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
     if validated and not durable_result:
         # Canonical proposals survive cache expiry and input invalidation before the terminal write.
         if candidate_write is None:
-            job.result = with_generation_continuation(
-                claim['input'], candidate, (job.search_control or {}).get('spent_seconds'))
+            result = with_generation_continuation(claim['input'], candidate, (job.search_control or {}).get('spent_seconds'))
+            store_generation_candidate(job, result, state.get('key'))
         else:
-            set_prepared_candidate(job, candidate_write)
+            result, projections = candidate_write
+            store_generation_candidate(job, result, state.get('key'), projections=projections)
     if not resume_current(db, job):
         clear_generation_resume(db, job_id=job.id)
         return False
@@ -1540,7 +1567,8 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
         from packages.domain.solver_resume import compress_state
         job.resume_state = prepared if prepared is not None else compress_state(
             {key: value for key, value in state.items() if key not in RESUME_CHECKPOINT_FIELDS})
-    if candidate_write is None and unvalidated_checkpoint(job.result):
+    if candidate_write is None and (unvalidated_checkpoint(job.result)
+                                    or not validated and validated_proposal(job.result, job.input_fingerprint)):
         job.result = None
     job.resume_checkpoint = (checkpoint_fields(state, job.input_fingerprint)
                              if encoded_checkpoint is None else encoded_checkpoint)
@@ -1613,7 +1641,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
     """Hard-delete one bounded batch of expired sessions and of login attempts older than the sign-in rate-limit
     window (plus a day), at most every 10 minutes. Both are expired security state that authorises nothing, not
     operational records or evidence. Authentication events have separate reviewed retention; other audit
-    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions."""
+    evidence is never pruned. Expired mailbox consent flows are pruned before their sessions.
+    Expired agent consent requests are pruned in the same bounded pass."""
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     retention_days = settings.password_login_audit_retention_days
     if not 30 <= retention_days <= 3650 or not 1 <= batch <= 500:
@@ -1623,7 +1652,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
     moment = m.now()
     with transaction(engine, write=True) as conn:
         from apps.api.auth import pending_activity_clause
-        from apps.api.services import mailboxes
+        from apps.api.services import agent_oauth, mailboxes
         mailboxes.prune(conn, settings)
         cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
         consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
@@ -1635,7 +1664,8 @@ def prune_security_state(engine, batch=500, *, settings=None):
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
         removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount)
+                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
+                   + agent_oauth.prune_expired_consents(conn, moment, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:
@@ -2201,6 +2231,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     from packages.domain.solver_rules import COMPILER_VERSION
                     if claim['input'].get('compiler_version') != COMPILER_VERSION:
                         raise ValueError('Scheduler version changed; request a fresh job')
+                    # Heartbeats can verify the saved candidate's binding without hashing the frozen inputs under the writer.
+                    claim['generation_preparation_key'] = generation_preparation_key(claim['input'])
                 native_cp_sat = scheduler is None and claim['input'].get('generation_engine') == 'cp_sat'
                 candidate_evidence = None
                 if native_cp_sat:

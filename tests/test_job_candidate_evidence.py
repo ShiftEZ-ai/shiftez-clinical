@@ -477,6 +477,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     monkeypatch.setattr(generation_evidence, 'generation_manifest', pause_manifest)
     count_work(worker, 'prepare_candidate_write')
     count_work(worker, 'encoded_job_json')
+    count_work(worker, 'generation_preparation_key')
     count_work(generation_evidence, 'generation_manifest')
     count_work(snapshots, 'domain_snapshot')
     count_work(worker, 'evaluate')
