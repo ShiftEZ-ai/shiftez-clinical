@@ -266,3 +266,77 @@ def test_rule_replacement_reports_a_failed_async_form_read(browser, live_server,
         assert h.detail(w)['workspace']['rule_adjustments'] == []
     finally:
         context.close()
+
+
+def test_noop_phone_breakpoint_change_does_not_redraw_or_blank_view(browser, live_server, h):
+    """A no-op MediaQueryList change event (same matches state, as in print preview or full-page capture)
+    must not clear #main or trigger a redraw; real breakpoint crossings still redraw cleanly."""
+    w = h.shift(h.workspace('No-op breakpoint guard'))['workspace']
+    h.lifecycle(w, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, phone_notice=True)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.add_init_script("""
+(() => {
+  const real = window.matchMedia.bind(window);
+  window.matchMedia = query => {
+    const mql = real(query);
+    if (query === '(max-width: 720px)') window.__phoneMql = mql;
+    return mql;
+  };
+})();
+""")
+        page.reload()
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+
+        page.evaluate("""
+() => {
+  const main = document.querySelector('#main');
+  window.__gridNode = document.querySelector('#schedule-view .wk-grid');
+  window.__mainBlanked = false;
+  window.__observer = new MutationObserver(() => {
+    if (main.hidden || !main.hasAttribute('data-loaded-view')) window.__mainBlanked = true;
+  });
+  window.__observer.observe(main, { attributes: true, attributeFilter: ['hidden', 'data-loaded-view'] });
+  window.__phoneMql.dispatchEvent(new MediaQueryListEvent('change', {
+    matches: window.__phoneMql.matches,
+    media: window.__phoneMql.media,
+  }));
+}
+""")
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        state = page.evaluate("""
+() => {
+  window.__observer.disconnect();
+  return {
+    sameGrid: document.querySelector('#schedule-view .wk-grid') === window.__gridNode && window.__gridNode.isConnected,
+    blanked: window.__mainBlanked,
+    loaded: document.querySelector('#main')?.getAttribute('data-loaded-view'),
+  };
+}
+""")
+        assert state == {'sameGrid': True, 'blanked': False, 'loaded': 'schedule'}, state
+
+        # Real breakpoint crossings still redraw cleanly, and a no-op event on phone is ignored too.
+        page.set_viewport_size(PHONE)
+        expect(page.locator('#main .desktop-only')).to_be_visible()
+        page.evaluate("""
+() => {
+  window.__noticeNode = document.querySelector('#main .desktop-only');
+  window.__phoneMql.dispatchEvent(new MediaQueryListEvent('change', {
+    matches: window.__phoneMql.matches,
+    media: window.__phoneMql.media,
+  }));
+}
+""")
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        assert page.evaluate("() => document.querySelector('#main .desktop-only') === window.__noticeNode && window.__noticeNode.isConnected")
+
+        page.set_viewport_size(DESKTOP)
+        expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
+        assert not errors
+    finally:
+        context.close()
