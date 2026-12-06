@@ -8,7 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
-import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -1969,7 +1969,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false){return latestRender=drawPage(live);}
 async function drawPage(live=false){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules')revealRules=[];
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;buildingPage(null);reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules')revealRules=[];
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
   // Owner, 6 Nov 2026: the top bar only for what the person is waiting for (a page or address being opened, their own
@@ -2233,11 +2233,11 @@ async function pageTabs(target:HTMLElement,build:Record<string,(t:HTMLElement)=>
     b.addEventListener('click',()=>{if(t!==open)navigate(routeHash(page,[t.key]).slice(1));});return b;}));
   // One tab: no strip, so the panel is a plain region of the page (a tabpanel needs its tab).
   const panel=list.length>1?el('div',{role:'tabpanel',id:'page-tab-panel','aria-labelledby':`page-tab-${open.key}`}):el('div',{});
+  // Attach panel to the building page before the tab builds so alive() and whenPageMounts() see its nodes.
+  target.append(el('div',{class:'page-tabs-wrap'},list.length>1?strip:'',panel));
   // Counts (when the page has them cheaply) as in Rules: a number beside the name, which stays the tab's name.
   const [,n]=await Promise.all([build[open.key](panel),counts?.()]);liftHeader(panel);
   if(n)for(const b of strip.querySelectorAll<HTMLElement>('[role=tab]')){const k=b.id.replace('page-tab-','');if(n[k]!==undefined){b.setAttribute('aria-label',b.textContent||'');b.append(el('span',{class:'tab-count','aria-hidden':'true'},String(n[k])));}}
-  // One tab: no tab strip (nothing to switch to); the page title says what it is.
-  target.append(el('div',{class:'page-tabs-wrap'},list.length>1?strip:'',panel));
 }
 function findingsBlock(evaluation:Evaluation|null|undefined,fresh=true){
   if(!evaluation)return note('Check the rota to see open places and issues.','warning');
@@ -6357,9 +6357,9 @@ async function openRuleSource(id:string,personId?:string){
 const ruleDetailView=new Map<string,string>();
 /** Short states are badges; dates, scope and ownership keep visible labels. */
 /** Visible tabs retain each rule's selected panel; expensive history is loaded only when requested. */
-function rulePanels(key:string,details:HTMLElement,history:()=>HTMLElement,source:()=>HTMLElement):HTMLElement{
+function rulePanels(key:string,details:HTMLElement|(()=>HTMLElement),history:()=>HTMLElement,source:()=>HTMLElement):HTMLElement{
   // The shared tabs, in the rule's own frame (.rule-detail > tabs + panels: the docked rule sheet lays these out).
-  const set=sharedTabs('Rule information',[['details','Details',()=>details],['history','History',history],['source','Source',source]],
+  const set=sharedTabs('Rule information',[['details','Details',typeof details==='function'?details:()=>details],['history','History',history],['source','Source',source]],
     ruleDetailView.get(key)||'details',v=>ruleDetailView.set(key,v),{activation:'auto',cls:'rule-tabs rule-detail-tabs',panelsCls:'rule-detail-panels'});
   return el('div',{class:'rule-detail'},...set.children);
 }
@@ -6494,11 +6494,10 @@ function draftHealth(policy:Row):HTMLElement{
       // A failure stays in this section with the shared failure note and its Retry (the failed read is not kept).
       draftMaps.delete(found.chosen);
       if(alive(health))swap(sheetSection('In '+labelOf(draftOf(found)),'',readFailed(`${labelOf(draftOf(found))} effect`,e,()=>inDraft(found))));});};
-  // Offered once the slot is on the page: a page is built detached and shown after its skeleton (the catalogue rule page),
-  // so the slot is awaited frame by frame. shortcut: gives up after ~10 s unattached (a page replaced before it showed).
-  const attached=(found:{drafts:Row[];chosen:string},frames=600)=>requestAnimationFrame(()=>health.isConnected?offer(found):frames>0&&attached(found,frames-1));
+  // Offered once the slot is on the page: immediately if already connected (such as a docked panel), or when the building
+  // page mounts; abandoned renders drop it cleanly.
   // Only an active rule is in a draft's map: a rule waiting for approval, retired or switched off keeps the hidden slot.
-  if(policy.status==='active'&&policy.active!==false)void currentDrafts().then(found=>{if(found)attached(found);});
+  if(policy.status==='active'&&policy.active!==false)void currentDrafts().then(found=>{if(found)whenPageMounts(health,()=>offer(found));});
   return health;
 }
 function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
@@ -6507,6 +6506,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
+    const buildDetails=()=>{
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
     // Notes on how the rule behaves beyond who, when and its numbers.
     const notes:HTMLElement[]=[];
@@ -6551,6 +6551,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     panel.append(draftHealth(policy));
     panel.append(ruleFacts([['Effective',ruleDatesNode(policy)],['Exception requests',allowsException(policy)?'Allowed with approval':'Not allowed'],
       ['Checked against',definition.workspace_id?'One rota only':'Rotas being planned'],...(rule.kind==='block_quota'?quotaFacts(rule).slice(1):[])]));
+    return panel;};
     const merged=(definition.merged_ids||[]).length;
     const foot=el('div',{class:'rl-sheet-foot'});
     if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))foot.append(compact(button('Preview impact',async()=>{const result=await get('/api/policies/'+policy.id+'/impact');showDialog('What this rule changes','Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(!result.impact.length)b.append(note('It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`),findingsBlock(i.evaluation));});},'secondary'),'chart'));
@@ -6573,7 +6574,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
         notify('Rule restored. It applies again to rotas being planned.','success',{label:'Undo',run:async()=>{
           const u=await command('policy.retire',{reason:definition.merged_ids?.length?`${ENDED_REASON}: restored by mistake (Undo)`:'Restored by mistake (Undo)'},r.record.id,r.record.revision);takeUndo();  // this is the Undo: no Undo of it
           if(!notifyWaiting([u],me?.identity_id,refresh))notify('Rule retired again.','info');await refresh();}});},'Restore rule'),'secondary'),'history'));
-    body.append(rulePanels(policy.id,panel,()=>historySection(policy),()=>ruleFacts([['Policy owner',policy.owner||'Not recorded'],['Source or decision',policy.source||'Not recorded']])),foot);
+    body.append(rulePanels(policy.id,buildDetails,()=>historySection(policy),()=>ruleFacts([['Policy owner',policy.owner||'Not recorded'],['Source or decision',policy.source||'Not recorded']])),foot);
   });
 }
 /** A rule's row in the Rules list (the open rule's outline, and its place for ↑ ↓). */

@@ -70,3 +70,44 @@ def test_rule_page_loads_draft_effect_on_demand_and_retries_a_failed_read(browse
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_rule_page_draft_offer_attaches_on_mount_and_abandoned_navigation_drops_it(browser, live_server, h):
+    from .test_browser_rule_catalogue import flag
+    from .test_browser_rule_catalogue_v2 import line, v2_rule
+
+    flag(h, legacy=False)
+    v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, measure='duties', period={'kind': 'calendar_week'})])
+    draft = h.workspace('Mount offer draft', '2026-11-01', '2026-11-08')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held_detail = []
+    try:
+        # First open the catalogue rule page so currentDrafts() resolves on mount.
+        navigate(page, 'rules/workload_limit')
+        section = page.locator('.rl-sec').filter(has_text=f"In {draft['name']}")
+        expect(section.get_by_role('button', name=f"Show effect in {draft['name']}", exact=True)).to_be_visible()
+
+        # Navigate to Home, then start loading the rule page while holding its detail read; abandon before mount.
+        navigate(page, 'home')
+        page.route(re.compile(r".*/api/rules/catalogue/workload_limit/detail\?"), lambda route: held_detail.append(route))
+        with page.expect_request(re.compile(r".*/api/rules/catalogue/workload_limit/detail\?")):
+            page.evaluate("() => { location.hash = '#rules/workload_limit'; }")
+        expect(page.locator('#main')).not_to_contain_text(f"In {draft['name']}")
+        navigate(page, 'home')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
+        while held_detail:
+            route = held_detail.pop()
+            route.fulfill(response=route_fetch(route))
+        expect(page.locator('.rl-sec').filter(has_text=f"In {draft['name']}")).to_have_count(0)
+
+        # Navigate back to the rule page with the detail read held until released: the offer attaches cleanly on mount.
+        with page.expect_request(re.compile(r".*/api/rules/catalogue/workload_limit/detail\?")):
+            page.evaluate("() => { location.hash = '#rules/workload_limit'; }")
+        while not held_detail:
+            page.evaluate('() => 0')
+        route = held_detail.pop()
+        route.fulfill(response=route_fetch(route))
+        expect(section.get_by_role('button', name=f"Show effect in {draft['name']}", exact=True)).to_be_visible()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
