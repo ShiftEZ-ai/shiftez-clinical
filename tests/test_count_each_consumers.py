@@ -74,8 +74,8 @@ def test_workload_limits_apply_once_to_every_matching_bucket(h, kind, limit, act
     assert not [f for f in evaluate(data)['findings'] if f['rule_id'] == data['policies'][0]['id']]
 
 
-def _quota(data, clinics, count, *, comparison='maximum', amount=6):
-    scope = {**_count_scope(clinics, count), 'person_id': next(iter(data['people']))}
+def _quota(data, clinics, count, *, person_id, comparison='maximum', amount=6):
+    scope = {**_count_scope(clinics, count), 'person_id': person_id}
     rule = {'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
             'metric': 'duties', 'comparison': comparison, 'amount': amount}
     data['policies'] = [_policy(data, rule, scope)]
@@ -86,11 +86,11 @@ def _quota(data, clinics, count, *, comparison='maximum', amount=6):
 def test_quota_rows_count_a_shared_duty_once_in_each_bucket_and_export_the_keys(h):
     data = _world(h)
     clinics = _seven(data)
-    _quota(data, clinics, 'together')
+    _quota(data, clinics, 'together', person_id=h.seed['people'][0])
     together = evaluate(data)['quota_report']
     assert [(r['actual'], r['status']) for r in together['rows']] == [(7, 'above_maximum')]
     assert 'count_bucket' not in next(csv.DictReader(io.StringIO(quota_csv(together, 'fixture', 1))))
-    _quota(data, clinics, 'each')
+    _quota(data, clinics, 'each', person_id=h.seed['people'][0])
     each = evaluate(data)['quota_report']
     assert [(r['actual'], r['status']) for r in each['rows']] == [(4, 'met'), (4, 'met')]
     assert len({quota_identity(row) for row in each['rows']}) == 2
@@ -209,7 +209,7 @@ def test_solver_and_validator_agree_on_each_workload_bounds(h, quota):
     data = _world(h)
     clinics = _seven(data)
     if quota:
-        _quota(data, clinics, 'each')
+        _quota(data, clinics, 'each', person_id=h.seed['people'][0])
     else:
         data['policies'] = [_policy(data, {'kind': 'max_duties', 'maximum': 6, 'window': 'week'}, _count_scope(clinics, 'each'))]
     result = solve(data, 10, feasibility_only=True)
@@ -220,7 +220,7 @@ def test_solver_and_validator_agree_on_each_workload_bounds(h, quota):
 def test_zero_quota_buckets_survive_empty_assignment_reports(h):
     data = _world(h, assigned=False)
     clinics = list(data['services'])[:2]
-    _quota(data, clinics, 'each', comparison='minimum', amount=1)
+    _quota(data, clinics, 'each', person_id=h.seed['people'][0], comparison='minimum', amount=1)
     rows = evaluate(data)['quota_report']['rows']
     assert len(rows) == 2 and {r['actual'] for r in rows} == {0}
     assert {r['count_bucket'][-1][1] for r in rows} == set(clinics)
