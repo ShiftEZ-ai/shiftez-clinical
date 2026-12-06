@@ -365,8 +365,12 @@ def test_relationship_forms_show_governance_and_required_marks(browser, live_ser
         expect(field).to_be_visible()
         expect(field).to_have_accessible_name(label)
         expect(field).to_have_attribute('required', '')
-        # maintenance: the form marks the fewer kind in words; a required field never reads as optional.
-        expect(dialog.locator('[data-cue]').first).to_be_visible()
+        # S-08: mark the exception, not the rule. All-required forms (Add rank) keep native required without stamping
+        # (required) on every label; mixed forms (Grant skill) mark only the optional exception.
+        if action == 'Grant skill':
+            expect(dialog.locator('[data-cue=optional]')).to_have_count(1)
+        else:
+            expect(dialog.locator('[data-cue]')).to_have_count(0)
         expect(dialog.locator(f'label[for="{field.get_attribute("id")}"][data-cue=optional]')).to_have_count(0)
         # Opened from a person's row, the person is fixed and shown as a record label rather than a second picker.
         person_field = dialog.get_by_text(person['display_name'], exact=True)

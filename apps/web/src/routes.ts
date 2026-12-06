@@ -77,6 +77,27 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
 });
 
 export interface Route {page:string;parts:string[];query:URLSearchParams}
+export type RouteRefusal=null|{kind:'restricted'}|{kind:'unavailable';reason:string};
+
+/** One refusal decision for every page, merged-page tab and Configuration section:
+ *  - Role-restricted page, tab or section -> 'restricted' ("Restricted page", never a redirect with a toast).
+ *  - Feature turned off for this department (e.g. AI provider when score checking is off, for a permitted role) ->
+ *    'unavailable' ("Not available", never a permission refusal or redirect).
+ *  - Nonexistent tab/section -> null here (handled as unknown tab by the page). */
+export function routeRefusal(o:{
+  page:string;part:string;pageAllowed:boolean;planningBlocked:boolean;
+  allowedTabs:readonly string[];
+  configSection?:{known:boolean;allowed:boolean;unavailableReason?:string};
+}):RouteRefusal{
+  if(!o.pageAllowed||o.planningBlocked)return {kind:'restricted'};
+  const tabs=PAGE_TABS[o.page];
+  if(tabs&&o.part&&tabs.some(t=>t.key===o.part)&&!o.allowedTabs.includes(o.part))return {kind:'restricted'};
+  if(o.page==='configuration'&&o.part&&o.configSection?.known){
+    if(!o.configSection.allowed)return {kind:'restricted'};
+    if(o.configSection.unavailableReason)return {kind:'unavailable',reason:o.configSection.unavailableReason};
+  }
+  return null;
+}
 
 /** Follows aliases (at most a few hops) and splits the address. Unknown pages are left for the caller to refuse. */
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{

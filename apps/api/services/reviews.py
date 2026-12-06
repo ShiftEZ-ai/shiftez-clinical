@@ -405,8 +405,9 @@ def require_complete(db, workspace, *, current_fingerprint=None):
 def decision_access(db, actor, workspace, progress, *, context=None):
     """Read the same current route, seats, independence and delegation facts enforced by approve_step."""
     from apps.api.errors import Problem
-    result = {'can_decide': False, 'decision_role': None, 'delegation_ids': [], 'decision_reason': None}
-    if workspace.status != 'submitted':
+    result = {'can_decide': False, 'can_decide_as_self': False, 'decision_role': None,
+              'delegation_ids': [], 'decision_delegations': [], 'decision_reason': None}
+    if workspace.status != 'submitted' or workspace.archived_at is not None:
         return {**result, 'decision_reason': 'WORKFLOW_STATE'}
     if progress.get('stale_inputs'):
         return {**result, 'decision_reason': 'STALE_INPUTS'}
@@ -435,10 +436,12 @@ def decision_access(db, actor, workspace, progress, *, context=None):
                     validate_delegation(db, workspace, pending, row.id, actor.identity_id, now=now)
                     keys = {person_key(db, actor.identity_id), person_key(db, row.delegator_id)}
                     if not keys & used and can_review(db, actor, workspace, authority_id=row.delegator_id, context=context):
-                        delegations.append(row.id)
+                        delegations.append({'id': row.id, 'expires_at': aware(row.expires_at).isoformat()})
                 except Problem:
                     continue
-        return {**result, 'can_decide': bool(own or delegations), 'delegation_ids': sorted(delegations),
+        delegations.sort(key=lambda row: row['id'])
+        return {**result, 'can_decide': bool(own or delegations), 'can_decide_as_self': bool(own),
+            'delegation_ids': [row['id'] for row in delegations], 'decision_delegations': delegations,
             'decision_reason': None if own or delegations else 'SELF_APPROVAL' if not can_review_own else 'REVIEW_STEP_ROLE'}
     except Problem as exc:
         return {**result, 'decision_reason': exc.code}
