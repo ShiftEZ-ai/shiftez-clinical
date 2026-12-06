@@ -53,15 +53,26 @@ def _payload(kind, payload, reason):
     return payload if kind in NO_REASON else {**payload, "reason": reason}
 
 
-def _source_record(row, actor, db):
+def _source_record(row, actor, db, kind=None):
     if isinstance(row, m.Job):
         return record(row, exclude={'input_snapshot', 'result', 'resume_checkpoint', 'resume_state',
                                    'read_metadata', 'result_summary', 'progress', 'search_control'})
     if isinstance(row, m.StaffWish):
         from .wishes import wish_record
         return wish_record(row, actor)
+    if isinstance(row, m.Person):
+        from .contacts import LEGACY_FIELDS, legacy_values
+        base = record(row, exclude=PRIVATE | LEGACY_FIELDS)
+        if kind == 'catalogue.undo_create':
+            return base
+        contacts, _ = legacy_values(db, actor, {row.id: row})
+        return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
-    return record(row, exclude=exclude)
+    result = record(row, exclude=exclude)
+    if isinstance(row, m.RequestRecord):
+        from .availability import request_decision_reason
+        result['decision_reason'] = request_decision_reason(actor, row)
+    return result
 
 
 def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdrawn=False):
@@ -482,14 +493,63 @@ def _tag_change(change, payload):
         not ({"add", "remove"} & change.get("payload", {}).keys()))
 
 
-def _intended_commands(item, value):
+def _intended_commands(item, value, *, classify_invalid=False):
     kind, payload, changes = _commands(item, value)
     changes = [c for c in changes if c.get("field") not in item.get("resolved_fields", [])]
     fields = [c for c in changes if c.get("field") and not c.get("item_kind")]
     actions = [c for c in changes if c not in fields]
     intended = [(kind, payload)] if kind and (fields or not actions or set(payload) - BULK_CONTEXT_FIELDS) else []
-    intended.extend(_action(change, payload) for change in actions)
+    for change in actions:
+        try:
+            intended.append(_action(change, payload))
+        except Problem:
+            if not classify_invalid:
+                raise
+            intended.append((None, {}))
     return intended
+
+
+def withdrawal_batch_reason(value, items):
+    """Replace free text when withdrawals share a reason with other operations."""
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON, BULK_WITHDRAWAL_REASON
+
+    kinds = set()
+    for item in items:
+        try:
+            commands = _intended_commands(item, value, classify_invalid=True)
+        except Problem:
+            continue  # Invalid actions are reported at the usual row boundary.
+        kind, _, changes = _commands(item, value)
+        edited = next((change for change in reversed(changes) if change.get("field") == "decision"
+                       and "decision" not in item.get("resolved_fields", [])), None)
+        for index, (action, part) in enumerate(commands):
+            decision = part.get("decision")
+            if index == 0 and action == kind and edited is not None:
+                decision = edited.get("value") if edited.get("how", "set") in {"set", "give"} else None
+            kinds.add(action == "request.decide" and decision == "withdraw")
+        if len(kinds) == 2:
+            return BULK_MIXED_WITHDRAWAL_REASON
+    if True in kinds:
+        return BULK_WITHDRAWAL_REASON
+
+
+def replace_withdrawal_reasons(value, reason, shared=None):
+    """Replace reason fields copied from the shared input, or all with no shared input."""
+    if isinstance(value, dict):
+        for key, part in value.items():
+            reason_field = key in {"reason", "override_reason"} or key == "value" and value.get("field") == "reason"
+            if reason_field and (shared is None or isinstance(part, str) and part.strip() == shared):
+                value[key] = reason
+            elif not reason_field:
+                replace_withdrawal_reasons(part, reason, shared)
+    elif isinstance(value, list):
+        for part in value:
+            replace_withdrawal_reasons(part, reason, shared)
+
+
+def _withdrawal_plan_reason(value, plan):
+    return withdrawal_batch_reason(value, (item for entry in plan.values() if entry["status"] == "execute"
+        for item in [*entry["extra"], entry["item"]]))
 
 
 def _authorize_item(actor, item, value, checked=None):
@@ -593,6 +653,12 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
+            if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
+                try:
+                    people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
+                except ValidationError:
+                    continue  # Dispatch owns row diagnostics.
+                reference_ids[m.Person].update(item.id for item in people.items)
             if action in {'membership.create', 'eligibility.create', 'grant.create',
                           'membership.bulk_create', 'eligibility.bulk_create', 'grant.bulk_create'}:
                 for cls, field in ((m.Person, 'person_id'), (m.Service, 'service_id'),
@@ -661,10 +727,15 @@ def _fingerprint(db, actor, value, items, selection_token):
         targets.append((target, getattr(row, "revision", None)))
     # `only` chooses which already-previewed rows to apply; it does not alter their proposed content.
     change = {k: v for k, v in value.items() if k not in {"only", "apply_ready_only", "staged_id", "overlap_acknowledgement"}}
+    cover = None
+    if authorized and _cover_requested(value, items):
+        from .catalogue_preview import _fingerprint_rows, operational_day
+        day = operational_day(db, actor)
+        cover = [day.isoformat(), _fingerprint_rows(db, actor, day)]
     return snapshot_hash({"contract": "bulk-v1", "department": actor.department_id,
         "actor": actor.identity_id, "input_revision": org.input_revision if authorized else None,
         "availability_revision": org.availability_revision if authorized else None, "selection": selection_token,
-        "targets": targets, "change": change})
+        "targets": targets, "change": change, **({"cover": cover} if cover is not None else {})})
 
 
 def _authorize_undo(db, actor, value):
@@ -685,6 +756,11 @@ def _authorize_undo(db, actor, value):
     if not own_change:
         _, required = _policy_undo_requirements(db, actor, stored.get("items", []))
         require(required > 1, "FORBIDDEN", "Only the person who made this change can undo it", 403)
+    from .audit_log import withdrawal_inverse
+
+    if projected := withdrawal_inverse(source.result):
+        value["reason"] = projected["reason"]
+        value["items"][:] = s.BulkApply.model_validate(projected).model_dump(mode="json", exclude_none=True)["items"]
     return source.id
 
 
@@ -762,7 +838,7 @@ def _expand(db, actor, item, value):
     if kind is None and cls is m.Person:
         payload.setdefault("catalogue", "people")
     source_id = _target_id(kind or "", payload, target)
-    before = _source_record(source, actor, db) if source is not None else {}
+    before = _source_record(source, actor, db, kind) if source is not None else {}
     if before:
         if kind == "job.cancel" and revision is None:
             # Worker progress advances revisions while Stop is open. The job
@@ -797,7 +873,10 @@ def _expand(db, actor, item, value):
             catalogue = payload.get("catalogue")
             schema = s.CATALOGUE_SCHEMAS.get(catalogue)
             require(schema is not None, "UNKNOWN_CATALOGUE", "Unsupported catalogue")
-            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before})
+            from .contacts import LEGACY_FIELDS
+            # Only explicit contact edits write to the department's contact catalogue.
+            proposed = deepcopy({k: before[k] for k in schema.model_fields if k in before
+                                 and (catalogue != "people" or k not in LEGACY_FIELDS)})
             proposed.update(deepcopy(payload.get("value", {})))
             destination = proposed
         else:
@@ -1325,7 +1404,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     if not result else current.get("revision")})
         cls = _model(command.kind, command.payload)
         source_id = _target_id(command.kind, command.payload, command.target_id)
-        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db) if cls and source_id else {}
+        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db, command.kind) if cls and source_id else {}
         if prior:
             state = db.info["bulk"]
             advanced = state.setdefault("advanced", {})
@@ -1358,6 +1437,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                 reply = {"record": prior, "impact": [], "restored_ids": [], "restored": [], "approval": approval}
             else:
                 reply = dispatch(db, actor, command, settings)
+                if not command.kind.startswith('grant.') or command.kind == 'grant.undo_create':
+                    db.info['bulk']['grant_impact'] = None
                 if command.kind in {'rotation.remove', 'rotation.restore'}:
                     if reply.get('kept_records'):
                         issue = reply['kept_records'][0]
@@ -1417,9 +1498,12 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
             irreversible_count += not bool(inverses)
         override_reason = command.payload.get("override_reason")
         override_reason = override_reason.strip() if isinstance(override_reason, str) else ""
+        audit_reason = override_reason if len(override_reason) >= 3 else value["reason"]
+        if command.kind == "request.decide" and command.payload.get("decision") == "withdraw":
+            audit_reason = reply["record"]["decision_reason"]
         db.add(audit_envelope(db, command, reply, m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
             action=event_action(command.kind, reply), target_id=command.target_id or after.get("id"),
-            reason=override_reason if len(override_reason) >= 3 else value["reason"],
+            reason=audit_reason,
             detail={"batch_id": batch_id, "receipt_id": db.info.get("receipt_id"),
             **subject_detail(db, command.kind, reply, department_id=actor.department_id),
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),
@@ -1440,7 +1524,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         cls = _source_model(kind, payload, changes)
         source_id = _target_id(kind or "", payload, item.get("target_id"))
         current = _source_record(_target(db, actor, cls, source_id,
-            include_withdrawn=bool(current.get('withdrawn'))), actor, db)
+            include_withdrawn=bool(current.get('withdrawn'))), actor, db, kind)
     if workspace_source:
         before = own_before
         if workspace_source["collection"] == "sessions":
@@ -1944,6 +2028,33 @@ def _impactful(value, items):
     return False
 
 
+def _cover_requested(value, items):
+    from .catalogue_preview import COVER_CATALOGUES, COVER_WRITES
+
+    lifecycle = COVER_WRITES - {'catalogue.bulk_update'} | {
+        'membership.undo_create', 'eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
+    }
+    for item in items:
+        try:
+            commands = _intended_commands(item, value)
+            _, _, changes = _commands(item, value)
+        except Problem:
+            continue
+        for kind, payload in commands:
+            if kind in lifecycle:
+                return True
+            if kind == 'membership.bulk_create' and payload.get('end_other_ranks'):
+                return True
+            if kind in {'catalogue.update', 'catalogue.bulk_update'} and payload.get('catalogue') in COVER_CATALOGUES:
+                fields = payload.get('value') or payload.get('set') or payload
+                if fields.get('active') is False or {'starts_on', 'ends_on', 'inactive_from'} & fields.keys():
+                    return True
+                if any(c.get('field') in {'starts_on', 'ends_on', 'inactive_from'}
+                       or c.get('field') == 'active' and c.get('value') is False for c in changes):
+                    return True
+    return False
+
+
 def _session_writes(value, items, allowed):
     try:
         kinds = {kind for item in items for kind, _ in _intended_commands(item, value)}
@@ -1978,17 +2089,22 @@ def _metadata_only(row, kind, payload):
     return False
 
 
-def _check_rows(db, actor, value, items, settings, only=None, undo_source=None):
+def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None):
     previous, state = _copy_preview_metadata(db.info), db.info.get("bulk")
     try:
-        result = _simulate_rows(db, actor, value, items, settings, only, undo_source)
+        if reason := _withdrawal_plan_reason(value, _planned_items(value, items, only=only)):
+            shared = value["reason"]
+            value = deepcopy(value)
+            replace_withdrawal_reasons(value, reason, shared)
+            items = value["items"]
+        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover)
         _redact_anonymised_rows(db, result[0])
         return result
     finally:
         _restore_preview_metadata(db, previous, state)
 
 
-def _impact_sources(db, actor, value, items):
+def _impact_sources(db, actor, value, items, *, cover=None):
     from . import catalogue_preview
     from apps.api.snapshots import domain_snapshot, snapshot_inputs, workspace_content
     impactful, creation_targets, checked, draft_edits = [], {}, {}, {}
@@ -2007,7 +2123,11 @@ def _impact_sources(db, actor, value, items):
         except (Problem, ValidationError) as error:
             _problem(error)
             pass  # The ordinary per-row path diagnoses inaccessible or malformed sources without snapshots.
-    targets = list(creation_targets.values()) if creation_only else catalogue_preview.candidates(db, actor) if impactful else []
+    if cover is not None:
+        targets, totals = catalogue_preview.scope(db, actor, cover_only=not impactful)
+        cover['cover_partial'] = totals['partial']
+    else:
+        targets = list(creation_targets.values()) if creation_only else catalogue_preview.candidates(db, actor) if impactful else []
     extra = creation_targets.keys() - {w.id for w in targets}
     if extra:
         # Draft edits still report findings when their rota period has already ended.
@@ -2021,7 +2141,9 @@ def _impact_sources(db, actor, value, items):
                 'The complete batch impact exceeds the session limit; split the batch', 409)
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
     shared = snapshot_inputs(db, org) if targets else None
-    before = {w.id: domain_snapshot(db, w, operational=True, shared_inputs=shared) for w in targets}
+    live_memberships = cover is not None and not _impactful(value, items)
+    before = {w.id: domain_snapshot(db, w, operational=True, shared_inputs=shared, live_memberships=live_memberships)
+              for w in targets}
     return targets, before, draft_edits
 
 
@@ -2058,7 +2180,7 @@ def _admit_session_edits(db, rows, draft_edits):
 _SESSION_EDITS = {kind for kind in s.BULK_ITEM_KINDS if kind.startswith('shift.') or kind == 'issues.resolve'}
 
 
-def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None):
+def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None, *, cover=None):
     from . import catalogue_preview
     from apps.api.snapshots import domain_snapshot, snapshot_inputs
     targets, before, draft_edits = sources
@@ -2068,10 +2190,21 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None)
         targets = [workspace for workspace in targets if workspace.id in admitted]
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
     shared = snapshot_inputs(db, org) if targets else None
+    cover_only = cover is not None and not _impactful(value, items)
+    publications = catalogue_preview.publication_ids(db, [w.id for w in targets]) if cover is not None else {}
     captured = [{"workspace_id": w.id, "name": w.name, "status": w.status, "before": before[w.id],
-                 "after": domain_snapshot(db, w, operational=True, shared_inputs=shared),
+                 "publication_id": publications.get(w.id),
+                 "after": domain_snapshot(db, w, operational=True, shared_inputs=shared, live_memberships=cover_only),
                  "saved": None} for w in targets]
-    impacts = catalogue_preview.evaluate_preview({"response": {}, "workspaces": captured})["impacts"] if captured else []
+    comparison = catalogue_preview.evaluate_preview({
+        "response": {}, "workspaces": captured, "cover_only": cover_only,
+        "cover_at": m.now() if cover is not None else None,
+        "cover_limited": bool(cover and cover['cover_limited']),
+        "cover_person_id": actor.person_id if cover and cover['cover_limited'] else None,
+    }) if captured or cover is not None else {}
+    if cover is not None:
+        cover.update({key: comparison[key] for key in ('published_impact', 'draft_impact')})
+    impacts = comparison.get("impacts", [])
     warnings = [{"workspace_id": impact["workspace_id"], **finding} for impact in impacts for finding in impact["introduced"]]
     creation_only = _session_creation(value, items)
     session_only = _session_writes(value, items, {'shift.create', 'shift.update'})
@@ -2162,11 +2295,11 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None)
     return rows, warnings if actor.permits(*s.PERMISSIONS["schedule.read_team"]) else [], impacts if actor.permits(*s.PERMISSIONS["schedule.read_team"]) else []
 
 
-def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=None):
+def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None):
     """Use the existing operational catalogue evaluator for the combined proposed change."""
-    sources = _impact_sources(db, actor, value, items)
+    sources = _impact_sources(db, actor, value, items, cover=cover)
     rows = _preview_rows(db, actor, value, items, settings, only, undo_source)
-    result = _attribute_impacts(db, actor, value, items, rows, sources, undo_source)
+    result = _attribute_impacts(db, actor, value, items, rows, sources, undo_source, cover=cover)
     trial = db.info.pop("_bulk_preview_trial", None)
     if trial:
         savepoint, previous, state, plan = trial
@@ -2360,7 +2493,9 @@ def preview(db, actor, command, settings):
     only = set(value["only"]) if value.get("only") is not None else None
     savepoint = db.begin_nested()
     try:
-        rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source)
+        cover = ({"cover_limited": not actor.permits(*s.PERMISSIONS["schedule.read_team"])}
+                 if _cover_requested(value, items) else None)
+        rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source, cover=cover)
         for row in rows:
             row.pop("_refusal_details", None)
             if row["result"] == "skipped":
@@ -2370,7 +2505,7 @@ def preview(db, actor, command, settings):
         result = project_result(db, actor, value, {"preview": True, "kind": "bulk.apply", "source_fingerprint": fingerprint,
                 "fingerprint": fingerprint, "expected_fingerprint": fingerprint,
                 "items": rows, "rows": rows, "counts": counts, "groups": groups, "count": len(rows),
-                "warnings": warnings, "impacts": impacts, "undo": None, **undo})
+                "warnings": warnings, "impacts": impacts, "undo": None, **undo, **(cover or {})})
         return overlap_labels(db, actor, result)
     finally:
         savepoint.rollback()
@@ -2387,6 +2522,7 @@ def _retained_items(value, indexed):
 
 
 def apply(db, actor, command, settings):
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
     from .bulk_staged import authorize_payload, project_result
     payload = authorize_payload(db, actor, command.payload, for_apply=True) if command.payload.get("staged_id") else command.payload
     fingerprint = command.expected_fingerprint or command.payload.get("fingerprint")
@@ -2421,6 +2557,24 @@ def apply(db, actor, command, settings):
         finally:
             check.rollback()
     plan = _planned_items(value, items, suggestions, only)
+    deferred = value
+    reason = _withdrawal_plan_reason(value, plan)
+    if suggestions and reason != BULK_MIXED_WITHDRAWAL_REASON:
+        # A trial can defer either part of a mixed batch. Its shared text stays private in both parts.
+        if _withdrawal_plan_reason(value, _planned_items(value, items, only=only)) == BULK_MIXED_WITHDRAWAL_REASON:
+            reason = BULK_MIXED_WITHDRAWAL_REASON
+    if reason:
+        shared = value["reason"]
+        value = deepcopy(value)
+        replace_withdrawal_reasons(value, reason, shared)
+        items = value["items"]
+        for entry in plan.values():
+            if entry["status"] == "execute":
+                entry["item"], entry["extra"] = deepcopy((entry["item"], entry["extra"]))
+                replace_withdrawal_reasons(entry["item"], reason, shared)
+                replace_withdrawal_reasons(entry["extra"], reason, shared)
+        if reason == BULK_MIXED_WITHDRAWAL_REASON:
+            deferred = value
     if impactful and not check_after_write:
         ready = {index for index, entry in plan.items() if entry["status"] == "execute"}
         if ready != (only if only is not None else set(range(len(items)))) and ready:
@@ -2444,7 +2598,7 @@ def apply(db, actor, command, settings):
     with _batch(db, actor, batch_id, undo_source, session_creation=creation_only) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
-        for index, original in enumerate(items):
+        for index, original in enumerate(deferred["items"]):
             row_preview = suggestions.get(index, {})
             entry = plan[index]
             if error := entry.get("resolution_error"):
@@ -2499,12 +2653,12 @@ def apply(db, actor, command, settings):
     if waiting:
         from .bulk_staged import propose
         for role, awaiting in waiting.items():
-            preserved = _retained_items(value, awaiting)
+            preserved = _retained_items(deferred, awaiting)
             preserved['resolutions'] = {}
             reviews.append(propose(db, actor, preserved, settings, role, owner_id=stage_owner))
     if kept:
         from .bulk_staged import keep
-        preserved = _retained_items(value, kept)
+        preserved = _retained_items(deferred, kept)
         resolutions = value.get("resolutions", {})
         preserved["resolutions"] = {**{key: choice for key, choice in resolutions.items() if not key.isdigit()},
             **{str(new): resolutions[str(old)] for new, (old, _) in enumerate(kept) if str(old) in resolutions}}
@@ -2559,7 +2713,9 @@ def apply(db, actor, command, settings):
     undo_resolutions = {str(index): "shorten_anyway" for index, item in enumerate(undo)
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
-    item_kinds = {part["kind"] for part in batch["authorization_commands"]}
+    executed = batch["authorization_commands"]
+    db.info["bulk_audit_reason"] = value["reason"] if executed else "No bulk changes applied"
+    item_kinds = {part["kind"] for part in executed}
     item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))
     undo_payload = {'items': undo, 'resolutions': undo_resolutions, 'undo_of': batch_id,
@@ -2576,7 +2732,7 @@ def apply(db, actor, command, settings):
             "warnings": warnings, "impacts": impacts,
             "undo": {"kind": "bulk.apply", "payload": undo_payload} if undo else None,
             "staged": staged, "reviews": reviews, "staged_count": len(kept),
-            "authorization_commands": batch["authorization_commands"],
+            "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
                 "fix_list": workspace_reply.get('fix_list'), "fix_list_delta": workspace_reply.get('fix_list_delta')}

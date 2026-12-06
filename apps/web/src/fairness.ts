@@ -1,7 +1,7 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,multiPick,button,popover,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dayOf,lastDayIncluded,showDay} from './date_picker.js';
 import {request,keptRead,keptAnswers,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
@@ -69,6 +69,19 @@ const PERSON_FIELDS=new Set(['person_ids','category_ids','capability_ids','progr
 const DEFAULT:View={period:'last_12_months',metric:'duties',assignment_type_ids:[],service_ids:[],location_ids:[],within:true,group_by:'',pairing:'present',sort:'gap',hidden:[],density:'comfortable',who:null,rows:null,cols:null,trend_who:null};
 const measureLabel=(m:string)=>METRIC_WORDS[m as keyof typeof METRIC_WORDS]||m;
 const num=(n:number|null|undefined,d=1)=>n==null?'—':String(Math.round(n*10**d)/10**d);
+/** Singular forms for API unit strings (packages/domain/fairness.py UNIT_FORMS); countUnit uses dom.ts plural(). */
+const UNIT_ONE:Record<string,string>={duties:'duty',units:'unit',weekends:'weekend','overtime duties':'overtime duty','lead turns':'lead turn',
+  'trainee sessions supervised':'trainee session supervised','sessions together':'session together','preference points':'preference point'};
+/** A number with its unit in singular/plural agreement ("1 duty", "2 duties", "12 h"). */
+export const countUnit=(n:number|null|undefined,unit:string|null|undefined,d=1)=>{
+  if(n==null)return '—';
+  const rounded=Math.round(n*10**d)/10**d,u=(unit||'').trim();
+  return u?plural(rounded,UNIT_ONE[u]||u,u):String(rounded);
+};
+const unitFor=(n:number|null|undefined,unit:string|null|undefined)=>{
+  const u=(unit||'').trim();if(!u)return '';
+  return n!=null&&Math.round(n)===1?UNIT_ONE[u]||u:u;
+};
 /** A fair-share target as a person says it (maintenance): "5", or "about 5" for a share like 5.3; the drill-down tables keep num. */
 const aim=(n:number|null|undefined)=>n==null?'—':Math.abs(n-Math.round(n))<0.05?String(Math.round(n)):`about ${Math.round(n)}`;
 const signed=(n:number,d=1)=>(n>0?'+':n<0?'−':'±')+num(Math.abs(n),d);
@@ -173,7 +186,10 @@ function scoreTrend(points:Row[],open:(p:Row)=>void,zone:string):HTMLElement{
 /** "Oct", or "Jan 26" for January: a month key (YYYY-MM) as an axis names it. */
 // One formatter for the page (a new toLocaleString formatter per call cost 8-11 ms per draw; perf PI-4).
 const MONTH=new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'});
-const monthName=(k:string)=>MONTH.format(new Date(k+'-15T12:00:00Z')).slice(0,3)+(k.endsWith('-01')?' '+k.slice(2,4):'');
+const monthShort=(k:string)=>MONTH.format(new Date(k+'-15T12:00:00Z')).slice(0,3);
+const monthName=(k:string)=>monthShort(k)+(k.endsWith('-01')?' '+k.slice(2,4):'');
+/** "Jan 2027": month and four-digit year once, for accessible names and tooltips. */
+export const monthYear=(k:string)=>`${monthShort(k)} ${k.slice(0,4)}`;
 /** The month keys (YYYY-MM) that [first, last) touches. */
 export function monthsOf(first:string,last:string):string[]{
   const out:string[]=[];let y=+first.slice(0,4),m=+first.slice(5,7);
@@ -206,10 +222,10 @@ export function personLines(rows:Row[],months:string[],unit:string,label:string,
     // The line is drawn as its person's key entry (every mark has one); a redraw on resize stamps its new line too.
     const g=key.mark(svg('g',{class:`fx-series fx-s${k}`,'data-person':p.person_id}),'p:'+p.person_id,
       el('span',{class:'lg-line','aria-hidden':'true'},svg('svg',{viewBox:'0 0 24 8',class:`fx-key fx-s${k}`,focusable:'false'},svg('line',{x1:1,x2:23,y1:4,y2:4,class:'fx-pline'}))),
-      String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(p.value),aria:`${p.name}: ${num(p.value)} ${unit} in the period. Show sessions`});
+      String(p.name),1,{hover:on=>focusOn(on?k:null),act:()=>open(p),note:num(p.value),aria:`${p.name}: ${countUnit(p.value,unit)} in the period. Show sessions`});
     const pts=months.map((m,i)=>[x(i),y(p.months?.[m]??0)]);
     if(pts.length>1)g.append(svg('polyline',{points:pts.map(q=>q.join(',')).join(' '),class:'fx-pline'}));
-    months.forEach((m,i)=>g.append(svg('circle',{cx:pts[i][0],cy:pts[i][1],r:3,class:'fx-pdot'},svg('title',{},document.createTextNode(`${p.name}, ${monthName(m)} ${m.slice(0,4)}: ${num(p.months?.[m]??0)} ${unit}`)))));
+    months.forEach((m,i)=>g.append(svg('circle',{cx:pts[i][0],cy:pts[i][1],r:3,class:'fx-pdot'},svg('title',{},document.createTextNode(`${p.name}, ${monthYear(m)}: ${countUnit(p.months?.[m]??0,unit)}`)))));
     chart.append(g);});
   return chart;};
   const box=boxChart(draw,c=>{current=c;});
@@ -219,7 +235,8 @@ function monthBars(months:Record<string,number>,unit:string,label:string,pick:(m
   const keys=Object.keys(months).sort(),max=Math.max(1,...keys.map(k=>months[k]));
   if(!keys.length)return emptyLine('None in this period.',null,'fx-none');
   const bars=el('div',{class:'fx-bars',role:'group','aria-label':label},...keys.map(k=>{
-    const b=el('button',{type:'button',class:'fx-bar-col','aria-label':`${monthName(k)} ${k.slice(0,4)}: ${num(months[k])} ${unit}. Show who`,'data-tip':`${num(months[k])} ${unit}`},
+    const count=countUnit(months[k],unit);
+    const b=el('button',{type:'button',class:'fx-bar-col','aria-label':`${monthYear(k)}: ${count}. Show who`,'data-tip':count},
       el('span',{class:'fx-bar-num'},num(months[k])),el('span',{class:'fx-bar-fill'}),el('span',{class:'fx-bar-label'},monthName(k)));
     b.style.setProperty('--h',String(months[k]/max));b.addEventListener('click',()=>pick(k));return b;}));
   return el('div',{class:'fx-chart'},bars,asTable(label+' as a table',['Month',unit],keys.map(k=>[k,num(months[k])])));
@@ -237,13 +254,13 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   let r:Row;
   try{r=await request<Row>('/api/fairness/sessions?'+query(params));}
   catch(e){reportError(e,'Sessions unavailable. ');return;}
-  dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${num(r.metric_value)} ${r.unit} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(addDay(r.ends_on,-1),zone)}`,build:({body,close})=>{
+  dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${countUnit(r.metric_value,r.unit)} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(addDay(r.ends_on,-1),zone)}`,build:({body,close})=>{
     if(!r.publications.length){body.append(empty('Nothing counted','No published rota in this period counts toward this number.',null,'chart'));return;}
     if(r.truncated)body.append(note('Showing the first 500 sessions. Narrow the period to see the rest.','warning'));
     const key=legend('Tags');  // the TL and OT drawn on the sessions, below them
     for(const p of r.publications as Row[]){
       const open=links.publication?button('Open rota',()=>{close();links.publication!(p.publication_id);},'secondary small'):'';
-      body.append(el('section',{class:'fx-drill'},el('div',{class:'fx-drill-head'},el('div',{},el('h3',{},p.name),el('small',{class:'muted'},`${formatDate(p.starts_on,zone)} – ${formatDate(addDay(p.ends_on,-1),zone)} · ${num(p.value)} ${r.unit}`)),open?withIcon(open,'chevronRight'):''),
+      body.append(el('section',{class:'fx-drill'},el('div',{class:'fx-drill-head'},el('div',{},el('h3',{},p.name),el('small',{class:'muted'},`${formatDate(p.starts_on,zone)} – ${formatDate(addDay(p.ends_on,-1),zone)} · ${countUnit(p.value,r.unit)}`)),open?withIcon(open,'chevronRight'):''),
         // Dense rows: the day with its weekday, the time whole, the duty with clinic · place under it (I-10).
         p.sessions.length?(()=>{const counts=p.sessions.some((s:Row)=>Number(s.value)!==1);
           return table(['Day','Time','Duty',...(counts?['Counts']:[])],p.sessions.map((s:Row)=>[el('span',{class:'nowrap'},formatDay(s.day,zone)),el('span',{class:'mono nowrap'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),
@@ -297,7 +314,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
 
   const root=el('div',{class:'fx-page'});
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
-  let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false;
+  let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
+  const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
   // The headline schedule score, in the footer (planners only; staff never get the score).
   const footScore=el('span',{class:'muted'});
 
@@ -309,6 +327,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   /** The month whose rota the score and goals show: as chosen, else the rota in focus's, else this month (R-3). */
   const monthInView=()=>rotaMonth||String(links.focus?.()?.starts_on||'').slice(0,7)||today.slice(0,7);
   const draw=(keepToolbar=false)=>{
+    if(!keepToolbar)invalidDates=false;
+    else if(invalidDates){bar?.sync();paintScope();return;}
     wanted=new Set();
     root.className='fx-page'+(view.density==='compact'?' compact':'');
     const [first,last]=periodDates(view,today);
@@ -414,12 +434,25 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       change(p==='custom'?{period:p,starts_on:first,ends_on:last}:{period:p,starts_on:null,ends_on:null});});
     const from=field('From','date',first,{required:true}),until=field('Until (included)','date',last,{required:true});lastDayIncluded(until.input);
     const dates=dateRange('Dates',from,until);dates.classList.add('labelled');  // dates need their words in view
+    const checkDates=inlineCheck(until,()=>{const a=dayOf(from.input),b=dayOf(until.input);
+      return a&&b&&b<a?`Choose ${showDay(a)} or later.`:'';});
     // Typing a date fires a change per keystroke: reload once the dates rest (400 ms) or the field is left, keeping
     // the toolbar (and the caret) in place.
     let timer=0;
-    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;const a=from.input.value,b=until.input.value;
-      if(a&&b&&a<b&&(a!==view.starts_on||b!==view.ends_on)){periodChosen=true;rotaMonth='';view={...view,starts_on:a,ends_on:b};draw(true);}};
-    for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
+    const showInvalidRange=(a:string)=>{
+      invalidDates=true;++drawSerial;footScore.textContent='';
+      for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){
+        for(const [path,entry] of answers)if(!entry.done){entry.stop.abort();answers.delete(path);}}
+      if(root.firstElementChild){
+        while(root.lastElementChild!==root.firstElementChild)root.lastElementChild!.remove();
+        root.append(empty('End date is before start date',`Choose ${showDay(a)} or later to load the report.`,null,'calendar'));
+        root.dataset.ready='true';
+      }
+    };
+    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=from.input.value,b=until.input.value;
+      if(a&&b&&a>=b){showInvalidRange(a);return;}
+      if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';view={...view,starts_on:a,ends_on:b};draw(true);}};
+    for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
     const measure=select('Measure',MEASURES,view.metric);measure.input.addEventListener('change',()=>change({metric:measure.input.value}));
     const shownMonth=monthInView();
     const rotaNav=planner?periodNav(new Date(shownMonth+'-01T12:00:00Z').toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}),'month',
@@ -430,7 +463,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         // A person's own name only (Contains or Exact text); one repaint per frame.
         apply:()=>{if(!findQueued){findQueued=true;requestAnimationFrame(()=>{findQueued=false;repaint();});}},options:{value:()=>findOptions,set:o=>{findOptions=o;},can:{scopes:['all'],kinds:[]}}}:undefined,
       // Staff see their own numbers: Period and Measure only, no Filter, Saved views or View settings (I-19).
-      filter:!planner?undefined:{count:()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length,
+      filter:!planner?undefined:{count:activeFilters,
         clear:()=>change({who:null,assignment_type_ids:[],service_ids:[],location_ids:[]}),
         // Live, as every collection's Filter: each change reloads the dashboard in place (the toolbar and this popover stay).
         build:(panel,changed)=>{
@@ -504,7 +537,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const rows=(goal.pairs?.length?goal.pairs:goal.people) as Row[],out=rows.filter(r=>r.status!=='within'),nobody=!rows.length;
       const trend=(goal.trend||[]).map((t:Row)=>t.score);
       const person=(r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},(()=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
-        return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${aim(r.expected)} ${goal.unit||''}`.trimEnd()));
+        return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));})(),el('small',{class:'muted'},`${num(r.actual)} of ${aim(r.expected)} ${unitFor(r.expected,goal.unit)}`.trimEnd()));
         const workload=goal.metric==='workload';
         b.addEventListener('click',()=>drillFor(r,workload?{metric:goal.metric,workspace_id:g.workspace.id,goal_id:goal.goal_id}
           :goal.metric==='pair_exposure'?{metric:'pair_exposure',other_person_id:r.partner_id,other_name:r.partner_name}:{metric:goal.metric},
@@ -516,7 +549,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
           for(const li of items){li.hidden=!!s&&!li.textContent!.toLocaleLowerCase().includes(s);if(!li.hidden)n++;}none.hidden=n>0;},'fx-find'):null;
         body.append(...(find?[find]:[]),el('ul',{class:'fx-list'},...items),none);}}),'ghost small'):null;
       return el('article',{class:'fx-goal'},
-        el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),(()=>{const said=`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;return el('small',{class:'muted truncate'},said);})()),
+        el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':title(goal)},title(goal)),(()=>{const said=`${byAudience(goal,goals)?goalName(goal):measureLabel(goal.metric)} · ${levelWords(goal.strength||'medium')}`;return el('small',{class:'muted'},said);})()),
           goal.score!=null&&!nobody?el('strong',{class:'fx-goal-score'},num(goal.score,0)):''),
         // A chart starts at two points (DESIGN.md): one publication is no trend yet.
         trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):planner?el('small',{class:'muted'},'No trend yet'):'',
@@ -541,7 +574,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const own=(m:string)=>planner?`${measureLabel(m)} per person`:`Your ${measureLabel(m).toLowerCase()}`;
     const h=el('div',{class:'fx-head'},el('h2',{},own(d.metric)),el('small',{class:'muted fx-basis'},basisWords(d,zone)),pick.wrap);
     const key=legend();
-    if(!rows.length){bar?.shown(0,undefined,['person','people']);return [h,empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')];}
+    if(!rows.length){bar?.shown(0,undefined,['person','people']);
+      return [h,activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
+        :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     // No days available anywhere: nothing is published in the period (the ledger counts published rotas only).
     if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','The numbers appear once a rota in this period is published. Choose another period to see earlier rotas.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
     // Everyone at 0 of an expected 0 is not "within range": nothing was counted (the same answer as the months below, I-29).
@@ -564,7 +599,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       list.replaceChildren(...shown.map(r=>{
         const kept=built.get(r.person_id);
         if(kept){const b=kept.firstElementChild as HTMLElement;scale(b,r);marks(b,r);return kept;}
-        const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${num(r.value)} ${d.unit}${r.expected!=null?`, expected ${aim(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
+        const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${aim(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
           el('span',{class:'fx-name truncate'},personName(r.person_id,r.name)),
           el('span',{class:'fx-track','aria-hidden':'true'},r.low!=null?el('span',{class:'fx-band'}):'',el('span',{class:'fx-fill '+(r.status||'')}),r.expected!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(r.value)),el('span',{class:'fx-expv muted'},r.expected!=null?num(r.expected):'—'),
@@ -592,8 +627,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       groupsBox.append(el('span',{class:'popover-label'},`By ${fieldLabel(view.group_by).toLowerCase()} · ${byWork?'total, and people who did any':'average per person'}`),...groups.map(g=>{
         const counts=byWork&&!!g.key,shown=byWork?g.value:g.mean;
         const b=el('button',{type:'button',class:'fx-drow fx-grow'+(byWork?' work':''),'aria-pressed':String(only1(g)),
-          'aria-label':byWork?`${g.label}: ${num(g.value)} ${d.unit} by ${plural(g.people,'person','people')}. ${counts?(only1(g)?'Count every '+fieldLabel(field).toLowerCase()+' again':'Count only this '+fieldLabel(field).toLowerCase()):'Show only these people'}`
-            :`${g.label}: ${plural(g.people,'person','people')}, average ${num(g.mean)} ${d.unit}, expected ${num(g.expected_mean)}. Show only this group`},
+          'aria-label':byWork?`${g.label}: ${countUnit(g.value,d.unit)} by ${plural(g.people,'person','people')}. ${counts?(only1(g)?'Count every '+fieldLabel(field).toLowerCase()+' again':'Count only this '+fieldLabel(field).toLowerCase()):'Show only these people'}`
+            :`${g.label}: ${plural(g.people,'person','people')}, average ${countUnit(g.mean,d.unit)}, expected ${num(g.expected_mean)}. Show only this group`},
           el('span',{class:'fx-name truncate'},g.label,el('small',{class:'muted'},' '+g.people)),el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-fill'}),g.expected_mean!=null?el('span',{class:'fx-exp'}):''),
           el('span',{class:'fx-val'},num(shown)),el('span',{class:'fx-expv muted'},num(g.expected_mean)),el('span',{class:'fx-status'},''));
         b.style.setProperty('--v',String(shown/gmax));if(g.expected_mean!=null)b.style.setProperty('--e',String(g.expected_mean/gmax));
@@ -625,14 +660,18 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         el('small',{class:'muted'},`Up to ${TREND_LINES} lines; everyone chosen is in the table.`)),
         el('div',{class:'popover-section fx-pop-actions'},button('Furthest from share',()=>{close();change({trend_who:null});},'ghost small'),button('Apply',()=>{close();change({trend_who:c.read()});},'primary small')));},
       {label:'People to draw',placement:'below'}));
-    const h=el('div',{class:'fx-head'},el('h2',{},planner?`${measureLabel(d.metric)} per person by month`:`Your ${measureLabel(d.metric).toLowerCase()} by month`),
-      el('small',{class:'muted'},!planner?'Your total each month.':chosen?(all.length>rows.length?`The ${rows.length} highest of ${all.length} chosen; the table has everyone.`:'The people you chose.')
-        :`The ${plural(rows.length,'person','people')} furthest from their expected share. Choose people to compare others.`),
-      planner?el('div',{class:'fx-head-tools'},who):'');
-    if(!all.length){bar?.shown(0,undefined,['person','people']);return [h,empty('Nobody to show',chosen?'No one matches these people in this period.':'No one in the department matches these filters in this period.',null,'people')];}
-    if(all.every(r=>!Object.keys(r.months||{}).length))return [h,empty('Nothing counted in this period','The lines appear once a published rota in this period counts toward this measure.',null,'chart')];
+    const title=planner?`${measureLabel(d.metric)} per person by month`:`Your ${measureLabel(d.metric).toLowerCase()} by month`;
+    const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
+    const subtitle=!all.length||!hasMonths?'':!planner?'Your total each month.':chosen?(all.length>rows.length?`The ${rows.length} highest of ${all.length} chosen; the table has everyone.`:'The people you chose.')
+      :`The ${plural(rows.length,'person','people')} furthest from their expected share. Choose people to compare others.`;
+    const h=el('div',{class:'fx-head'},el('h2',{},title),subtitle?el('small',{class:'muted'},subtitle):'',planner?el('div',{class:'fx-head-tools'},who):'');
+    if(!all.length){bar?.shown(0,undefined,['person','people']);
+      return [h,chosen?empty('Nobody to show','No one matches these people in this period.',null,'people')
+        :activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
+        :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
+    if(!hasMonths)return [h,empty('Nothing counted in this period','The lines appear once a published rota in this period counts toward this measure.',null,'chart')];
     return [h,personLines(rows,monthsOf(first,last),d.unit,measureLabel(d.metric),r=>void drillFor(r)),
-      asTable(`${measureLabel(d.metric)} per person by month as a table`,['Person',...monthsOf(first,last).map(monthName),'Total'],
+      asTable(`${title} as a table`,['Person',...monthsOf(first,last).map(monthName),'Total'],
         (chosen?all:rows).map(r=>[r.name,...monthsOf(first,last).map(m=>num(r.months?.[m]??0)),num(r.value)]))];
   }
 
@@ -644,7 +683,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const [a,b]=[month+'-01',new Date(Date.UTC(+month.slice(0,4),+month.slice(5,7),1)).toISOString().slice(0,10)];
       if(!planner&&rows.length===1){void drillFor(rows[0],{metric:d.metric},a<first?first:a,b>last?last:b);return;}  // staff: their own sessions
       dockPanel({key:'fairness-month',title:`${measureLabel(d.metric)} · ${month}`,sub:plural(rows.length,'person','people'),build:({body})=>body.append(el('ul',{class:'fx-list'},...rows.map(r=>{
-        const x=el('button',{type:'button',class:'fx-link'},nameText(r.person_id,r.name),el('small',{class:'muted'},` ${num(r.months[month])} ${d.unit}`));// Opened from this panel, the person's drill-down comes back to it (Back).
+        const x=el('button',{type:'button',class:'fx-link'},nameText(r.person_id,r.name),el('small',{class:'muted'},` ${countUnit(r.months[month],d.unit)}`));// Opened from this panel, the person's drill-down comes back to it (Back).
         x.addEventListener('click',()=>{void drillFor(r,{metric:d.metric},a<first?first:a,b>last?last:b);});return el('li',{},x);})))});
     };
     return [h,el('div',{class:'fx-trends'},...[o,l].map(d=>el('div',{},el('h3',{},measureLabel(d.metric)),monthBars(d.months||{},d.unit,measureLabel(d.metric)+' per month',who(d)))))];
@@ -677,7 +716,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const max=Math.max(...cells.flat()),key=legend();
     // A level's sessions: level k holds the values in ((k-1)/5·max, k/5·max].
     const level=(v:number)=>Math.max(1,Math.ceil(v/max*5));
-    const levelWords=(k:number)=>{const lo=Math.floor((k-1)*max/5)+1,hi=Math.floor(k*max/5);return `${lo<hi?`${num(lo)}–${num(hi)}`:num(hi)} ${hi===1?'session':'sessions'} together`;};
+    const levelWords=(k:number)=>{const lo=Math.floor((k-1)*max/5)+1,hi=Math.floor(k*max/5);return lo<hi?`${num(lo)}–${num(hi)} sessions together`:`${plural(hi,'session')} together`;};
     const grid=el('table',{class:'fx-heat'},el('caption',{class:'sr-only'},`Sessions together, ${rows.length} rows by ${cols.length} columns`),
       el('thead',{},el('tr',{},el('th',{scope:'col',class:'fx-corner'},'Person'),...cols.map(c=>el('th',{scope:'col',class:'fx-col','data-ctip':c.name},nameText(c.person_id,c.name))),el('th',{scope:'col',class:'fx-col fx-total'},el('span',{},'Total')))),
       el('tbody',{},...rows.map((r,i)=>el('tr',{},el('th',{scope:'row',class:'truncate'},nameText(r.person_id,r.name)),...cols.map((c,j)=>{

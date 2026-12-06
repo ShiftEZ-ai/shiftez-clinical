@@ -8,12 +8,13 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
 }
+const readBusy=(code?:string)=>code==='RULE_CATALOGUE_BUSY'||code==='DATABASE_READ_TIMEOUT';
 /** The signed-in account changed while a request was in flight: its result is discarded silently. */
 /** The result no longer applies: the account changed, or the page that asked was left (`leavePage`). Callers ignore it. */
 /** An error that is not the person's to fix, so it offers "Report this problem": a server fault (5xx, an unreadable
  *  answer), a lost connection (not being offline, nor a result discarded on purpose), or a programming bug. Validation,
  *  refusals (4xx) and the messages forms throw for the person are not. */
-export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&e.code!=='RULE_CATALOGUE_BUSY'||e.code==='UNEXPECTED_RESPONSE'
+export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!readBusy(e.code)||e.code==='UNEXPECTED_RESPONSE'
   ||e.status===0&&!['NETWORK_OFFLINE','PAGE_LEFT','SESSION_CHANGED'].includes(e.code)
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
@@ -118,10 +119,9 @@ async function sent<T>(path:string, options:RequestOptions, renewed:boolean, ans
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
-  // A busy rule catalogue (503 RULE_CATALOGUE_BUSY) is a failed read with Retry, never data; it says nothing of the
-  // server's health.
-  const catalogueBusy=response.status===503&&payload?.error?.code==='RULE_CATALOGUE_BUSY';
-  answered(catalogueBusy?null:[502,504].includes(response.status)||response.status===503);
+  // Busy reads show the server's explanation and Retry without changing the overall connection status.
+  const busyRead=response.status===503&&readBusy(payload?.error?.code);
+  answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   const unreadable=!parsed&&response.ok&&path==='/api/commands';
   if(!response.ok||unreadable) {
@@ -266,11 +266,12 @@ const PENDING_STORE='fmuc.pending-commands';
 const pending=new Map<string,string>((()=>{try{const v=JSON.parse(globalThis.sessionStorage?.getItem(PENDING_STORE)||'[]');return Array.isArray(v)?v:[];}catch{return [];}})());
 function storePending(){try{if(pending.size)sessionStorage.setItem(PENDING_STORE,JSON.stringify([...pending].slice(-50)));else sessionStorage.removeItem(PENDING_STORE);}catch{/* storage blocked: memory only */}}
 /** The server's receipt for an operation key, when it committed (this account's, apps/api main.py command_status);
- *  null when none was committed or it cannot be read now. */
+ *  null when the server says none was committed (RECEIPT_NOT_FOUND); undefined when it cannot be read now (the outcome
+ *  stays unknown). A change of account meanwhile is said as itself. */
 const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{cache:'no-store'})
-  .then(r=>r?.status==='committed'?r:null,()=>null);
+  .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
-// Commands on their way: a live pulse that arrives meanwhile is most likely this page's own change (see onPulse).
+// Commands on their way: a live update that would redraw the page waits while a write is pending (see onPulse).
 let inFlight=0;
 export const savingNow=()=>inFlight>0;
 /** Commands that only read (a draft's baseline drift, checked as the Schedule draws): nothing is saved, so nothing held
@@ -315,6 +316,9 @@ export function detailWords(v:{field?:unknown;message?:unknown},label?:(key:stri
   return name&&said?`${name}: ${said}`:said;
 }
 let owning=0;
+/** This page's latest confirmed writes, by their Idempotency-Key (LiveChange.command). */
+const ownKeys=new Set<string>();
+export const ownChange=(c:{command?:string|null})=>!!c.command&&ownKeys.has(c.command);
 export async function ownErrors<T>(run:()=>Promise<T>):Promise<T>{owning++;try{return await run();}finally{owning--;}}
 export async function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
@@ -340,6 +344,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
           const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
+          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
+          if(done===undefined)throw new ApiError('SAVE_UNCONFIRMED',unconfirmedWords(kind),0);
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
@@ -348,7 +354,8 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
       finally{clearTimeout(timer);}
     }
     if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
+  catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
+    if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));let e=caught;
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
@@ -365,6 +372,10 @@ export async function command<T=any>(kind:string,payload:Record<string,unknown>=
     if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message:(e as Error).message}}));throw e;}
+  // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
+  if(generation===sessionGeneration){
+    ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);
+  }
   inFlight--;if(own)ownInFlight--;
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
@@ -867,4 +878,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);};
-export function clearSessionState(){sessionGeneration++;clearFeedbackContext();pending.clear();storePending();kept.clear();keptChars=0;forgetKept();revisions.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}
+export function clearSessionState(){sessionGeneration++;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}

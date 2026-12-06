@@ -429,10 +429,14 @@ def test_disable_follows_in_the_sign_in_service_and_end_sessions(acc):
 def test_session_settings(acc):
     department = acc.get("admin", "/api/me")["department"]
     sessions = acc.get("admin", "/api/access")["sessions"]
+    agent_defaults = {"agent_idle_days": s.AGENT_GRANT_DEFAULTS["idle_days"],
+                      "agent_max_days": s.AGENT_GRANT_DEFAULTS["max_days"]}
+    inherited_agent_limits = dict.fromkeys(agent_defaults, True)
+    stored_agent_limits = dict.fromkeys(agent_defaults)
     assert sessions == {"idle_minutes": 480, "max_hours": 24, "idle_unlimited": False, "max_unlimited": False,
-                        "inherited": {"idle_minutes": False, "max_hours": False},
-                        "defaults": {"idle_minutes": 480, "max_hours": 24},
-                        "limits": s.SESSION_LIMITS}
+                        **agent_defaults, "agent_limits": s.AGENT_GRANT_LIMITS,
+                        "inherited": {"idle_minutes": False, "max_hours": False, **inherited_agent_limits},
+                        "defaults": {"idle_minutes": 480, "max_hours": 24, **agent_defaults}, "limits": s.SESSION_LIMITS}
     assert sessions["limits"]["idle_minutes"]["min"] == 5 and sessions["limits"]["max_hours"]["min"] == 1
     for bad in ({"idle_minutes": 4, "max_hours": 8}, {"idle_minutes": 60, "max_hours": 0},
                 {"idle_minutes": 120, "max_hours": 1},
@@ -443,7 +447,7 @@ def test_session_settings(acc):
     result = acc.command("admin", "department.sessions", {"idle_minutes": 5, "max_hours": 2, "reason": "Shared computers"},
                          department["id"], department["revision"])
     assert result["sessions"]["idle_minutes"] == 5 and result["previous"] == {
-        "idle_minutes": 480, "max_hours": 24, "idle_unlimited": False, "max_unlimited": False}
+        "idle_minutes": 480, "max_hours": 24, "idle_unlimited": False, "max_unlimited": False, **stored_agent_limits}
     # New sessions use the new limits; policy changes immediately reconcile open sessions.
     client, _ = sign_in(acc, "coordinator", TEST_PASSWORD)
     with transaction(acc.app.state.engine) as db:
@@ -485,15 +489,18 @@ def test_inherited_legacy_sessions_read_save_and_undo_without_lengthening(reques
     department = h.get("admin", "/api/me")["department"]
     view = h.get("admin", "/api/access")["sessions"]
     assert view["idle_minutes"] == idle and view["max_hours"] == 4
-    assert view["defaults"] == {"idle_minutes": idle, "max_hours": 4}
-    assert view["inherited"] == {"idle_minutes": True, "max_hours": True}
+    assert view["defaults"] == {"idle_minutes": idle, "max_hours": 4,
+                                "agent_idle_days": h.settings.agent_idle_days, "agent_max_days": h.settings.agent_max_days}
+    assert view["inherited"] == {"idle_minutes": True, "max_hours": True,
+                                 "agent_idle_days": True, "agent_max_days": True}
     inherited = {"idle_minutes": None, "max_hours": None}
     same = h.command("admin", "department.sessions", inherited, department["id"], department["revision"])
     assert same["department"]["revision"] == department["revision"]
     changed = h.command("admin", "department.sessions", {"idle_minutes": None, "max_hours": 2},
                          department["id"], same["department"]["revision"])
     assert changed["sessions"]["idle_minutes"] == idle
-    assert changed["previous"] == {**inherited, "idle_unlimited": False, "max_unlimited": False}
+    assert changed["previous"] == {**inherited, "idle_unlimited": False, "max_unlimited": False,
+                                   "agent_idle_days": None, "agent_max_days": None}
     restored = h.command("admin", "department.sessions", {**changed["previous"], "reason": "Undo"},
                           department["id"], changed["department"]["revision"])
     new_limit = h.command("admin", "department.sessions", {"idle_minutes": 5, "max_hours": None},

@@ -45,7 +45,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - Check a sample by content before bulk-closing issues.
 
 ## Review
-- [Critical changes](AGENTS.md#critical-changes-one-independent-review-before-landing) get one independent
+- [Critical changes](AGENTS.md#critical-changes-hard-limit-5) get one independent
   review of the full diff from merge base to exact head. The reviewer returns all findings in one verdict.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
@@ -93,7 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  denies the run or cannot read capacity, the gate fails and reports the reason.
+  denies the run or cannot read capacity, the gate fails. The nightly capacity job records the reason
+  and census duration in its summary.
 - Default-branch merge groups check that their queue ref still points to the expected commit before producer work
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
@@ -110,8 +111,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Run archive downloads allow one second per 2 MB of the listed size, rounded up and bounded to 60–120 seconds.
   The first-attempt merge-group sample in issue 2684 transferred a 211 MB archive in at most 48 seconds on
   completed shards, with three downloads cut off at the old limit. Archive requests log elapsed time and received bytes.
-  Default-branch PR shards receive the sealed Checks plan through a bounded job output and build their web assets
-  from the exact candidate and installed locks. These shards fetch only the browser bundle when they need it.
+  Default-branch PR shards receive the sealed Checks plan through a bounded job output. Default-branch PR and
+  merge-group shards build web assets from the exact candidate and installed locks. These shards fetch only the
+  browser bundle when they need it.
   The gate keeps the Checks plan artifact for verification and the first unit shard still replans independently.
 - The CI toolchain build runs when its recipe, workflow, build script, runtime installer or dependency inputs change.
   The image label fingerprints those inputs and the scan policy. The build checks the signed Debian snapshot
@@ -132,9 +134,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. A unique same-file function rename with the
-  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
-  An undeclared disappearance fails.
+- The required check compares collected tests at the base and the head. It accepts name or literal label edits for
+  standalone functions with direct inputs and plain assertions when both collections prove a one-to-one match.
+  Automatic approval also requires the reviewed runner and collection inputs and unchanged PostgreSQL marking.
+  A possible rename blocks until it can be proved. A removal ledger row cannot resolve it.
+  Give parameter cases stable, descriptive labels before changing their inputs. Genuine retirements require a
+  node-level removal ledger entry.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
@@ -218,6 +223,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
+- Provision the private password-policy file for the API and its first-administrator commands on each install.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -324,9 +330,11 @@ Operations reports current-department live leases and the shared limits. The lim
 ## Backup and restore
 
 - Production alpha (owner decision, 1 Dec 2026): no scheduled backup. The deploy step takes a full database snapshot
-  before each release and stops the deploy if the snapshot fails. It writes the snapshot to a second host and keeps
-  the last 3. On the first alpha release only, restore it once into a scratch database on the production host to
-  prove it works. Keep snapshots in production backup custody. The backup schedules, their targets
+  before each release and stops the deploy if the snapshot fails. It keeps the last 3 on the production host
+  (owner decision, 4 Dec 2026; see the backup-host deviation). On the first install, the snapshot is taken right
+  after the schema is created and before any app service starts or real data is loaded. On the first alpha release
+  only, restore it once into a scratch database on the production host to prove it works. Keep snapshots in
+  production backup custody. The backup schedules, their targets
   and alerts, and the restore tests below apply outside the alpha.
 - Production targets: recovery point 5 minutes (continuous log archiving off the host, a log switch at least every
   60 s), recovery time 1 hour from the decision to restore until health checks answer on the restored data.
@@ -364,6 +372,7 @@ Operations reports current-department live leases and the shared limits. The lim
 | GitHub deployment rows and candidate rollback rehearsal | The deploy audit is the record for receiver evidence while deployment-row integration and a recorded candidate rollback rehearsal are pending. The rollback command is in the operator runbook because it needs the receiving environment's configuration. | 2026-12-23 |
 | Synthetic non-production data | An approved dedicated install may hold a pseudonymised copy for realistic acceptance. Treat it as personal data and verify a backup before destructive migrations or replace the copy. | 2027-03-01 |
 | Scheduled production backups and quarterly restore evidence | The initial production alpha uses an approved pre-release snapshot and an initial restore rehearsal. Scheduled backups and quarterly production restore evidence apply after the alpha. | 2026-12-09 |
+| Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
 | Nightly full suite | The nightly capacity check can defer suites to stay within the hosted job budget. Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-09 |
 | Full suite on every `main` push | On a verified queue push, CI reuses the exact combined tree's full reports to avoid running identical suites twice. A push without matching evidence runs both suites. | 2026-12-23 |
 | Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
@@ -414,8 +423,8 @@ Operations reports current-department live leases and the shared limits. The lim
   an expiry are kept for scheduling and history. Archiving a draft preserves its contents.
 - The application offers administrators an audited leaver workflow. After the person is marked inactive,
   `person.anonymise` clears identifying directory and account fields, private notes, copied delivery addresses
-  and unapplied staged payloads. It disables sign-in and revokes active sessions and calendar feeds. Rotas and
-  fairness keep a former-staff reference. See `apps/api/services/leavers.py` and `tests/test_leavers.py`.
+  and unapplied staged payloads. It disables sign-in and revokes active sessions, calendar feeds and agent grants.
+  Rotas and fairness keep a former-staff reference. See `apps/api/services/leavers.py` and `tests/test_leavers.py`.
 - Publication and audit evidence is never deleted or rewritten, with two exceptions: the leaver workflow removes
   private leave reasons from availability history, and authentication events age out as described below.
   Publications, audit records and definition history can retain personal references indefinitely.
@@ -423,17 +432,26 @@ Operations reports current-department live leases and the shared limits. The lim
   window plus one day, rate-limit rows at their expiry and authentication events after
   `password_login_audit_retention_days`. Mailbox consent expires at `oauth_flow_minutes`. Cleanup removes the flow
   after use, expiry or loss of an active session or eligible access. It removes mailbox connections when access ends.
+- Admitted foreground activity stores one timestamp and deadline per session plus its policy context. The worker
+  removes these records in bounded batches once their sessions are gone. PostgreSQL stores them in the same database
+  as the sessions. File-backed SQLite uses a companion database in the same directory so it can record activity
+  during a write to the main file. To retain active sessions in a local copy, stop writers and use a WAL-aware
+  SQLite backup for each database before restarting them. Restore both backups from the same copy.
 - The worker clears screenshots at the contract's `screenshot_days` limit and staged edits at the department's
   `bulk_staged_days` limit. The report or lifecycle record remains. Solver resume state expires under
-  `generation_resume_days`. See `apps/worker/main.py` for cleanup.
+  `generation_resume_days`. Search checkpoints stay private until an eligible result passes canonical
+  validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
+  Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
+  state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
 - When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
   batches through the existing authentication-event retention pass in `apps/worker/main.py`.
-- Grant, consent and revocation events stay in the audit log indefinitely. Agent call expiry is a data-loss
-  critical change and needs one independent review. Its first production run requires the owner's approval
-  for the production deploy that ships it, with agent call expiry named in that approval.
+- The worker prunes expired single-use agent consent requests in bounded batches. Grant, consent and revocation
+  events stay in the audit log indefinitely. Agent call expiry is a data-loss critical change and needs one
+  independent review. Its first production run requires the owner's approval for the production deploy that ships
+  it, with agent call expiry named in that approval.
 
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Raising a limit needs a new measurement and
@@ -453,6 +471,8 @@ Operations reports current-department live leases and the shared limits. The lim
   resources.
 - Compare PR feedback and merge-queue wall time with the standard's targets using the timing sample under
   Checks. The daily delivery record includes first-commit-to-main lead time and where it waited.
+- Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
+  `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
 - **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
   runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
   queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once

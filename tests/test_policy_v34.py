@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -81,7 +82,8 @@ class ImporterV34Tests(unittest.TestCase):
         process = Mock(pid=100)
         process.wait.side_effect = [subprocess.TimeoutExpired("test-command", 60), 0, 0]
         with patch.object(liveness.subprocess, "Popen", return_value=process) as start, \
-                patch.object(liveness.os, "killpg") as kill:
+                patch.object(liveness.signal, "SIGKILL", getattr(liveness.signal, "SIGKILL", 9), create=True), \
+                patch.object(liveness.os, "killpg", create=True) as kill:
             with self.assertRaisesRegex(liveness.SupersededGroup, "superseded"):
                 liveness.run_current(["test-command"], check)
             start.assert_called_once_with(["test-command"], cwd=None, start_new_session=True)
@@ -89,7 +91,7 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertEqual([entry.args for entry in kill.call_args_list],
                              [(process.pid, liveness.signal.SIGTERM), (process.pid, liveness.signal.SIGKILL)])
         with patch.object(liveness.subprocess, "Popen", return_value=Mock(wait=Mock(return_value=7))), \
-                patch.object(liveness.os, "killpg") as kill:
+                patch.object(liveness.os, "killpg", create=True) as kill:
             self.assertEqual(liveness.run_current(["test-command"], Mock()), 7)
             kill.assert_not_called()
 
@@ -197,19 +199,71 @@ class ImporterV34Tests(unittest.TestCase):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
 
+    def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):
+        parallel = Barrier(2, timeout=5)
+
+        def github_ids(repository, resource, query, *, deadline):
+            self.assertEqual(deadline, 100 + nightly_budget.CENSUS_SECONDS)
+            if resource.startswith("runs?"):
+                return {1, 2}
+            parallel.wait()
+            return {int(resource.split("/")[1]), 3}
+
+        with patch.object(nightly_budget, "monotonic", return_value=100), \
+             patch.object(nightly_budget, "github_ids", side_effect=github_ids):
+            self.assertEqual(nightly_budget.running_jobs("example/repo"), 3)
+
+    def test_nightly_queries_cannot_exceed_the_remaining_census_time(self):
+        with patch.object(nightly_budget, "monotonic", side_effect=(32, 40)), \
+             patch.object(nightly_budget.subprocess, "check_output", return_value="5\n") as command:
+            self.assertEqual(nightly_budget.github_ids("example/repo", "runs", ".id", deadline=40), {5})
+            with self.assertRaises(TimeoutError):
+                nightly_budget.github_ids("example/repo", "runs", ".id", deadline=40)
+        self.assertEqual(command.call_count, 1)
+        self.assertEqual(command.call_args.kwargs["timeout"], 8)
+
+    def test_nightly_fails_after_a_worker_cannot_read_the_census(self):
+        failures = (
+            (subprocess.TimeoutExpired("gh", 30), "the current job budget read timed out"),
+            (subprocess.CalledProcessError(1, "gh"), "could not read the current job budget"),
+        )
+        for error, reason in failures:
+            name = type(error).__name__
+            output = self.folder / (name + "-output")
+            summary = self.folder / (name + "-summary")
+            with self.subTest(error=name), \
+                 patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": str(output),
+                                         "GITHUB_STEP_SUMMARY": str(summary)}), \
+                 patch.object(nightly_budget, "monotonic", return_value=100), \
+                 patch.object(nightly_budget.subprocess, "check_output", side_effect=("1\n", error)):
+                with self.assertRaises(SystemExit) as failure:
+                    nightly_budget.main()
+                self.assertEqual(failure.exception.code, 1)
+                message = f"Nightly capacity check failed: {reason}. Census read took 0.0 seconds."
+                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + message])
+                self.assertEqual(summary.read_text().splitlines(), [message])
+
     def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
         for options, reason in (
             ({"return_value": 462}, "Nightly skipped: 462 running jobs, 19 free slots required."),
-            ({"side_effect": OSError}, "Nightly skipped: could not read the current job budget."),
+            ({"side_effect": OSError}, "Nightly capacity check failed: could not read the current job budget."),
         ):
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.folder) as directory:
                 output, summary = (Path(directory) / name for name in ("output", "summary"))
-                with patch.object(nightly_budget, "running_jobs", **options), patch.dict(os.environ, {
-                    "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
-                }):
-                    nightly_budget.main()
-                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + reason])
-                self.assertEqual(summary.read_text().strip(), reason)
+                with patch.object(nightly_budget, "running_jobs", **options), \
+                     patch.object(nightly_budget, "monotonic", side_effect=(100, 104)), \
+                     patch.dict(os.environ, {
+                         "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                     }):
+                    if "side_effect" in options:
+                        with self.assertRaises(SystemExit) as failure:
+                            nightly_budget.main()
+                        self.assertEqual(failure.exception.code, 1)
+                    else:
+                        nightly_budget.main()
+                message = reason + " Census read took 4.0 seconds."
+                self.assertEqual(output.read_text().splitlines(), ["admitted=false", "reason=" + message])
+                self.assertEqual(summary.read_text().splitlines(), [message])
 
     def test_affected_unit_pilot_accepts_only_the_pinned_fixture_expression(self):
         source = (b"def test_rolling():\n"
@@ -511,7 +565,7 @@ class ImporterV34Tests(unittest.TestCase):
                 if declared_scope:
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
-                budget_reason = 'Nightly skipped: could not read the current job budget.'
+                budget_reason = 'Nightly skipped: 462 running jobs, 19 free slots required. Census read took 4.0 seconds.'
                 budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
