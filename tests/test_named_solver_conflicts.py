@@ -1,6 +1,7 @@
 """Named proofs describe the strict model and never authorize a safety waiver."""
 import json
 import time
+from dataclasses import replace
 
 import pytest
 from ortools.sat.python import cp_model
@@ -224,29 +225,32 @@ def test_department_sized_compilation_returns_a_bounded_named_proof(department_c
 
 @pytest.mark.postgres
 def test_worker_and_api_retain_strict_proof_beside_a_diagnostic_proposal(pg, monkeypatch):
-    from apps.api import models as m
-    from apps.api.db import transaction
+    from apps.api.main import create_app
     from apps.worker import main as worker
     from packages.domain import cp_sat
-    from packages.domain.solver_rules import COMPILER_VERSION
     from tests.test_solver_diagnostic_continuation import shortfall
 
+    pg.app.state.engine.dispose()
+    pg.settings = replace(pg.settings, generation_engine='cp_sat')
+    pg.app = create_app(pg.settings)
     data = shortfall(pg, quota=True)
     workspace = pg.detail(data['workspace']['id'])['workspace']
-    job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+    job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+                        'generation_options': {'on_conflict': 'continue_flagged'}},
                         revision=workspace['revision'])['job']['id']
-    with transaction(pg.app.state.engine, write=True) as db:
-        job = db.get(m.Job, job_id)
-        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'compiler_version': COMPILER_VERSION}
     original = cp_sat.generate
+    calls = []
 
     def bounded(snapshot, **kwargs):
-        kwargs['workers'] = 1
+        calls.append(snapshot['workspace']['id'])
         return original(snapshot, 3, deterministic=True, **kwargs)
 
     monkeypatch.setattr(cp_sat, 'generate', bounded)
     assert worker.process_one(pg.app.state.engine)
-    result = pg.get('coordinator', '/api/jobs/' + job_id)['job']['result']
+    job = pg.get('coordinator', '/api/jobs/' + job_id)['job']
+    assert job['status'] == 'succeeded', job.get('error_code')
+    assert calls == [workspace['id']]
+    result = job['result']
     assert result['status'] == 'candidate_with_gaps' and result['diagnostic_proposal']
     assert result['weighted_status'] in {'FEASIBLE', 'OPTIMAL'} and not result['optimality_proven']
     assert result['conflict']['strict_status'] == result['conflict']['explanation_status'] == 'INFEASIBLE'
