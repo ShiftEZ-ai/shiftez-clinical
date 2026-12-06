@@ -490,9 +490,7 @@ def test_feedback_distinguishes_empty_from_filtered_empty_with_clear_filters(bro
         row = h.get('operator', f'/api/feedback/{report_id}')
         h.command('operator', 'feedback.update', {'id': report_id, 'revision': row['revision'], 'status': 'fixed'})
 
-        page.goto(live_server + '/#home')
-        expect(page.locator('#main[data-loaded-view=home]')).to_be_visible()
-        page.goto(live_server + '/#system/feedback')
+        page.reload()
         expect(page.locator('#main[data-loaded-tab=feedback]')).to_be_visible()
         expect(state.get_by_role('heading', name='No matching reports', exact=True)).to_be_visible()
         clear = state.get_by_role('button', name='Clear filters', exact=True)
