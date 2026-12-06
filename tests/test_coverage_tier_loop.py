@@ -462,6 +462,79 @@ def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkey
         assert 'required cover' in warnings[0]
 
 
+@pytest.mark.parametrize('obligation', ['pooled-cover', 'duty-lead', 'concurrent-lead', 'captured-and-live-lead'])
+def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, obligation):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = tier_loop_data(h)
+    shift = data['shifts'][0]
+    scope = None
+    if obligation == 'pooled-cover':
+        rule = {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}
+        scope = {'service_ids': shift['service_ids']}
+        code = 'SCOPED_COVERAGE_GAP'
+    else:
+        line = lead_line(shift['assignment_type_id'], [h.seed['people'][2]])
+        if obligation != 'duty-lead':
+            line['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+        code = 'LEAD_GAP'
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    assert live['id'] != policy['id']
+    if obligation == 'captured-and-live-lead':
+        data['policies'].append(policy)
+    data['policies'].append(live)
+
+    result = generate(data, 5, deterministic=True, diagnostic_proposal=True)
+    assert result['status'] == 'candidate_with_gaps', result
+    gaps = [row for row in finding_observations(result['validation'])
+            if row['code'] == code and row['severity'] == 'error']
+    expected = 2 if obligation == 'captured-and-live-lead' else 1
+    assert len(gaps) == expected and {gap['rule_id'] for gap in gaps} == {policy['id']}
+    coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
+    assert coverage['value'] == 240 * expected
+    assert not coverage.get('solver_inconsistency', False), result['warnings']
+    assert coverage['proven_optimal']
+
+
+@pytest.mark.parametrize('kind,code', [('restriction', 'RESTRICTION'),
+                                     ('maximum_participants', 'SCOPED_PARTICIPANT_LIMIT'),
+                                     ('lead-cap', 'LEAD_GAP'),
+                                     ('lead-qualification', 'LEAD_NOT_QUALIFIED')])
+@pytest.mark.parametrize('sibling', [False, True], ids=['live-only', 'with-advisory-copy'])
+def test_diagnostic_rejects_errors_from_a_distinct_live_safety_rule(h, kind, code, sibling):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:2])['workspace'])
+    scope = None
+    if kind == 'restriction':
+        rule = {'kind': 'restriction'}
+        scope = {'person_id': h.seed['people'][0]}
+    elif kind == 'maximum_participants':
+        rule = {'kind': 'maximum_participants', 'maximum': 1}
+    else:
+        shift = data['shifts'][0]
+        for participant in shift['participants']:
+            participant['team_lead'] = True
+        line = (lead_line(shift['assignment_type_id']) if kind == 'lead-cap' else
+                lead_line(shift['assignment_type_id'], h.seed['people'][:1], maximum=None))
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    data['policies'] = [live]
+    if sibling:
+        data['policies'].append(synthetic_policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'day'},
+                                                 severity='advisory'))
+    gaps = [row for row in finding_observations(evaluate(data)) if row['code'] == code]
+    assert gaps and all(row['severity'] == 'error' and row['rule_id'] == policy['id'] for row in gaps)
+    assert cp_sat._proposal_has_unexpected_errors(data, gaps, lambda finding: False, set(), True)
+
+
 def _scoped_gap_data(h, *, context=False):
     data = tier_loop_data(h)
     first = data['shifts'][0]

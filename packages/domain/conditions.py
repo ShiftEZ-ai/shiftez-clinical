@@ -316,6 +316,20 @@ def safety_scope_uses_changes(definition, changes, *, tag_views=()):
     return visit(definition)
 
 
+def reported_rule_id(policy):
+    """Use the original rule citation for a live copy with its own evaluation identity."""
+    if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope'):
+        return policy.get('_source_policy_id', policy['id'])
+    return policy['id']
+
+
+def policy_rule_ids(policy):
+    """Both identities can occur in findings and prepared evidence."""
+    ident = policy['id']
+    source = policy.get('_source_policy_id')
+    return (ident, source) if source is not None and source != ident else (ident,)
+
+
 def safety_scope_inputs(data, selector):
     """Resolve one safety copy with its department definitions and its own lookup caches."""
     current = data.get('_current_safety_scope_inputs')

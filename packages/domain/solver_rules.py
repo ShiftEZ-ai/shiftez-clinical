@@ -25,7 +25,7 @@ from .rule_serialization import stored_definition
 # 49: bind prospective safety selectors to the receipt before their rules activate.
 # 50: combine baseline safety with mandatory supervision spread on selected attendance and named pairs.
 # 51: bind distinct scoped cover, time for safe subsets, and lead priority objectives.
-COMPILER_VERSION = 'cp-sat-51'
+COMPILER_VERSION = 'cp-sat-52'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

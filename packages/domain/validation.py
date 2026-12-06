@@ -21,7 +21,7 @@ from packages.contracts.schemas import (
 from .input_manifest import digest
 from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match,
                          has_dated_person_lines, has_session_lines, necessary_person_values, scope_tree, selector_sources,
-                         counting_key, counting_views, cover_trigger_ids, safety_scope_inputs, scope_applies,
+                         counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout)
 from .patterns import SHAPE_KINDS, presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -93,10 +93,7 @@ def policy_group_tiers(policies):
         if tier is None:
             scope = policy['definition']['scope']
             tier = 3 if named_people(scope) else 1 if person_free(scope) else 2
-        source_id = (policy.get('_source_policy_id', policy['id'])
-                     if policy.get('_live_zero') or policy.get('_live_mandatory_recheck')
-                     or policy.get('_current_safety_scope') else policy['id'])
-        tiers[source_id, line.get('line'), line.get('slot')] = tier
+        tiers[reported_rule_id(policy), line.get('line'), line.get('slot')] = tier
     return tiers
 
 
@@ -2182,9 +2179,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                      'rule_strength': rule['definition'].get('strength', 'medium'),
                      **{k: line[k] for k in ('line', 'slot') if k in line},
                      **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
-            rule = rule['id']
-        if policy and (policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope')):
-            rule = policy.get('_source_policy_id', policy['id'])
+        if policy:
+            rule = reported_rule_id(policy)
         if policy and policy.get('_live_zero'):
             message += f' (current department rule {rule})'
             extra = {**(extra or {}), 'live_zero': True}

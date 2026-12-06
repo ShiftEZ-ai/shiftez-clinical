@@ -14,7 +14,7 @@ from apps.api.snapshots import context_draft_hint, domain_snapshot, snapshot_has
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
-from packages.domain.conditions import counting_key, counting_views
+from packages.domain.conditions import counting_key, counting_views, policy_rule_ids
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from .common import scoped, expected
@@ -761,7 +761,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         # Pooled cover changes its anchor/affected sessions with focus; this reduced trial cannot certify it.
         if all(f['code'] == 'SCOPED_COVERAGE_GAP' and f['shift_id'] == shift['id']
                and not (f.get('detail') or {}).get('affected_shift_ids') for f in observations) and not any(
-                p['id'] == finding['rule_id'] and p['definition']['rule'].get('selection_order')
+                finding['rule_id'] in policy_rule_ids(p) and p['definition']['rule'].get('selection_order')
                 for p in index['fast']['policies']):
             # Ordered populations inspect unassigned people's facts too, which this reduced trial omits.
             evidence = [_comparison_parts(f) for f in observations]

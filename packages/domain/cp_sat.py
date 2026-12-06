@@ -28,7 +28,8 @@ from .generation import (allocation_overtime_allowed, duty_labels, assignment_fi
                          replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
                          has_supervisor_preference, repair_minima)
 from .time import aware, duration_hours, overlaps
-from .conditions import active_rules, counting_views, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
+from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
+                         safety_scope_inputs, scope_matches_throughout)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs
@@ -66,7 +67,12 @@ def _coverage_floor_key(row):
 
 
 def _coverage_base_key(row):
-    return row.get('shift_id'), row.get('code'), row.get('rule_id'), row.get('_scoped_cover_key')
+    # Captured and current lead obligations can cite the same public rule and still have separate floors.
+    sources = (row.get('detail') or {}).get('lead_sources', ())
+    lead_source = row.get('_lead_source') or (sources[0] if sources else {})
+    lead_key = tuple(lead_source.get(field) for field in ('policy_id', 'revision', 'line_id', 'line_index', 'slot',
+                                                          'legacy_type_id', 'legacy_type_revision'))
+    return row.get('shift_id'), row.get('code'), row.get('rule_id'), row.get('_scoped_cover_key'), lead_key
 
 
 def _required_coverage_deficit(validation):
@@ -453,11 +459,8 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
 
     def kept_finding(f):
         shift = by_id.get(f.get('shift_id'))
-        policy = next((p for p in data.get('policies', ()) if p['id'] == f.get('rule_id')), None)
-        if (shift and shift.get('locked') and policy
-                and policy['definition']['severity'] == 'mandatory'
-                and policy['definition']['rule']['kind'] == 'supervision_limit'
-                and f.get('code') == 'SUPERVISOR_SCOPED_CAPACITY'):
+        if (shift and shift.get('locked') and f.get('code') == 'SUPERVISOR_SCOPED_CAPACITY'
+                and _mandatory_supervision_finding(data, f)):
             return False
         if citation_finding_key(f) in tolerated:
             return True
@@ -472,23 +475,37 @@ def _locked_supervision_keys(locked_staffing):
     return {citation_finding_key(f) for f in locked_staffing if f['code'] == 'SUPERVISOR_SCOPED_CAPACITY'}
 
 
+def _mandatory_supervision_finding(data, finding):
+    return any(finding.get('rule_id') in policy_rule_ids(policy)
+               and policy['definition']['severity'] == 'mandatory'
+               and policy['definition']['rule']['kind'] == 'supervision_limit'
+               for policy in data.get('policies', ()))
+
+
 def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_supervision_keys, diagnostic_proposal):
-    policies_by_id = {p['id']: p for p in data.get('policies', [])}
+    policies_by_id = defaultdict(list)
+    for policy in data.get('policies', ()):
+        for rule_id in policy_rule_ids(policy):
+            policies_by_id[rule_id].append(policy)
     safety_codes = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION',
-                    'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP'}
+                    'RESTRICTION', 'SCOPED_PARTICIPANT_LIMIT', 'MAXIMUM_PARTICIPANTS',
+                    'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISION_RANK', 'SUPERVISOR_CAPACITY',
+                    'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP'}
 
     def safety_finding(finding):
-        policy = policies_by_id.get(finding.get('rule_id'))
-        if policy is not None:
-            try:
-                return safety_rule(policy.get('definition') or {})
-            except (KeyError, TypeError, ValueError):
-                return True
-        return finding.get('code') in safety_codes
+        code = finding['code']
+        if code in _PERMITTED_DIAGNOSTIC_DEFICITS and not (
+                code == 'LEAD_GAP' and 'maximum' in (finding.get('detail') or {})):
+            return False
+        try:
+            return code in safety_codes or any(safety_rule(policy.get('definition') or {})
+                                               for policy in policies_by_id.get(finding.get('rule_id'), ()))
+        except (KeyError, TypeError, ValueError):
+            return True
 
     return any(f['severity'] == 'error' and not kept_finding(f)
                and citation_finding_key(f) not in locked_supervision_keys
-               and (not diagnostic_proposal or (f['code'] not in _PERMITTED_DIAGNOSTIC_DEFICITS and safety_finding(f)))
+               and (not diagnostic_proposal or safety_finding(f))
                for f in observations)
 
 
@@ -637,10 +654,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     locked_staffing.extend(f for f in kept_findings
                             if f['severity'] == 'error' and f['shift_id'] in locked_ids
                             and f['code'] == 'SUPERVISOR_SCOPED_CAPACITY'
-                            and any(p['id'] == f.get('rule_id')
-                                    and p['definition']['severity'] == 'mandatory'
-                                    and p['definition']['rule']['kind'] == 'supervision_limit'
-                                    for p in data.get('policies', ())))
+                            and _mandatory_supervision_finding(data, f))
     locked_gap_ids = {f['shift_id'] for f in locked_staffing}
     def repairable_spread(f):
         if f['code'] != 'SUPERVISION_LEVEL':
@@ -1105,7 +1119,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor_rows.append({'shift_id': subject, 'code': 'SCOPED_COVERAGE_GAP',
                                             'minimum': capacity, 'minutes': minutes,
                                             'weight': coverage_weight, 'start': start.isoformat(), 'end': end.isoformat(),
-                                            'rule_id': policy['id'], '_scoped_cover_key': staffing_keys[id(policy)]})
+                                            'rule_id': reported_rule_id(policy), '_scoped_cover_key': staffing_keys[id(policy)]})
                 term = minutes * deficit
                 return append_objective(coverage, term) if record_objective else (coverage, term)
         else:
@@ -1141,7 +1155,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     # Required and desired seat-minutes belong to separate lexicographic stages.
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
-                       start=None, end=None, rule_id=None):
+                       start=None, end=None, lead_requirement=None):
         may_keep_gap = open_extra or diagnostic_proposal or sid in retained_gap_sessions
         deficit = model.new_int_var(0, minimum, 'unfilled_coverage') if may_keep_gap or not feasibility_only else 0
         if not feasibility_only and not open_extra and sid not in retained_gap_sessions:
@@ -1151,8 +1165,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             floor.only_enforce_if(staffed)
         if not isinstance(deficit, int) and sid in selected:
             coverage.append(minutes * deficit)
+            policy = lead_requirement.get('policy') if lead_requirement else None
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
-                                        'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
+                                        'start': start.isoformat(), 'end': end.isoformat(),
+                                        'rule_id': reported_rule_id(policy) if policy else None,
+                                        **({'_lead_source': leadership.source(lead_requirement)} if lead_requirement else {})})
 
     # Team lead: a variable only for people allowed to lead throughout the duty. Existing leads are hints
     # (or constants when kept as they are). A fixed usual assignee can gain the flag while keeping the
@@ -1276,7 +1293,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor(expression, req['minimum'], min(s['id'] for s, _ in group['duties']),
                                max(1, int((group['end'] - group['start']).total_seconds() // 60)),
                                code='LEAD_GAP', start=group['start'], end=group['end'],
-                               rule_id=(req.get('policy') or {}).get('id'))
+                               lead_requirement=req)
             if req['maximum'] is not None:
                 cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else expression
                 model.add(cap_count <= req['maximum']).with_name(
@@ -1737,7 +1754,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 coverage_floor(sum(lead_terms[sid, pid] for pid in available
                                    if lead_qualified(data, pid, shift, lead, a, b)), local_minimum, sid, minutes,
                                staffed=staffed, code='LEAD_GAP', start=a, end=b,
-                               rule_id=(binding_requirement.get('policy') or {}).get('id'))
+                               lead_requirement=binding_requirement)
                 fill_priority.target([(1, lead_terms[sid, pid], [((sid, pid), lead_terms[sid, pid])])
                     for pid in available if lead_qualified(data, pid, shift, lead, a, b)], local_minimum,
                     stage='mandatory_cover')
