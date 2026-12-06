@@ -205,6 +205,31 @@ def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(brow
         context.close()
 
 
+def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_server, h):
+    """Issue 1389: the top bar shows the approved rota (Approved, Publish…, no Approve rota) from the approval's own
+    reply, together with the confirmation; it never waits for the rota to be read again (held unanswered here)."""
+    w = h.lifecycle(h.shift(h.workspace('Approval top bar (test)'))['workspace'], 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        navigate(page, 'planner/' + w['id'])
+        bar = page.locator('.planner-bar').first
+        expect(bar.locator('.rota-status').first).to_contain_text('Waiting for approval')
+        bar.get_by_role('button', name='Approve rota', exact=True).click()
+        form = page.get_by_role('dialog', name='Approve rota', exact=True)
+        form.get_by_label('Note', exact=True).fill('Independent review')
+        # From here no read of this rota is answered: what the page shows comes from the approval's reply alone.
+        page.route(lambda url: f"/api/workspaces/{w['id']}?" in url or f"/api/workspaces/{w['id']}/parts" in url, lambda route: None)
+        form.get_by_role('button', name='Approve rota', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
+        expect(form).to_have_count(0)
+        expect(bar.locator('.rota-status').first).to_contain_text('Approved')
+        expect(bar.get_by_role('button', name='Publish…')).to_be_visible()
+        expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live_server, h):
     """SW3-D-16: a person line whose reach count is 0 (counted over its dates) still reads "<name>: at most …", never
     "No one" (which read as a line for nobody)."""
@@ -299,12 +324,12 @@ def test_ending_an_upcoming_rank_starts_from_its_first_day(browser, live_server,
 
 
 def test_withdrawing_an_upcoming_rank_previews_published_and_draft_duties(browser, live_server, h):
-    from .test_browser_person_profile import person, open_person, section
+    from .test_browser_person_profile import open_person, section
     from .test_catalogue_preview import rank_cover_fixture
 
     ident, _, _ = rank_cover_fixture(h)
-    p = person(h)
-    cat = h.get('coordinator', '/api/catalogues')
+    cat = h.get('coordinator', '/api/catalogues?people_scope=department')
+    p = next(p for p in cat['people'] if p['id'] == h.seed['people'][0])
     rank = next(r for r in cat['memberships'] if r['id'] == ident)
     name = next(r['name'] for r in cat['categories'] if r['id'] == rank['category_id'])
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
@@ -333,11 +358,45 @@ def test_ending_an_eligibility_with_nothing_affected_says_so(browser, live_serve
     e = next(x for x in cat['eligibilities'] if not x.get('ends_on') and not x.get('revoked'))
     context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
     try:
-        page.route('**/api/eligibilities/*/published-impact', lambda route: route.fulfill(json={
-            'published_impact': {'count': 0, 'sessions': []}, 'draft_impact': {'count': 0, 'sessions': []}}))
         navigate(page, f"people?open={e['person_id']}")
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^End ')).first.click()
-        expect(page.get_by_role('dialog', name=re.compile('^End '))).to_contain_text('No duties need cover.')
+        dialog = page.get_by_role('dialog', name=re.compile('^End '))
+        dialog.get_by_label('Reason').fill('Review the credential before ending it')
+        expect(dialog).to_contain_text('No duties need cover.')
+        assert any(row['id'] == e['id'] and not row['ends_on'] for row in
+                   h.get('credentialer', '/api/catalogues')['eligibilities'])
+    finally:
+        context.close()
+
+
+def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(browser, live_server, h):
+    from datetime import date
+    from sqlalchemy import select
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_catalogue_preview import lifecycle_duties
+
+    person_id, service_id = h.seed['people'][0], h.seed['services'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.scalar(select(m.Eligibility).where(m.Eligibility.person_id == person_id,
+            m.Eligibility.service_id == service_id))
+        row.starts_on = date(2026, 10, 4)
+        credential_id = row.id
+    lifecycle_duties(h)
+    clinic = next(row['name'] for row in h.get('credentialer', '/api/catalogues')['services'] if row['id'] == service_id)
+    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
+    try:
+        navigate(page, f'people?open={person_id}')
+        page.locator('.dock-panel').get_by_role('button', name=f'More for {clinic}', exact=True).click()
+        page.get_by_role('menuitem', name='Withdraw', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'Withdraw {clinic}?')
+        dialog.get_by_label('Reason').fill('Review the affected assignments')
+        expect(dialog).to_contain_text('1 published duty would need cover')
+        expect(dialog).to_contain_text('1 duty in a draft would need cover')
+        assert any(row['id'] == credential_id for row in h.get('credentialer', '/api/catalogues')['eligibilities'])
+        dialog.get_by_role('button', name='Withdraw', exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert all(row['id'] != credential_id for row in h.get('credentialer', '/api/catalogues')['eligibilities'])
     finally:
         context.close()
 

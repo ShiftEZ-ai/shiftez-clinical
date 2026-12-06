@@ -40,9 +40,13 @@ def draft(db, actor, workspace_id, revision):
     from .workspace_access import require_edit
     require_edit(db, actor, workspace)
     expected(workspace, revision)
+    require_open_draft(workspace)
+    return workspace
+
+
+def require_open_draft(workspace):
     require(workspace.status == "draft", "WORKFLOW_STATE", "Only a draft can be edited; reopen review or create an amendment", 409)
     require(workspace.archived_at is None, "WORKFLOW_STATE", "This draft was discarded; restore it before editing", 409)
-    return workspace
 
 
 def _archive_state(workspace, access):
@@ -3093,6 +3097,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from .published_changes import review_payload
     return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
+            **({'approval_base_revision': command.expected_revision,
+                'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=fp)}
+               if action == 'approve' else {}),
             'fix_list': acknowledged_gaps.projection(workspace),
             'review_items': acknowledged_gaps.review_items(workspace),
             'review_item_decisions': (workspace.validation or {}).get('review_item_decisions', []),

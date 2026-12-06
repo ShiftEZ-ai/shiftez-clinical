@@ -1,4 +1,5 @@
 import {el,legend,icon,button,iconButton,empty,badge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {coverConfirmation} from './configuration_impact.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
 import {get,command,instant,request,sessionChanged} from './api.js';
@@ -6,7 +7,7 @@ import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,fetchViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {catalogueForm,peopleChoices,rotationBlocks,type Context,type RotationBlock} from './forms.js';
+import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {skeleton,settle} from './loading.js';
@@ -298,7 +299,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
     const plans=templates().map(t=>{const blocks=(t.blocks||[]) as RotationBlock[],stripe=el('span',{class:'rb-stripe','aria-hidden':'true'},...blocks.map(b=>{
         const i=el('i',{class:'duty-'+hueOfType(b.rotation_type_id||b.service_id||'')});i.style.setProperty('--n',String(b.unit==='months'?b.length*4.345:b.length));return i;}));
       return chip({kind:'template',id:t.id,label:labelOf(t),length:templateLength(blocks),blocks:blocks.map(b=>[b.length,b.unit])},stripe);});
-    const find=panelSearch('Find a rotation or template','Find a rotation or template',q=>{for(const c of [...types,...plans])c.hidden=!c.textContent!.toLowerCase().includes(q.toLowerCase());},'dt-search');
+    const find=panelSearch('Find a rotation or template','Rotation or template',q=>{for(const c of [...types,...plans])c.hidden=!c.textContent!.toLowerCase().includes(q.toLowerCase());},'dt-search');
     // The palette is its own key: each type chip names itself in its hue, and a template's stripe uses those hues.
     return el('aside',{class:'rb-palette','aria-label':'Rotations to place on the board','data-lg-self':''},
       el('div',{class:'rb-palette-head'},el('strong',{},'Rotations'),iconButton('Hide the rotations palette','chevronLeft',()=>{view.palette=false;keep();redraw();},{class:'bare'})),
@@ -375,8 +376,9 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       if(own&&!change)acts.push(button('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
         acts.push(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',async()=>{const x=await command<{message:string;removed:number}>('rotation.remove',{items:[{id:r.id,revision:r.revision}],reason:'Removed from the rotation board'});
-          notify(x.message,x.removed?'success':'warning');close();await ctx.refresh();},'ghost danger');
+        const remove=button('Remove',()=>coverConfirmation('Remove rotation','The earlier record stays in the history.','Remove',
+          reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
+          async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);
       }
       if(acts.length)body.append(el('div',{class:'actions rb-panel-foot'},...acts));
@@ -478,11 +480,17 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const cohorts=(ctx.catalogues.cohorts||[]);
       const template=select('Start from a template',templates.map(t=>({value:t.id,label:labelOf(t)})),kept.template||'',false,'No template');
       const cohort=select('Cohort',cohorts.map(c=>({value:c.id,label:labelOf(c)+' · '+span(c.starts_on,c.ends_on)})),cohorts.find(c=>c.starts_on<=today&&c.ends_on>today)?.id||cohorts[0]?.id||'');
-      const members=()=>{const c=cohorts.find(x=>x.id===cohort.input.value);return [...new Set((ctx.catalogues.programme_memberships||board.memberships).filter(m=>c&&m.programme_id===c.programme_id&&m.starts_on<c.ends_on&&m.ends_on>c.starts_on&&m.person_id!==ctx.me.person_id).map(m=>m.person_id))];};
-      const trainees=()=>{const w=multi('Trainees',peopleChoices(ctx),people.length?people:members(),'Choose one or more trainees');w.wrap.classList.add('span-2');return w;};
+      const trainees=()=>{
+        const c=cohorts.find(x=>x.id===cohort.input.value);
+        const memberships=(ctx.catalogues.programme_memberships||board.memberships).filter(m=>
+          c&&m.programme_id===c.programme_id&&m.starts_on<c.ends_on&&m.ends_on>c.starts_on&&m.person_id!==ctx.me.person_id);
+        const rows=programmePeople(memberships,board.people);
+        const w=multi('Trainees',peopleChoices(ctx,rows),people.length?people:rows.map(p=>p.id),'Choose one or more trainees');
+        w.wrap.classList.add('span-2');return w;
+      };
       let who=trainees();
       // Another cohort may be another programme: its own members become the trainees (unless the trainee was chosen).
-      if(!people.length)cohort.input.addEventListener('change',()=>{const next=trainees();who.wrap.replaceWith(next.wrap);who=next;});
+      cohort.input.addEventListener('change',()=>{const next=trainees();who.wrap.replaceWith(next.wrap);who=next;});
       const from=field('First block starts','date',kept.from||start,{required:true});
       const stagger=check('Stagger the blocks',!people.length,'Trainee 1 starts at block 1, trainee 2 at block 2, and so on, so the same block is not taken by everyone at once.');
       const host=el('div',{class:'span-2'});let blocks=rotationBlocks(ctx,kept.blocks||[]);host.append(blocks.wrap);

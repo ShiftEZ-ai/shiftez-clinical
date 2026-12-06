@@ -58,7 +58,10 @@ def test_the_phone_touch_block_covers_checkboxes_radios_and_the_legend_more():
                  ':root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}',
                  ':root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}',
                  ':root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}',
-                 ':root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}'):
+                 ':root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}',
+                 ':root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}',
+                 ':root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}',
+                 ':root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}'):
         assert rule in block, rule
 
 
@@ -69,3 +72,13 @@ def test_a_team_box_is_never_a_size_container():
     found = [selector.strip() for selector, body in re.findall(r'([^{}]+)\{([^{}]*)\}', css)
              if '.team-box' in selector and re.search(r'\bcontainer(-type)?:(?!normal)', body)]
     assert not found, found
+
+
+def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
+    """S-16 / S-19 / S-21: collection search boxes use --ph for min-width so placeholders never clip mid-word, the
+    empty-view toolbar rule covers every Schedule view, and table selection checkboxes share one left edge."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    assert re.search(r'\.dt-search-wrap\{[^}]*var\(--ph', css)
+    assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
+    assert re.search(r'\.dt-check\{[^}]*padding-left:8px!important[^}]*text-align:left', css)
+    assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css

@@ -68,10 +68,34 @@ def test_migration_is_explicit_and_runtime_roles_have_separate_inputs():
         assert service["read_only"] and service["cap_drop"] == ["ALL"]
         assert service["depends_on"] == {"db": {"condition": "service_healthy"}}
         assert service["environment"]["ROTA_ENV"] == "production"
-        mount, = (mount for mount in service["volumes"] if isinstance(mount, dict))
-        assert service["environment"]["DATABASE_URL_FILE"].startswith(mount["target"] + "/")
+        binds = [mount for mount in service["volumes"] if isinstance(mount, dict)]
+        assert len(binds) == (2 if name == "api" else 1)
+        database_url_file = service["environment"]["DATABASE_URL_FILE"]
+        mount, = (mount for mount in binds if database_url_file.startswith(mount["target"] + "/"))
         input_dirs.add(mount["source"])
     assert len(input_dirs) == 3
+
+
+def test_only_api_mounts_the_password_policy_file():
+    services = compose()["services"]
+    key = "ROTA_COMMON_PASSWORDS_FILE"
+    assert {name for name, service in services.items() if key in service.get("environment", {})} == {"api"}
+    path = services["api"]["environment"][key]
+    assert path.startswith("/")
+    source = "${API_COMMON_PASSWORDS_FILE:?required}"
+    mounts = [
+        (name, mount)
+        for name, service in services.items()
+        for mount in service["volumes"]
+        if isinstance(mount, dict) and (mount["target"] == path or mount["source"] == source)
+    ]
+    assert mounts == [("api", {
+        "type": "bind",
+        "source": source,
+        "target": path,
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    })]
 
 
 def test_only_api_mounts_the_writable_managed_identity_volume():

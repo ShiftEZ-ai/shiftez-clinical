@@ -74,3 +74,39 @@ def test_a_draft_edit_saves_on_one_press_without_running_the_preview():
     assert 'seen?fingerprint:undefined' in save
     for gone in ('press Save again', 'exact current values', 'before saving', 'before you save'):
         assert gone not in text, gone
+
+
+def test_published_impact_notice_is_shared_for_grants_and_eligibilities(client_modules):
+    one = {'person': 'Sample person', 'type': 'Cover duty', 'start': '2026-10-06T08:00:00+00:00'}
+    cases = [
+        ('Skill granted.', {'published_impact': {'count': 1, 'sessions': [one]}}, 'grant',
+         {'hit': 1, 'text': 'Skill granted. 1 published duty affected. The coordinators are told.', 'tone': 'warning', 'hasPanel': True}),
+        ('Skill granted.', {'published_impact': {'count': 2, 'sessions': [one, one]}}, 'grant',
+         {'hit': 2, 'text': 'Skill granted. 2 published duties affected. The coordinators are told.', 'tone': 'warning', 'hasPanel': True}),
+        ('Skill granted.', {'published_impact': {'sessions': [one]}}, 'grant',
+         {'hit': 1, 'text': 'Skill granted. 1 published duty affected. The coordinators are told.', 'tone': 'warning', 'hasPanel': True}),
+        ('Skill granted.', {'published_impact': {'count': 2, 'sessions': []}}, 'grant',
+         {'hit': 2, 'text': 'Skill granted. 2 published duties affected. The coordinators are told.', 'tone': 'warning', 'hasPanel': False}),
+        ('Skill granted.', {'published_impact': {'count': 0, 'sessions': []}}, 'grant',
+         {'hit': 0, 'text': 'Skill granted.', 'tone': 'success', 'hasPanel': False}),
+        ('Skill granted.', {}, 'grant',
+         {'hit': 0, 'text': 'Skill granted.', 'tone': 'success', 'hasPanel': False}),
+        ('Clinic ends 5 Oct 2026.', {'published_impact': {'count': 1, 'sessions': [one]}}, 'eligibility',
+         {'hit': 1, 'text': 'Clinic ends 5 Oct 2026. 1 published duty now needs cover. The coordinators are told.', 'tone': 'warning', 'hasPanel': False}),
+        ('Clinic ends 5 Oct 2026.', {'published_impact': {'count': 2, 'sessions': [one, one]}}, 'eligibility',
+         {'hit': 2, 'text': 'Clinic ends 5 Oct 2026. 2 published duties now need cover. The coordinators are told.', 'tone': 'warning', 'hasPanel': False}),
+    ]
+    got = run(client_modules, 'configuration_impact.js',
+              'input.map(([msg,res,kind])=>m.publishedImpactDetails(msg,res,kind))',
+              [[msg, res, kind] for msg, res, kind, _ in cases])
+    assert got == [expected for _, _, _, expected in cases]
+
+
+def test_grant_published_impact_notice_has_one_owner():
+    files = {p.name: p.read_text(encoding='utf-8') for p in sorted(SRC.glob('*.ts')) if p.name != 'generated.ts'}
+    panel_owners = [name for name, text in files.items() if "key:'affected-duties'" in text]
+    action_owners = [name for name, text in files.items() if "'View affected duties'" in text]
+    assert panel_owners == ['configuration_impact.ts'], panel_owners
+    assert action_owners == ['configuration_impact.ts'], action_owners
+    assert 'notifyPublishedImpact(' in files['app.ts']
+    assert 'notifyPublishedImpact(' in files['forms.ts']

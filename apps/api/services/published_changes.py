@@ -29,7 +29,7 @@ from .planning_preparation import command_id
 from .leave_disclosure import leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 5
+PUBLISHED_CHECK_VERSION = 6
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement'}
 
 
@@ -270,6 +270,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     affected = [sh for pair in changes for sh in pair if sh]
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
+    from packages.domain.leadership import ordered_group_memberships
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
                                             effective_type_definition)
@@ -312,7 +313,9 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             if (affected_people or legacy_role_duty or incomplete_cover or line_reach.get(sh['id'])
                     or any(definition.get(key) != issued_definition.get(key, default)
                            for key, default in (('requirements', []), ('supervision', None)))
-                    or drift and frozen and _lead_demand(inputs, sh) != _lead_demand(previous, old)):
+                    or (drift and frozen and (
+                        _lead_demand(inputs, sh) != _lead_demand(previous, old)
+                        or ordered_group_memberships(inputs, sh) != ordered_group_memberships(previous, old)))):
                 affected.append(sh)
                 people.update(affected_people)
     # The person-rule pass does not replace per-participant session checks on other duties.
@@ -549,8 +552,13 @@ def change_reach(db, actor, publication, workspace, changes, settings):
 
 
 def public_changes(row, validation=None, *, db=None, actor=None):
+    from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
+    validation = validation or {}
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
+    quota_report = validation.get('quota_report') or {}
+    scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
+                    if quota_report.get('context_complete') is False else [])
     rows = []
     for change in row.changes if row else []:
         change = _disclosed_change(change, db, actor) if db is not None else change
@@ -583,14 +591,13 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                                  places.get(aliases.get(sh['id'], sh['id']), places.get(sh['id'], max(0, len(first) - len(last)))),
                              'replace_available': bool(first) and not explicitly_closed and not sh.get('closed', False)})
         ids = {sh['id'] for sh in change['after']} | set(aliases.values())
-        context = (validation or {}).get('fix_list_context') or {}
+        context = validation.get('fix_list_context') or {}
         zone = ZoneInfo(context.get('timezone', 'UTC'))
         shifts = {sh['id']: sh for sh in change['before'] + change['after']}
         shifts.update({candidate: shifts[hidden] for hidden, candidate in aliases.items() if hidden in shifts})
         findings = []
-        for f in (validation or {}).get('findings', []):
-            if f.get('shift_id') not in ids and f.get('person_id') not in people:
-                continue
+        for f in [*scope_errors, *(f for f in validation.get('findings', [])
+                                   if f.get('shift_id') in ids or f.get('person_id') in people)]:
             detail = f.get('detail') or {}
             source = context.get('sources', {}).get(json.dumps([f.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
             sh = shifts.get(f.get('shift_id'), {})

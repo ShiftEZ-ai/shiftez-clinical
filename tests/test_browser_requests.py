@@ -12,10 +12,11 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.contracts import schemas as s
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
-from .test_browser import whole_list, reconnect
+from .test_browser import whole_list, reconnect, wait_until
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -86,6 +87,60 @@ def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
         context.close()
 
 
+def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, live_server, h):
+    """After Withdraw the open panel draws the request as the list read after the save has it, at once: its history
+    follows from the detail read, which never holds the panel on a skeleton (a slow detail read left a phone on
+    "Loading" for about ten seconds). Drawn twice on one open, it reads the leave balances once."""
+    request = leave(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    held, balances, answered, holding_detail = [], [], [], [True]
+
+    def hold_detail(route):
+        if holding_detail and 'id' in parse_qs(urlparse(route.request.url).query):
+            held.append(route)
+        else:
+            route.continue_()
+
+    def release():
+        # Release each held read once before unrouting: unroute itself resumes held routes in Playwright,
+        # so calling continue_() after unroute raises "Route is already handled!".
+        holding_detail.clear()
+        while held:
+            held.pop(0).continue_()
+    # Counted as each read starts (a second one still on its way counts too); `answered` as each finishes.
+    page.on('request', lambda req: balances.append(req.url) if req.url.endswith('/leave-balances') else None)
+    page.on('requestfinished', lambda req: answered.append(req.url) if req.url.endswith('/leave-balances') else None)
+    try:
+        page.route('**/api/requests/all?*', hold_detail)
+        navigate(page, 'requests?open=' + request['id'])
+        panel = page.locator('.request-panel')
+        # Drawn from the list row; its balances answer before the detail read is let go, so the detail's redraw would
+        # have to read them again rather than share the read on its way.
+        wait_held(page, held)
+        wait_until(page, lambda: len(answered) >= 1, 'the leave balances were never read')
+        while held:
+            held.pop(0).continue_()
+        expect(panel.locator('.request-history')).to_be_visible()
+        assert len(balances) == 1, balances
+        panel.get_by_role('button', name='Withdraw request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Withdraw request', exact=True)
+        dialog.get_by_role('button', name='Withdraw request', exact=True).click()
+        expect(dialog).to_have_count(0)
+        wait_held(page, held)
+        # The detail read is still held: the panel already says Withdrawn and offers no Withdraw.
+        expect(panel.locator('.request-status')).to_contain_text('Withdrawn')
+        expect(panel.get_by_role('button', name='Withdraw request', exact=True)).to_have_count(0)
+        # Let go: a later redraw's detail read is not held again.
+        release()
+        page.unroute('**/api/requests/all?*', hold_detail)
+        expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+        assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'withdrawn'
+    finally:
+        release()
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def new_request(page, kind):
     page.get_by_role('button', name='New request', exact=True).click()
     dialog = page.get_by_role('dialog', name='New request')
@@ -95,6 +150,26 @@ def new_request(page, kind):
 
 def no_horizontal_scroll(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+
+
+def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'staff')
+    code = s.DATABASE_READ_TIMEOUT
+    words = s.DATABASE_TIMEOUT_MESSAGES[code]
+    url = re.compile(r'/api/requests/all(?:\?|$)')
+    try:
+        page.route(url, lambda route: route.fulfill(status=503, json={'error': {'code': code, 'message': words}}))
+        page.evaluate("location.hash='requests'")
+        alert = page.locator('#main .read-failed')
+        expect(alert).to_contain_text(f'Couldn’t load Requests. {words}')
+        expect(alert.get_by_role('button', name='Report this problem')).to_have_count(0)
+        expect(alert).not_to_contain_text('saved')
+        page.unroute(url)
+        alert.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.get_by_role('heading', name='No requests yet', exact=True)).to_be_visible()
+        expect(alert).to_have_count(0)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])
@@ -1237,6 +1312,33 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
         assert foot.evaluate('f => getComputedStyle(f).position') == 'sticky'
         expect(panel.locator('.request-status')).not_to_contain_text('An approver decides')
         expect(panel.locator('.request-facts dt', has_text='Person')).to_have_count(1)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['staff', 'approver'])
+def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
+    from .test_published_changes import issued
+    publication, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              request['id'], request['revision'])
+    note = 'Private withdrawal panel wording'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request['id']).decision_reason = note
+    context, page = sign_in(browser, live_server, role)
+    try:
+        navigate(page, f"requests?open={request['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel.locator('.request-facts')).to_be_visible()
+        if role == 'staff':
+            wording = panel.locator('.request-facts dd[data-private]').and_(panel.get_by_text(note, exact=True))
+            expect(wording).to_have_count(1)
+            expect(wording).to_be_visible()
+        else:
+            expect(panel).not_to_contain_text(note)
+            expect(panel.get_by_text('Decision reason', exact=True)).to_have_count(0)
     finally:
         context.close()
 

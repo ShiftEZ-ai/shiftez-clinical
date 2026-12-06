@@ -31,14 +31,6 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
   return {changes:rest,skip:rest.length<changes.length&&!rest.length&&!moved};
 }
 
-/** Whether a pulse is this page's own save coming back (`own`: the pulse value the save's reply named and how many of
- *  this page's saves still wait for theirs): at that value, nothing since, not merged with another's, and carrying the
- *  save's changes. The minute's poll reads the same value with no changes: it spends nothing, or the stream's pulse for
- *  that save, arriving after it, would be taken for someone else's change and read the rota and its list again. */
-export function ownSavePulse(pulse:Row,own:{activity:number;n:number},moved:boolean):boolean{
-  return !moved&&!pulse.merged&&Array.isArray(pulse.changes)&&own.n>0&&pulse.activity===own.activity;
-}
-
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
@@ -105,4 +97,33 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const validation={...old,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
   return {...held,workspace:{...held.workspace,...w,validation},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
+}
+
+/** A decision advances only the copies at its base revision. Missing detail or a missed edit needs a fresh read. */
+export function applyDecision(held:WorkspaceData|undefined,row:Row|undefined,window:WorkspaceData|undefined,reply:Row,known=0){
+  const w=reply.workspace, detail=reply.approval_detail, progress=reply.review_progress;
+  const revision=w.revision, base=reply.approval_base_revision;
+  const latest=Math.max(known,held?.workspace.revision??0,row?.revision??0,window?.workspace.revision??0);
+  if(latest>revision)return {
+    draft:held?.workspace.revision===latest?held:undefined,
+    row:row?.revision===latest?row:undefined,
+    window:window?.workspace.revision===latest?window:undefined,
+  };
+  if(reply.publication_id||!['submitted','approved'].includes(w.status))return null;
+  const follows=(prior:Row)=>prior.id===w.id&&prior.revision===base&&revision===base+1&&prior.content_revision===w.content_revision;
+  const fields=detail?.workspace;
+  let draft=held;
+  if(held&&held.workspace.revision<revision){
+    draft=undefined;
+    if(!held.partial&&follows(held.workspace)&&fields&&progress&&held.current_fingerprint===detail.current_fingerprint){
+      const {validation,validation_current,review_items,approvals,current_fingerprint,current_input_revision,
+        current_availability_revision}=detail;
+      draft={...held,workspace:{...held.workspace,...fields,review_snapshot:detail.review_snapshot,validation,validation_current},review_progress:progress,
+        approvals,review_items,current_fingerprint,current_input_revision,current_availability_revision,
+        ...(detail.planning_context?{planning_context:detail.planning_context,linked_summary:detail.linked_summary}:{})};
+    }
+  }
+  const nextRow=!row||row.revision>=revision?row:follows(row)&&fields
+    ?{...row,...fields,health:detail.health}:undefined;
+  return {draft,row:nextRow,window:window&&window.workspace.revision>=revision?window:undefined};
 }

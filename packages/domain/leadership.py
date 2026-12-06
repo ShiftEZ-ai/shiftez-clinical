@@ -117,15 +117,20 @@ def lead_turn_pairs(data, shifts=None):
             if marker in seen:
                 continue
             seen.add(marker)
-            leaders = {}
-            for duty, _ in group['duties']:
-                for p in duty.get('participants', ()):
-                    if p.get('team_lead'):
-                        leaders.setdefault(p['person_id'], []).append(duty['id'])
-            for pid, duty_ids in leaders.items():
-                for sid in duty_ids[1:]:
-                    counted.discard((sid, pid))
+            counted.difference_update((duty['id'], p['person_id']) for duty, p in duplicate_lead_turns(group))
     return counted
+
+
+def duplicate_lead_turns(group):
+    """Yield flags already credited to a person on an earlier duty in this shared group."""
+    leaders = set()
+    for duty, _ in group['duties']:
+        for p in duty.get('participants', ()):
+            if not p.get('team_lead'):
+                continue
+            if p['person_id'] in leaders:
+                yield duty, p
+            leaders.add(p['person_id'])
 
 
 def _windows(data, policy, shift, a, b):
@@ -362,6 +367,11 @@ def covers_required(data, participant, shift):
                if r['continuity'] == 'whole_duty')
 
 
+def fills_lead_place(data, shift, participant):
+    return (coverage_qualified(data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+            and covers_required(data, participant, shift))
+
+
 def _candidate_groups(data, shift, requirement, candidates, a, b):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
@@ -417,19 +427,37 @@ def _duty_lead_order(data, shift, boundary_inputs):
         lead = summary(data, shift, a, b)
         pool, orders = lead_order(data, shift, a, b, rule_coverage_people(data, shift, a, b), lead)
         for requirement, groups in orders:
-            yield a, b, requirement, pool, first_eligible_group(groups)
+            yield a, b, requirement, pool, groups
+
+
+def ordered_group_memberships(data, shift):
+    """First eligible group spans by line and attendee in a cover comparison context."""
+    memberships = {}
+    for start, end, requirement, _, groups in _duty_lead_order(data, shift, data.get('_cover_role_boundaries')):
+        _, policy_id, _, line_id, line_index, slot = requirement_key(requirement)
+        line = (policy_id, line_id if line_id is not None else line_index, slot)
+        for index, group in enumerate(groups):
+            for pid in group:
+                spans = memberships.setdefault((line, pid, index), [])
+                # A boundary where the group stays the same does not change the comparison.
+                if spans and spans[-1][1] >= start:
+                    spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+                else:
+                    spans.append((start, end))
+    return memberships
 
 
 def outside_selected_group(data, shift, *, boundary_inputs):
     """Eligible people whose lead flag would violate an ordered line on at least one interval."""
-    return {pid for _, _, _, pool, selected in _duty_lead_order(data, shift, boundary_inputs)
-            for pid in pool - selected}
+    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs)
+            for pid in pool - first_eligible_group(groups)}
 
 
 def proposed_order_failures(data, shift, *, boundary_inputs=None):
     """Ordered lines each attendee could not lead under the proposed participation."""
     failures = {}
-    for a, b, requirement, _, selected in _duty_lead_order(data, shift, boundary_inputs):
+    for a, b, requirement, _, groups in _duty_lead_order(data, shift, boundary_inputs):
+        selected = first_eligible_group(groups)
         for participant in shift['participants']:
             pid = participant['person_id']
             if pid not in selected and any(lo <= a and b <= hi for lo, hi in presence_intervals(participant)):

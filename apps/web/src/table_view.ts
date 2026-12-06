@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,plural,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -72,6 +72,8 @@ export interface Column<T>{
   /** Group puts a row under one value only: the first in `ordered` (a person's rank in the department's rank order),
    *  else its first (the main area). Filter still matches any of its values. */
   groupFirst?:boolean;
+  /** Fixed unit shown in the column heading and card label (e.g. "hours", "minutes"), leaving edit labels concise. */
+  unit?:string;
   /** Inline editing (click the cell). With several rows selected, the value can go to all of them. */
   edit?:EditSpec<T>;
 }
@@ -84,7 +86,7 @@ export interface EditSpec<T>{
   save:(rows:T[],value:unknown)=>Promise<T[]|void>;
   /** Refresh after the save message claims Undo; awaited before moving to the next editable cell. */
   afterSave?:()=>Promise<void>;
-  required?:boolean;maxLength?:number;
+  required?:boolean;maxLength?:number;min?:number;max?:number;step?:number;
   /** Multi only: allow new values (tags). */
   creatable?:boolean;
   /** Custom only: the editor, shown in a popover anchored to the cell; it calls `finish(true)` to save (e.g. on Enter). */
@@ -110,6 +112,8 @@ export interface TableSpec<T>{
   rowButtons?:(row:T)=>Child[];
   /** A row clicked (or ↑ ↓ in its side panel): `position` is where it is among the rows shown, in the order drawn. */
   onOpen?:(row:T,position?:PanelPosition)=>void;
+  /** A stored number to display while panel navigation follows the table order. */
+  panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
   toolbar?:false;
   /** Called with each drawn row (table row or card), e.g. to tag it for the planner's rule highlight. */
@@ -1294,7 +1298,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const per=size();for(let p=0;p*per<rows.length;p++)for(const r of flat(rows.slice(p*per,(p+1)*per))){const id=spec.rowId(r);if(!seen.has(id)){seen.add(id);out.push({r,page:p});}}
     return out;};
   // ↑ ↓ step through every row (other pages, rows behind "Show N more"): the one opened is drawn first.
-  const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],go:j=>{const x=drawnOrder()[j];if(!x)return;
+  const positionOf=(order:{r:T;page:number}[],i:number):PanelPosition=>({index:i,total:order.length,noun:spec.noun[0],
+    ...(spec.panelNumber?{number:spec.panelNumber(order[i].r)}:{}),go:j=>{const x=drawnOrder()[j];if(!x)return;
     if(x.page!==v.page){v.page=x.page;draw();}
     if(!body.querySelector(rowMark(spec.rowId(x.r)))){const {groupKey}=layoutNow(),then=v.then&&v.then!==groupKey?v.then:'',keys=(k:string)=>{const l=list(spec.columns.find(c=>c.key===k)?.facet?.(x.r));return l.length?l:['—'];};
       for(const k of keys(groupKey)){unlimited.add(k);if(then)for(const k2 of keys(then))unlimited.add(k+' › '+k2);}draw();}
@@ -1374,6 +1379,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       // One menu per column header (table_menu.ts): sort, filter, group, wrap, hide, move; saved with the view.
       const others=cols.slice(1),at=others.indexOf(c);
       const b=columnHeader({label:c.label,
+        content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
         sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;draw();}}:undefined,
         filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;draw();},'Any').wrap):undefined,
@@ -1383,13 +1389,14 @@ export function dataTable<T>(spec:TableSpec<T>){
         hide:i>0?()=>{v.hidden=[...v.hidden,c.key];draw();}:undefined,
         move:i>0&&others.length>1?{left:at>0,right:at<others.length-1,go:by=>{const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),to=from+by;
           [keys[from],keys[to]]=[keys[to],keys[from]];v.order=keys;draw();
-          [...body.querySelectorAll<HTMLElement>('thead .dt-sort')].find(x=>x.firstChild?.textContent===c.label)?.focus({preventScroll:true});}}:undefined,
+          body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});}}:undefined,
         // Read when the menu opens: a resize since this heading was drawn offers it at once, a reset withdraws it.
         get resetWidth(){return v.widths?.[c.key]?()=>{setWidth(c.key,undefined);draw();}:undefined;},
         // D-057: an open column menu stays on this column of this table across a redraw (a late refresh included).
         keep:`[data-table="${CSS.escape(spec.id)}"] thead th[data-col="${CSS.escape(c.key)}"] > .dt-sort`});
       // Its name is the column's alone: the resize separator inside it is a control of its own, named by itself.
-      const th=el('th',{scope:'col',class:cls,'aria-label':c.label||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
+      const headingLabel=c.unit?`${c.label} (${c.unit})`:c.label;
+      const th=el('th',{scope:'col',class:cls,'aria-label':headingLabel||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
     trackWidths(head);
@@ -1443,7 +1450,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const e=c.edit!;
     if(e.kind==='select'){const f=select(c.label,e.options?.()||[],String(current??''),!!e.required);return {node:f.input as HTMLElement,read:()=>f.input.value};}
     if(e.kind==='multi'){const f=multiPick(c.label,e.options?.()||[],(current as string[])||[],undefined,'None',!!e.creatable);setTimeout(()=>{if(f.wrap.isConnected)f.open();},0);return {node:f.wrap,read:()=>f.values()};}
-    const input=el('input',{type:e.kind==='number'?'number':e.kind==='date'?'date':'text',value:String(current??''),'aria-label':c.label,...(e.maxLength?{maxLength:e.maxLength}:{}),...(e.required?{required:true}:{})}) as HTMLInputElement;
+    const input=el('input',{type:e.kind==='number'?'number':e.kind==='date'?'date':'text',value:String(current??''),'aria-label':c.label,...(e.maxLength?{maxLength:e.maxLength}:{}),...(e.min!==undefined?{min:e.min}:{}),...(e.max!==undefined?{max:e.max}:{}),...(e.step!==undefined?{step:e.step}:{}),...(e.required?{required:true}:{})}) as HTMLInputElement;
     // A date is the shared date picker (date_picker.ts); its value stays ISO.
     return {node:e.kind==='date'?dateInput(input):input as HTMLElement,read:()=>e.kind==='number'?(input.value===''?null:Number(input.value)):input.value};
   }
@@ -1474,6 +1481,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const finish=(save:boolean,move?:1|-1)=>{if(done)return;done=true;const value=ed.read(),then=()=>{if(move)moveFrom(r,c,move);};
       if(!save||JSON.stringify(value)===JSON.stringify(current)){restore();then();return;}
       if(e.required&&(value===''||value===null||(Array.isArray(value)&&!value.length))){notify(`${c.label} cannot be empty.`,'warning');restore();return;}
+      if(e.kind==='number'&&typeof value==='number'&&((e.min!==undefined&&value<e.min)||(e.max!==undefined&&value>e.max))){
+        notify(e.min!==undefined&&e.max!==undefined?`${c.label} must be between ${e.min} and ${e.max}.`:e.min!==undefined?`${c.label} must be at least ${e.min}.`:`${c.label} must be at most ${e.max}.`,'warning');restore();return;}
       td.classList.add('saving');void commit(c,targets,value,restore).then(then);};
     const bar=el('div',{class:'dt-editor'},ed.node,...(targets.length>1?[el('span',{class:'dt-edit-scope'},`All ${targets.length} selected`)]:[]),
       ...(e.kind==='multi'?[button('Save',()=>finish(true),'primary small')]:[]));
@@ -1489,14 +1498,14 @@ export function dataTable<T>(spec:TableSpec<T>){
   /** Bulk bar "Edit field…": choose a property and one value for every selected row. */
   function editDialog(rows:T[],done:()=>void){
     const editable=fieldEditable;
-    formDialog(`Edit ${rows.length} ${spec.noun[1]}`,'The same value is saved to every selected record, checked like a single edit.',form=>{
+    formDialog(`Edit ${plural(rows.length,spec.noun[0],spec.noun[1])}`,'The same value is saved to every selected record, checked like a single edit.',form=>{
       const which=select('Field',editable.map(c=>({value:c.key,label:c.label})),editable[0].key);
       const slot=el('div',{class:'field'});let read=():unknown=>null;
       const drawField=()=>{const c=editable.find(x=>x.key===which.input.value)!;
         if(c.edit!.kind==='toggle'){const t=check(c.label,true);slot.replaceChildren(t.wrap);read=()=>t.input.checked;return;}
         const ed=editorFor(c,c.edit!.kind==='multi'?[]:'');slot.replaceChildren(...(ed.node.matches('input,select')?[el('label',{},c.label)]:[]),ed.node);read=ed.read;};
       which.input.addEventListener('change',drawField);drawField();form.append(which.wrap,slot);
-      return async()=>{const c=editable.find(x=>x.key===which.input.value)!;const saved=await c.edit!.save(rows,read());notify(`${c.label} updated for ${rows.length} ${spec.noun[1]}.`);keepSavedRows(saved);await refreshAfterEdit(c);done();};
+      return async()=>{const c=editable.find(x=>x.key===which.input.value)!;const saved=await c.edit!.save(rows,read());notify(`${c.label} updated for ${plural(rows.length,spec.noun[0],spec.noun[1])}.`);keepSavedRows(saved);await refreshAfterEdit(c);done();};
     },'Apply to all');
   }
   /** View settings › Wrap all columns: every column wraps (pills all shown) or none does. */
@@ -1515,7 +1524,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(c.key===group&&said!==null&&list(c.facet?.(r)).includes(said.trim()))return [];
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
-        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.label),el('dd',{},val)];})),
+        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
       buttons.length?el('div',{class:'dt-card-actions'},...buttons):null),r);
   }
   // A group's heading counts, and its box selects, the whole group on every page, not only the rows on this page.
@@ -1604,7 +1613,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const note=spec.countNote?.(rows);
     // SW3-D-24: a server-paged list counts what the server holds, not the page it has loaded.
     const held=spec.serverTotal?.(),counted=held!==undefined&&held>offered&&rows.length===offered?held:offered;
-    count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${offered} ${spec.noun[1]}`)+(note?' · '+note:'');
+    count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${plural(offered,spec.noun[0],spec.noun[1])}`)+(note?' · '+note:'');
     resultChanged?.();
     const filtered=Object.keys(v.filters).length>0||!!v.conditions||!!v.q.trim()||!!normalSearch(v.search_options)?.reference||!!spec.narrowed?.();
     // The search's options say how it matched ("Exact match in own details only"), so a short list is not read as complete.
@@ -1627,7 +1636,8 @@ export function dataTable<T>(spec:TableSpec<T>){
       ...(onlyChanged?[]:[iconButton('Stop marking changed rows','close',()=>{forgetChanged(spec.id);draw();},{class:'bare'})])]:[]));
     // "Undo last change" + History sit with the list's status in the page footer (design §3.1b) until the next change.
     footExtra.replaceChildren(...(inList&&lastUndo(spec.id)?[button('Undo last change',async()=>{const u=lastUndo(spec.id)!;const r=await command(u.kind,u.payload);forgetChanged(spec.id);
-        await applyUndone([{kind:u.kind,result:r}]).catch(()=>undefined);notify('Undone. The previous values are back.');await spec.afterChange?.();if(root.isConnected)draw();},'',{class:'link-button'}),
+        await applyUndone([{kind:u.kind,result:r}],async()=>{if(root.isConnected){await spec.afterChange?.();if(root.isConnected)draw();}});
+        notify('Undone. The previous values are back.');},'',{class:'link-button'}),
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
     if(!rows.length&&spec.loading?.()){body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;return;}

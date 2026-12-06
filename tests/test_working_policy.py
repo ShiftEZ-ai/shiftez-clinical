@@ -52,7 +52,68 @@ def test_pr_body_accepts_documented_section_formats(body):
     ("What: Update checks.\nWhy: Keep them current.\nChangelog: none", "Test"),
 ])
 def test_pr_body_requires_all_visible_sections(body, missing):
-    with pytest.raises(ValueError, match=f"^PR body is missing required sections: {missing}$"):
+    if body is None:
+        with pytest.raises(ValueError, match="^PR body is required$"):
+            policy.require_pr_body(body)
+        return
+    with pytest.raises(ValueError, match="^PR body must start with"):
+        policy.require_pr_body(body)
+    with pytest.raises(ValueError, match=f"^PR body has missing or empty sections: {missing}$"):
+        policy.require_pr_body("Refs #1\n\n" + body)
+
+
+PR_BODY = "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none"
+
+
+@pytest.mark.parametrize("body", [
+    PR_BODY,
+    "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
+    "\r\n## Test\r\nCI.\r\n\r\n## Changelog\r\nnone",
+    "\nCloses #1\r\n\r\n## What ##\r\nUpdate checks.\r\n## Why\r\nKeep them current.\r\n"
+    "## Test\r\n```sh\r\nrun-tests\r\n```\r\n## Changelog\r\nnone",
+    PR_BODY.replace("Refs #1", "No issue: small repair"),
+    PR_BODY.replace("Why:", "```text\n<!--\n````\nWhy:"),
+    PR_BODY.replace("Why:", "~~~text\n<!--\n~~~~\nWhy:"),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- unmatched"),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- unmatched\n\n## Notes\nExtra details."),
+    PR_BODY.replace("Update checks.", "Update checks. <!-- hidden -->"),
+    PR_BODY.replace("Update checks.", "Mention `<!--`. ") + "\nLiteral `-->`.",
+    PR_BODY.replace("Update checks.", r"Mention \<!--.") + "\nLiteral `-->`.",
+    PR_BODY.replace("Update checks.\nWhy: Keep them current.", "Update checks. <!--\n## Why\nKeep them current.\n-->"),
+])
+def test_pr_body_accepts_visible_sections(body):
+    policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    (PR_BODY.replace("Why: Keep them current.\n", ""), "Why"),
+    (PR_BODY.replace("Test: CI.\n", ""), "Test"),
+    ("Refs #1\n\n## What\nUpdate checks.\nWhy: Keep them current.\n"
+     "<!--\nTest: CI.\n-->\n~~~text\nChangelog: none\n~~~", "Test, Changelog"),
+    (PR_BODY.replace("Why: Keep them current.", "Why:   "), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "## Why\n## Notes\nOther text."), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "Why: <!-- no visible text -->"), "Why"),
+    (PR_BODY.replace("Why: Keep them current.", "<!--\nWhy: Keep them current.\n-->"), "Why"),
+    (PR_BODY.replace("Update checks.\nWhy: Keep them current.", "Update checks. <!--\nWhy: hidden\n-->"), "Why"),
+    (PR_BODY.replace("Why:", "<!--\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "```text\n~~~\n```` trailing text\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "~~~~text\n~~~\nWhy:"), "Why, Test, Changelog"),
+    (PR_BODY.replace("Why:", "    Why:"), "Why"),
+])
+def test_pr_body_refuses_missing_empty_or_hidden_sections(body, missing):
+    with pytest.raises(ValueError, match=f"^PR body has missing or empty sections: {missing}$"):
+        policy.require_pr_body(body)
+
+
+@pytest.mark.parametrize("opening", ["", "Fixes #1", "No issue:", "<!-- Refs #1 -->", "```\nRefs #1\n```"])
+def test_pr_body_requires_visible_opening_issue_line(opening):
+    with pytest.raises(ValueError, match="^PR body must start with"):
+        policy.require_pr_body(PR_BODY.replace("Refs #1", opening))
+
+
+@pytest.mark.parametrize("body", [None, 1, {}])
+def test_pr_body_requires_event_body(body):
+    with pytest.raises(ValueError, match="^PR body is required$"):
         policy.require_pr_body(body)
 
 
@@ -485,13 +546,16 @@ def pytest_runtest_makereport(item, call):
     def run_guard(self, changed, branch="dev", after_known=None, merge_tree=None, preview_history=False,
                   kind="pull_request", after_removed=None, after_python=None, preview_probe=None,
                   candidate_helpers=None, base_helpers=None, files=None,
-                  real_inventory=False, default="dev", accepted=None):
+                  real_inventory=False, default="dev", accepted=None, body=PR_BODY):
         base, head, candidate, source = (c * 40 for c in "abcd")
         data = {"number": 1, "pull_request": {"base": {"ref": branch, "sha": base, "repo": {"id": policy.REPOSITORY}},
                  "head": {"ref": "feature", "sha": head, "repo": {"id": policy.REPOSITORY}}, "merge_commit_sha": candidate}}
         data["repository"] = {"default_branch": default, "full_name": "example/repo"}
-        data["pull_request"]["merge_commit_sha"] = None
-        data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
+        if kind == "merge_group":
+            del data["pull_request"]
+            data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
+        else:
+            data["pull_request"].update(merge_commit_sha=None, body=body)
         report = {}
         preview_ref = "refs/heads/preview"
         fetch = policy.fetch
@@ -555,6 +619,12 @@ def pytest_runtest_makereport(item, call):
             policy.guard()
         return report
 
+    def test_guard_refuses_incomplete_body_on_any_pr_base(self):
+        body = PR_BODY.replace("Why: Keep them current.\n", "")
+        for branch in ("main", "release/v0.1.1", "topic", "preview"):
+            with self.subTest(branch=branch), self.assertRaisesRegex(ValueError, "missing or empty sections: Why"):
+                self.run_guard("apps/example.py", branch=branch, default="main", body=body)
+
     def test_guard_checks_privacy_of_every_candidate_workflow_blob(self):
         safe = b"on: [pull_request, merge_group]\n"
         bad = b"on: {issue_comment: null}\n"
@@ -569,6 +639,9 @@ def pytest_runtest_makereport(item, call):
         workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
         workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
+        pr_trigger = workflow["on"]["pull_request"]
+        self.assertEqual(set(pr_trigger), {"types"})
+        self.assertIn("checks", jobs["ci-gate"]["needs"])
         steps = jobs["checks"]["steps"]
         guard = next(step for step in steps if step.get("name") == "Enforce working policy before test fan-out")
         parser = next(step for step in steps if step.get("name") == "Install the trusted workflow parser")
@@ -607,10 +680,39 @@ def pytest_runtest_makereport(item, call):
             },
         )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])
-        self.assertNotIn("edited", workflow["on"]["pull_request"]["types"])
+        self.assertIn("edited", pr_trigger["types"])
         self.assertEqual(standalone["jobs"]["policy"].get("permissions", standalone["permissions"]), {"contents": "read"})
         self.assertEqual(guard["run"],
                          '"${{ steps.policy-python.outputs.python }}" -I .github/scripts/working_policy.py guard')
+
+    def test_generated_contract_recovery_only_uploads_the_two_files_on_pr_failure(self):
+        import yaml
+        workflows = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        workflow = yaml.load((workflows / "ci.yml").read_bytes(), Loader=yaml.BaseLoader)
+        static = workflow["jobs"]["static"]
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(static.get("permissions", workflow["permissions"]), {"contents": "read"})
+
+        steps = static["steps"]
+        index = next(i for i, step in enumerate(steps) if step.get("id") == "contracts")
+        check, regenerate, upload = steps[index:index + 3]
+        self.assertEqual(check, {
+            "name": "Generated contracts", "id": "contracts", "run": "python scripts/generate_contracts.py --check",
+        })
+        self.assertEqual(regenerate, {
+            "name": "Regenerate contracts for the author", "id": "regenerate-contracts",
+            "if": "failure() && github.event_name == 'pull_request' && steps.contracts.outcome == 'failure'",
+            "run": "python scripts/generate_contracts.py",
+        })
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual({key: value for key, value in upload.items() if key != "uses"}, {
+            "if": "failure() && steps.regenerate-contracts.outcome == 'success'",
+            "with": {
+                "name": "generated-contracts-${{ github.run_attempt }}",
+                "path": "candidate/apps/web/src/generated.ts\ncandidate/packages/contracts/public-schemas.json\n",
+                "if-no-files-found": "error",
+            },
+        })
 
     def run_checks_guard_step(self, guard_source, branch="dev", tier1_path=".github/workflows/ci.yml"):
         import yaml
@@ -1420,10 +1522,28 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         with self.assertRaisesRegex(ValueError,'New failures outside'):
             self.exercise_verdict_materialization('dev',real_reader=True,still_fails=True)
 
+    def test_hosted_census_uses_the_same_rename_proof_for_pr_and_queue(self):
+        before = b'def test_a():\n    assert len("x") == 1\n'
+        renamed = before.replace(b'test_a', b'test_renamed')
+        changed = renamed.replace(b"==", b">=")
+        profile = verifier.hardening.load()
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": True}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
+                    with self.assertRaisesRegex(ValueError, "Unlisted disappeared"):
+                        self.exercise_verdict_materialization("dev", event=event, census_sources=(before, renamed),
+                                                              census_external_change=True)
+                with patch.object(verifier.hardening, "load", return_value={**profile, "node_census": False}):
+                    self.exercise_verdict_materialization("dev", event=event, census_sources=(before, changed))
+
     def exercise_verdict_materialization(self, branch, *, real_reader=False, still_fails=False, event="pull_request",
                                          old_base_pr=False, replicas=(1,), renew_expiry=False,
                                          quarantine_rows=(), quarantine_input=b"[]", expired_summary=None,
-                                         quarantine_node_disappears=False, recovered=None, default="dev"):
+                                         quarantine_node_disappears=False, recovered=None, default="dev",
+                                         census_sources=None, census_external_change=False):
         base, candidate, trusted, tree = (c * 40 for c in "abcd")
         if event == "workflow_dispatch": base = candidate
         head = "7" * 40
@@ -1431,6 +1551,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
         target = "9" * 40 if release else base
         payload = {"before": base, "repository": {"full_name": "ShiftEZ-ai/shiftez-clinical", "default_branch": default},
                    "pull_request": {"base": {"ref": branch, "sha": target}, "head": {"sha": head}}}
+        if event == "merge_group":
+            payload["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": target, "head_sha": candidate}
         plan = {"sha": candidate, "tree": tree, "base_sha": base, "smoke": False, "replicas": list(replicas),
                 "suites": {"unit": {"shards": [{"files": ["tests/test_a.py"]}]},
                            "browser": {"shards": [{"files": ["tests/test_browser_a.py"]}]}}}
@@ -1473,9 +1595,13 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             if name == policy.QUARANTINE_RETIRED:
                 return b"[]"
             if name == 'ci/removed-tests.json':return b'{"schema":2,"removed":[],"removed_nodes":[]}'
+            if name == "tests/test_a.py" and census_sources:
+                return dict(zip((base, candidate), census_sources))[revision]
             return json.dumps({"origin": revision}).encode()
         def fake_git(*args):
             if args[0] == "ls-tree": return inventory
+            if args == ("diff", "--no-renames", "--name-only", "-z", base, candidate, "--") and census_sources:
+                return b"tests/test_a.py\0" + (b"tests/conftest.py\0" if census_external_change else b"")
             if args[0] == "show": return json.dumps(after if args[1] == candidate+":"+policy.KNOWN else before).encode()
             if args[:4] == ("rev-list", "--parents", "-n", "1"):
                 return (f"{candidate} {target} {head}" if args[4] == candidate else f"{head} {'6' * 40}").encode()
@@ -1490,6 +1616,7 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             folder = Path(temporary).resolve()
             trusted_root = folder / "trusted"
             (trusted_root / "ci").mkdir(parents=True)
+            (trusted_root / "ci/nightly-selection.json").write_text("{}\n", encoding="utf-8")
             config = {"unit_shards": 1, "browser_shards": 1, "unstable_limit": 80, "unstable_issue": 1,
                       "unstable_expires_on": "2099-01-01", "cleanup_issue": 1}
             self.assertTrue(folder.is_relative_to(scratch_root))
@@ -1508,6 +1635,8 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             maker.canonical_node=lambda n:n
             maker.SAFE_NODE = re.compile(r"tests/.+::test_.+")
             observed = {"tests/test_a.py::test_a": "passed", "tests/test_browser_a.py::test_a": "passed"}
+            if census_sources:
+                observed["tests/test_a.py::test_renamed"] = observed.pop("tests/test_a.py::test_a")
             if quarantine_node_disappears:
                 del observed["tests/test_a.py::test_a"]
 
@@ -1558,13 +1687,29 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                    "GITHUB_REF": "refs/pull/1/merge" if event == "pull_request" else "refs/heads/" + branch,
                    "TRUSTED_BOOTSTRAP": "false", "RUNNER_TEMP": str(folder),
                    "UNIT_COUNT": "1", "BROWSER_COUNT": "1", "GITHUB_RUN_ID":"1", "GITHUB_RUN_ATTEMPT":"1"}
-            with patch.object(node_census,"base_nodes",return_value={"tests/test_a.py::test_a","tests/test_browser_a.py::test_a"}), patch.object(node_census,"removed_nodes",return_value=set()), patch.object(node_census,"emit"), patch.object(verifier, "TRUSTED", trusted_root), patch.object(canaries, "verify_directory"), patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)), patch.dict(os.environ, env), \
-                 patch.object(verifier, "settings", return_value=config), \
-                 patch.dict(sys.modules, {"make_known_failures": maker}), patch.object(verifier, "git", side_effect=fake_git), \
-                 patch.object(policy, "git", fake_git), patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted) as fetched, \
-                 patch.object(policy, "accepted_dev_commit", return_value=base), \
-                 patch.object(policy, "event", return_value=payload), \
-                 patch.object(policy, "read_file", side_effect=object_read), contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(node_census, "base_nodes", return_value={
+                    "tests/test_a.py::test_a", "tests/test_browser_a.py::test_a"}))
+                stack.enter_context(patch.object(node_census, "removed_nodes", return_value=set()))
+                emit_census = stack.enter_context(patch.object(node_census, "emit"))
+                import trusted_ci as trusted_ci_mod
+                stack.enter_context(patch.object(verifier, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(trusted_ci_mod, "TRUSTED", trusted_root))
+                stack.enter_context(patch.object(canaries, "verify_directory"))
+                stack.enter_context(patch.object(sys, "argv", argv))
+                stack.enter_context(patch.object(sys, "path", list(sys.path)))
+                stack.enter_context(patch.dict(os.environ, env))
+                stack.enter_context(patch.object(verifier, "rename_context", return_value=True))
+                stack.enter_context(patch.object(verifier, "settings", return_value=config))
+                stack.enter_context(patch.dict(sys.modules, {"make_known_failures": maker}))
+                stack.enter_context(patch.object(verifier, "git", side_effect=fake_git))
+                stack.enter_context(patch.object(policy, "git", fake_git))
+                fetched = stack.enter_context(
+                    patch.object(policy, "fetch", side_effect=lambda ref, expected=None: expected or trusted))
+                stack.enter_context(patch.object(policy, "accepted_dev_commit", return_value=base))
+                stack.enter_context(patch.object(policy, "event", return_value=payload))
+                stack.enter_context(patch.object(policy, "read_file", side_effect=object_read))
+                stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 if old_base_pr:
                     import trusted_ci
                     with patch.object(trusted_ci, "settings", return_value=config), \
@@ -1578,6 +1723,11 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
                             verifier.main()
                 else:
                     verifier.main()
+                census_enabled = verifier.hardening.load()["node_census"]
+                if census_sources and census_enabled:
+                    self.assertEqual(emit_census.call_args.args[0]["renamed"], ["tests/test_a.py::test_renamed"])
+                if not census_enabled:
+                    emit_census.assert_not_called()
                 if verifier.hardening.load()["canaries"]:
                     canaries.verify_directory.assert_called_once_with(
                         reports, allow_product_errors=True, partial=False, allow_retry=first_attempt_gate(plan))
@@ -1590,9 +1740,11 @@ setattr(sys.modules[__name__], "pytest_" + "runtest_makereport", forged)
             for path in quarantine_paths:
                 self.assertEqual({revision for revision, name in reads if name == path},
                                  {base} if release else {base, candidate})
+            source_reads = [(revision, name) for revision, name in reads if name not in policy.LISTS]
+            self.assertEqual(source_reads, [(base, "tests/test_a.py"), (candidate, "tests/test_a.py")]
+                             if census_sources and census_enabled else [])
             self.assertTrue(all(revision == base for revision, name in reads
-                                if name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
-            self.assertTrue(all(name in policy.LISTS for _, name in reads))
+                                if name in policy.LISTS and name not in quarantine_paths | {policy.KNOWN, 'ci/removed-tests.json'}))
             return fetched.call_args_list
 
 
@@ -1724,6 +1876,59 @@ class BootstrapControlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verifier.bootstrap_verdict({'replicas':replicas}, Path('.'), Path('.'), 'b'*40,
                                                'a'*40, 'a'*40, maker, {'canaries':False,'node_census':False})
+
+    def test_bootstrap_checks_new_removal_rows_against_collected_tests(self):
+        import make_known_failures as maker
+        base, head = "a" * 40, "b" * 40
+        source = "tests/test_a.py"
+        old, renamed, kept = (f"{source}::test_{name}" for name in ("old", "renamed", "kept"))
+        removed_code = b"def test_kept():\n    assert True\n"
+        before_code = b"def test_old():\n    assert True\n\n" + removed_code
+        renamed_code = before_code.replace(b"test_old", b"test_renamed")
+        old_ledger = b'{"schema":1,"removed":[]}'
+        empty = b'{"schema":2,"removed":[],"removed_nodes":[]}'
+
+        def removal(node):
+            return json.dumps({"schema": 2, "removed": [], "removed_nodes": [
+                {"node": node, "owner": "test-owner", "reason": "Reviewed removal"}]}).encode()
+
+        cases = (
+            ("initial_kept", None, removal(kept), renamed_code, {renamed, kept}, "only add nodes"),
+            ("initial_renamed", None, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("appended_renamed", empty, removal(old), renamed_code, {renamed, kept}, "only add nodes"),
+            ("unlisted_renamed", None, empty, renamed_code, {renamed, kept}, "Unlisted disappeared"),
+            ("initial_removed", None, removal(old), removed_code, {kept}, None),
+            ("existing_reviewed", removal(old), removal(old), removed_code, {kept}, None),
+            ("legacy_unchanged", old_ledger, old_ledger, before_code, {old, kept}, None),
+        )
+        for name, previous, candidate, after_code, collected, refusal in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+                root = Path(folder)
+                files = {(head, policy.KNOWN): None, (base, source): before_code, (head, source): after_code,
+                         (base, "ci/removed-tests.json"): previous, (head, "ci/removed-tests.json"): candidate}
+                runs = [{node: "passed" for node in collected}] * 2
+                def git(*args):
+                    if args[0] == "diff":
+                        return b".github/scripts/trusted_ci.py\0ci/removed-tests.json\0tests/test_a.py\0"
+                    return b"tests/test_a.py\0"
+                with patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}), \
+                     patch.object(policy, "read_file", side_effect=lambda revision, path: files[revision, path]) as read, \
+                     patch.object(verifier, "git", side_effect=git), \
+                     patch.object(node_census, "base_nodes", return_value={old, kept}), \
+                     patch.object(maker, "collect_reports", return_value=runs):
+                    args = ({"replicas": [1, 2], "tree": "c" * 40}, root, root / "out", head, base, base,
+                            maker, {"canaries": False, "node_census": True})
+                    if refusal is None:
+                        verifier.bootstrap_verdict(*args)
+                    else:
+                        with self.assertRaisesRegex(ValueError, refusal):
+                            verifier.bootstrap_verdict(*args)
+                self.assertIn((base, "ci/removed-tests.json"), [call.args for call in read.call_args_list])
+                self.assertEqual((root / "out/verdict.json").is_file(), refusal is None)
+                if refusal is None:
+                    census = json.loads((root / "out/node-census.json").read_bytes())
+                    self.assertEqual(census["removed"], sorted({old, kept} - collected))
+                    self.assertEqual(census["renamed"], [])
 
 
     def test_findings_request_the_control_label_only_for_tier1_rows(self):

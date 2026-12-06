@@ -141,20 +141,33 @@ def receipt_reply(db, actor, body):
         if row.status not in {"active", "waiting"} or aware(row.expires_at) <= m.now():
             current["payload"] = {}
         saved.update(_project(db, actor, row, current))
+    from .availability import request_decision_reason
     from .wishes import outcome_reasons
 
-    def project_wishes(part):
+    def project_withdrawal(part, source):
+        if (part.get("status") == "withdrawn" and "decision_reason" in part
+                and {"created_by", "person_id", "decided_by"} <= source.keys()):
+            part["decision_reason"] = request_decision_reason(actor, SimpleNamespace(
+                status=part["status"], decision_reason=part["decision_reason"],
+                details=part.get("details") or source.get("details")))
+
+    def project_records(part):
         if isinstance(part, dict):
+            project_withdrawal(part, part)
+            if isinstance(source := part.get("record"), dict):
+                for delta in (part.get("before"), part.get("after")):
+                    if isinstance(delta, dict):
+                        project_withdrawal(delta, source)
             for key, value in part.items():
                 if key == "outcome_reasons":
                     part[key] = outcome_reasons(actor, value)
                 else:
-                    project_wishes(value)
+                    project_records(value)
         elif isinstance(part, list):
             for value in part:
-                project_wishes(value)
+                project_records(value)
 
-    project_wishes(result)
+    project_records(result)
     return result
 
 
@@ -255,6 +268,9 @@ def _owned(db, actor, staged_id, owner_only=False):
 
 
 def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
+    from .audit_log import BULK_MIXED_WITHDRAWAL_REASON
+    from .bulk import replace_withdrawal_reasons, withdrawal_batch_reason
+
     value = s.BulkApply.model_validate(payload)
     options = limits(db, actor, settings)
     require(not value.selection, "BULK_SELECTION_UNRESOLVED", "Resolve the selection before staging changes")
@@ -262,6 +278,9 @@ def keep(db, actor, payload, settings, review_role=None, *, owner_id=None):
             f"A staged change supports at most {options['bulk_max_items']} items")
     saved = value.model_dump(mode="json")
     saved.update(only=None, apply_ready_only=False, staged_id=None)
+    if reason := withdrawal_batch_reason(saved, saved["items"]):
+        shared = saved["reason"] if reason == BULK_MIXED_WITHDRAWAL_REASON else None
+        replace_withdrawal_reasons(saved, reason, shared)
     moment = m.now()
     row = m.BulkStaged(department_id=actor.department_id, owner_id=owner_id or actor.identity_id, payload=saved,
         created_at=moment, expires_at=moment + timedelta(days=options["bulk_staged_days"]),

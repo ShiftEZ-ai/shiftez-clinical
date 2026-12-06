@@ -1,5 +1,6 @@
 """Current operational absences are separate from immutable issued publication facts."""
 import json
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -78,10 +79,10 @@ def update_duty(h, workspace, row, **changes):
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
 
 
-def two_person_duty_amendment(h):
+def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+03:00'):
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
-    draft = h.shift(h.workspace(), typ=typ, people=h.seed['people'][:2])['workspace']
+    draft = h.shift(h.workspace(), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
     pub = h.publish(draft)['publication_id']
     amendment = h.workspace('Leave cover amendment', base=pub)
     return pub, h.lifecycle(amendment, 'validate')['workspace']
@@ -138,6 +139,35 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     assert fix['summary']['must'] == 0
     assert fix['summary']['places_filled'] == fix['summary']['places_total'] == 2
     assert frozen(h, pub) == before
+
+
+@pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
+def test_partial_leave_checks_unchanged_amendment_duty(h, submitted):
+    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    _, amendment = two_person_duty_amendment(h, end=duty_end)
+    if submitted:
+        amendment = h.lifecycle(amendment, 'submit')['workspace']
+    [duty] = h.detail(amendment)['shifts']
+    role = 'approver' if submitted else 'coordinator'
+    url = f"/api/workspaces/{amendment['id']}"
+    assert h.get(role, url + '/fix-list')['summary']['places_open'] == 0
+    absence(h, 'leave', start=leave_start, end=duty_end)
+
+    view = h.get(role, url + ('/review' if submitted else ''))
+    assert view['change_diff']['sessions'] == []
+    assert view['health']['fresh'] and view['health']['summary']['places_open'] == 1
+    window = h.get(role, url + '/parts?part=validation&start=2026-10-04&end=2026-10-05')
+    for rows in (view['workspace']['validation']['findings'], window['items']):
+        findings = [f for f in finding_observations({'findings': rows})
+                    if f['shift_id'] == duty['id'] and f['severity'] == 'error']
+        for code, person in (('UNAVAILABLE', h.seed['people'][0]), ('COVERAGE_GAP', None)):
+            assert {(aware(f['start']), aware(f['end'])) for f in findings
+                    if f['code'] == code and f.get('person_id') == person} == {(aware(leave_start), aware(duty_end))}
+    fix = h.get(role, url + '/fix-list')
+    assert fix['summary']['places_open'] == 1
+    assert fix['summary']['places_filled'] == 1 and fix['summary']['places_total'] == 2
+    must = [cause for cause in fix['causes'] if cause['level'] == 'must']
+    assert {'UNAVAILABLE', 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
 
 
 def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
@@ -429,6 +459,221 @@ def test_amendment_and_review_show_a_lost_named_lead(h):
 def test_amendment_and_review_show_a_changed_person_cover_line(h):
     amendment, change = _person_cover_amendment(h)
     _assert_role_on_amendment_and_review(h, amendment, change, 'SCOPED_COVERAGE_GAP')
+
+
+@pytest.mark.parametrize('case', ['tag', 'skill_gain', 'skill_loss', 'same_group'])
+def test_ordered_lead_group_changes_recheck_published_duties(h, case):
+    from .test_rule_catalogue_api import approve, line, person, propose
+
+    lead, colleague = h.seed['people'][:2]
+    if case == 'tag':
+        tag = h.configure('tags', {'name': 'Priority lead group', 'labels': ['people']})['record']
+        condition = {'field': 'tags', 'values': [tag['name']]}
+    else:
+        skill = h.configure('capabilities', {'name': 'Priority lead skill', 'starts_on': '2026-10-01'})['record']
+        grant = h.command('credentialer', 'grant.create', {
+            'person_id': colleague, 'capability_id': skill['id'],
+            'starts_on': '2026-10-07' if case == 'skill_gain' else '2026-10-01',
+            'evidence': 'Synthetic lead skill evidence',
+        })['record']
+        condition = {'field': 'capability_ids', 'values': [skill['id']]}
+    group = {'conditions': [condition]}
+    order = {
+        'tag': [group, person(lead), person(colleague)],
+        'skill_gain': [group, person(lead)],
+        'skill_loss': [person(lead), group],
+        'same_group': [person(lead), person(colleague), group],
+    }[case]
+    approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
+        numbers={'min': {'value': 1, 'level': 'mandatory'}},
+        settings={'team_lead_requirement': {'selection_order': order}})])['record'])
+
+    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    draft = h.shift(h.workspace())['workspace']
+    issued = h.shift(draft, start, end,
+                     people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
+    publication = h.publish(issued['workspace'])['publication_id']
+    amendment = h.workspace(base=publication)
+    duty = next(row for row in h.detail(amendment)['shifts'] if aware(row['start']) == aware(start))
+
+    if case == 'tag':
+        h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': colleague}],
+            'reason': 'Apply the priority lead tag'}, tag['id'], tag['revision'])
+    else:
+        if case == 'skill_gain':
+            impact = h.command('credentialer', 'grant.update_dates', {
+                'starts_on': '2026-10-06', 'reason': 'Extend synthetic lead skill dates',
+            }, grant['id'], grant['revision'])['published_impact']
+        else:
+            impact = _remove_cover_grant(h, (grant['id'], grant['revision']), revoke=True)['published_impact']
+        expected_hits = [] if case == 'same_group' else [(publication, issued['shift_id'], colleague)]
+        assert impact['count'] == len(expected_hits)
+        assert [(row['publication_id'], row['shift_id'], row['person_id'])
+                for row in impact['sessions']] == expected_hits
+
+    validation = h.lifecycle(amendment, 'validate')['validation']
+    assert validation['scope'] == 'published_changes'
+    assert validation['retained_checks']['session_count'] == (2 if case == 'same_group' else 1)
+    displaced = case in {'tag', 'skill_gain'}
+    assert validation['valid'] == (not displaced)
+    findings = {(f['shift_id'], f['person_id']) for f in finding_observations(validation)
+                if f['code'] == 'LEAD_NOT_QUALIFIED' and f['severity'] == 'error'}
+    assert findings == ({(duty['id'], lead)} if displaced else set())
+
+
+def _publish_grant_lead_duty(h, lead, colleague, skills, *, ordered=True):
+    from .test_rule_catalogue_api import approve, line, person, propose
+
+    group = {'conditions': [*person(colleague)['conditions'], {'field': 'capability_ids', 'op': 'all', 'values': skills}]}
+    settings = {'selection_order': [group, person(lead)]} if ordered else {}
+    approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
+        numbers={'min': {'value': 1, 'level': 'mandatory'}},
+        settings={'team_lead_requirement': settings})])['record'])
+    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    draft = h.shift(h.workspace())['workspace']
+    issued = h.shift(draft, start, end,
+                     people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
+    return h.publish(issued['workspace'])['publication_id'], issued['shift_id'], start
+
+
+def _lead_skills(h, names):
+    return [h.configure('capabilities', {'name': name, 'starts_on': '2026-10-01'})['record']['id'] for name in names]
+
+
+def _revoked_lead_grant(h, payload):
+    grant = h.command('credentialer', 'grant.create', payload)['record']
+    return h.command('credentialer', 'grant.revoke', {'ends_on': None, 'reason': 'Withdraw skill evidence'},
+                     grant['id'], grant['revision'])['record']
+
+
+@contextmanager
+def _grant_duty_reads(h):
+    reads = []
+
+    def sql(_connection, _cursor, statement, *_):
+        if 'FROM shifts JOIN assignments' in statement:
+            reads.append(statement)
+
+    engine = h.app.state.engine
+    event.listen(engine, 'before_cursor_execute', sql)
+    try:
+        yield reads
+    finally:
+        event.remove(engine, 'before_cursor_execute', sql)
+
+
+@pytest.mark.parametrize('action', ['create', 'restore', 'bulk_create'])
+def test_grant_activation_reports_displaced_published_lead_and_notifies_coordinators(h, action):
+    from .test_be16_published import notify
+
+    lead, colleague = h.seed['people'][:2]
+    names = ['Priority lead skill', 'Second lead skill'] if action == 'bulk_create' else ['Priority lead skill']
+    skills = _lead_skills(h, names)
+    dates = {'starts_on': '2026-10-01', 'evidence': 'Synthetic lead skill evidence'}
+    payload = {**dates, 'person_id': colleague, 'capability_id': skills[0]}
+    if action == 'restore':
+        revoked = _revoked_lead_grant(h, payload)
+    publication, shift_id, start = _publish_grant_lead_duty(h, lead, colleague, skills)
+    amendment = h.workspace(base=publication)
+    duty = next(row for row in h.detail(amendment)['shifts'] if aware(row['start']) == aware(start))
+
+    if action == 'restore':
+        result = h.command('credentialer', 'grant.restore', {
+            'starts_on': dates['starts_on'], 'ends_on': None, 'reason': 'Reinstate reviewed skill evidence',
+        }, revoked['id'], revoked['revision'])
+    elif action == 'bulk_create':
+        bulk_payload = {**dates, 'person_ids': [colleague, lead], 'capability_ids': skills,
+                        'reason': 'Grant both priority skills'}
+        h.client('credentialer')
+        with _grant_duty_reads(h) as reads:
+            result = h.command('credentialer', 'grant.bulk_create', bulk_payload)
+        assert len(result['created']) == len(skills) * 2
+        assert len(reads) == 1
+        repeated = h.command('credentialer', 'grant.bulk_create', bulk_payload)
+        assert repeated['created'] == [] and 'published_impact' not in repeated
+    else:
+        result = h.command('credentialer', 'grant.create', payload)
+
+    impact = result['published_impact']
+    assert impact['count'] == 1
+    assert [(row['publication_id'], row['shift_id'], row['person_id']) for row in impact['sessions']] == [
+        (publication, shift_id, colleague)]
+    grant = result['created'][0] if action == 'bulk_create' else result['record']
+    with transaction(h.app.state.engine) as db:
+        notices = list(db.scalars(select(m.Outbox).where(m.Outbox.kind == 'credential_impact')))
+        assert [notice.payload['person_id'] for notice in notices] == [colleague]
+    notice = notify(h, f"credential-impact:{grant['id']}:{grant['revision']}", 'coordinator')
+    assert notice['published_impact'] == impact
+    validation = h.lifecycle(amendment, 'validate')['validation']
+    assert not validation['valid']
+    assert {(f['shift_id'], f['person_id']) for f in finding_observations(validation)
+            if f['code'] == 'LEAD_NOT_QUALIFIED' and f['severity'] == 'error'} == {(duty['id'], lead)}
+
+
+@pytest.mark.parametrize('ordered', [True, False])
+@pytest.mark.parametrize('kind', ['grant.create', 'grant.restore'])
+def test_bulk_apply_grants_share_published_impact_reads_and_see_prior_items(h, monkeypatch, kind, ordered):
+    from apps.api import snapshots
+
+    lead, colleague = h.seed['people'][:2]
+    skills = _lead_skills(h, ['Priority lead skill', 'Second lead skill'])
+    dates = {'starts_on': '2026-10-01', 'ends_on': None}
+    payloads = [{**dates, 'person_id': colleague, 'capability_id': skill, 'evidence': 'Synthetic lead skill evidence'}
+                for skill in skills]
+    if kind == 'grant.restore':
+        revoked = [_revoked_lead_grant(h, payload) for payload in payloads]
+        items = [{'target_id': grant['id'], 'expected_revision': grant['revision'], 'payload': dates} for grant in revoked]
+    else:
+        items = [{'payload': payload} for payload in payloads]
+    publication, shift_id, _ = _publish_grant_lead_duty(h, lead, colleague, skills, ordered=ordered)
+    h.client('credentialer')
+    reads = {'scheduling_rule_inputs': 0, 'snapshot_inputs': 0, 'domain_snapshot': 0}
+
+    def count(name):
+        read = getattr(snapshots, name)
+
+        def counted(*args, **kwargs):
+            reads[name] += 1
+            return read(*args, **kwargs)
+
+        monkeypatch.setattr(snapshots, name, counted)
+
+    for name in ('scheduling_rule_inputs', 'snapshot_inputs', 'domain_snapshot'):
+        count(name)
+
+    with _grant_duty_reads(h) as duty_reads:
+        result = h.command('credentialer', 'bulk.apply',
+                           {'item_kind': kind, 'items': items, 'reason': 'Record both priority skills'})
+    assert result['counts']['changed'] == 2
+    first, second = [item['results'][0]['published_impact'] for item in result['items']]
+    assert first == {'count': 0, 'sessions': []}
+    assert second['count'] == int(ordered)
+    if ordered:
+        assert [(row['publication_id'], row['shift_id'], row['person_id']) for row in second['sessions']] == [
+            (publication, shift_id, colleague)]
+    else:
+        assert second['sessions'] == []
+    assert len(duty_reads) == int(ordered)
+    assert reads == {'scheduling_rule_inputs': 1, 'snapshot_inputs': int(ordered),
+                     'domain_snapshot': int(ordered)}
+
+
+def test_bulk_grant_impact_refreshes_after_clinic_eligibility_ends(h):
+    lead, colleague = h.seed['people'][:2]
+    skills = _lead_skills(h, ['Priority lead skill', 'Second lead skill'])
+    _publish_grant_lead_duty(h, lead, colleague, skills)
+    with transaction(h.app.state.engine) as db:
+        eligibility = db.scalar(select(m.Eligibility).where(
+            m.Eligibility.person_id == colleague, m.Eligibility.service_id == h.seed['services'][0]))
+        end_eligibility = {'item_kind': 'eligibility.end', 'target_id': eligibility.id,
+                           'expected_revision': eligibility.revision, 'payload': {'ends_on': '2026-10-06'}}
+    first, second = [{'item_kind': 'grant.create', 'payload': {'starts_on': '2026-10-01', 'person_id': colleague,
+                      'capability_id': skill, 'evidence': 'Synthetic lead skill evidence'}} for skill in skills]
+    result = h.command('credentialer', 'bulk.apply',
+                       {'items': [first, end_eligibility, second], 'reason': 'Update both skills and clinic permission'})
+    assert result['counts']['changed'] == 3
+    impacts = [item['results'][0]['published_impact'] for item in result['items']]
+    assert [impact['count'] for impact in impacts] == [0, 1, 0]
 
 
 def test_grant_revoke_returns_published_impact_for_duties_that_used_it(h):
