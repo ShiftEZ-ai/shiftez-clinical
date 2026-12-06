@@ -29,7 +29,7 @@ def test_planner_granted_against_and_unaffected_wishes(h, kind, matching, effect
     extra = {'assignment_type_id': typ} if 'shift_type' in kind else {}
     saved = wish(h, '2026-10-05', kind=kind, note='Private wish note', **extra)['wish']
     elsewhere = wish(h, '2026-10-06', kind='prefer_on')['wish']
-    w = h.shift(h.workspace(), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(h.workspace(), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[person, other])['workspace']
     detail = h.detail(w)
     people = {p['person_id']: p for p in detail['shifts'][0]['participants']}
@@ -56,8 +56,8 @@ def test_planner_granted_against_and_unaffected_wishes(h, kind, matching, effect
 ])
 def test_planner_pattern_wishes_load_without_per_day_marks(h, kind, limit, outcome):
     saved = wish(h, '2026-10-04', last='2026-10-10', kind=kind, limit=limit)['wish']
-    w = h.shift(h.workspace(), start='2026-10-09T08:00:00+03:00',
-                end='2026-10-09T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(), start='2026-10-09T08:00:00+02:00',
+                end='2026-10-09T12:00:00+02:00')['workspace']
     detail = h.detail(w)
     assert detail['wishes'][0]['id'] == saved['id']
     assert detail['wishes'][0]['draft_outcome'] == {
@@ -105,7 +105,7 @@ def test_directional_type_markers_and_current_outcome_are_distinct(h):
                                                'definition': {}})['record']['id']
     saved = wish(h, '2026-10-04', last='2026-10-05', kind='prefer_shift_type', assignment_type_id=preferred)['wish']
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-04T14:00:00+03:00', end='2026-10-04T18:00:00+03:00', typ=preferred)['workspace']
+    w = h.shift(w, start='2026-10-04T14:00:00+02:00', end='2026-10-04T18:00:00+02:00', typ=preferred)['workspace']
     detail = h.detail(w)
     assert [s['participants'][0]['wish_effects'] for s in detail['shifts']] == [
         [{'wish_id': saved['id'], 'effect': 'against'}], [{'wish_id': saved['id'], 'effect': 'grants'}]]
@@ -120,10 +120,10 @@ def test_wish_markers_use_participant_local_start_day_for_overnight_work():
     data = {'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-06'},
             'wishes': [{'id': 'w', 'person_id': 'p', 'kind': 'prefer_off',
                         'first_day': '2026-10-05', 'last_day': '2026-10-05'}],
-            'shifts': [{'assignment_type_id': 'type', 'cancelled': False, 'start': '2026-10-04T20:00:00Z',
-                        'participants': [{'person_id': 'p', 'start': '2026-10-04T21:30:00Z',
-                                          'end': '2026-10-05T03:00:00Z'}]}]}
-    planner_effects(data, 'Asia/Riyadh')
+            'shifts': [{'assignment_type_id': 'type', 'cancelled': False, 'start': '2026-10-04T21:00:00Z',
+                        'participants': [{'person_id': 'p', 'start': '2026-10-04T22:30:00Z',
+                                          'end': '2026-10-05T04:00:00Z'}]}]}
+    planner_effects(data, 'Etc/GMT-2')
     assert data['shifts'][0]['participants'][0]['wish_effects'] == [{'wish_id': 'w', 'effect': 'against'}]
     assert data['wishes'][0]['draft_outcome'] == {'outcome': 'declined', 'honoured_days': 0, 'total_days': 1}
 
@@ -139,8 +139,8 @@ def test_draft_wish_outcomes_count_official_work_but_exclude_amended_and_alterna
         from tests.test_series_reconciliation import materialise
         alternative = materialise(h, reviewed(h, candidate(h)), alternative)
     else:
-        alternative = h.shift(alternative, start='2026-10-05T08:00:00+03:00',
-                              end='2026-10-05T12:00:00+03:00')['workspace']
+        alternative = h.shift(alternative, start='2026-10-05T08:00:00+02:00',
+                              end='2026-10-05T12:00:00+02:00')['workspace']
     empty = h.workspace('Draft with published context')
     detail = h.detail(empty)
     outcomes = {w['id']: w['draft_outcome']['outcome'] for w in detail['wishes']}
@@ -227,7 +227,7 @@ def test_window_pages_carry_only_visible_wishes_and_keep_participant_marks(h):
     person, other = h.seed['people'][:2]
     saved = wish(h, '2026-10-05', kind='prefer_off', note='Private wish note')['wish']
     outside = wish(h, '2026-10-06', kind='prefer_off')['wish']
-    w = h.shift(h.workspace(), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(h.workspace(), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[person, other])['workspace']
     detail = h.detail(w)
     client = h.client('coordinator')

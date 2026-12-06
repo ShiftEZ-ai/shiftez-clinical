@@ -9,10 +9,10 @@ from packages.domain.reports import calendar_feed, event_calendar
 
 
 def occurrence(**changes):
-    return {"id": "canonical-occurrence", "revision": 3, "created_at": "2026-10-01T09:00:00+03:00", "heading": "Clinical discussion",
+    return {"id": "canonical-occurrence", "revision": 3, "created_at": "2026-10-01T09:00:00+02:00", "heading": "Clinical discussion",
         "description": "Agenda; questions\nDiscussion", "place": "Teaching room", "attendance": "optional",
-        "cancelled": False, "online_url": "https://example.test/join", "start": "2026-10-04T09:00:00+03:00",
-        "end": "2026-10-04T10:00:00+03:00", **changes}
+        "cancelled": False, "online_url": "https://example.test/join", "start": "2026-10-04T09:00:00+02:00",
+        "end": "2026-10-04T10:00:00+02:00", **changes}
 
 
 def draft(**changes):
@@ -48,16 +48,16 @@ def test_message_id_uses_configured_domain_without_dns(monkeypatch, sender, doma
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_event_invitation_matches_feed_uid_revision_times_and_cancellation(cancelled):
-    event = occurrence(cancelled=cancelled, rrule="FREQ=WEEKLY;COUNT=4", exdates=["2026-10-11T09:00:00+03:00"])
+    event = occurrence(cancelled=cancelled, rrule="FREQ=WEEKLY;COUNT=4", exdates=["2026-10-11T09:00:00+02:00"])
     message = draft(event=event)
     attachment, = message.iter_attachments()
     method = "CANCEL" if cancelled else "REQUEST"
     assert attachment.get_content_type() == "text/calendar" and attachment.get_param("method") == method
     invitation = attachment.get_content().replace("\r\n ", "")
     feed = calendar_feed([], "person", "Schedule", events=[event]).replace("\r\n ", "")
-    assert "DTSTAMP:20261001T060000Z" in feed
-    for prop in ["UID:event-canonical-occurrence@rota.invalid", "SEQUENCE:3", "DTSTART:20261004T060000Z",
-                 "DTEND:20261004T070000Z", "RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20261011T060000Z",
+    assert "DTSTAMP:20261001T070000Z" in feed
+    for prop in ["UID:event-canonical-occurrence@rota.invalid", "SEQUENCE:3", "DTSTART:20261004T070000Z",
+                 "DTEND:20261004T080000Z", "RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE:20261011T070000Z",
                  "STATUS:" + ("CANCELLED" if cancelled else "CONFIRMED")]:
         assert prop in invitation and prop in feed
     assert f"METHOD:{method}" in invitation and "ORGANIZER:mailto:organiser@example.test" in invitation
@@ -65,7 +65,7 @@ def test_event_invitation_matches_feed_uid_revision_times_and_cancellation(cance
 
 
 def test_expanded_recurrence_uses_each_feed_uid_and_single_recipient_attendee():
-    events = [occurrence(), occurrence(id="next-occurrence", start="2026-10-11T09:00:00+03:00", end="2026-10-11T10:00:00+03:00")]
+    events = [occurrence(), occurrence(id="next-occurrence", start="2026-10-11T09:00:00+02:00", end="2026-10-11T10:00:00+02:00")]
     message = draft(events=events, recipients=["one@example.test"], draft=False)
     assert message["X-Unsent"] is None
     invitations = [part.get_content() for part in message.iter_attachments()]

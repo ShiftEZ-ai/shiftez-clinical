@@ -252,7 +252,7 @@ def test_shared_and_separate_clinic_duties_have_the_same_counts_after_publicatio
     saved = h.policy(rule, scope={'person_ids': [a]}, severity='advisory')
     workspace = h.workspace()
     for day, services in ((4, clinics), (5, clinics[:1]), (6, clinics[1:])):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.command('coordinator', 'shift.create', {
             'workspace_id': workspace['id'], 'assignment_type_id': typ, 'location_id': h.seed['locations'][0],
             'service_ids': services, 'start': start, 'end': end,
@@ -299,8 +299,8 @@ def test_dated_fairness_scope_counts_the_same_work_and_days_before_and_after_pub
                       'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, scope=scope, severity='advisory')
     workspace = h.workspace()
     for day in (4, 5, 8):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     data = h.snapshot(workspace)
     goal = next(goal for goal in data['policies'] if goal['id'] == saved['id'])
     [before] = f.goal_report(data, goal)['people']

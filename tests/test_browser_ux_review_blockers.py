@@ -127,7 +127,7 @@ def _advisory_rota(h, name, start='2026-10-04', end='2026-10-11'):
     rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.workspace(name, start, end)
     for day in (4, 5, 6):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[alex])['workspace']
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace'], rule
 
 
@@ -157,7 +157,7 @@ def test_published_footer_health_reads_the_stored_check_in_every_view(browser, l
 def test_schedule_opens_on_the_rota_covering_today_and_views_keep_the_source(browser, live_server, h):
     """S-03/S-04: today is covered by a published rota, so the Schedule opens on it (not on a future draft), and Year and
     Week keep showing it; the draft is one choice away in the draft switcher."""
-    today = h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+03:00', '2026-10-01T12:00:00+03:00')['workspace']
+    today = h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+02:00', '2026-10-01T12:00:00+02:00')['workspace']
     h.publish(h.detail(today)['workspace'])
     future = h.workspace('Future draft', '2026-11-01', '2026-11-08')
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -176,7 +176,7 @@ def test_schedule_opens_on_the_rota_covering_today_and_views_keep_the_source(bro
 def test_a_draft_covering_today_opens_on_todays_week(browser, live_server, h):
     """S-04: the draft chosen because it covers today opens on today's week, not on its own first week. "Today" is the
     suite's clock (packages.domain.time.now, pinned by tests/conftest.py) in the department's zone."""
-    today = clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    today = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
     w = h.workspace('Covers today and more', (today - timedelta(days=13)).isoformat(), (today + timedelta(days=22)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -258,7 +258,7 @@ def test_published_warnings_are_the_one_issue_list(browser, live_server, h):
 def test_rule_detail_measures_the_rota_covering_today_and_says_when_a_draft_is_empty(browser, live_server, h):
     """RU-02: the rule sheet reports on the draft covering today, not the empty draft open on the Schedule."""
     rule = h.policy({'kind': 'max_hours', 'hours': 12, 'window': 'day'})
-    h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+03:00', '2026-10-01T12:00:00+03:00')
+    h.shift(h.workspace('Covers today', '2026-09-27', '2026-10-04'), '2026-10-01T08:00:00+02:00', '2026-10-01T12:00:00+02:00')
     empty = h.workspace('Empty later', '2026-11-01', '2026-11-08')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

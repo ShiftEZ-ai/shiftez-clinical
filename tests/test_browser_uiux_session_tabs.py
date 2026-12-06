@@ -10,7 +10,7 @@ pytestmark=pytest.mark.browser
 
 
 def test_session_tabs_keyboard_panel_relationships_lazy_reads_and_save_reload(browser,live_server,h):
-    w=h.shift(h.workspace(),start='2026-10-04T09:00:00+03:00',end='2026-10-04T12:30:00+03:00')['workspace']
+    w=h.shift(h.workspace(),start='2026-10-04T09:00:00+02:00',end='2026-10-04T12:30:00+02:00')['workspace']
     original=h.detail(w)['shifts'][0]
     context,page=sign_in(browser,live_server,'coordinator')
     reads=[];errors=[]
@@ -75,7 +75,7 @@ def test_session_tabs_keyboard_panel_relationships_lazy_reads_and_save_reload(br
 
 def test_session_tabs_steps_preference_short_form_fallback_saves_exact_values(browser,live_server,h):
     # This editor has two sections; an old saved "steps" preference changes nothing (forms are all on one page).
-    w=h.shift(h.workspace(),start='2026-10-04T15:15:00+03:00',end='2026-10-04T18:45:00+03:00')['workspace']
+    w=h.shift(h.workspace(),start='2026-10-04T15:15:00+02:00',end='2026-10-04T18:45:00+02:00')['workspace']
     original=h.detail(w)['shifts'][0]
     context,page=sign_in(browser,live_server,'coordinator')
     try:

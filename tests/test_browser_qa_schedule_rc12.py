@@ -122,7 +122,7 @@ def test_copying_a_rota_with_no_sessions_says_so(browser, live_server, h):
 
 def test_one_step_approval_does_not_promise_further_reviews_and_the_footer_counts_the_week(browser, live_server, h):
     w = h.shift(h.workspace('Two weeks', '2026-10-04', '2026-10-18'))['workspace']
-    w = h.shift(w, '2026-10-12T08:00:00+03:00', '2026-10-12T12:00:00+03:00')['workspace']  # the second week
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00')['workspace']  # the second week
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")

@@ -12,7 +12,7 @@ from tests.test_overtime_extra_cover import extra_type, place_extra_cover
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def rota(request, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     h = request.getfixturevalue(request.param)
     duty_type = extra_type(h)
     person = h.seed['people'][0]
@@ -105,7 +105,7 @@ def test_publish_with_no_late_mandatory_rule(rota, monkeypatch):
     submitted = h.lifecycle(draft, 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     _, approved_check, *review = review_evidence(h, approved)
-    published_at = freeze_clock(monkeypatch, aware('2026-10-04T00:01:00+03:00'))
+    published_at = freeze_clock(monkeypatch, aware('2026-10-04T00:01:00+02:00'))
     assert h.lifecycle(approved, 'publish')['publication_id']
     status, published_check, *recorded_review = review_evidence(h, approved)
     assert status == 'published' and recorded_review == review

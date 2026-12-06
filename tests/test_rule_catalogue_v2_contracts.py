@@ -319,17 +319,26 @@ def test_first_trainee_places_belong_to_allocation_order():
         {**distinct, 'numbers': {**distinct['numbers'], 'priority': {'value': 5, 'level': 'high'}}},
         id='allocation_order'))
     copies = expand({'id': uid(), 'definition': {'rule': both.model_dump(mode='json')}})
-    assert {copy['template_line']['slot']: (copy['definition']['rule']['first_trainee_places'],
+    assert {copy['template_line']['slot']: (copy['definition']['rule'].get('trainee_place'),
                                             copy['definition']['rule'].get('count', 'places'))
-            for copy in copies} == {'priority': (False, 'places'), 'session_priority': (True, 'distinct_trainees')}
+            for copy in copies} == {'priority': (None, 'places'), 'session_priority': (1, 'distinct_trainees')}
+    second_place = line(numbers={'session_priority': {'value': 10, 'level': 'medium'}},
+                        settings={'allocation_preference': {'trainee_place': 2}})
+    saved_second = s.CatalogueRule.model_validate(rule(second_place, id='allocation_order')).lines[0]
+    assert saved_second.settings['allocation_preference']['trainee_place'] == 2
     with pytest.raises(ValidationError):
         s.CatalogueRule.model_validate(rule(place, id='preferences'))
+    with pytest.raises(ValidationError):
+        s.CatalogueRule.model_validate(rule(second_place, id='preferences'))
     with pytest.raises(ValidationError):
         s.CatalogueRule.model_validate(rule(distinct, id='preferences'))
     with pytest.raises(ValidationError, match='require a session rank'):
         s.AllocationPreference.model_validate({'kind': 'allocation_preference', 'priority': 0,
                                                'first_trainee_places': True})
-    with pytest.raises(ValidationError, match='Counting distinct trainees requires first trainee places'):
+    with pytest.raises(ValidationError, match='require a session rank'):
+        s.AllocationPreference.model_validate({'kind': 'allocation_preference', 'priority': 0,
+                                               'trainee_place': 2})
+    with pytest.raises(ValidationError, match='Counting distinct trainees requires a trainee place'):
         s.AllocationPreference.model_validate({'kind': 'allocation_preference', 'priority': 0,
                                                'session_priority': 10, 'count': 'distinct_trainees'})
 

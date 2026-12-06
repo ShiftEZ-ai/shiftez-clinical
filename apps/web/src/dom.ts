@@ -2843,6 +2843,18 @@ export const capabilityForRole=(role:string)=>`ui.${role}` as Capability;
 /** Who holds a capability, for help text ("Developers and Auditors"). */
 export const holders=(p:Permission)=>CAPABILITIES[p].map(rolePlural).join(' and ');
 
+/** Keeps the selected tab fully inside a scrolling horizontal tab strip without scrolling the page vertically. */
+export function revealSelectedTab(strip:HTMLElement){
+  const tab=strip.querySelector<HTMLElement>('[role=tab][aria-selected="true"],.active');
+  if(!tab||!strip.isConnected||strip.scrollWidth<=strip.clientWidth)return;
+  const sr=strip.getBoundingClientRect(),tr=tab.getBoundingClientRect();
+  const cs=typeof getComputedStyle==='function'?getComputedStyle(strip):null;
+  const leftEdge=sr.left+(strip.clientLeft||0)+(cs?parseFloat(cs.paddingLeft)||0:0);
+  const rightEdge=sr.left+(strip.clientLeft||0)+strip.clientWidth-(cs?parseFloat(cs.paddingRight)||0:0);
+  if(tr.left<leftEdge)strip.scrollLeft+=Math.floor(tr.left-leftEdge);
+  else if(tr.right>rightEdge)strip.scrollLeft+=Math.ceil(tr.right-rightEdge);
+}
+
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
@@ -2854,8 +2866,10 @@ export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onS
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});
     list.append(tab);body.append(panel);return {key,tab,panel,build,built:false};});
   const show=(key:string)=>{for(const e of entries){const on=e.key===key;e.tab.setAttribute('aria-selected',String(on));e.tab.tabIndex=on?0:-1;e.panel.hidden=!on;
-    if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);};
+    if(on&&!e.built){e.panel.append(e.build());e.built=true;}}onSelect?.(key);
+    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>revealSelectedTab(list));};
   for(const e of entries)e.tab.addEventListener('click',()=>show(e.key));
+  observeSize(list,()=>revealSelectedTab(list));
   show(entries.some(e=>e.key===initial)?initial:entries[0].key);
   return el('div',{class:'page-tabs-wrap'},list,body);
 }

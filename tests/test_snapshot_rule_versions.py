@@ -73,7 +73,7 @@ def test_published_rule_pin_and_read_parity(h, monkeypatch):
     expired = h.policy({"kind": "max_hours", "hours": 40, "window": "week"}, severity="advisory")
     h.command("approver", "policy.retire", {"reason": "Retire before issue"}, expired["id"], expired["revision"])
     draft = h.shift(h.workspace("Issued rule fixture"))["workspace"]
-    draft = h.shift(draft, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")["workspace"]
+    draft = h.shift(draft, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")["workspace"]
     workspace = h.publish(draft)["workspace"]
     wid = workspace["id"]
     issued = h.snapshot(workspace)

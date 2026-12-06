@@ -135,8 +135,8 @@ def test_fractional_target_api_reports_score_and_cp_sat_use_the_same_target(h):
     assert saved['definition']['rule']['target_amount'] == 4.57
     workspace = h.workspace()
     for day in range(4, 9):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     validation = evaluate(data)
     rows = [row for row in validation['quota_report']['rows'] if row['policy_id'] == saved['id']]
