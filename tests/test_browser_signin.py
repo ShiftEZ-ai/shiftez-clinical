@@ -953,3 +953,31 @@ def test_institutional_recovery_tab_directs_the_user_back_after_a_problem(browse
         expect(page.get_by_role("status")).to_have_text(message)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("viewport", [{"width": 1440, "height": 900}, {"width": 390, "height": 844}])
+def test_wrong_password_error_sits_between_password_field_and_remember_me(browser, live_server, viewport):
+    """S-04 (WCAG 3.3.1): a wrong-password refusal sits directly under the password input, above Remember me."""
+    context = new_context(browser, viewport=viewport)
+    context.route("**/auth/login", lambda route: route.fulfill(status=401, content_type="application/json", body=json.dumps(
+        {"error": {"code": "INVALID_LOGIN", "message": "Unable to sign in with these credentials", "details": None}})))
+    try:
+        page = open_app(context, live_server)
+        form = page.locator(".login-form")
+        form.get_by_label("Username or email", exact=True).fill("staff")
+        form.get_by_role("button", name="Continue", exact=True).click()
+        password = form.get_by_label("Password", exact=True)
+        remember = form.locator("label").filter(has_text="Remember me")
+        password.fill("not-the-right-password")
+        form.get_by_role("button", name="Sign in", exact=True).click()
+        error = form.locator("#login-error .notice.error")
+        expect(error).to_be_visible()
+        expect(error).to_have_attribute("role", "alert")
+        expect(password).to_have_attribute("aria-invalid", "true")
+        expect(password).to_have_attribute("aria-describedby", "login-error")
+        pw_box, err_box, rem_box = password.bounding_box(), error.bounding_box(), remember.bounding_box()
+        assert pw_box and err_box and rem_box
+        assert pw_box["y"] + pw_box["height"] <= err_box["y"] + 1, (pw_box, err_box)
+        assert err_box["y"] + err_box["height"] <= rem_box["y"] + 1, (err_box, rem_box)
+    finally:
+        context.close()
