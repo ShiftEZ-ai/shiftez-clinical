@@ -1583,7 +1583,7 @@ def goal_reports(data, groups=None, planned_values=None):
             for policies in (goal_groups(data) if groups is None else groups)]
 
 
-def quota_goal_reports(data, report=None):
+def quota_goal_reports(data, report=None, *, include_bounds=False):
     """Quota obligations keep their own findings; their targets share the same fairness report everywhere."""
     if report is None:
         from .quotas import evaluate_quotas
@@ -1598,11 +1598,14 @@ def quota_goal_reports(data, report=None):
     strengths = strengths_of(data)
     for key, rows in groups.items():
         values, weights, sources = defaultdict(lambda: [0.0, 0.0]), defaultdict(int), defaultdict(list)
+        bounds = defaultdict(list)
         for row in rows:
             pid = row['person_id']
             values[pid][0] += row['actual']
             values[pid][1] += row['amount']
             weights[pid] += strengths[row.get('strength', 'medium')]
+            if include_bounds and row.get('quota_bound'):
+                bounds[pid].append([row['quota_bound'], row['severity'], row.get('strength', 'medium')])
             sources[pid].append({'goal_id': quota_goal_id(row['policy_id'], quota_identity(row)),
                                 **{key: row.get(key) for key in ('line_id', 'line', 'slot')},
                                 'count_bucket': row.get('count_bucket', []),
@@ -1611,6 +1614,8 @@ def quota_goal_reports(data, report=None):
         people = [{'person_id': pid, 'prior': 0, 'planned': actual, 'actual': actual, 'expected': expected,
                    'low': expected, 'high': expected, 'cost': costs[pid],
                    'strengths': [source['strength'] for source in sources[pid]], 'sources': sources[pid],
+                   **({'quota_bounds': sorted(bounds[pid])} if include_bounds
+                      and len(bounds[pid]) == len(sources[pid]) else {}),
                    'status': 'within' if costs[pid] == 0 else 'above' if actual > expected else 'below'}
                   for pid, (actual, expected) in sorted(values.items())]
         first = rows[0]
@@ -1631,16 +1636,17 @@ def quota_goal_reports(data, report=None):
     return goals
 
 
-def evaluate_goals(data, add, quota_report=None):
+def evaluate_goals(data, add, quota_report=None, *, quota_only=False):
     """Validator findings: one advisory finding per person (or pair) outside the goal's band. Returns the reports."""
     reports = []
     names = lambda pid: data['people'].get(pid, {}).get('display_name', 'Someone')
-    policies = {policy['id']: policy for policy in data['policies'] + balance_goals(data)}
-    groups = goal_groups(data)
+    balance = [] if quota_only else balance_goals(data)
+    policies = {policy['id']: policy for policy in data['policies'] + balance}
+    groups = goal_groups(data, balance)
     if data.get('person_rule_subjects') is not None:
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
-    for report in goal_reports(data, groups) + quota_goal_reports(data, quota_report):
+    for report in goal_reports(data, groups) + quota_goal_reports(data, quota_report, include_bounds=True):
         policy = policies[report['policy_id']]
         reports.append(report)
         if report.get('applies_to_nobody'):
@@ -1650,14 +1656,16 @@ def evaluate_goals(data, add, quota_report=None):
             continue
         if report.get('workload_spread'):
             continue  # Workload spread keeps the former built-in's scoring-only behavior.
+        # Goal IDs already distinguish calendar fragments and quota windows, so the window is not part of the identity.
+        identity = {key: report[key] for key in ('goal_id', 'count_bucket') if key in report}
         for r in report['people']:
+            quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
                 aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
                 add('BALANCE_GOAL', f"{policy['name']}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}",
                     person=r['person_id'], severity='warning', rule=None if policy.get('builtin') else policy['id'],
-                    extra={'goal_id': report['goal_id'],
-                           **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
-                           **({'count_bucket': report['count_bucket']} if 'count_bucket' in report else {})})
+                    extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
+                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
         short = defaultdict(list)
         for r in report['pairs']:
             if r['status'] != 'within':
@@ -1666,7 +1674,5 @@ def evaluate_goals(data, add, quota_report=None):
             add('BALANCE_PAIR', f"{policy['name']}: {names(pid)} is below {rows[0]['expected']:g} with {len(rows)} partner"
                 f"{'s' if len(rows) > 1 else ''} ({', '.join(names(r['partner_id']) for r in rows[:3])}{'…' if len(rows) > 3 else ''})",
                 person=pid, severity='warning', rule=policy['id'],
-                extra={'goal_id': report['goal_id'],
-                       'partners': [{k: r[k] for k in ('partner_id', 'actual', 'expected')} for r in rows],
-                       **({'count_bucket': report['count_bucket']} if 'count_bucket' in report else {})})
+                extra={**identity, 'partners': [{k: r[k] for k in ('partner_id', 'actual', 'expected')} for r in rows]})
     return reports

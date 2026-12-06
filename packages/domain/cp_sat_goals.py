@@ -623,7 +623,7 @@ def _quantity(value):
     return Fraction(str(value)).limit_denominator(1_000_000)
 
 
-def _shared_lead_terms(model, data, shifts, leads):
+def _shared_lead_terms(model, data, shifts, leads, *, math=None):
     """Collapse duplicate lead variables for one concurrent-duty obligation."""
     if not leads:
         return leads
@@ -680,8 +680,11 @@ def _shared_lead_terms(model, data, shifts, leads):
             continue
         entries.sort(key=lambda item: item[0])
         canonical, variables = entries[0][0], [term for _, term in entries]
-        shared = model.new_bool_var('goal_shared_lead')
-        model.add_max_equality(shared, variables)
+        if math is None:
+            shared = model.new_bool_var('goal_shared_lead')
+            model.add_max_equality(shared, variables)
+        else:
+            shared = math.any(variables)
         terms[canonical] = shared
         for key, _ in entries[1:]:
             terms[key] = 0
