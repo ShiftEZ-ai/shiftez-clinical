@@ -342,8 +342,8 @@ def test_finished_model_and_incomplete_proposal_have_distinct_status_labels(clie
               'search_stop': {'reason': 'model_proven'},
               'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}}
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
-    assert 'Solver status: UNKNOWN' not in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'Stop reason: search finished, then the checks changed the proposal' in got and 'proven best' not in got
     assert "model ended OPTIMAL" in receipt_tip(client_modules, result)
 
@@ -364,7 +364,8 @@ def test_finished_model_and_incomplete_proposal_have_distinct_status_labels(clie
 ], ids=['candidate-with-gaps', 'validation-failed'])
 def test_solver_receipt_uses_unknown_final_outcome_for_diagnostic_candidates(client_modules, result):
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'diagnostic model:' not in got
     assert 'Stop reason' not in got
     assert 'proven best' not in got
@@ -380,7 +381,8 @@ def test_solver_receipt_reports_needs_more_time_as_unknown_with_diagnostic_model
                                'strict_status': None, 'optimality_proven': False},
     }
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'diagnostic model:' not in got
     assert 'search time used up' in got
     tip = receipt_tip(client_modules, result)
@@ -457,7 +459,8 @@ def test_solver_receipt_reports_valid_feasible_without_proven_best(client_module
                                'strict_status': None, 'optimality_proven': False},
     }}
     got = receipt(client_modules, job['result'])
-    assert 'Proposal status: FEASIBLE' in got
+    assert 'Solver status: FEASIBLE' in got
+    assert 'Proposal status:' not in got
     tip = receipt_tip(client_modules, job['result'])
     assert tip and 'OPTIMAL' in tip and 'not proven best' in tip
     assert 'diagnostic model:' not in got
@@ -498,6 +501,40 @@ def test_solver_receipt_falls_back_to_model_status_without_generation_outcome(cl
     })
     assert 'Solver status: OPTIMAL' in got
     assert 'Stop reason: proven best for these priorities' in got
+
+
+def test_unchanged_run_explains_when_kept_existing_assignments_blocked_improvement(client_modules):
+    got = run(client_modules, """
+const keptJob = {kind: 'generation', effective_options: {mode: 'fill_gaps'}, result: {status: 'candidate_feasible'}};
+const rebalanceJob = {kind: 'generation', effective_options: {mode: 'rebalance'}, result: {status: 'candidate_feasible'}};
+const groupKept = {kind: 'generation', generation_scope: {protection: 'keep_existing'}, result: {status: 'candidate_with_gaps'}};
+const groupRebalance = {kind: 'generation', generation_scope: {protection: 'rebalance_selected'}, result: {status: 'candidate_with_gaps'}};
+const facts = m.runFacts({
+  kind: 'generation',
+  result: {
+    status: 'candidate_feasible',
+    generation_outcome: {status: 'UNKNOWN', candidate: 'valid', optimality_proven: false},
+    fix_list_before: {summary: {must: 0, could: 3, places_open: 0}, causes: []},
+    fix_list_after: {summary: {must: 0, could: 3, places_open: 0}, causes: []},
+  },
+});
+const headKept = m.resultHead(facts, {changes: 0, scoreDelta: 0, kept: true});
+const headFree = m.resultHead(facts, {changes: 0, scoreDelta: 0, kept: false});
+console.log(JSON.stringify({
+  keptFlags: [m.keptExisting(keptJob), m.keptExisting(rebalanceJob), m.keptExisting(groupKept), m.keptExisting(groupRebalance)],
+  whyKept: m.nothingWhy(keptJob.result, m.keptExisting(keptJob)),
+  whyRebalance: m.nothingWhy(rebalanceJob.result, m.keptExisting(rebalanceJob)),
+  headKept: headKept.nodes[0].textContent,
+  headFree: headFree.nodes[0].textContent,
+}));
+""", None)
+    assert got['keptFlags'] == [True, False, True, False]
+    assert 'Existing assignments were kept' in got['whyKept']
+    assert 'Keep existing assignments' in got['whyKept']
+    assert got['whyRebalance'] == 'No change would improve this rota under the current rules and priorities.'
+    assert 'Existing assignments were kept' in got['headKept']
+    assert 'Keep existing assignments' in got['headKept']
+    assert 'Every place is filled' in got['headFree']
 
 
 def test_a_run_continued_past_a_conflict_counts_its_rules_broken(client_modules):
