@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from .time import aware, duration_hours, union_hours, local_midnight
 from .participation import presence_intervals
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
-from packages.contracts.schemas import TypeDefinition
+from packages.contracts.schemas import PWA_DETAIL_LEVELS, TypeDefinition
 
 METRIC_VERSION = "scheduled-v3"
 
@@ -491,8 +491,16 @@ def publication_duty_ids(history, person_id):
     return ids
 
 
-def calendar_feed(snapshots: list, person_id: str, name: str, *, events=()) -> str:
+# What a subscribed duty carries at each notification detail level; times always, never another person.
+CALENDAR_FEED_DETAIL = {'generic': frozenset(), 'event': frozenset({'type'}),
+                        'event_date': frozenset({'type', 'place', 'role'})}
+assert tuple(CALENDAR_FEED_DETAIL) == PWA_DETAIL_LEVELS
+
+
+def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, events=()) -> str:
     """A subscribed calendar: one person's duties across the current published rotas and audience-visible department events."""
+    shows = CALENDAR_FEED_DETAIL[detail]
+    note = "Your calendar app updates this on its own schedule; it may take up to a day."
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Rota//Scheduled Rota v1//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
              "X-WR-CALNAME:" + ics_escape(name), "REFRESH-INTERVAL;VALUE=DURATION:PT1H", "X-PUBLISHED-TTL:PT1H"]
     stamp = lambda s: aware(s).strftime("%Y%m%dT%H%M%SZ")
@@ -509,17 +517,16 @@ def calendar_feed(snapshots: list, person_id: str, name: str, *, events=()) -> s
             for index, (start, end) in enumerate(intervals, 1):
                 # Legacy duties keep the same ordinal when amended into the current snapshot format.
                 suffix = f"-presence-{index}"
-                label = date_set_label(snapshot, start)
+                label = date_set_label(snapshot, start) if 'role' in shows else ''
                 description = personal_calendar_description(
-                    snapshot, p, "Planned duty · role: ",
-                    note="Your calendar app updates this on its own schedule; it may take up to a day.",
-                    date_label=label)
+                    snapshot, p, "Planned duty · role: ", note=note, date_label=label) if 'role' in shows else note
                 lines += ["BEGIN:VEVENT", f"UID:{duty_id}-{person_id}{suffix}@rota.invalid", f"SEQUENCE:{sequence}",
                           "DTSTAMP:" + publication_stamp, "LAST-MODIFIED:" + publication_stamp,
                           "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
-                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"]),
-                          "LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]),
-                          "DESCRIPTION:" + ics_escape(description)]
+                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"] if 'type' in shows else "Duty")]
+                if 'place' in shows:
+                    lines.append("LOCATION:" + ics_escape(snapshot["locations"][shift["location_id"]]["name"]))
+                lines.append("DESCRIPTION:" + ics_escape(description))
                 if label:
                     lines.append('X-FMUC-DATE-SETS:' + ics_escape(label))
                 lines.append('END:VEVENT')

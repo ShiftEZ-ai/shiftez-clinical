@@ -1,11 +1,16 @@
 """Drafts and senders share safe MIME; invitations preserve the subscribed event identity."""
 from email import policy
 from email.parser import BytesParser
+from functools import partial
 
 import pytest
 
 from packages.domain.email import build_message
-from packages.domain.reports import calendar_feed, event_calendar
+from packages.domain import reports
+from packages.domain.reports import event_calendar
+
+
+calendar_feed = partial(reports.calendar_feed, detail="generic")
 
 
 def occurrence(**changes):
