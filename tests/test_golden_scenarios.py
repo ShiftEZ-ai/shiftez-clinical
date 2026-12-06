@@ -1,11 +1,12 @@
 """The reviewed golden scenarios and their executed coverage receipts."""
 from contextlib import contextmanager
+from functools import cache
 import json
 
 import pytest
 
 from scripts.golden_scenarios import PACK, load_pack
-from tests.conftest import sqlite_harness
+from tests.golden_cache import compiled_golden_harness, fresh_golden_harness
 from tests.golden_checks import check_scenario, scenario_checks, scenario_coverage
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
@@ -14,6 +15,31 @@ SCENARIOS = {spec['id']: spec for spec in load_pack()}
 # Keep the existing test IDs on one scenario and let xdist schedule the other scenarios independently.
 REFERENCE_SCENARIO = 'A-REST-01'
 OTHER_SCENARIOS = [scenario_id for scenario_id in SCENARIOS if scenario_id != REFERENCE_SCENARIO]
+
+
+@pytest.fixture(scope='session')
+def golden_case(tmp_path_factory, database_template):
+    """One compiled-scenario SQLite snapshot restored privately per scenario check."""
+    from tests.test_staff_wishes import department_settings
+
+    @cache
+    def run(scenario_id, check=check_scenario):
+        spec = SCENARIOS[scenario_id]
+        with compiled_golden_harness(tmp_path_factory, database_template, spec) as (harness, compiled):
+            me = harness.get('admin', '/api/me')
+            harness.command('admin', 'department.settings', {
+                **department_settings(harness), 'generation_defaults': compiled['generation_options']},
+                me['department']['id'], me['organisation']['revision'])
+            draft = harness.detail(compiled['workspace'])['workspace']
+            if spec['inputs'].get('refresh_baseline', True):
+                draft = harness.refresh_draft_baseline(draft)
+            data = harness.snapshot(draft)
+            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
+                # These assertions also read or edit a related rota through the API.
+                spec = {**spec, '_harness': harness}
+            return check(data, compiled['ids'], spec)
+
+    return run
 
 
 @pytest.mark.parametrize('scenario_id', SCENARIOS)
@@ -64,21 +90,15 @@ def test_golden_dispatch_rejects_invalid_registration(registration):
 
 @pytest.fixture
 def golden_harness(tmp_path_factory, database_template):
-    from dataclasses import replace
-    from apps.api.main import create_app
-
     @contextmanager
-    def isolated():
+    def isolated(spec=None):
         # Department-wide rules must not check drafts seeded by another scenario.
-        fixture = sqlite_harness(tmp_path_factory.mktemp('golden-compiler'), database_template)
-        h = next(fixture)
-        try:
-            h.app.state.engine.dispose()
-            h.settings = replace(h.settings, generation_engine='cp_sat', rate_commands_per_minute=10_000)
-            h.app = create_app(h.settings)
+        if spec is not None:
+            with compiled_golden_harness(tmp_path_factory, database_template, spec) as pair:
+                yield pair
+            return
+        with fresh_golden_harness(tmp_path_factory.mktemp('golden-compiler'), database_template) as h:
             yield h
-        finally:
-            next(fixture, None)
 
     return isolated
 
@@ -93,8 +113,7 @@ def assert_golden_compiler_is_idempotent(golden_harness, spec):
         return compile_scenario(partial(h.command, hydrate_validation=False), spec, read=h.get, committed=h.committed,
             work=lambda: process_one(h.app.state.engine, solver_workers=1))
 
-    with golden_harness() as h:
-        first = compile(h, spec)
+    with golden_harness(spec) as (h, first):
         before = h.snapshot(first['workspace'])
         second = compile(h, spec)
         assert first == second
@@ -140,12 +159,9 @@ def test_golden_replayed_activation_still_rejects_changed_content(budget_h):
 
 def test_golden_fixed_usual_assignee_can_be_promoted_in_place(golden_harness):
     from apps.worker.main import process_one
-    from scripts.golden_scenarios import compile_scenario
 
-    spec = next(spec for spec in load_pack() if spec['id'] == 'A-LEAD-01')
-    with golden_harness() as h:
-        compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
-            work=lambda: process_one(h.app.state.engine, solver_workers=1))
+    spec = SCENARIOS['A-LEAD-01']
+    with golden_harness(spec) as (h, compiled):
         workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
         [shift] = [row for row in h.detail(workspace)['shifts'] if row.get('series_id') == compiled['ids']['lead_series']]
         [original] = shift['participants']
@@ -237,14 +253,9 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
 
 def assert_golden_configuration_reaches_api_generation_snapshot(golden_harness, spec):
     import copy
-    from scripts.golden_scenarios import compile_scenario
     from tests.test_staff_wishes import department_settings
 
-    from apps.worker.main import process_one
-
-    with golden_harness() as h:
-        compiled = compile_scenario(h.command, spec, read=h.get, committed=h.committed,
-            work=lambda: process_one(h.app.state.engine, solver_workers=1))
+    with golden_harness(spec) as (h, compiled):
         weights = [0, 100] if spec['id'] == 'A-PREF-01' else [None]
         for weight in weights:
             options = copy.deepcopy(compiled['generation_options'])
