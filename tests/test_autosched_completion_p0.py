@@ -216,6 +216,8 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
     if case in {'completed', 'capped'}:
         assert completions == [None]
         assert 0 < control.completion_spent <= control.completion_budget == 1
+        if case == 'capped':
+            assert control.completion_spent == control.completion_budget
     else:
         assert not completions and control.completion_spent == 0
     assert not result['optimality_proven']
