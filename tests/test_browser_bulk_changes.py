@@ -685,7 +685,10 @@ def test_preview_failure_keeps_the_form_with_try_again(browser, live_server, h):
 
 
 def test_child_list_empty_and_filtered_empty(browser, live_server, h):
+    from .governance_support import add_current_rank
+
     newcomer = h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})['record']
+    add_current_rank(h, newcomer['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:
         navigate(page, 'people')
@@ -2651,6 +2654,14 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
 
 
 
+def held_choice(route):
+    """A held re-check's one group choice ('skip', another 'fix', or None once undone) and whether it sent `only`."""
+    payload = route.request.post_data_json['payload']
+    chosen = list(payload['resolutions'].values())
+    assert len(chosen) <= 1, payload['resolutions']
+    return (('skip' if chosen[0] == 'skip' else 'fix') if chosen else None), 'only' in payload
+
+
 def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_server, h):
     """Pre-review 2 #6: the overlap's best fix, then Skip all, while the first re-check is slow: Apply waits for the
     re-checks, and when their replies arrive in reverse order the newer choice (Skip) is what Preview shows."""
@@ -2678,12 +2689,14 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.locator('.bulk-split .button').first.click()
         expect(apply).to_be_disabled()  # waits for the re-check
         group.get_by_role('button', name='Skip all').click()
         expect(apply).to_be_disabled()
         assert len(held) == 2, len(held)
+        # A shortened end reaches published cover: each re-check is the full preview (no `only`), carrying the choice made.
+        assert [held_choice(r) for r in held] == [('fix', False), ('skip', False)], [r.request.post_data_json for r in held]
         for route in (held[1], held[0]):  # the newer reply first, then the older
             with page.expect_response(lambda r: '/api/commands/preview' in r.url):
                 route.continue_()
@@ -2700,8 +2713,11 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
 def test_pasting_a_shared_name_in_a_child_list_selects_the_chosen_persons_records(browser, live_server, h):
     """Pre-review 3 #7: two people named Twin, each with a clinic permission; Paste names "Twin" in their permissions and
     choose the second Twin: that Twin's permission is selected (the choice is a person, read as their records)."""
+    from .governance_support import add_current_rank
+
     service = h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})['record']
     twins = [h.configure('people', {'display_name': 'Twin', 'short_code': code})['record'] for code in ('TW1', 'TW2')]
+    add_current_rank(h, *(person['id'] for person in twins))
     permits = [h.command('credentialer', 'eligibility.create', {'person_id': t['id'], 'service_id': service['id'],
                          'starts_on': '2026-10-01', 'ends_on': '2026-12-01'})['record'] for t in twins]
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
@@ -2757,16 +2773,18 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.get_by_role('button', name='Skip all').click()   # A: skip
         group.locator('.bulk-split .button').first.click()      # B: the best fix
         assert len(held) == 2, len(held)
+        assert [held_choice(r) for r in held] == [('skip', False), ('fix', False)], [r.request.post_data_json for r in held]
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[1].continue_()                                 # B's reply
         expect(panel(page).locator('.badge', has_text='Fixed').first).to_be_visible()
         expect(apply).to_be_enabled()
         panel(page).get_by_role('button', name='Undo fix').first.click()   # C
         assert len(held) == 3, len(held)
+        assert held_choice(held[2]) == (None, False), held[2].request.post_data_json
         expect(apply).to_be_disabled()
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[0].continue_()                                 # A's (older) reply

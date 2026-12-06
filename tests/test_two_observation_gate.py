@@ -286,6 +286,9 @@ class TwoObservationGateTests(unittest.TestCase):
         from tests import test_cpu_budget
 
         owner = "tests/test_quick_owner.py"
+        release_owner = "tests/test_release_owner.py"
+        compiled_owner = "tests/test_release_bundle.py"
+        web_source = "apps/web/src/release_view.ts"
         timing_violation = "tests/test_unmarked_timing.py"
         timing_guard = "tests/test_cpu_budget.py"
         linked_doc = "docs/linked.md"
@@ -313,7 +316,8 @@ class TwoObservationGateTests(unittest.TestCase):
         files = (trusted_ci.PR_SMOKE | trusted_ci.TEST_SOURCE_GUARDS
                  | {owner, shared_owner, timing_violation, linked_test, nested_browser}
                  | browser_owners | unrelated | guarded_tests | hard_limits)
-        weights = {path: 120 + index for index, path in enumerate(sorted(files))}
+        release_files = (files - {owner}) | {release_owner, compiled_owner}
+        weights = {path: 120 + index for index, path in enumerate(sorted(files | release_files))}
         weights[slow_browser] = 1000
         durations = {"suites": {suite: {"files": weights} for suite in ("unit", "browser")}}
         settings_path = ROOT / "ci/bootstrap-settings.json"
@@ -323,7 +327,7 @@ class TwoObservationGateTests(unittest.TestCase):
         candidate_settings.parent.mkdir()
         candidate_settings.write_text(json.dumps(settings), encoding="utf-8")
         candidate_settings.with_name("nightly-selection.json").write_text("{}\n", encoding="utf-8")
-        sources = dict.fromkeys(files, "def test_a(): pass\n")
+        sources = dict.fromkeys(files | release_files, "def test_a(): pass\n")
         sources.update(dict.fromkeys(browser_owners, "from apps.api.models import value\n"))
         sources.update({owner: "from apps.api.quick_fixture import value\n# docs/linked.md\n",
                         owned: "value = 1\n", linked_doc: "# Linked\n",
@@ -338,13 +342,31 @@ class TwoObservationGateTests(unittest.TestCase):
                         indirect_owner: "from apps.api.consumer import value\n",
                         unknown: "value = 2\n", unknown_doc: "# Example\n",
                         "scripts/affected_tests.py": (ROOT / "scripts/affected_tests.py").read_text(encoding="utf-8")})
-        for name, content in sources.items():
-            target = self.folder / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-        candidate, base, head = "a" * 40, "b" * 40, "c" * 40
-        def source_git(*args):
-            return "\n".join(sorted(files)) if args[0] == "ls-files" else candidate
+        def write_sources(items):
+            for name, content in items.items():
+                target = self.folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+
+        def fixture_git(*args):
+            return subprocess.check_output(["git", "-C", str(self.folder),
+                                            "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                            *args], text=True).strip()
+
+        release_sources = {
+            owned: sources[owned],
+            linked_doc: sources[linked_doc],
+            release_owner: sources[owner] + f'SOURCE = "{web_source}"\n',
+            compiled_owner: 'def test_bundle(output):\n    assert (output / "release_bundle.js").read_text()\n',
+            "apps/web/src/release_bundle.ts": 'import "./release_view.js";\n',
+            web_source: "export const value = 1;\n",
+        }
+        write_sources(release_sources)
+        fixture_git("init", "-q")
+        fixture_git("add", "--", *release_sources)
+        release_base = fixture_git("commit-tree", fixture_git("write-tree"), "-m", "Release base")
+        write_sources(sources)
+        candidate, main_base, head = "a" * 40, "b" * 40, "c" * 40
         with patch.object(sys, "path", list(sys.path)), chdir(self.folder):
             added = "tests/test_new_product_case.py"
             with patch.object(trusted_ci, "TRUSTED", self.folder):
@@ -391,6 +413,8 @@ class TwoObservationGateTests(unittest.TestCase):
                        ("pull_request", linked_doc, [], "main", False, True, "main"),
                        ("pull_request", unknown_doc, [], "main", False, False, "main")]
             events += [("pull_request", owned, [], "release/v1.2.3", False, True, "main"),
+                       ("pull_request", owned, ["matching-release-base-fixture"], "release/v1.2.3", False, True, "main"),
+                       ("pull_request", linked_doc, [], "release/v1.2.3", False, True, "main"),
                        ("pull_request", owned, ["full-ci"], "release/v1.2.3", False, False, "main"),
                        ("merge_group", owned, [], "release/v1.2.3", False, False, "main"),
                        ("push", owned, [], "release/v1.2.3", False, False, "main")]
@@ -399,7 +423,14 @@ class TwoObservationGateTests(unittest.TestCase):
                 if index == len(events) - 1:
                     # The real selector raises when reading this inventory entry as a file.
                     (self.folder / "tests/test_unreadable.py").mkdir()
-                event_base = "d" * 40 if event == "pull_request" and branch == default and path == shared else base
+                release = branch.startswith("release/")
+                base = release_base if release else main_base
+                candidate_files = release_files if release else files
+                event_base = "d" * 40 if event == "pull_request" and (release or path == shared) else base
+
+                def source_git(*args):
+                    return "\n".join(sorted(candidate_files)) if args[0] == "ls-files" else candidate
+
                 payload = {"pull_request": {"head": {"sha": head}, "base": {"sha": event_base, "ref": branch},
                                             "labels": [{"name": label} for label in labels]},
                            "repository": {"default_branch": default}}
@@ -416,6 +447,8 @@ class TwoObservationGateTests(unittest.TestCase):
                         return ownership_delta
                     self.assertEqual(args[-3:], (base, candidate, "--"))
                     changed = [path, owner] if path == shared else [path]
+                    if release and path == owned:
+                        changed.append(web_source)
                     return ("\0".join(changed) + "\0").encode()
                 def file_at(revision, name):
                     if deleted and revision == candidate:
@@ -434,7 +467,8 @@ class TwoObservationGateTests(unittest.TestCase):
                                    ("stable-ownership-fixture",): b"M\0apps/api/quick_fixture.py\0",
                                    ("new-module-fixture",): b"A\0apps/api/new_fixture.py\0"}.get(tuple(labels))
                 exact_base = branch == default
-                trusted_sha = base if exact_base and ownership_delta is None else head
+                matching_base = exact_base and ownership_delta is None or "matching-release-base-fixture" in labels
+                trusted_sha = base if matching_base else head
                 def control_inventory(revision):
                     self.assertEqual(revision, base)
                     return {"helpers": {"tools/control.py"},
@@ -468,7 +502,11 @@ class TwoObservationGateTests(unittest.TestCase):
                     actual = {file for row in plan["suites"].values() for shard in row["shards"] for file in shard["files"]}
                     if partial:
                         self.assertEqual(plan["selection"], {"reason": "affected"})
-                        if path == shared:
+                        if release:
+                            expected = {release_owner}
+                            if path == owned:
+                                expected.add(compiled_owner)
+                        elif path == shared:
                             expected = {shared_owner, owner} | trusted_ci.TEST_SOURCE_GUARDS | browser_owners | model_guards
                         elif path in {owner, timing_violation}:
                             expected = {path} | trusted_ci.TEST_SOURCE_GUARDS
@@ -479,10 +517,10 @@ class TwoObservationGateTests(unittest.TestCase):
                         if not exact_base:
                             expected |= trusted_ci.PR_SMOKE
                         self.assertEqual(actual, expected)
-                        self.assertEqual(trusted_ci.census_files(plan, files), actual)
+                        self.assertEqual(trusted_ci.census_files(plan, candidate_files), actual)
                     else:
                         self.assertNotIn("selection", plan)
-                        self.assertEqual(actual, files)
+                        self.assertEqual(actual, candidate_files)
                     counts = settings["merge_group_shards"] if event in ("pull_request", "merge_group") else settings
                     for suite, row in plan["suites"].items():
                         selected = [p for p in actual if Path(p).name.startswith("test_browser") == (suite == "browser")]

@@ -7,11 +7,11 @@ def finding_substance(value):
     """Keep code, severity, person(s), session(s), start/end/window, outside_rota and
     obligation detail: required/limit/maximum/amount/actual/available, metric,
     comparison, slot, count_bucket, capability, supervision, exception and other
-    constraint facts (including rule_severity/strength). Unknown facts stay keyed.
+    constraint facts (including quota_bound and rule_severity/strength). Unknown facts stay keyed.
 
     At the finding and its detail only, exclude citing rule_id, line/line_id and
-    precedence rule_tier, display message/key, cause/fix_hints/proration/display
-    decorations, and grouped derived_findings. Deeper values stay intact.
+    precedence rule_tier, display message/key,
+    cause/fix_hints/proration/display decorations, and grouped derived_findings. Deeper values stay intact.
     finding_index expands those children into independent substance observations.
     """
     if isinstance(value, dict):
@@ -24,6 +24,10 @@ def finding_substance(value):
             substance['detail'] = {k: v for k, v in substance['detail'].items()
                                    if k not in {'classification', 'leave_shift_ids'}} or None
         if isinstance(substance.get('detail'), dict):
+            if substance['detail'].get('quota_bound'):
+                ignored.add('live_zero')  # The bound keeps its effective span; this marker cites the live source.
+            if value.get('code') == 'BALANCE_GOAL' and substance['detail'].get('quota_bounds'):
+                ignored.add('goal_id')  # The navigation key cites the policy and lines.
             substance['detail'] = {k: v for k, v in substance['detail'].items() if k not in ignored}
         return substance
     if isinstance(value, list):

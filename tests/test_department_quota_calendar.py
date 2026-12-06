@@ -200,7 +200,8 @@ def test_migration_preserves_existing_departments_without_choosing_a_calendar(tm
             assert after.pop('policy_retire_approvals_required') == 1
             assert after.pop('ai_enabled') == 0
             assert after.pop('score_check_enabled') == 0
-            assert after == {**before, 'new_members_take_duties': 0}
+            assert after == {**before, 'new_members_take_duties': 0,
+                             'agent_access_enabled': 0, 'agent_idle_days': None, 'agent_max_days': None}
             assert db.execute(text('SELECT COUNT(*) FROM operating_calendars')).scalar_one() == 1
     finally:
         engine.dispose()

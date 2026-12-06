@@ -66,6 +66,7 @@ AUDIENCE_WORDS = {
     "FULL_ASSIGNMENT_REQUIRED": "Colleagues must be able to take the full duty.",
     "LEAD_GAP": "Taking this duty would leave its team-lead requirement unmet.",
     "LEAD_NOT_QUALIFIED": "The team-lead requirements for this duty are unmet.",
+    "LEAD_TURNS_PREFERENCE": "Team lead turns could be shared more evenly.",
     "LOCATION_CLOSED": "The place for this duty is closed.",
     "LOCATION_INACTIVE": "The place for this duty is inactive at that time.",
     "LOCATION_TYPE": "This duty cannot use its configured place type.",
