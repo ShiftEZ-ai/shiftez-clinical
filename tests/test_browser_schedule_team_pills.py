@@ -13,7 +13,7 @@ from .test_browser_rule_catalogue import flag
 from .test_governed_leadership import activate, line, proposal
 
 pytestmark = pytest.mark.browser
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 NAMES = ['Fictional Consultant Alexandrina Northumberland',
          'Fictional Trainee Benedicta Featherstonehaugh',
          'Fictional Trainee Constantinopoulos Winterbourne', 'Fictional Independent Quinn']
@@ -148,7 +148,7 @@ def test_busy_cell_limits_whole_teams_atomically(browser, live_server, h, view):
 @pytest.mark.parametrize('view', ['Week', 'Month'])
 def test_only_recorded_same_session_supervision_forms_a_team(browser, live_server, h, view):
     w, session, people, typ = fixture(h)
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     w = retained_staffing(h, w, start, end, typ=typ, people=[
         {'person_id': people[1], 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': people[0]},
         {'person_id': people[3], 'start': start, 'end': end, 'participation': 'supervisor'}])['workspace']
@@ -209,7 +209,7 @@ def test_each_team_member_keeps_their_panel_menu_marks_and_removal(browser, live
 
 def test_live_week_fill_leave_and_shift_keep_unrelated_people_outside_team(browser, live_server, h):
     w, session, people, typ = fixture(h)
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', typ=typ, people=[])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=typ, people=[])['workspace']
     shifts = h.detail(w)['shifts']
     other = next(s for s in shifts if s['id'] != session['id'])
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])

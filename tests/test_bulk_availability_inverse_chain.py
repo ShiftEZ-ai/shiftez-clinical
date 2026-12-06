@@ -25,8 +25,8 @@ def mixed(h, sequence):
     for index, action in enumerate(sequence.split(",")):
         items.append({"item_kind": "availability." + action, "target_id": original["id"],
             "expected_revision": original["revision"], "payload": {
-                "start": f"2026-10-04T{9 + index:02}:00:00+03:00",
-                "end": f"2026-10-04T{10 + index:02}:00:00+03:00"} if action == "update" else {}})
+                "start": f"2026-10-04T{9 + index:02}:00:00+02:00",
+                "end": f"2026-10-04T{10 + index:02}:00:00+02:00"} if action == "update" else {}})
     return original, {"items": items, "reason": REASON}
 
 
@@ -75,7 +75,7 @@ def test_mixed_availability_inverse_keeps_receipt_and_external_revision_guards(r
 def approved_request(h, aggregate=False, *, kind="leave"):
     identity(h, "request_inverse_decider", ["coordinator", "approver"])
     row = h.command("staff", "request.create", {"person_id": h.seed["people"][0], "kind": kind,
-        "start": "2026-11-01T00:00:00+03:00", "end": "2026-11-02T00:00:00+03:00",
+        "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
         "private_reason": "Synthetic receipt-bound approval"})["record"]
     payload = {"reason": REASON, "decision": "approve"}
     if aggregate:
@@ -114,7 +114,7 @@ def test_request_decision_inverse_restores_receipt_bound_absence_and_its_edits(r
     row, absence, item = approved_request(h, aggregate)
     original = state(h, absence["id"])
     change = {"items": [{"item_kind": "availability.update", "target_id": absence["id"],
-        "expected_revision": absence["revision"], "payload": {"start": "2026-11-01T01:00:00+03:00"}}, item], "reason": REASON}
+        "expected_revision": absence["revision"], "payload": {"start": "2026-11-01T01:00:00+02:00"}}, item], "reason": REASON}
     applied = h.command("request_inverse_decider", "bulk.apply", change)
     after = state(h, absence["id"])
     inverse = applied["undo"]

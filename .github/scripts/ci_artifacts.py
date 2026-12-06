@@ -28,7 +28,7 @@ def api_failure(action, error, seconds):
     return SystemExit(f"{action} failed (GitHub CLI exit status {error.returncode}{status})")
 
 
-def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
+def download(repo, run, destinations, reports, report_attempt, scratch, unpack, *, report_suite=None):
     command = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
     try:
         pages = json.loads(subprocess.check_output(
@@ -39,8 +39,11 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
         raise api_failure("GitHub run artifact listing", error, LIST_SECONDS) from None
 
     prefix = f"ci-test-{report_attempt}-" if report_attempt else "ci-test-"
+    if report_suite is not None:
+        prefix = f"ci-test-{report_attempt or '[0-9]+'}-{report_suite}-"
+    report_prefix = re.compile(prefix)
     artifacts = [row for page in pages for row in page["artifacts"]
-                 if row["name"] in destinations or reports is not None and row["name"].startswith(prefix)]
+                 if row["name"] in destinations or reports is not None and report_prefix.match(row["name"])]
     names = {row["name"] for row in artifacts}
     if (not destinations.keys() <= names or reports is not None and not names
             or len(names) != len(artifacts) or len({row["id"] for row in artifacts}) != len(artifacts)):
@@ -100,9 +103,12 @@ def main():
     parser.add_argument("--trusted-controls", type=Path, required=True)
     parser.add_argument("--artifact", action="append", nargs=2, default=[])
     parser.add_argument("--reports", type=Path)
+    parser.add_argument("--report-suite", choices=("browser", "unit"))
     args = parser.parse_args()
     if bool(args.artifact) == bool(args.reports):
         parser.error("Specify named inputs or a shard report directory")
+    if args.report_suite is not None and args.reports is None:
+        parser.error("--report-suite requires --reports")
     destinations = {name: Path(path) for name, path in args.artifact}
     if len(destinations) != len(args.artifact) or any(not INPUT.fullmatch(name) for name in destinations):
         parser.error("Invalid or duplicate named artifact")
@@ -119,7 +125,8 @@ def main():
     report_attempt = None if (trusted / "latest_reports.py").is_file() else attempt
     try:
         with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-            names = download(repo, run, destinations, args.reports, report_attempt, Path(folder), unpack)
+            names = download(repo, run, destinations, args.reports, report_attempt, Path(folder), unpack,
+                             report_suite=args.report_suite)
     except (KeyError, OSError, TypeError, ValueError) as error:
         raise SystemExit(f"Run artifact transfer failed ({type(error).__name__})") from None
     if args.reports:

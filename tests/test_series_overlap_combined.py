@@ -441,8 +441,8 @@ def test_mixed_batch_keeps_live_leave_checks_for_pending_series(series_harness):
     update = bulk_payload(rows[:1], values)['items'][0]
     payload = {'reason': REASON, 'items': [
         {'item_kind': 'availability.record', 'payload': {'person_id': h.seed['people'][2],
-            'kind': 'external_commitment', 'start': '2026-10-12T08:00:00+03:00',
-            'end': '2026-10-12T12:00:00+03:00', 'private_reason': PRIVATE}},
+            'kind': 'external_commitment', 'start': '2026-10-12T08:00:00+02:00',
+            'end': '2026-10-12T12:00:00+02:00', 'private_reason': PRIVATE}},
         {'item_kind': 'catalogue.update', **update}]}
     before, original = state(h), stored(h, rows)
     refused = h.command('admin', 'bulk.apply', payload, status=409)['error']

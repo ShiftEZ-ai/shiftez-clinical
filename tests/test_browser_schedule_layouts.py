@@ -22,7 +22,7 @@ def busy_day(h, sessions=5):
     people = h.seed["people"]
     for i in range(sessions):
         hour = 7 + i * 2
-        w = h.shift(w, f"2026-10-04T{hour:02d}:00:00+03:00", f"2026-10-04T{hour + 1:02d}:00:00+03:00", people=[people[i % len(people)]])["workspace"]
+        w = h.shift(w, f"2026-10-04T{hour:02d}:00:00+02:00", f"2026-10-04T{hour + 1:02d}:00:00+02:00", people=[people[i % len(people)]])["workspace"]
     return w
 
 
@@ -74,7 +74,7 @@ def test_month_lanes_name_each_clinic_in_full_and_people_by_short_name(browser, 
         for sid, name in zip(h.seed['services'], clinics):
             db.get(m.Service, sid).name = name
     w = busy_day(h, 1)
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", service=1)["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", service=1)["workspace"]
     context, page = sign_in(browser, live_server, "coordinator")
     try:
         navigate(page, f"schedule/month/2026-10-04?edit={w['id']}")
@@ -107,7 +107,7 @@ def test_lane_and_group_names_wrap_between_words_only(browser, live_server, h):
     w = h.workspace("Long names", "2026-10-01", "2026-11-01")
     for i, name in enumerate(names):
         typ = h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f"2026-10-04T{8 + i:02d}:00:00+03:00", f"2026-10-04T{9 + i:02d}:00:00+03:00", typ=typ)["workspace"]
+        w = h.shift(w, f"2026-10-04T{8 + i:02d}:00:00+02:00", f"2026-10-04T{9 + i:02d}:00:00+02:00", typ=typ)["workspace"]
     context, page = sign_in(browser, live_server, "coordinator", {"width": 1280, "height": 900})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")

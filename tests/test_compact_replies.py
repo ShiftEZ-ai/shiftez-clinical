@@ -30,7 +30,7 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
     before = h.detail(w)['shifts']
     key = str(uuid.uuid4())
     payload = {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-               'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+               'service_ids': [h.seed['services'][0]], 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
                'participants': [], 'attributes': {}}
     reply = _post(h, 'shift.create', payload, revision=w['revision'], key=key)
     assert set(reply['validation']) <= set(CHECK_SUMMARY) and reply['validation']['error_count'] >= 1  # the open place

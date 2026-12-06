@@ -41,7 +41,7 @@ def action(w, sid, kind):
 
 def absence(h, person, *, partial=False):
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'actual_absence',
-        'start': DAY[0], 'end': '2026-10-04T10:00:00+03:00' if partial else DAY[1],
+        'start': DAY[0], 'end': '2026-10-04T10:00:00+02:00' if partial else DAY[1],
         'private_reason': 'Synthetic absence'})
 
 
@@ -220,7 +220,7 @@ def test_new_empty_required_sessions_and_unrelated_edits_allow_an_unchanged_gap(
                       create_value(h, w, supervised, [], day='2026-10-06')], 'reason': REASON}
     assert h.command('coordinator', 'bulk.apply', body)['counts']['changed'] == 2
     w = h.detail(w)['workspace']
-    w = h.shift(w, start='2026-10-07T08:00:00+03:00', end='2026-10-07T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')['workspace']
     assert any(f['code'] == 'LEAD_GAP' and f['shift_id'] == first['shift_id']
                for f in h.detail(w)['workspace']['validation']['findings'])
 

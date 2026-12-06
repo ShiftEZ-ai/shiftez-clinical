@@ -107,7 +107,7 @@ def test_multi_person_and_finding_name_matching_uses_the_projected_people(h, col
     elif collection == "recurring_series":
         record_id = h.configure("recurring_series", {"name": "Synthetic indirect name series", "starts_on": "2026-10-01",
             "ends_on": "2027-01-01", "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-            "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+            "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 "default_person_ids": [person], "service_ids": [h.seed["services"][0]]}})["record"]["id"]
         filters = {"id": [record_id]}
     else:

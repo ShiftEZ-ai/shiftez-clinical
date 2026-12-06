@@ -44,9 +44,9 @@
      "payload": {"catalogue": "assignment_types", "value": {"name": "Later open seat duty", "starts_on": "2027-01-01",
       "definition": {"requirements": [{"minimum": 0, "target": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "early", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$early_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": []}},
     {"key": "late", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$late_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$late_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": []}},
     {"key": "order", "role": "coordinator", "kind": "rule.propose",
      "payload": {"catalogue_id": "allocation_order", "catalogue_version": 2, "reason": "Synthetic scenario", "lines": [
        {"id": "00000000-0000-4000-8000-000000009291", "starts_on": "2027-01-01",

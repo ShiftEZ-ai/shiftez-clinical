@@ -98,7 +98,7 @@ def test_configuration_groups_every_setting_and_access_keeps_only_people_and_rol
             expect(nav.get_by_role('button', name=section, exact=True).locator('.nav-count-muted')).to_have_count(0)
         open_config(page, 'Department settings')
         pane = page.locator('.config-pane')
-        expect(pane.get_by_label('Scheduling timezone', exact=True)).to_have_value('Asia/Riyadh')
+        expect(pane.get_by_label('Scheduling timezone', exact=True)).to_have_value('Etc/GMT-2')
         expect(pane.get_by_role('heading', name='Sign-in sessions', exact=True)).to_be_visible()  # sign-in session limits
         expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # nothing changed: no save control
         pane.get_by_role('button', name='Edit session settings', exact=True).click()

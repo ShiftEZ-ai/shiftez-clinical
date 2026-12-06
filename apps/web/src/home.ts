@@ -877,6 +877,6 @@ function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){
   return el('section',{class:'panel home-card ov-recent','aria-labelledby':'home-recent-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-recent-title'},'Recent changes'),el('span',{class:'home-aside'},link('Audit log',()=>ctx.navigate('system/audit')))),
     el('ul',{class:'ov-changes'},...events.slice(0,6).map(e=>{const w=hooks.auditWords(e.action,e.count||1);
-      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb} ${w.what}`),
+      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb}${w.what?` ${w.what}`:''}`),
         el('small',{class:'muted'},formatDate(e.created_at,zone)+' '+formatTime(e.created_at,zone)));})));
 }

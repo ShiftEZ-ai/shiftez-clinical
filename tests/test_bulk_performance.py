@@ -47,7 +47,7 @@ def department(h, relationships=3000, *, operational=False):
         for number in range(2):
             workspace = h.workspace(f"Synthetic bulk operational rota {number}")
             workspace = h.shift(workspace)["workspace"]
-            h.shift(workspace, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+            h.shift(workspace, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     return items
 
 

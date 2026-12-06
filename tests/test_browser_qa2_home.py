@@ -71,8 +71,8 @@ def test_offer_swap_on_home_opens_the_offer_on_that_duty(browser, live_server, h
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.workspace('Requests rota', day(), day(7))
     for n in (0, 1):
-        w = h.shift(w, f'{day(n)}T08:00:00+03:00', f'{day(n)}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
-    w = h.shift(w, f'{day(2)}T08:00:00+03:00', f'{day(2)}T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+        w = h.shift(w, f'{day(n)}T08:00:00+02:00', f'{day(n)}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, f'{day(2)}T08:00:00+02:00', f'{day(2)}T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     h.publish(w)
     first = min(h.get('staff', '/api/swaps/options')['assignments'], key=lambda a: a['start'])
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844}, phone_notice=True)
@@ -117,7 +117,7 @@ def test_a_published_month_with_a_draft_over_it_still_says_published(browser, li
     day = local_today()
     first, end = month_start(day, 0), month_start(day, 1)
     w = h.workspace('This month rota', first.isoformat(), end.isoformat())
-    w = h.shift(w, start=f'{day.isoformat()}T08:00:00+03:00', end=f'{day.isoformat()}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{day.isoformat()}T08:00:00+02:00', end=f'{day.isoformat()}T12:00:00+02:00')['workspace']
     h.publish(w)
     h.workspace('Overlapping draft', (day + timedelta(days=1)).isoformat(), (day + timedelta(days=8)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
