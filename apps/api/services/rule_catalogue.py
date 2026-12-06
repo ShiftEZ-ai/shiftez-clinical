@@ -11,6 +11,7 @@ from threading import Event, RLock
 from types import SimpleNamespace as Line
 from typing import NamedTuple
 from uuid import UUID
+from weakref import ref
 
 from sqlalchemy import case, func, literal, select, tuple_
 from sqlalchemy.sql.elements import BindParameter
@@ -36,6 +37,11 @@ _catalogue_cache_lock = RLock()
 _baseline_catalogue_cache = OrderedDict()
 
 MIGRATED = "Rule catalogue: rules as lines"
+
+
+def _cache_database(db):
+    """Key process-local data by engine without keeping disposed engines alive."""
+    return ref(db.get_bind().engine) if db is not None else None
 
 
 class RulesCapture(NamedTuple):
@@ -755,9 +761,11 @@ def _proposal_line(line, previous):
     after = line.model_dump(mode="json")
     if previous is None:
         return after
+    if 'apply_max_deficit' not in line.model_fields_set and 'apply_max_deficit' in previous:
+        after['apply_max_deficit'] = previous['apply_max_deficit']
     before = s.RuleLine.model_validate(previous).model_dump(mode="json")
-    return {key: previous[key] if key in previous and value == before[key] else value
-            for key, value in after.items() if key in previous or value != before[key]}
+    return {key: previous[key] if key in previous and value == before.get(key) else value
+            for key, value in after.items() if key in previous or value != before.get(key)}
 
 
 def _kept_safety_numbers(entry, rule, lines, previous):
@@ -924,8 +932,9 @@ def _source_options(db, actor, live):
         return options
 
     workspace_ids = [workspace.id for workspace in workspaces]
+    database = _cache_database(db)
     with _catalogue_cache_lock:
-        cached_keys = tuple(_baseline_catalogue_cache)
+        cached_keys = tuple(key for scope, key in _baseline_catalogue_cache if scope == database)
     baseline = m.WorkspaceBaseline
     latest = select(
         baseline.id,
@@ -962,7 +971,7 @@ def _source_options(db, actor, live):
         included_sources = row['included_sources'] or []
         if 'rules' not in included_sources:
             continue
-        key = (row['id'], row['payload_hash'])
+        key = (database, (row['id'], row['payload_hash']))
         with _catalogue_cache_lock:
             snapshot = _baseline_catalogue_cache.get(key)
             if snapshot is not None:
@@ -1279,7 +1288,8 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
     from .read_projections import cached_department, department_audience
     audience_values = ('catalogue-shared-v1', version, include_hidden, str(day), catalogue_id, in_force_only)
     audience = department_audience(db, actor, audience_values, shared_body=True)
-    key = (actor.department_id, version, include_hidden, str(day), catalogue_id, in_force_only, stamp, audience)
+    key = (_cache_database(db), actor.department_id, version, include_hidden, str(day), catalogue_id, in_force_only,
+           stamp, audience)
     with _catalogue_cache_lock:
         cached = _catalogue_cache.get(key)
         if cached is not None:
@@ -1761,7 +1771,7 @@ def propose(db, actor, command):
     defaults = {ident: line.get('source_default') for ident, line in previous.items()}
     require(all(line.model_dump(mode='json').get('source_default') == defaults.get(line.id) for line in value.lines),
             'SOURCE_BINDING_IMMUTABLE', 'Preserved source defaults cannot be changed through the line editor', 409)
-    authored = [line.model_dump(mode='json') for line in value.lines]
+    authored = [_proposal_line(line, previous.get(line.id)) for line in value.lines]
     for authored_line, parsed in zip(authored, value.lines):
         if parsed.id not in previous:
             for key, number in parsed.numbers.items():
@@ -1773,9 +1783,7 @@ def propose(db, actor, command):
     # A quota line without a block gets one (a year from the rule's start), shown on the line, not hidden in the rule.
     start = current.starts_on if current else conversion['effective_on'] if conversion else independence.today(db, actor.department_id)
     body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version,
-            "lines": with_blocks(value.catalogue_id, value.settings, [
-                _proposal_line(line, previous[line.id]) if line.id in previous else raw
-                for line, raw in zip(value.lines, authored)], start, value.catalogue_version)}
+            "lines": with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version)}
     entry = catalogue_entry(value.catalogue_id, value.catalogue_version)
     if entry is not None:
         body['lines'] = _kept_safety_numbers(entry, body, body['lines'], previous)

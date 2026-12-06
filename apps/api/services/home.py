@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 8
+_HOME_PROJECTION_VERSION = 9
 
 
 def _home_stamp(db, actor, now):
@@ -383,11 +383,14 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
-        from .people import active_people_on
+        from .people import active_people_on, current_department_member
+        management = can(*PERMISSIONS["membership.create"])
+        visible_people = active_people_on(today) if management else current_department_member(dept, today)
         people = select(func.count()).select_from(m.Person).where(
-            department_person(actor.organisation_id, dept), active_people_on(today))
+            department_person(actor.organisation_id, dept), visible_people)
         E = m.Eligibility
-        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(select(E.person_id).where(current(E))))) or 0)
+        eligible = select(E.person_id).where(current(E), E.withdrawn.is_(False))
+        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(eligible))) or 0)
     if can("admin", "coordinator"):
         from .people import current_people_counts
         add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])
@@ -473,12 +476,13 @@ def home(db, actor, *, settings=None):
             data['review_refresh_in_ms'] = max(0, ceil((deadline - m.now()).total_seconds() * 1000))
         return data
 
-    from .read_projections import cached_department
-    if db is not None:
+    from .read_projections import cached_department, department_anchor, department_audience
+    audience = department_audience(db, actor, ('home', max_days))
+    if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]),
                                           lambda: _home_uncached(db, actor, max_days=max_days, now=now),
-                                          audience_values=('home', max_days)))
-    key = (actor.department_id, actor.identity_id, tuple(sorted(actor.roles)), max_days, stamp)
+                                          anchor=anchor, audience=audience))
+    key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
         if cached is not None:
