@@ -76,14 +76,21 @@ def test_self_approval_via_another_account_bound_to_same_person_is_blocked(h):
 
 
 def test_deadline_opens_only_configured_escalation_role_and_never_autoapproves(h):
-    route(h, [{"key": "programme", "label": "Escalatable review", "role": "programme_lead",
-               "deadline_hours": 1, "escalation_role": "approver"}])
+    identity(h, 'programme', ['programme_lead'])
+    r = route(h, [{"key": "programme", "label": "Escalatable review", "role": "programme_lead",
+                   "deadline_hours": 1, "escalation_role": "approver"}])
+    d = delegation(h, r)
     w = submitted(h)
+    path = '/api/workspaces/' + w['id'] + '?view=compact'
+    progress = h.get('approver', path)['review_progress']
+    assert progress['can_decide'] and not progress['can_decide_as_self']
+    assert progress['delegation_ids'] == [d['id']]
     assert h.lifecycle(w, "approve", "approver", status=403)["error"]["code"] == "REVIEW_STEP_ROLE"
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, w["id"]).submitted_at = m.now() - timedelta(hours=2)
-    progress = h.detail(w)["review_progress"]
+    progress = h.get('approver', path)['review_progress']
     assert progress["pending_step"]["escalated"] and not progress["complete"]
+    assert progress['can_decide_as_self'] and progress['delegation_ids'] == [d['id']]
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     assert h.lifecycle(w, "publish")["publication_id"]
 
@@ -111,10 +118,10 @@ def test_home_review_card_follows_delegation_start_and_expiry(h, monkeypatch):
     r = route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'}])
     w = submitted(h)
     start, expiry = clock + timedelta(minutes=10), clock + timedelta(minutes=20)
-    h.command('programme', 'review_delegation.create', {
+    delegated = h.command('programme', 'review_delegation.create', {
         'route_id': r['id'], 'step_key': 'programme', 'delegate_id': h.seed['identities']['approver'],
         'starts_at': start.isoformat(), 'expires_at': expiry.isoformat(), 'reason': 'Bounded independent delegation',
-    })
+    })['delegation']
     # A delegation write changes the catalogue stamp. Confirm scheduling currency before testing time alone.
     assert h.detail(w)['review_progress']['stale_inputs'] is False
 
@@ -122,13 +129,33 @@ def test_home_review_card_follows_delegation_start_and_expiry(h, monkeypatch):
         home = h.get('approver', '/api/home')
         return [item['rota_id'] for item in home['attention'] if item['key'] == 'reviews'], home.get('review_refresh_in_ms')
 
+    client = h.client('approver')
+    path = '/api/workspaces/' + w['id']
+    paths = (path, path + '?view=compact', path + '?view=schedule')
+
+    def check_access(allowed, previous=()):
+        responses = [client.get(url, headers={'If-None-Match': previous[i]} if previous else {})
+                     for i, url in enumerate(paths)]
+        for reply in responses:
+            assert reply.status_code == 200, reply.text
+            progress = reply.json()['review_progress']
+            assert progress['can_decide'] is allowed
+            assert progress['can_decide_as_self'] is False
+            assert progress['delegation_ids'] == ([delegated['id']] if allowed else [])
+            assert progress['decision_delegations'] == (
+                [{'id': delegated['id'], 'expires_at': expiry.isoformat()}] if allowed else [])
+        return [reply.headers['etag'] for reply in responses]
+
     assert home_review() == ([], 600_000)
+    before = check_access(False)
     clock += timedelta(seconds=1)
     assert home_review() == ([], 599_000)
     clock = start
     assert home_review() == ([w['id']], 600_000)
+    active = check_access(True, before)
     clock = expiry
     assert home_review() == ([], None)
+    check_access(False, active)
 
 
 def test_home_refresh_uses_another_delegation_only_for_an_actionable_review(h):
@@ -285,6 +312,10 @@ def test_a_self_approval_permission_never_passes_through_a_delegation(h):
     w = h.command("programme", "workspace.create", {"name": "Delegator built", "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
     w = h.shift(w)["workspace"]
     w = h.command("programme", "workspace.submit", {"reason": "Ready"}, w["id"], w["revision"])["workspace"]
+    progress = h.get('approver', '/api/workspaces/' + w['id'] + '?view=compact')['review_progress']
+    assert progress['can_decide'] is False
+    assert progress['can_decide_as_self'] is False
+    assert progress['delegation_ids'] == []
     refused = h.command("approver", "workspace.approve", {"reason": "Delegated review", "delegation_id": d["id"]},
                         w["id"], w["revision"], status=403)
     assert refused["error"]["code"] == "SELF_APPROVAL"

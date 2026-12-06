@@ -395,3 +395,49 @@ console.log(JSON.stringify({
   alreadyVisible: fakeStrip({left:50,right:130}, 20),
 }));""")
     assert got == {'rightClipped': 64, 'leftClipped': 44, 'alreadyVisible': 20}, got
+
+
+def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_sooner_upcoming_draft(client_modules):
+    """Rule effects choose covering-today first, else the open Schedule draft, else nearest upcoming, else newest."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
+const toLocal=()=> '2026-10-03T09:00:00';
+const zone=()=> 'UTC';
+let workspaceId='',allowed=true,workspaces=[],reads=[];
+const permits=()=>allowed;
+const get=async path=>{reads.push(path);return {workspaces};};
+""" + current_drafts + r"""
+async function pick(list,openId='',canRead=true){
+  draftChoice=null;workspaces=list;workspaceId=openId;allowed=canRead;reads=[];
+  const res=await currentDrafts();
+  return {chosen:res?.chosen??null,order:res?.drafts.map(w=>w.id)??[],reads};
+}
+const nov={id:'nov',status:'draft',starts_on:'2026-11-01',ends_on:'2026-12-01',base_publication_id:null};
+const dec={id:'dec',status:'draft',starts_on:'2026-12-01',ends_on:'2027-01-01',base_publication_id:null};
+const cov={id:'cov',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+const cov2={id:'cov2',status:'draft',starts_on:'2026-10-01',ends_on:'2026-10-10',base_publication_id:null};
+const ended={id:'oct',status:'draft',starts_on:'2026-09-01',ends_on:'2026-10-01',base_publication_id:null};
+const amend={id:'amd',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:'pub-1'};
+const pub={id:'pub',status:'published',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+console.log(JSON.stringify({
+  upcoming_open_later:await pick([nov,dec],'dec'),
+  upcoming_none_open:await pick([nov,dec],''),
+  covering_beats_upcoming_open:await pick([cov,dec],'dec'),
+  covering_prefers_open_covering:await pick([cov,cov2],'cov2'),
+  ended_open_beats_upcoming:await pick([ended,nov],'oct'),
+  amendment_skipped_when_not_open:await pick([amend,nov],''),
+  amendment_chosen_when_open:await pick([amend,nov],'amd'),
+  ignores_non_draft:await pick([pub],'pub'),
+  no_permission:await pick([nov,dec],'dec',false),
+}));""")
+    assert got['upcoming_open_later'] == {'chosen': 'dec', 'order': ['dec', 'nov'], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['upcoming_none_open']['chosen'] == 'nov'
+    assert got['covering_beats_upcoming_open']['chosen'] == 'cov'
+    assert got['covering_prefers_open_covering']['chosen'] == 'cov2'
+    assert got['ended_open_beats_upcoming']['chosen'] == 'oct'
+    assert got['amendment_skipped_when_not_open']['chosen'] == 'nov'
+    assert got['amendment_chosen_when_open']['chosen'] == 'amd'
+    assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
