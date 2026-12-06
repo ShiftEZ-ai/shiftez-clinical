@@ -16,6 +16,12 @@ def test_golden_scenario(scenario_id, golden_case):
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
 
 
+def test_golden_first_trainee_place_choices(golden_case):
+    from tests.golden_atlas import check_first_place_choices
+
+    golden_case('A-SPREAD-01', check_first_place_choices)
+
+
 def test_golden_pack_registers_every_scenario_and_check():
     manifest = json.loads((PACK / 'manifest.json').read_text(encoding='utf-8'))
     files = sorted(path for folder in PACK.iterdir() if folder.is_dir()
@@ -174,7 +180,8 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
 
         new_placement = {**proposal, 'additions': [
             {**addition, 'participant': {**addition['participant'], 'person_id': newcomer}}]}
-        rejected = reconcile(current, current, new_placement, [0], [0])
+        rejected = reconcile(current, current, new_placement, [0], [0],
+                             subset_search_percent=h.settings.proposal_subset_search_percent)
         assert rejected['addition_indexes'] == rejected['removal_indexes'] == []
         assert [row['code'] for row in rejected['conflicting_placements']] == [case['refusal_code']]
 
@@ -182,7 +189,8 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
         partial_lead = {**proposal, 'additions': [{**addition, 'participant': {**addition['participant'],
             'segments': [{'start': duty['start'], 'end': gap_start}, {'start': gap_end, 'end': duty['end']}],
         }}]}
-        unsafe = reconcile(current, current, partial_lead, [0], [0])
+        unsafe = reconcile(current, current, partial_lead, [0], [0],
+                           subset_search_percent=h.settings.proposal_subset_search_percent)
         assert unsafe['addition_indexes'] == unsafe['removal_indexes'] == []
         assert spec['expect']['continuity']['whole_duty_code'] in {
             finding['code'] for row in unsafe['conflicting_placements'] for finding in row['findings']}

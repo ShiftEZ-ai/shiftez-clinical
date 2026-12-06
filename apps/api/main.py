@@ -53,6 +53,7 @@ from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, projection_json_value
+from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
@@ -271,9 +272,10 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
+        bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
-            after_response.add_task, has_session_cookie=bool(request.cookies.get(cookie_name)))
+            after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
@@ -289,7 +291,14 @@ def create_app(settings: Settings | None = None, engine=None):
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        if not safe_method and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
+        origin = request.headers.get("origin")
+        if bearer_endpoint:
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+        else:
+            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+        if bearer_endpoint and not app.state.settings.agent_access_enabled:
+            response = Response(status_code=404)
+        elif rejects_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
@@ -957,12 +966,13 @@ def create_app(settings: Settings | None = None, engine=None):
             build = available_bundle_version(WEB)
             # Rotas, swaps and requests changed by someone else: open pages refresh when this moves.
             activity = live_updates.activity(db, actor.department_id)
-            if changes is not None and not actor.permits(*s.TEAM_READER_ROLES):
-                # Workspace edit payloads are planner data.  Staff retain the
-                # existing compact invalidation hint and its full-read fallback.
-                changes = [{key: value for key, value in change.items()
-                            if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
-                           for change in changes]
+            if changes is not None:
+                changes = live_updates.changes_for_reader(changes, actor.identity_id)
+                if not actor.permits(*s.TEAM_READER_ROLES):
+                    # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
+                    changes = [{key: value for key, value in change.items()
+                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
+                               for change in changes]
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
@@ -1399,9 +1409,9 @@ def create_app(settings: Settings | None = None, engine=None):
         return json.dumps(sorted(shared + policy_versions(db, actor, [record(row) for row in rows]),
                                  key=lambda row: row['id']), default=str, separators=(',', ':'))
 
-    def build_list(db, actor, kind, manages, today):
+    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active'):
         from .auth import can_read_catalogue, can_read_rules
-        if not can_read_catalogue(actor, kind):
+        if not can_read_catalogue(actor, kind) and (kind, people_scope) != ('people', 'organisation'):
             return []
         cls = LISTS[kind][0]
         if kind in {"department_content", "events"} and not manages:
@@ -1419,8 +1429,16 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
-                            else cls.department_id == actor.department_id)
+        if cls is m.Person:
+            if people_scope == 'department':
+                query = query.where(department_person(actor.organisation_id, actor.department_id))
+            else:
+                query = query.where(cls.organisation_id == actor.organisation_id)
+                if people_scope == 'active':
+                    from .services.people import current_department_member
+                    query = query.where(current_department_member(actor.department_id, today))
+        else:
+            query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
         limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
@@ -1430,10 +1448,16 @@ def create_app(settings: Settings | None = None, engine=None):
         label = getattr(cls, "display_name", None) or getattr(cls, "name", None) or getattr(cls, "heading", None)
         order = [cls.sort_order] if kind in {'leave_types', 'categories'} else []
         query = query.order_by(*order, *([label] if label is not None else []), cls.id).limit(limit + 1)
-        rows = list(db.execute(query)) if kind == 'events' else list(db.scalars(query))
+        if kind == 'programme_memberships':
+            # Rotation choices need labels for authorised trainees even before their first rank.
+            query = query.join(m.Person, and_(m.Person.id == cls.person_id,
+                department_person(actor.organisation_id, actor.department_id))).add_columns(m.Person.display_name)
+        rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
         require(len(rows) <= limit, "CATALOGUE_LIMIT", "This catalogue exceeds the current bounded UI; pagination upgrade required", 409)
         if kind == 'events':
             return [{'id': row.id, 'name': row.heading, 'active': not row.cancelled} for row in rows]
+        if kind == 'programme_memberships':
+            return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = [record(r) for r in rows]
         if kind == "people":
             from .services.people import current_people, imported_aliases
@@ -1459,17 +1483,40 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/catalogues")
     def catalogues(request: Request, response: Response, known: str | None = Query(None, max_length=2000), boot: bool = False,
-                   include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False):
+                   include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False,
+                   people_scope: s.PeopleCatalogueScope = 'active'):
         """Every list the app keeps in memory, with `_versions` (a short hash per list). With `known` (the versions the
-        app holds, comma-separated), only the lists that changed are sent: a save reloads what it changed."""
+        app holds, comma-separated), only the lists that changed are sent. An organisation read returns just people
+        and always records an audit event, including on repeated requests."""
+        if people_scope == 'organisation':
+            from .services.independence import today as local_today
+
+            def read_organisation(db):
+                actor = actor_for(request, db)
+                require_permission(actor, 'access.system_roles')
+                require(set(include) <= {'people'} and not counts_only, 'PEOPLE_SCOPE',
+                        'An organisation read returns only the people catalogue')
+                rows = build_list(db, actor, 'people', False, local_today(db, actor.department_id), people_scope)
+                db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                    action='person.organisation_read', target_id=actor.organisation_id,
+                    reason='Organisation people catalogue read', detail={'count': len(rows)},
+                    correlation_id=request.state.correlation_id))
+                return JSONResponse({'people': rows}, headers={'Cache-Control': 'private, no-store'})
+
+            return retry_write(engine, read_organisation, serialize=False)
+
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor)
+            if people_scope == 'department':
+                require_permission(actor, 'membership.create')
             from .auth import can_read_catalogue, can_read_rules
             reads_rules = can_read_rules(actor)
             catalogue_access = tuple((kind, can_read_catalogue(actor, kind)) for kind in LISTS)
 
             def list_version(kind, fragment):
+                if kind == 'people':
+                    fragment = f'{people_scope}:{fragment}'
                 return hashlib.sha256(f'{kind}:{tuple(sorted(actor.roles))}:{can_read_catalogue(actor, kind)}:{reads_rules}:{fragment}'.encode()).hexdigest()[:12]
 
             # Boot keeps people and picker references. Full records load through this same endpoint when needed.
@@ -1503,6 +1550,13 @@ def create_app(settings: Settings | None = None, engine=None):
             fragments, versions = {}, {}
             from zoneinfo import ZoneInfo
             today = m.now().astimezone(ZoneInfo(timezone)).date()
+            from .services.workspace_access import shared_scope
+            if people_scope == 'department' and 'people' in lists:
+                # A sign-in can create an affiliation without changing the input revisions.
+                with shared_scope(db, actor):
+                    fragments['people'] = json.dumps(build_list(db, actor, 'people', manages, today, people_scope),
+                                                     default=str, separators=(',', ':'))
+                versions['people'] = list_version('people', fragments['people'])
             from .services.training import led_programmes
             restricted = led_programmes(db, actor) is not None
             receipt_stamp = None
@@ -1515,6 +1569,7 @@ def create_app(settings: Settings | None = None, engine=None):
             cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
+                                      people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
                                        timezone, today, restricted, receipt_stamp,
                                        exception_identity_stamp(exception_identities)))
@@ -1524,6 +1579,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return cached
                 response.headers.update(cached)
             for kind, (_, sources) in lists.items():
+                if kind in fragments:
+                    continue
                 key = (actor.department_id, tuple(sorted(actor.roles)), can_read_catalogue(actor, kind), reads_rules,
                        (actor.identity_id, actor.person_id) if restricted or kind == 'people' else None, kind)
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
@@ -1540,10 +1597,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # After a write, every open page asks at once.  Do not pin a
-                    # request worker to a cold build: a prior fragment is safe for
-                    # this display-only picker (commands re-check current rows),
-                    # while a cold miss gets a retryable response.
+                    # Concurrent readers can reuse a prior fragment on timeout.
+                    # Person labels require the current stamp because access can change.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -1551,13 +1606,12 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None:
+                        if hit is None or (kind in {'people', 'programme_memberships'} and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
                 if hit is None:
                     try:
-                        from .services.workspace_access import shared_scope
                         with shared_scope(db, actor):
                             fragment = json.dumps(build_list(db, actor, kind, manages, today), default=str, separators=(",", ":"))
                         hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
@@ -1621,7 +1675,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 from .services.conditional_reads import conditional_response, revision_etag
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
-                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, dependency)
+                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, versions.get('people'),
+                                    dependency)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
@@ -1812,7 +1867,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 db.info['_request_parents'] = {}
                 before = capture_before(db, actor_for(request, db, write=True), command,
                                         skip_contact_snapshots=skip_contact_snapshots)
-            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before))
+            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -3059,7 +3114,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             feed = active_feed(db, actor)
-            return {"linked": bool(actor.person_id), "active": bool(feed), "created_at": feed.created_at.isoformat() if feed else None,
+            return {"linked": bool(actor.person_id), "person_id": actor.person_id, "active": bool(feed), "feed_id": feed.id if feed else None,
+                    "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 
@@ -3395,7 +3451,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Duplicates, overlaps, warnings and issues of these lines, as you type (nothing is saved)."""
         from .services import rule_catalogue
         with transaction(engine) as db:
-            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body))
+            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body, display_strengths=True))
 
     @app.get('/api/rules/catalogue/{catalogue_id}/history')
     def rule_catalogue_history(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),
@@ -3612,7 +3668,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
-            from .services.job_reads import current_source_digest, generation_currency, job_stamp, metadata, result_stale
+            from .services.job_reads import (current_source_digest, generation_currency, job_stamp, legacy_generation_results,
+                                              legacy_projection_versions, metadata, result_stale)
             from .serialization import effective_input_fingerprint
             from .services.jobs import application_recheckable, superseded_flag
             history_fields = (m.Job.kind, m.Job.workspace_id, m.Job.requested_by, m.Job.status,
@@ -3640,6 +3697,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
             rows = [row for row, _ in found]
+            legacy = legacy_generation_results(db, legacy_projection_versions(rows[:limit]))
             superseded = {row.id for row, flag in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
@@ -3654,7 +3712,7 @@ def create_app(settings: Settings | None = None, engine=None):
             list_input_keys = {'generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                                'generation_scope', 'generation_scope_source', 'run_context', 'generation_manifest',
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
-                               'proof_scope', 'completion'}
+                               'proof_scope', 'completion', 'continuation'}
             from .workspace_baselines import workspace_generation_defaults
             return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -3668,7 +3726,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                             superseded=row.id in superseded,
                                                                             deferred=deferred.get(row.id))}
                                          if row.kind == 'generation' else {})}
-                            for row in rows[:limit] for projection in [metadata(row, load_legacy=False)]
+                            for row in rows[:limit] for projection in [metadata(
+                                row, load_legacy=False, legacy_results=legacy)]
                             for projection in [({**projection, 'input_snapshot': {**projection['input_snapshot'],
                                                                                   '_deferred_generation': True}}
                                                 if deferred.get(row.id) and
@@ -3729,7 +3788,8 @@ def create_app(settings: Settings | None = None, engine=None):
             projection = status_metadata(db, job.id)
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
@@ -3760,10 +3820,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def job_detail(job_id: str, request: Request, full: bool = False):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            from .services.job_reads import current_source_digest, full_job_result, generation_currency, metadata, result_stale
+            from .services.job_reads import (current_source_digest, full_job_result, generation_currency, legacy_generation_results,
+                                              legacy_projection_versions, legacy_run_context, metadata, result_stale)
             from .services.jobs import superseded_flag
-            from .serialization import effective_input_fingerprint, job_detail_result, job_result_projection
-            from .serialization import job_result_with_reconciliation
+            from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
+                                        job_result_with_reconciliation, public_generation_result)
             if full:
                 options = []
             else:
@@ -3773,25 +3834,33 @@ def create_app(settings: Settings | None = None, engine=None):
                                   m.Job.heartbeat_at, m.Job.progress, m.Job.id, m.Job.revision,
                                   m.Job.created_at, m.Job.department_id)
                 options = [load_only(*detail_fields)]
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
-                               .options(*options)).one_or_none()
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job))
+                               .where(m.Job.id == job_id).options(*options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
             job = scoped(db, m.Job, job_id, actor, options=options)
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
-            snapshot = metadata(job)['input_snapshot']
-            projection = None if full else (job.result_summary if job.read_metadata is not None
-                                             else job_result_projection(job.kind, job.result))
-            # Apply the current read projection to summaries retained by older workers too.
-            result = full_job_result(db, job) if full else job_detail_result(job.kind, (projection or {}).get('result'))
-            result = job_result_with_reconciliation(job, result)
+            legacy = legacy_generation_results(db, legacy_projection_versions([job]), detail=True)
+            retained = metadata(job, load_legacy=False, legacy_results=legacy)
+            snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
+            if job.id in legacy:
+                result = legacy[job.id]
+            elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = full_job_result(db, job)
+            else:
+                result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
+                if result is not None and job.kind == 'generation' and job.read_metadata is None:
+                    snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
+            if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
+                result = job_result_with_reconciliation(job, result)
+            result = public_generation_result(result)
             include_events = job.kind == 'generation' and job.status == 'running'
-            if include_events:
+            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
+                                   or (job.progress or {}).get('precheck_issues')):
                 snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
                     m.Job.id == job.id)) or []}
-            retained = metadata(job, load_legacy=False)
             value = job_record(job, input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
                                include_error_detail=True)
@@ -4074,6 +4143,20 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "coordinator")
             return {"batch": record(scoped(db, m.ImportBatch, batch_id, actor))}
+
+    @app.get("/api/agent-grants", response_model=s.AgentGrantList)
+    def department_agent_grants(request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings)
+
+    @app.get("/api/people/{person_id}/agent-grants", response_model=s.AgentGrantList)
+    def person_agent_grants(person_id: s.ID, request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings, person_id=person_id)
 
     @app.get("/api/access")
     def access_list(request: Request):
@@ -4596,6 +4679,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def account_link_page(token: str):
         return await index()  # the app reads the token from the address and asks the API about it
 
+    agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 
 

@@ -2,6 +2,7 @@
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
 import {el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,type Child,CAPABILITY} from './dom.js';
+import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
 import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntry,type RuleLine} from './generated.js';
 import {namer,treeText,daysText,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,wire,countingEndText,type Entry,type Inherited} from './rule_catalogue.js';
@@ -48,8 +49,12 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
       f.kind==='overtime_offer'&&f.status==='active'&&f.on!==false&&!effective(f)?'Not effective today: review its dates, conditions and required limits.':'',
       ...((f.counting_attention||[]) as {counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+countingEndText(a)),l.note,f.reason].filter(Boolean).join(' · ');};
   const when=(f:Row)=>el('span',{},validText(f.data.line));
-  const decide=(f:Row,action:string,title:string,text:string,label:string,said:string)=>confirmAction(title,text,async reason=>{
-    await command(`${FAMILY[f.kind]}.${action}`,{reason},f.id,f.revision);after(said);},label);
+  const decide=(f:Row,action:string,title:string,text:string,label:string,said:string)=>{
+    const kind=`${FAMILY[f.kind]}.${action}`;
+    if(f.status==='active'&&f.kind!=='target'&&(action==='retire'||action==='undo')){
+      coverConfirmation(title,text,label,reason=>({kind,payload:{reason},target_id:f.id,expected_revision:f.revision}),()=>after(said));
+    }else confirmAction(title,text,async reason=>{await command(kind,{reason},f.id,f.revision);after(said);},label);
+  };
   const source=(f:Row)=>{const ref=f.data.goal_ref||Object.values(f.data.line.source_bindings||{})[0] as Row|undefined;
     return ref&&permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?button('Source',()=>ctx.navigate(`rules?source=${encodeURIComponent(ref.policy_id)}`),'ghost small',{'aria-label':`Source of ${what(f)}`}):'';};
   const row=(f:Row,state:Child,...actions:Child[])=>{const node=profileRow(what(f),detail(f),when(f),state,source(f),...actions);node.dataset.fact=f.id;node.tabIndex=-1;return node;};
@@ -131,7 +136,7 @@ function change(ctx:Context,p:Row,f:Row|null,after:(message:string)=>void,kind='
   formDialog(f?'Change this record':kind==='overtime_offer'?'Add an overtime offer':kind==='target'?'Add a personal target':'Add a personal quota',`${p.display_name||'This person'} · applies once another authorised person approves it.`,form=>{
     const reads:(()=>void)[]=[];
     const levels=linked?[base.numbers.target?.level||goal?.definition.strength||'medium']:e.levels;
-    const numbers=numberFields({...e,levels,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},base,true,reads,inherited(base),()=> 'the approved source',undefined,false);
+    const {node:numbers}=numberFields({...e,levels,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},base,true,reads,inherited(base),()=> 'the approved source',undefined,undefined,false);
     const counts=linked?null:countFields(e,base,true,reads),days=daysEditor(base),valid=validEditor(base);
     const fields=ruleConditionFields(ctx),who=conditionBuilder(fields.filter(x=>!SESSION_FIELDS.includes(x.key)),base.who,{allOf:true,startEmpty:true,context:'rule'}),
       where=conditionBuilder(fields.filter(x=>SESSION_FIELDS.includes(x.key)),base.where,{allOf:true,startEmpty:true,count:()=>e.count_sides.includes('where'),context:'rule'});

@@ -56,8 +56,8 @@ def test_unknown_retention_does_not_claim_unproved_mandatory_conflicts(h, monkey
     current['availability'].append({'id': str(uuid4()), 'person_id': first, 'kind': 'actual_absence',
         'start': result['additions'][0]['participant']['start'], 'end': result['additions'][0]['participant']['end'],
         'counts_as_unavailable': True})
-    monkeypatch.setattr(proposal_reconciliation, 'retain_bundles', lambda *args: ([], False, 'UNKNOWN'))
-    checked = proposal_reconciliation.reconcile(current, data, result, [0, 1], [])
+    monkeypatch.setattr(proposal_reconciliation, 'retain_bundles', lambda *args, **kwargs: ([], False, 'UNKNOWN', {}))
+    checked = proposal_reconciliation.reconcile(current, data, result, [0, 1], [], subset_search_percent=20)
     assert checked['status'] == 'unresolved' and checked['solver_status'] == 'UNKNOWN'
     unproved = next(row for row in checked['conflicting_placements'] if row['addition_indexes'] == [1])
     assert unproved['code'] == 'RECONCILIATION_UNRESOLVED' and unproved['findings'] == []

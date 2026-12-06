@@ -7,6 +7,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from packages.contracts import schemas as s
 from packages.domain.proposal_reconciliation import reconcile
+from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.quotas import allocation_quality_limits, allocation_quality_receipt
 from apps.api import models as m
@@ -14,6 +15,7 @@ from apps.api.errors import require
 from apps.api.snapshots import (context_draft_hint, currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, snapshot_hash, workspace_content)
 from apps.api.input_changes import changed_facts, rules_changed
+from apps.api.settings import Settings
 from .common import expected, scoped
 from .planning import draft
 
@@ -77,7 +79,8 @@ def prepare(db, actor, command):
             'JOB_STATE', 'Select a completed proposal for this rota', 409)
     result = job.result or {}
     from .jobs import require_application_toolchain, require_latest_run
-    require(result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
+    require(not unvalidated_checkpoint(result)
+            and result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'unknown_time_limit'},
             'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     promotions = require_application_toolchain(job)
     require_latest_run(db, job)
@@ -125,6 +128,8 @@ def prepare(db, actor, command):
     defaults = current['department'].get('generation_defaults')
     baseline = workspace.validation if (not workspace.base_publication_id
         and not population_changed and planning.complete_check(workspace.validation, current, defaults)) else None
+    settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
+    subset_search_percent = settings.proposal_subset_search_percent
     quality_limits = allocation_quality_limits(current)
     if not quality_limits and not population_changed and not workspace.base_publication_id and planning.background_checks_available(db):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
@@ -135,9 +140,10 @@ def prepare(db, actor, command):
                                  [r for r in candidate['shifts'] if r['id'] in touched])
         # Both comparisons use the same closure, including everyone added or removed by the selected batch.
         plan = reconcile(current, frozen, normalized, ai, ri,
-                         evaluator=lambda data: evaluate_assignments(data, scope))
+                         subset_search_percent=subset_search_percent, evaluator=lambda data: evaluate_assignments(data, scope))
     else:
-        plan = reconcile(current, frozen, normalized, ai, ri, baseline=baseline, evaluator=planning.evaluate)
+        plan = reconcile(current, frozen, normalized, ai, ri, subset_search_percent=subset_search_percent,
+                         baseline=baseline, evaluator=planning.evaluate)
     from packages.domain.score import schedule_score, score_dependencies
     from packages.domain.finding_causes import DIAGNOSTIC_VERSION
     if not plan['validation'].get('scope'):

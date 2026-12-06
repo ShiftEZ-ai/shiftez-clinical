@@ -208,6 +208,7 @@ time,.ag-time{white-space:nowrap}
 .boot.boot-failed{animation-delay:0s}  /* a failure was already waited for: it shows at once */
 @media (prefers-reduced-motion:reduce){.sk-boot .sk::after{left:0;width:100%;opacity:.7}}
 .icon{width:16px;height:16px;flex:none;vertical-align:middle;stroke-width:1.9}
+.icon[data-icon=dots]{stroke-width:3.4}
 .truncate{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .clamp-2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal;word-break:normal;min-width:0}
 
@@ -588,6 +589,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .datetime-box{display:flex;gap:6px;min-width:0}.datetime-box>.date-box{flex:1 1 auto;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
 .datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+.field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
 .field .date-box.range>.date-text{flex:0 1 10.5em;width:10.5em;min-height:34px;padding:6px 7px;border:0;box-shadow:none;background:transparent;font-weight:600}
 .field .date-box.range>.date-text:disabled{color:var(--muted)}
 .field .date-box.range:has(>.date-text:disabled){background:var(--sub)}
@@ -665,7 +667,8 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .form-grid>.button{grid-column:1/-1;justify-self:start}
 .form-section{grid-column:1/-1;padding:16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--subtle)}
 .form-section h3{margin-bottom:4px}
-.form-section-head{display:flex;align-items:center;gap:4px}
+.form-section-head{display:flex;align-items:center;gap:4px;margin-bottom:4px}  /* the About button sits beside the h3, outside its name */
+.form-section-head h3{margin:0}
 .form-section p{font-size:13px;color:var(--muted);margin:0 0 14px}
 /* A fieldset section's legend reads as the section title, inside the box like an h3. */
 fieldset.form-section>legend{float:left;width:100%;padding:0;margin-bottom:4px;font-size:14px;font-weight:650;color:var(--ink)}
@@ -1062,6 +1065,8 @@ button.cov-cell:hover{filter:brightness(.97)}
 .login-form>h1+p{margin-top:-10px}
 .login-form>p{font-size:14px;color:var(--muted);margin-bottom:16px}
 .login-form form{display:flex;flex-direction:column;gap:16px}
+.login-form #login-error:empty{position:absolute}
+.login-form #login-error>.notice{margin-bottom:0}
 .login-form .button{min-height:40px}
 .login-account{display:flex;align-items:center;gap:12px;padding:10px 8px 10px 12px;margin-bottom:16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
 .login-account .who{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -1090,7 +1095,7 @@ button.cov-cell:hover{filter:brightness(.97)}
   .mobile-menu{display:inline-grid}
   .mobile-account{display:flex}
   .sidebar .sidebar-bottom .account-button{display:none}
-  .topbar{padding:0 12px;gap:8px}
+  .topbar{height:auto;min-height:var(--top-h);padding:4px 12px;gap:8px}
   .page{--pt:16px;--pb:28px;--px:16px;padding:16px 16px 28px}
   .page-head{flex-direction:column;align-items:flex-start;gap:10px;margin-bottom:16px}
   h1{font-size:20px}
@@ -1209,6 +1214,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-nav strong{font-size:13.5px;white-space:nowrap;padding:0 2px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 @container (max-width:320px){.wk-nav .wk-wd{display:none}}
 .wk-nav .muted{font-size:12.5px;margin-left:auto}
+:where(planner-scroll-box:not([hidden])){display:block}
 .wk-layout{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .wk-content{flex:1;min-width:0;align-self:stretch}
 .wk-scroller{flex:1;min-width:0;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}  /* its sticky day header and corner stack inside the grid, never over the sticky toolbar a phone page scrolls under */
@@ -1353,6 +1359,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip-more{display:none;flex:none;place-items:center;width:16px;height:16px;margin-left:auto;border-radius:var(--r-sm);color:var(--duty-ink)}
 .pchip-more .icon{width:12px;height:12px}
 .pchip:hover .pchip-more,.pchip:focus-visible .pchip-more{display:inline-grid}
+@media (hover:none){.pchip:hover .pchip-more{display:none}}  /* touch has no hover: sticky :hover must not slide the pill's issue marker away under a tap */
 .pchip>.iss-mark~.pchip-more{margin-left:0}  /* the issue marker already takes the pill's end */
 .pchip-more:hover{background:color-mix(in srgb,var(--duty) 22%,transparent)}
 @media print{.pchip-more{display:none!important}}
@@ -2280,7 +2287,9 @@ button.pg-more{min-width:var(--target-min)}
 /* A scope date keeps its label in view (From, Until, Effective on); other scope inputs explain themselves. */
 .dt-toolbar .field.labelled{display:flex;align-items:center;gap:6px}
 .dt-toolbar .field.labelled>label{position:static;width:auto;height:auto;overflow:visible;clip:auto;font-size:12px;font-weight:500;color:var(--muted);margin:0}
-.dt-toolbar .field.date-range.labelled{flex-direction:row}
+.dt-toolbar .field.date-range.labelled{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 6px}
+.dt-toolbar .field.date-range.labelled>.field-error{grid-column:2;margin-top:0}
+@media (max-width:720px){.dt-toolbar .field.date-range.labelled>.field-error{grid-column:1/-1}}
 .dt-toolbar .field.labelled>.field-label{font-size:12px;font-weight:500;color:var(--muted);white-space:nowrap}
 .dt-toolbar .field.date-range>.date-box{flex:1;min-width:0}
 @media (min-width:721px){.dt-toolbar .field.date-range .date-box.range{flex-wrap:nowrap;min-height:32px}}
@@ -2380,8 +2389,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dock-panel [data-table=exceptions] td.dt-actions-col{white-space:normal}
 .dock-panel [data-table=exceptions] td.dt-actions-col>.button{display:block;margin:0 0 4px auto}
 .table-scroll.more-right .dt-table .dt-actions-col{box-shadow:inset 1px 0 0 var(--line),-8px 0 8px -6px color-mix(in srgb,var(--ink) 22%,transparent)}
-/* Row menus stay quiet until the row is pointed at; touch screens have no hover, so there they stay fully visible. */
-.dt-more{width:28px;height:28px;color:var(--muted)}
+/* Row menus keep >= 3:1 icon contrast (--ink-2) at rest and on hover in both themes (WCAG 1.4.11). */
+.dt-more{width:28px;height:28px;color:var(--ink-2)}
 .dt-more-gap{display:inline-block;width:28px;height:28px;flex:none;vertical-align:middle}
 .dt-group>td{background:var(--sub)!important;padding-top:4px!important;padding-bottom:4px!important}
 .dt-group>td:not(.dt-check){padding-left:8px!important;padding-right:8px!important}
@@ -2420,7 +2429,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* Never narrower than its words: the row spills instead, so fitRow folds labels to icons (a phone's 44px min-width replaces the flex minimum). */
 .page-actions+.actions{margin-left:8px}
 .page{padding-top:16px}
-@media(max-width:720px){.page-title h1{font-size:14.5px}.page-actions .button{padding:0 10px}}
+@media(max-width:720px){.page-title h1{font-size:14.5px;line-height:1.2;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:break-word;min-width:0}.page-actions .button{padding:0 10px}}
 .page-actions:empty+.actions{margin-left:auto}
 .panel:has(>.dt,>:only-child>.dt){padding:12px 16px}  /* a list panel, also one wrapped once (Requests): the same inset everywhere */
 
@@ -2988,6 +2997,10 @@ details>summary{padding:6px 0}
 .pv-enter{animation:pv-fade .18s var(--ease)}
 .pv-next{animation:pv-from-right .18s var(--ease)}
 .pv-prev{animation:pv-from-left .18s var(--ease)}
+/* A transform would anchor the fixed phone Schedule key to the moving view instead of the viewport. */
+@media(max-width:720px){
+  .schedule-view > :is(.pv-enter,.pv-next,.pv-prev){animation-name:fade-in}
+}
 .pchip.is-new{animation:pv-pop .2s var(--ease)}
 /* A session changed by the last edit or auto-schedule: flashes, then keeps a quiet ring until the next change. */
 .wk-cell.is-changed{animation:pv-flash .2s ease-out;box-shadow:inset 0 0 0 1.5px var(--accent-ring)}
@@ -3425,6 +3438,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .request-wish-summary:not([hidden]){display:contents}
 .wish-day.today .wish-date{color:var(--accent-text);font-weight:700}
 .wish-date{font-size:12px;color:var(--muted)}
+.wish-day.settled .wish-date{display:flex;align-items:center;justify-content:space-between}.wish-day.settled .icon{width:12px;height:12px}
 .wish-chip{font-size:11px;line-height:1.3;padding:1px 5px;border-radius:5px;background:var(--violet-bg);color:var(--violet-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wish-chip.prefer_on,.wish-chip.prefer_shift_type{background:var(--accent-soft);color:var(--accent-text)}
 .wish-chip.granted{box-shadow:inset 0 0 0 1px var(--ok-text)}
@@ -3496,14 +3510,14 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media (prefers-reduced-motion:reduce){.fx-series{transition:none}}
 .fx-table>summary{font-size:12.5px}
 .fx-table .table-scroll{margin-top:8px;max-height:320px}
-.fx-goals{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));gap:10px}
+.fx-goals{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:10px}
 .fx-goal{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);min-width:0}
 .fx-goal-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 /* Each line of a goal's name ends in its own "…" (the whole line as its tooltip), never the pair cut as one. */
 .fx-goal-name{display:grid;min-width:0}
 .fx-goal h3{margin:0;font-size:13.5px;font-weight:650}
-.fx-goal small{font-size:12px}
-.fx-goal-score{font-size:22px;font-weight:680;font-variant-numeric:tabular-nums;line-height:1.1}
+.fx-goal small{font-size:12px;overflow-wrap:anywhere}
+.fx-goal-score{flex:none;font-size:22px;font-weight:680;font-variant-numeric:tabular-nums;line-height:1.1}
 .fx-spark{width:120px;height:32px}
 .fx-spark-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
 .fx-spark-dot{fill:var(--accent)}
@@ -3581,12 +3595,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-delta .icon{width:12px;height:12px}
 .fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
 @media (max-width:1100px){.fx-grid{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:720px){
-  .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 3.5em 4.5em 4.5em;gap:2px 6px}
-  .fx-dhead span:nth-child(2){display:none}
-  .fx-row-fields{grid-template-columns:1fr}
-  .fx-big{font-size:34px}
-}
 @media (prefers-reduced-motion:no-preference){.fx-fill,.fx-bar-fill{transition:width .25s var(--ease),height .25s var(--ease)}}
 @media print{.fx-toolbar,.fx-table{display:none}}
 .fx-head .field,.fx-head-tools .field{flex-direction:row}
@@ -3595,13 +3603,19 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Header and rows share the em (13px): the value and expected tracks fit the longest header word, e.g. OVERTIME. */
 .fx-dhead,.fx-drow{grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em 6.5em}
 .fx-heat-wrap{width:max-content;max-width:100%}
-/* Phone (I-27): name, value, expected and status on one line, the bar as a full-width second line; the status says
-   its icon and signed gap (its words stay in the row's name) */
-@media (max-width:720px){.fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em}
-  .fx-drow{min-height:40px;grid-template-areas:"name val exp status" "track track track track"}
-  .fx-drow>.fx-name{grid-area:name}.fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
+/* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
+   the status says its icon and signed gap (its words stay in the row's name) */
+@media (max-width:720px){
+  .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:4px 6px}
+  .fx-dhead span:nth-child(2){display:none}
+  .fx-drow{min-height:44px;padding-block:6px;grid-template-areas:"name name name name" "track val exp status"}
+  .fx-drow>.fx-name{grid-area:name;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-weight:500}
+  .fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
   .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}.fx-status .fx-sw{display:none}
-  .fx-heat td{min-width:36px;height:36px}}
+  .fx-heat td{min-width:36px;height:36px}
+  .fx-row-fields{grid-template-columns:1fr}
+  .fx-big{font-size:34px}
+}
 .fx-duty{display:grid;gap:1px}.fx-duty>small{font-size:11.5px}
 .fx-drill .nowrap{white-space:nowrap}.fx-drill .mono{font-family:var(--mono);font-size:12.5px}.fx-drill td{padding-block:6px;vertical-align:top}
 /* Rules page: one row per rule, topics, attention, lines (v0.8 rule simplification) */
@@ -4388,7 +4402,7 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
   .side-panel .step-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr)}
   .side-panel .step-link{width:100%;height:auto;min-height:44px;max-width:none;line-height:1.2;text-align:left}
   .side-panel .step-link>.truncate{white-space:normal;overflow-wrap:normal}
-  :is(.side-panel,.wishes) :is(.button,.link-button,select,input:not([type=checkbox],[type=radio],[type=range])){min-height:44px}
+  :is(.side-panel,.wishes) :is(.button,.link-button:not(.pchip),select,input:not([type=checkbox],[type=radio],[type=range])){min-height:44px}
   :is(.side-panel,.wishes) :is(.icon-button,.dt-more-gap){width:44px;height:44px}
   :is(.side-panel,.wishes) .field .date-box.range>.date-text{min-height:44px}
   :is(.side-panel,.wishes) .dt-tool{height:44px}
@@ -5423,6 +5437,7 @@ button.tl-ag-item{cursor:pointer}
 .rp-def{display:grid;grid-template-columns:120px 1fr;gap:8px;font-size:12px}
 .rp-def>strong{font-weight:650}
 .rp-conflict{font-size:12px}
+.rp-unread{margin:0;font-weight:600}
 .rp-sign{display:flex;flex-direction:column;gap:9px;padding:10px 12px;border:1px solid var(--ink)}
 .rp-sign h3{margin:0}
 .rp-two{display:grid;grid-template-columns:1fr 1fr;gap:9px 24px}
@@ -6348,12 +6363,13 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 @media(max-width:720px){
   :root{--target:44px}
   :root :is(.button,.icon-button,.dt-tool,.segmented button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
-    .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],
+    .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
   :root :is(.dt-tool,.pv-tab){justify-content:center}
   :root .mobile-account{align-items:center;justify-content:center}
-  :root .dt-search{align-self:stretch;height:auto;margin-block:-1px}  /* the field's whole box, its 1 px borders too, takes the tap: 44 px */
+  :root .sidebar .brand{min-height:var(--target);height:auto}
+  :root .dt-search{align-self:stretch;height:auto;min-height:var(--target);margin-block:-1px}  /* the field's whole box, its 1 px borders too, takes the tap: 44 px */
   :root label:has(>input:is([type=checkbox],[type=radio])):not(.wk-check-hit){min-width:var(--target);min-height:var(--target)}
   :root .checkbox{align-items:center}
   /* The native label activates the small selection box across its whole slot. */
@@ -6373,9 +6389,12 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
   :root .view-legend .lg-more>.pill-more{min-width:var(--target);height:var(--target);margin-block:0;border-radius:0}
   :root .view-legend li:first-child{max-width:calc(100% - var(--target) - 14px)}
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])){position:relative}  /* an absolute mark already holds its ::after */
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
+  :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
+  :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
+  :root .wk-cell:has(>.wk-cell-mark)>.wk-first:not(.team-box),:root .wk-cell:has(>.wk-cell-mark)>.team-box.wk-first>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - 4px)}  /* clear the 44 px tap area's bottom edge before line 2 */
   :root .health-pills:has(>button){row-gap:calc(var(--target) - 28px)}  /* wrapped pills' targets never overlap */
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}
