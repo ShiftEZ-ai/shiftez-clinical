@@ -66,7 +66,8 @@ def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model
             generation_outcome={'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}))
         _run(page, h, panel)
         receipt = panel.locator('.solver-receipt')
-        expect(receipt).to_contain_text('Proposal status: UNKNOWN')
+        expect(receipt).to_contain_text('Solver status: UNKNOWN')
+        expect(receipt).not_to_contain_text('Proposal status:')
         expect(receipt).to_contain_text('Stop reason: search finished, then the checks changed the proposal')
         expect(receipt).not_to_contain_text('proven best')
         expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(

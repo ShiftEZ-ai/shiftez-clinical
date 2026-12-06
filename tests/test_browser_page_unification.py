@@ -75,12 +75,20 @@ def test_tab_is_kept_in_the_address(browser, live_server, h):
         page.reload()
         expect_loaded(page, 'system/audit')
         expect(tabs.get_by_role('tab', name='Audit log', exact=True)).to_have_attribute('aria-selected', 'true')
-        # A tab the role cannot see opens the first tab it can (auditor has no Imports).
     finally:
         context.close()
+    # A bare merged-page address opens the first tab the role can see (auditor starts on Bulk editor);
+    # a role-restricted tab address shows the consistent S-32 Restricted page refusal without redirecting.
     context, page = sign_in(browser, live_server, 'auditor')
     try:
-        page.evaluate("location.hash='system/imports'")
+        page.evaluate("location.hash='system'")
         expect_loaded(page, 'system/bulk')  # its first tab: the Bulk editor (read-only for auditors)
+        expect(page).to_have_url(re.compile(r'#system/bulk$'))
+        page.evaluate("location.hash='system/imports'")
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+        expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
+        expect(page.locator('#main')).to_contain_text('needs another role')
+        expect(page).to_have_url(re.compile(r'#system/imports$'))
+        expect(page.locator('#toast-tray').get_by_text('You can’t open that tab', exact=False)).to_have_count(0)
     finally:
         context.close()

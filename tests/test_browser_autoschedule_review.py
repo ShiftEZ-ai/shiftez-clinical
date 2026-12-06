@@ -353,10 +353,9 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         receipt = dialog.locator('.solver-receipt')
         proposal_status = result['generation_outcome']['status']
-        if proposal_status == model_status:
-            expect(receipt).to_contain_text(f'Solver status: {model_status}')
-        else:
-            expect(receipt).to_contain_text(f'Proposal status: {proposal_status}')
+        expect(receipt).to_contain_text(f'Solver status: {proposal_status}')
+        expect(receipt).not_to_contain_text('Proposal status:')
+        if proposal_status != model_status:
             expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(
                 'data-tip', re.compile(rf"The solver's own model ended {re.escape(model_status)},"))
         dialog.get_by_role('button', name='Close dialog', exact=True).click()

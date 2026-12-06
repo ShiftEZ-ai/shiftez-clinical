@@ -629,11 +629,13 @@ def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live
     w = h.lifecycle(w, 'submit', role='submitter')['workspace']
     context, page = sign_in(browser, live_server, 'submitter')
     try:
-        navigate(page, 'planner/' + w['id'])
+        navigate(page, 'schedule?approve=' + w['id'])
         waiting = page.get_by_text('Waiting for another approver', exact=True)
         expect(waiting).to_be_visible()
         expect(waiting).to_have_attribute('data-tip', 'You were involved in this rota, so another approver must review it.')
         expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        expect(page.get_by_role('dialog', name='Approve rota', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='Reopen as draft', exact=True)).to_be_visible()
     finally:
         context.close()
 
