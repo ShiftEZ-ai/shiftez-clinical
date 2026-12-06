@@ -58,6 +58,8 @@ def test_legacy_lead_conversion_preview_select_budget(scale_harness, backend):
     preview = response.json()
     assert not preview['issues'] and not preview['duplicates']
     assert [source['type_id'] for source in preview['legacy_lead_conversion']['sources']] == [duty['id']]
+    [line] = preview['lines']
+    assert preview['applied_strengths'] == {line['id']: {key: ['mandatory'] for key in line['numbers']}}
     reached = {person['person_id'] for line in preview['reach_details']['lines'] for person in line['people']}
     assert len(reached) == 163 and reached == set(people)
     # 23: people.period_records reads each dated person table in its own period-bounded ORM statement.
