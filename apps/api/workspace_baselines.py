@@ -705,9 +705,16 @@ def _canonical(payload, included):
 
 
 def _current_safety_inputs(db, workspace, organisation, current):
-    if (current is None or current.get("organisation", {}).get("input_revision") != organisation.input_revision
-            or current.get("organisation", {}).get("availability_revision") != organisation.availability_revision
-            or not {"policies", "exceptions", "types", "locations"} <= set(current)):
+    source = (current or {}).get("organisation") or {}
+    source_id = source.get("id")
+    if source_id is not None and source_id != organisation.id:
+        raise ValueError("Snapshot inputs belong to another organisation")
+    if (
+        source_id is None
+        or source.get("input_revision") != organisation.input_revision
+        or source.get("availability_revision") != organisation.availability_revision
+        or not {"policies", "exceptions", "types", "locations"} <= current.keys()
+    ):
         return _live_safety_snapshot(db, workspace)
     return current
 
@@ -732,8 +739,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
         if current.get(key) is not None:
             result[key] = current[key]
     draft = workspace.status in CAPTURED_GENERATION_STATES
-    if draft or operational:
-        # Current checks use dated qualifications even after a draft is issued.
+    if draft or workspace.status == "published" or operational:
+        # Rebuilt snapshots use live qualifications evaluated on the duty date.
         for key in LIVE_QUALIFICATION_KEYS:
             value = current.get(key, result.get(key, []))
             # The shared projection already orders clinic eligibility by creation.

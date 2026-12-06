@@ -5,7 +5,7 @@
   "title": "Dated qualifications corrected before approval and publication",
   "intent": "The issued rota and its live check agree with the approved check after a clinician gains the required rank and clinic authorisation.",
   "pressure": "Minimum cover needs one qualified person. The draft captures its baseline before the assigned clinician gains either qualification.",
-  "covers": {"kind.minimum_cover": ["publication"]},
+  "covers": {"kind.minimum_cover": ["publication", "seed_robustness"]},
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "categories", "value": {"name": "Publication scenario rank", "starts_on": "2027-01-01"}, "reason": "Synthetic golden scenario"}},
