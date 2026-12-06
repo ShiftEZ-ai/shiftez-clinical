@@ -299,7 +299,9 @@ def test_mandatory_obligations_follow_effective_scope_and_presence_without_mutat
     assert ready['selected'] and ready['required_by'] == []
 
 
-def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h):
+@pytest.mark.parametrize('count_each', [False, True], ids=['plain', 'count-each'])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h, count_each):
     from tests.test_draft_catalogue_safety import catalogue, change_place, staffing
 
     usual = h.seed['people'][0]
@@ -307,7 +309,11 @@ def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h):
     parent = h.configure('locations', {'name': 'Synthetic parent location', 'starts_on': '2020-01-01',
                          'location_type_id': h.seed['location_type'], 'capacity': 2})['record']
     staffing(h, 0, 2)
-    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'location_id': parent['id']})
+    scope = {'location_id': parent['id']}
+    if count_each:
+        scope['conditions'] = {'match': 'all', 'conditions': [
+            {'field': 'location_ids', 'op': 'any', 'values': [room['id']], 'count': 'each'}]}
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope=scope)
     w = materialise(h, series(h, 'Synthetic reparented occurrence', 0, [usual], 0))
     away_all_week(h, usual)
     url = f"/api/workspaces/{w['id']}/closure-proposal"
@@ -318,11 +324,21 @@ def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h):
     validation = h.lifecycle(w, 'validate')['workspace']['validation']
     assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['rule_id'] == cover['id']
                and f['shift_id'] == before['shift_id'] for f in validation['findings'])
-    assert h.snapshot(w)['locations'][room['id']]['parent_id'] is None
+    data = h.snapshot(w)
+    assert data['locations'][room['id']]['parent_id'] is None
     [proposed] = h.get('coordinator', url)['sessions']
     assert proposed['shift_id'] == before['shift_id'] and not proposed['selected']
     assert proposed['required_by'] == [{'kind': 'cover', 'rule_id': cover['id'], 'name': cover['name'],
                                        'line': None, 'minimum': 1, 'pooled': False}]
+
+    if count_each:
+        from packages.domain.cp_sat import generate
+
+        data['people'] = {usual: data['people'][usual]}
+        result = generate(data, 5, deterministic=True, diagnostic_proposal=True)
+        coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
+        assert coverage['value'] == 240 and coverage['proven_optimal']
+        assert not coverage.get('solver_inconsistency')
 
 
 def test_proposal_cites_shared_rule_once_and_uses_live_duty_skill_name(h):

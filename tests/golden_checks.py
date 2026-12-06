@@ -374,6 +374,7 @@ def check_skill_seat_order(data, ids, spec):
 
 @register_check
 def check_duty_skill_validity(data, ids, spec):
+    from packages.domain.candidate_evidence import direct_coverage_shortages
     from packages.domain.conditions import scope_matches_throughout
     from packages.domain.time import aware
 
@@ -399,6 +400,9 @@ def check_duty_skill_validity(data, ids, spec):
     duty = shift(data, ids[captured['session']])
     scope = {'conditions': {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [ids[captured['skill']]]}]}}
     assert scope_matches_throughout(data, scope, ids[captured['person']], duty, aware(duty['start']), aware(duty['end']))
+    shortages = direct_coverage_shortages({**data, 'focus_ids': [expired]}, [], {expired})
+    [capability_gap] = [row for row in shortages if row['capability_id'] == skill]
+    assert capability_gap['capability_name'] == expected['diagnostics_skill_name']
 
     for seed in expected['seed_robustness']['seeds']:
         for sid in (effective, expired):
@@ -409,7 +413,8 @@ def check_duty_skill_validity(data, ids, spec):
             else:
                 assert result['solver_status'] == 'INFEASIBLE', result
                 assert not result['additions'], result
-    return {'assertions': {'validator', 'captured_scope', 'seed_robustness'}, 'bindings': {'duty_type': len(gaps)}}
+    return {'assertions': {'validator', 'captured_scope', 'diagnostics_skill_name', 'seed_robustness'},
+            'bindings': {'duty_type': len(gaps)}}
 
 
 @register_check

@@ -253,6 +253,35 @@ def test_capability_shortage_uses_distinct_people_and_dated_grants(h):
                                 f' (main blocker: missing {name})')
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_capability_shortage_tracks_a_live_skill_ending_during_a_draft_duty(h):
+    from packages.domain.candidate_evidence import direct_coverage_shortages
+    from tests.test_draft_catalogue_safety import catalogue
+
+    start, cutoff, end = ('2026-10-04T22:00:00+03:00', '2026-10-05T00:00:00+03:00', '2026-10-05T02:00:00+03:00')
+    w = h.shift(h.workspace(), start, end, people=[])['workspace']
+    name = 'Synthetic overnight qualification'
+    skill = h.configure('capabilities', {'name': name, 'starts_on': '2020-01-01', 'ends_on': '2026-10-05'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': h.seed['people'][0], 'capability_id': skill['id'],
+        'starts_on': '2020-01-01', 'evidence': 'Synthetic overnight grant'})
+    typ = catalogue(h, 'assignment_types', h.seed['type'])
+    definition = copy.deepcopy(typ['definition'])
+    definition['requirements'][0]['capabilities'] = [{'capability_id': skill['id'], 'minimum': 1}]
+    h.configure('assignment_types', {key: typ[key] for key in ('name', 'description', 'starts_on')}
+                | {'definition': definition}, typ['id'], typ['revision'])
+    data = h.snapshot(w)
+    [shift] = data['shifts']
+    assert skill['id'] not in data['capabilities']
+    assert data['_duty_capabilities'][skill['id']]['name'] == name
+
+    [proof] = direct_coverage_shortages(data, [], {shift['id']})
+
+    assert proof['code'] == 'INSUFFICIENT_CAPABILITY_CANDIDATES'
+    assert (aware(proof['start']), aware(proof['end'])) == (aware(cutoff), aware(end))
+    assert proof['capability_id'] == skill['id'] and proof['capability_name'] == name
+    assert f'missing {name}' in proof['message']
+
+
 def test_all_trainee_pool_cannot_provide_its_own_supervision(h):
     from packages.domain.candidate_evidence import direct_coverage_shortages
     w = h.shift(h.workspace(), people=[])['workspace']

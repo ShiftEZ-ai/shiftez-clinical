@@ -23,6 +23,7 @@ def direct_coverage_shortages(data, evidence, editable):
     findings = []
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
+    capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
     for shift in data['shifts']:
         if check is not None:
             check()
@@ -72,7 +73,7 @@ def direct_coverage_shortages(data, evidence, editable):
             # duties. Check each authority interval instead of intersecting people
             # across the whole duty and falsely declaring a shortage.
             boundaries = {a, b}
-            for row in [*data['grants'], *data['capabilities'].values()]:
+            for row in [*data['grants'], *capabilities.values()]:
                 for field in ('starts_on', 'ends_on'):
                     if row.get(field):
                         point = local_midnight(date.fromisoformat(row[field]), data['organisation']['timezone'])
@@ -98,7 +99,7 @@ def direct_coverage_shortages(data, evidence, editable):
                 eligible = [p['person_id'] for p in considered if not p['exclusions']]
                 if len(eligible) >= minimum:
                     continue
-                label = data['capabilities'][capability]['name'] if capability else None
+                label = capabilities.get(capability, {}).get('name') if capability else None
                 missing = minimum - len(eligible)
                 message = f"Needs {'at least ' if eligible else ''}{missing} more {'person' if missing == 1 else 'people'}"
                 message += (f" with {label}" if label else '') + ' for this interval — '

@@ -1,9 +1,9 @@
 {
   "id": "A-LOCATION-RESTRICTION-01",
   "check": "check_reparented_location_restrictions",
-  "revision": 3,
+  "revision": 4,
   "title": "A move preserves restrictions on both room ancestries",
-  "intent": "Apply an unchanged location restriction whether the room moves into or out of its scope.",
+  "intent": "Apply an unchanged flat or per-room location restriction whether a room moves into or out of its scope.",
   "pressure": "Each solver counterfactual has one otherwise eligible candidate and one required place.",
   "covers": {
     "kind.restriction": ["counterfactual", "proposal_review"],
@@ -48,7 +48,10 @@
      "payload":{"reason":"Review the synthetic scope"}},
     {"key":"condition","role":"coordinator","kind":"policy.create",
      "payload":{"name":"Synthetic condition location restriction","owner":"Rule reviewer","source":"Synthetic scenario","starts_on":"2027-01-01","ends_on":"2027-01-06",
-                "definition":{"rule":{"kind":"restriction"},"scope":{"conditions":{"conditions":[{"field":"location_ids","op":"any","values":["$restricted"]}]},"person_ids":["$condition_person"]},"severity":"mandatory"}}},
+                "definition":{"rule":{"kind":"restriction"},"scope":{"conditions":{"conditions":[
+                  {"field":"location_ids","op":"any","values":["$restricted"]},
+                  {"field":"location_ids","op":"any","values":["$in_room","$out_room"],"count":"each"}]},
+                  "person_ids":["$condition_person"]},"severity":"mandatory"}}},
     {"key":"condition_active","role":"approver","kind":"policy.activate","target":"$condition","revision":"$condition.revision",
      "payload":{"reason":"Review the synthetic scope"}},
     {"key":"proposal_draft","role":"coordinator","kind":"workspace.create",

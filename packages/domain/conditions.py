@@ -761,7 +761,6 @@ def counting_views(data, policies):
     out = []
     def unknown(field, values=()):
         return None
-    unknown.locations = data.get('locations', {})
     for policy in policies:
         data.get('_check_budget', lambda: None)()
         scope = policy['definition']['scope']
@@ -772,7 +771,9 @@ def counting_views(data, policies):
         # Flat programme/rotation scopes select overlaps, rather than membership throughout a duty.
         flat = {k: v for k, v in scope.items() if k not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}
         tree = {**tree, 'conditions': tree['conditions'] + _requirements(flat)}
-        tree = tag_scope(safety_scope_inputs(data, scope), {'conditions': tree})['conditions']
+        scope_data = safety_scope_inputs(data, scope)
+        tree = tag_scope(scope_data, {'conditions': tree})['conditions']
+        unknown.locations = scope_data.get('locations', {})
         line = policy.get('template_line', {}).get('id') or policy.get('name') or policy['id']
         for key in bucket_keys(tree, unknown, f'Line {line}'):
             selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([tree, key], sort_keys=True)]}

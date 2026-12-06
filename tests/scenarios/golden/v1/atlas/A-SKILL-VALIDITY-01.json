@@ -54,6 +54,7 @@
   "expect": {
     "binding_rules": ["duty_type"],
     "captured_skill_name": "Captured synthetic duty skill",
+    "diagnostics_skill_name": "Current synthetic duty skill",
     "captured_scope": {"session": "expired", "person": "supervisor", "skill": "skill"},
     "validator": ["CAPABILITY_GAP", "SUPERVISION_GAP"],
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
