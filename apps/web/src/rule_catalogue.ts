@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -777,7 +777,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const showOn=()=>{onText.textContent=draft.on?'On':'Off';if(onBox)onBox.checked=draft.on;};
   const settingsBtn:HTMLButtonElement=button('Settings',()=>settingsPopover(ctx,e,settingsBtn,draft.settings,editable,(value,balance)=>{draft.settings=value;if(balance!==undefined)draft.balance=balance;changed();},
     draft.lines.filter(l=>ownSettings(l,e)).length,balances(e)?draft.balance:undefined,
-    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day}).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
+    value=>checkLines(e,{on:draft.on,lines:draft.lines,settings:value,day:data.day},undefined,true).then(r=>settingIssues(r,'rule.catalogue.settings.'))),'secondary');
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
@@ -1081,7 +1081,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             rule[r.kind]?.[r.f]==null?'':el('span',{class:'muted'},`rule: ${shownValue(r.f,rule[r.kind][r.f])}`))));
           // Checked as the rule would be with this line's settings (its issues name lines.<n>.settings).
           const withLine=(value:Settings)=>{const lines=fresh?[...draft.lines,{...w,settings:value}]:draft.lines.map(l=>l.id===w.id?{...w,settings:value}:l);
-            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day}).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
+            return checkLines(e,{on:true,lines,settings:draft.settings,day:s.day},undefined,true).then(r=>settingIssues(r,`rule.catalogue.lines.${lines.findIndex(l=>l.id===w.id)}.settings.`));};
           const edit:HTMLButtonElement=button(s.editable?'Edit…':'Details…',()=>settingsPopover(ctx,e,edit,own,s.editable,value=>{w.settings=fresh?suggestedSettings(e,own,value):value;d.body.dispatchEvent(new Event('change',{bubbles:true}));settingsSection.replaceWith(settingsSection=lineSettings());paint();reach.changed();},
             0,undefined,s.editable&&canCheck?withLine:undefined,true,draft.settings,w.measure),'secondary small');
           const reset=s.editable&&rows.length?button('Use the rule’s settings',()=>{delete w.settings;settingsSection.replaceWith(settingsSection=lineSettings());d.body.dispatchEvent(new Event('change',{bubbles:true}));paint();reach.changed();},'ghost small'):null;
@@ -1473,7 +1473,7 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
-  proration_basis:'Proration basis',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
+  proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
   priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
@@ -1489,7 +1489,8 @@ const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days 
 /** `e`: the catalogue entry, whose own labels (`setting_labels`) come first. */
 export const settingWords=(kind:string,f:string,e?:Pick<RuleCatalogueEntry,'setting_labels'>)=>e?.setting_labels?.[f]||KIND_SETTING_WORDS[`${kind}.${f}`]||SETTING_WORDS[f]||words(f);
 const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person leads from start to end. Hand over: people present for part of the duty may each lead their part.',repeat:'With no counting end, counting follows the line’s Valid dates.',window_anchor_on:'Blocks repeat from this date. Empty: from the first counting date.',prorate_department_days:'Someone in the department for part of the period gets a matching share of the number.',
-  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions. Maximums stay fixed.',
+  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions; eligible duty days count only days with sessions the person is eligible for. Maximums stay fixed.',
+  proration_weekdays:'Limit proration to these weekdays within the department calendar. Empty uses every working day. Maximums stay fixed.',
   reference_days:'Someone in the department this many days gets the whole number.',rounding:'How a part share becomes a whole number.',
   window_days:'Used when counted over any run of days.',balance_window_days:'Used when balanced over any run of days.',period_days:'Days or months back, not both.',period_months:'Days or months back, not both.',
   leave_buffer_days:'Also keep this many days free before and after leave.',overflow_maximum:'Places allowed above the number, for the ranks below.',
@@ -1525,6 +1526,7 @@ const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},
   group_by:{all:'To all duties together',supervisor:'Separately with each supervisor',weekday:'Separately for each weekday'},
   overtime:{include:'Counted',exclude:'Not counted',only:'Only overtime is counted'},rounding:{down:'Down',nearest:'To the nearest',up:'Up'},
+  proration_basis:{department_days:'Department days',rotation_weekdays:'Rotation weekdays',countable_session_days:'Countable session days',eligible_duty_days:'Eligible duty days'},
   window:{day:'A day',week:'A calendar week',rolling:'Any run of days'},window_alignment:{rolling:'On any day (rolling)',fixed:'Every few days from the first date',calendar_week:'Each calendar week',calendar_month:'Each calendar month'},
   metric:METRIC_WORDS,
   shape:{complete:'The whole weekend or none of it',identical_types:'The same duty type each day'},mode:{together:'Together',apart:'Apart'},
@@ -1558,7 +1560,7 @@ function orderedTrees(label:string,fields:ConditionField[],given:Conditions[]){
     read:()=>items.map(b=>b.read()).filter((t):t is Conditions=>!!t)};
 }
 /** An empty list that means "all of them" (a filter), not "none". */
-const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics'};
+const ALL_WHEN_EMPTY:Record<string,string>={assignment_type_ids:'All duty types',service_ids:'All clinics',proration_weekdays:'Every working day'};
 /** A list setting in words: the names it picks, or what an empty list means (Settings and the line panel say it alike). */
 const idWords=(ctx:Context,f:string,ids:unknown)=>{const rows=ctx.catalogues[listFor(f)]||[];
   return ((ids||[]) as string[]).map(id=>{const r=rows.find(x=>x.id===id);return r?labelOf(r):id;}).join(', ')||ALL_WHEN_EMPTY[f]||'None';};
@@ -1568,13 +1570,15 @@ const choiceWords=(f:string,v:string)=>OPTION_WORDS[f]?.[v]||CHOICE_WORDS[f]?.[v
 const words=(s:string)=>s.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 /** A Fair share line's share in words: "150% of a fair share", "2 more than a fair share". */
 /** A setting's value in words (a condition tree as its sentence, dates, ids as names, choices as their words). */
-function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
+export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
   const tree=(t:unknown)=>conditionsText(t as Conditions,names.label)||'—';
   return Array.isArray(x)&&x.some(v=>v&&typeof v==='object')?x.map((t,i)=>`${i+1}. ${tree(t)}`).join(' '):
-    f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?dayBefore(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
+    f==='share_adjustment'&&x&&typeof x==='object'?shareWords(x as {mode?:string;value?:number}):
+    f==='proration_weekdays'?(Array.isArray(x)&&x.length?weekdayNames(x.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):
+    typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?dayBefore(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
-function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
+export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
   const rows=[...new Set([...Object.keys(before),...Object.keys(after)])].flatMap(kind=>[...new Set([...Object.keys(before[kind]||{}),...Object.keys(after[kind]||{})])]
     .filter(f=>JSON.stringify(before[kind]?.[f]??null)!==JSON.stringify(after[kind]?.[f]??null)).map(f=>({kind,f})));
   if(!rows.length)return null;
@@ -1620,14 +1624,17 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       if(f==='when_person_ids'&&!need.includes(f)&&settingFields(kind,e,forLine).includes('when_conditions')&&!(now[f]||[]).length&&!(inherited[kind]?.[f]||[]).length)return [];
       // A nullable number (Days around leave) is {anyOf:[{type:'integer'},{type:'null'}]}.
       const type=p.type??p.anyOf?.find((x:Row)=>x.type&&x.type!=='null')?.type;
+      const arraySchema=p.type==='array'?p:p.anyOf?.find((x:Row)=>x.type==='array');
+      const nullable=(p.anyOf||[]).some((x:Row)=>x.type==='null');
+      const isWeekdayList=f==='proration_weekdays'&&arraySchema?.items?.type==='integer';
       const label=settingWords(kind,f,e)+(need.includes(f)?' (needed)':''),enumOf=p.enum||p.anyOf?.find((x:Row)=>x.enum)?.enum,help=e.setting_help?.[f]||SETTING_HELP[f];
       const value=f==='supervisor_conditions'&&now.supervisor_ids!==undefined?supervisorConditions(now):now[f];
       const list=listFor(f),choices=list?(ctx.catalogues[list]||[]).map(r=>({value:r.id,label:list==='people'?fullNameOf(r):labelOf(r as Row)})):[];
       const usual=p.default!=null?' (usual)':'';
       // An explicit empty (`null` or `[]`) stays explicit when left empty; absent inherits. A line says which with lineChoice.
-      const cleared=!forLine&&(value===null||Array.isArray(value)&&!value.length)?value:undefined;
-      // What "None for this line" stores: [] for a list, null where the schema allows it, else no such choice.
-      const noneValue=type==='array'||isTreeList(p)?[]:(p.anyOf||[]).some((x:Row)=>x.type==='null')?null:undefined;
+      const cleared=!forLine&&(value===null||Array.isArray(value)&&!value.length&&!arraySchema?.minItems)?value:undefined;
+      // What "None for this line" stores: null when a nullable array forbids [] (minItems), else [] for a list, else null when nullable.
+      const noneValue=nullable&&arraySchema?.minItems?null:type==='array'||isTreeList(p)?[]:nullable?null:undefined;
       const lineFact=!forLine?null:value===undefined?'Same as rule':noneValue!==undefined&&JSON.stringify(value)===JSON.stringify(noneValue)?ALL_WHEN_EMPTY[f]||'None for this line':null;
       // A line's setting is "Same as rule" (absent), "None for this line" (null / []) or its own value: what the
       // control shows is what Keep saves. Emptying the own value goes back to the rule's, never a silent "none".
@@ -1667,15 +1674,23 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?dayBefore(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
         read.push(()=>[kind,f,d.input.value||cleared]);return withHelp(d.wrap);}
-      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||list&&(type==='array'||type==='string')))return [];
+      if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
         const shown=value??p.default;
-        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:enumOf&&shown!=null?choiceWords(f,String(shown))
+        const text=type==='boolean'?(shown?'Yes':'No'):f==='weekend_start'&&shown!=null?WEEKDAYS[Number(shown)]:isWeekdayList?(Array.isArray(shown)&&shown.length?weekdayNames(shown.map(Number)):ALL_WHEN_EMPTY[f]||'Every working day'):enumOf&&shown!=null?choiceWords(f,String(shown))
           :type==='array'&&list?idWords(ctx,f,value):type==='string'&&list?(value?idWords(ctx,f,[value]):'Not set'):shown!=null&&shown!==''?String(shown):'Not set';
         return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??text),help?el('small',{class:'hint'},help):'')];}
       if(type==='boolean'){const c=check(label,value??p.default??false,help);read.push(()=>[kind,f,!forLine&&c.input.checked===(p.default??false)&&value===undefined?undefined:c.input.checked]);return [own(c.wrap)];}
       if(f==='weekend_start'){const s=select(label,weekOrder().map(d=>({value:String(d),label:WEEKDAYS[d]})),String(value??p.default??''),false);read.push(()=>[kind,f,s.input.value===''?cleared:Number(s.input.value)]);return withHelp(s.wrap);}
+      if(isWeekdayList){
+        const minItems=Number(arraySchema.minItems||0),minDay=Number(arraySchema.items?.minimum??0),maxDay=Number(arraySchema.items?.maximum??6);
+        const on=new Set<number>(Array.isArray(value)?value.map(Number).filter(d=>Number.isInteger(d)&&d>=minDay&&d<=maxDay):[]);
+        const box=el('div',{class:'rc-days',role:'group','aria-label':label},...weekOrder().filter(d=>d>=minDay&&d<=maxDay).map(d=>{
+          const b=el('button',{type:'button','aria-pressed':String(on.has(d)),'aria-label':WEEKDAYS[d]},WEEKDAYS[d].slice(0,3));
+          b.addEventListener('click',()=>{if(on.has(d))on.delete(d);else on.add(d);b.setAttribute('aria-pressed',String(on.has(d)));});return b;}));
+        read.push(()=>{const days=[...on].sort((a,b)=>a-b);return [kind,f,days.length&&days.length>=minItems?days:cleared];});
+        return withHelp(el('div',{class:'field rc-tree-field'},el('span',{class:'rc-tree-label'},label),box));}
       if(enumOf){const s=select(label,enumOf.map((v:string)=>({value:v,label:choiceWords(f,v)})),String(value??''),false,p.default!=null?choiceWords(f,String(p.default))+usual:'Not set');read.push(()=>[kind,f,s.input.value||cleared]);return withHelp(s.wrap);}
       if(type==='integer'||type==='number'){const n=field(label,'number',value==null?'':String(value),{placeholder:p.default!=null?String(p.default):'',step:type==='integer'?'1':'any',
         // The schema's bounds, checked before Keep (an exclusive minimum of 0 is "more than 0").
@@ -1714,11 +1729,14 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
     for(const t of ['change','click'])panel.addEventListener(t,()=>queueMicrotask(fit));fit();
     function showIssues(issues:SettingIssue[]){
       panel.querySelectorAll('.rc-setting-error').forEach(x=>x.remove());
-      panel.querySelectorAll('[aria-invalid]').forEach(x=>x.removeAttribute('aria-invalid'));
+      panel.querySelectorAll('[aria-invalid]').forEach(x=>{x.removeAttribute('aria-invalid');if(x.getAttribute('aria-describedby')?.startsWith('err-'))x.removeAttribute('aria-describedby');});
       let first:HTMLElement|null=null;
-      for(const x of issues){const slot=slots.get(x.field)||null,id='err-'+Math.random().toString(36).slice(2);
+      for(const x of issues){const slot=slots.get(x.field)||slots.get(x.field.split('.').slice(0,2).join('.'))||null,id='err-'+Math.random().toString(36).slice(2);
         const msg=el('p',{class:'field-error rc-setting-error',id,role:'alert'},x.message);
-        if(slot&&!slot.hidden){slot.append(msg);const input=slot.querySelector<HTMLElement>('input,select,button');input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
+        if(slot&&!slot.hidden){slot.append(msg);
+          const input=[...slot.querySelectorAll<HTMLElement>('input,select,.rc-days,button:not([role=radio])')].find(el=>!el.closest('[hidden]'))
+            ||slot.querySelector<HTMLElement>('[role=radiogroup],input,select,button');
+          input?.setAttribute('aria-invalid','true');input?.setAttribute('aria-describedby',id);}
         else panel.querySelector('.rc-settings-actions')!.before(msg);  // a setting this popover does not show
         first??=slot&&!slot.hidden?slot:msg;}
       first?.scrollIntoView({block:'nearest'});}

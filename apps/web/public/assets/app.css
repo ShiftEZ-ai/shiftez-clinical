@@ -4172,8 +4172,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media(max-width:720px){.wk-grid.mo.mine{--wk-head:76px;--wk-col:38px}.wk-grid.mo.mine .wk-cell{padding:3px 2px}.wk-grid.mo.mine .pchip{padding:0 3px;justify-content:center}.wk-grid.mo.mine .wk-rowhead{padding:6px 4px 6px 6px}.wk-grid.mo.mine .wk-rowhead>.clamp-2{font-size:11.5px}.wk-grid.mo.mine .wk-head>.wk-day{padding:6px 4px}.wk-grid.mo.mine .mo-wk>.wk-day:not(.mo-out) .wk-day-top>strong,.wk-grid.mo.mine .mo-wk>.mo-out .wk-day-top>span{display:none}}  /* SW3-C-17: a phone Month of my duties: codes in seven columns that fit */
 .vs-days,.rc-days{display:flex;gap:4px;padding:0 8px 4px;flex-wrap:wrap}
 .rc-days{padding:0}
-.vs-days button,.rc-days button{min-width:38px;height:30px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font:inherit;font-size:12.5px;cursor:pointer}
+.vs-days button,.rc-days button{min-width:38px;height:30px;border:1px solid var(--control-line);border-radius:var(--r-sm);background:var(--surface);color:var(--muted);font:inherit;font-size:12.5px;cursor:pointer}
 .vs-days button[aria-pressed=true],.rc-days button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text);font-weight:600}
+.rc-days[aria-invalid=true] button{border-color:var(--err)}
 .vs-days button:disabled,.rc-days button:disabled{cursor:not-allowed}
 .vs-inline{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px}
 .vs-sec>.vs-custom{margin:8px 8px 0}
@@ -6362,7 +6363,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
    tests/test_browser_icon_alignment.py measures every visible target at 390. */
 @media(max-width:720px){
   :root{--target:44px}
-  :root :is(.button,.icon-button,.dt-tool,.segmented button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
+  :root :is(.button,.icon-button,.dt-tool,.segmented button,.rc-days button,.dt-search-opt,.dt-search-ref-x,.dt-search-wrap,.menu-item,.pv-tab,.mobile-account,
     .pick-button,.rota-switcher,.dt-group-toggle,.fix-chip,.fix-more,.skip-link,[role=tab],.nav button,.search-trigger,.brand-home,
     .link-button:not(.person-link),summary,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden],.dt-search)):not(.app-footer *){
     min-width:var(--target);min-height:var(--target)}
