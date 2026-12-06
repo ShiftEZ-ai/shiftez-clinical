@@ -79,7 +79,7 @@ def update_duty(h, workspace, row, **changes):
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
 
 
-def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+03:00'):
+def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
     draft = h.shift(h.workspace(), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
@@ -143,7 +143,7 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
 
 @pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
 def test_partial_leave_checks_unchanged_amendment_duty(h, submitted):
-    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     _, amendment = two_person_duty_amendment(h, end=duty_end)
     if submitted:
         amendment = h.lifecycle(amendment, 'submit')['workspace']

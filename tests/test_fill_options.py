@@ -436,9 +436,9 @@ def test_ordinary_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_so
     candidate, incumbent = h.seed['people'][:2]
     w = h.workspace()
     for day, group in ((4, 0), (5, 0), (6, 1), (7, 1), (8, 1)):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
                     people=[candidate], service=group if dimension == 'service' else 0)['workspace']
-    placed = h.shift(w, '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00', people=[incumbent])
+    placed = h.shift(w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', people=[incumbent])
     source = h.snapshot(placed['workspace'])
     maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
                'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'participation': ['staff', 'trainee']}
@@ -453,8 +453,8 @@ def test_ordinary_quotas_keep_distinct_bounds_when_counts_converge(h, reverse_so
                 for n, service in enumerate(h.seed['services'][:2])]
     a['id'], b['id'] = sorted((a['id'], b['id']), reverse=reverse_sources)
     source['policies'] = [a, b]
-    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                               'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     before = evaluate(source, explain_findings=False)
     session = next(row for row in source['shifts'] if row['id'] == placed['shift_id'])
     [pick], _ = staffing.check_people(source, session, session['participants'][0], {candidate})
@@ -499,11 +499,11 @@ def test_equivalent_quota_filters_have_no_mandatory_effect(h, alias):
 
     candidate = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[candidate])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                 people=[candidate])['workspace']
     source = h.snapshot(w)
-    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                               'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
                'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     scope = {'person_id': candidate}
@@ -537,13 +537,13 @@ def test_rank_quota_bounds_distinguish_dated_membership_changes(h):
     early = h.seed['category']
     late = h.configure('categories', {'name': 'Second rank', 'starts_on': '2020-01-01'})['record']['id']
     w = h.shift(h.workspace(), people=[person])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
     source = h.snapshot(w)
     member = next(m for m in source['memberships'] if m['person_id'] == person and m['category_id'] == early)
     source['memberships'] = [m for m in source['memberships'] if m is not member] + [
         {**member, 'ends_on': '2026-10-05'}, {**member, 'category_id': late, 'starts_on': '2026-10-05'}]
-    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                               'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     maximum = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 0,
                'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     source['policies'] = [
@@ -565,8 +565,8 @@ def test_quota_target_metrics_keep_distinct_fair_share_effects(h):
     typ = h.configure('assignment_types', {'name': 'One unit duty', 'starts_on': '2020-01-01',
         'definition': {'session_units': 1}})['record']['id']
     source = h.snapshot(h.shift(h.workspace(), people=[person], typ=typ)['workspace'])
-    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                               'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     target = {'kind': 'block_quota', 'comparison': 'target', 'amount': 3,
               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     duties, units = [rule(source, label, {**target, 'metric': metric}, {'person_id': person},
@@ -593,8 +593,8 @@ def test_reciting_quota_target_keeps_the_same_fair_share_obligation(h, citation)
 
     candidate = h.seed['people'][0]
     source = h.snapshot(h.shift(h.workspace(), people=[candidate])['workspace'])
-    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                               'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    source['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                               'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     target = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 3,
               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
     policy = rule(source, 'Quota target', target, {'person_id': candidate},

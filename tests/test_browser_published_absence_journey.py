@@ -262,7 +262,7 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
 
 
 def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
-    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     pub, amendment = two_person_duty_amendment(h, end=duty_end)
     [draft_duty] = h.detail(amendment)['shifts']
     [issued_duty] = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']

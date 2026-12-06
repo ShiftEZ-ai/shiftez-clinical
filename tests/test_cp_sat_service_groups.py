@@ -2,6 +2,7 @@
 import copy
 import json
 from collections import Counter
+from datetime import timedelta
 import pytest
 from packages.contracts.schemas import TypeDefinition
 from packages.domain import cp_sat
@@ -188,8 +189,10 @@ def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_resto
     services = list(data['services'])[:3]
     assignments = dict(zip(('pooled-a', 'pooled-b', 'pooled-c'), data['people']))
     data['shifts'].append({**copy.deepcopy(data['shifts'][0]), 'id': 'pooled-c', 'service_ids': [services[2]]})
+    start = aware(data['shifts'][0]['start'])
+    end = start + timedelta(hours=1)
     for shift in data['shifts']:
-        shift['end'] = '2026-10-04T09:00:00+03:00'
+        shift['end'] = end.isoformat()
     data['focus_ids'] = data['generation_session_ids'] = list(assignments)
     data['planning_population'] = {sid: [pid] for sid, pid in assignments.items()}
     lines = [line(where=who_where({'service_ids': services[:size]})[1],
@@ -229,7 +232,7 @@ def test_pooled_cover_distinct_floor_proofs_survive_checkpoint_rebuild_and_resto
         assert not result['removals']
         gaps = [row for row in finding_observations(result['validation']) if row['code'] == 'SCOPED_COVERAGE_GAP']
         assert {(row['shift_id'], row['rule_id'], row['start'], row['end'], row['severity']) for row in gaps} == {
-            ('pooled-a', 'pooled-policy', '2026-10-04T05:00:00+00:00', '2026-10-04T06:00:00+00:00', 'error')}
+            ('pooled-a', 'pooled-policy', start.isoformat(), end.isoformat(), 'error')}
         assert sorted((row['detail']['line'], row['detail']['required'], row['detail']['available'])
                       for row in gaps) == [(0, 3, 2), (1, 4, 3)]
         coverage = next(row for row in result['objectives'] if row['name'] == 'coverage')
