@@ -4093,6 +4093,15 @@
             "title": "First Trainee Places",
             "type": "boolean"
           },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -4444,10 +4453,16 @@
               "target",
               "min_per_pair",
               "max_min",
-              "workload_spread"
+              "workload_spread",
+              "least_used_lead"
             ],
             "title": "Aim",
-            "type": "string"
+            "type": "string",
+            "x-choice-metrics": {
+              "least_used_lead": [
+                "lead_turns"
+              ]
+            }
           },
           "amount": {
             "anyOf": [
@@ -12385,6 +12400,18 @@
         "default": null,
         "title": "Score Check Enabled"
       },
+      "agent_access_enabled": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Agent Access Enabled"
+      },
       "autoschedule_animation": {
         "anyOf": [
           {
@@ -17844,6 +17871,15 @@
             "title": "First Trainee Places",
             "type": "boolean"
           },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -18195,10 +18231,16 @@
               "target",
               "min_per_pair",
               "max_min",
-              "workload_spread"
+              "workload_spread",
+              "least_used_lead"
             ],
             "title": "Aim",
-            "type": "string"
+            "type": "string",
+            "x-choice-metrics": {
+              "least_used_lead": [
+                "lead_turns"
+              ]
+            }
           },
           "amount": {
             "anyOf": [
@@ -21756,6 +21798,18 @@
             ],
             "default": null,
             "title": "Fix List Delta"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
           }
         },
         "required": [
@@ -31086,6 +31140,34 @@
         "default": false,
         "title": "Max Unlimited",
         "type": "boolean"
+      },
+      "agent_idle_days": {
+        "anyOf": [
+          {
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Agent Idle Days"
+      },
+      "agent_max_days": {
+        "anyOf": [
+          {
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Agent Max Days"
       },
       "reason": {
         "default": "Session settings",
@@ -65552,6 +65634,37 @@
         },
         "title": "Line Replaces",
         "type": "object"
+      },
+      "applied_strengths": {
+        "description": "Live display levels by source line and number on the read day or the line\u2019s effective start. Null means unresolved.",
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "mandatory",
+                      "critical",
+                      "high",
+                      "medium",
+                      "low",
+                      "off"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "title": "Applied Strengths",
+        "type": "object"
       }
     },
     "required": [
@@ -65689,6 +65802,26 @@
       "catalogue_counts"
     ],
     "title": "RuleCatalogueInForce",
+    "type": "object"
+  },
+  "RuleCatalogueCheckContext": {
+    "additionalProperties": false,
+    "properties": {
+      "day": {
+        "anyOf": [
+          {
+            "format": "date",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Day"
+      }
+    },
+    "title": "RuleCatalogueCheckContext",
     "type": "object"
   },
   "CatalogueCounts": {
@@ -70201,6 +70334,10 @@
             "default": null,
             "title": "Base Publication Id"
           },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          },
           "health": {
             "additionalProperties": true,
             "title": "Health",
@@ -70213,6 +70350,7 @@
           "status",
           "starts_on",
           "ends_on",
+          "outdated",
           "health"
         ],
         "title": "HomeRotaRow",
@@ -100905,6 +101043,192 @@
       "people"
     ],
     "title": "DirectoryResponse",
+    "type": "object"
+  },
+  "AgentConsentDetails": {
+    "additionalProperties": false,
+    "properties": {
+      "client_name": {
+        "title": "Client Name",
+        "type": "string"
+      },
+      "client_host": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Client Host"
+      },
+      "redirect_host": {
+        "title": "Redirect Host",
+        "type": "string"
+      },
+      "redirect_loopback": {
+        "title": "Redirect Loopback",
+        "type": "boolean"
+      },
+      "scopes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Scopes",
+        "type": "array"
+      },
+      "department_name": {
+        "title": "Department Name",
+        "type": "string"
+      },
+      "display_name": {
+        "title": "Display Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "client_name",
+      "client_host",
+      "redirect_host",
+      "redirect_loopback",
+      "scopes",
+      "department_name",
+      "display_name"
+    ],
+    "title": "AgentConsentDetails",
+    "type": "object"
+  },
+  "AgentConsentDecision": {
+    "additionalProperties": false,
+    "properties": {
+      "allow": {
+        "title": "Allow",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "allow"
+    ],
+    "title": "AgentConsentDecision",
+    "type": "object"
+  },
+  "AgentConsentResult": {
+    "additionalProperties": false,
+    "properties": {
+      "redirect_to": {
+        "title": "Redirect To",
+        "type": "string"
+      }
+    },
+    "required": [
+      "redirect_to"
+    ],
+    "title": "AgentConsentResult",
+    "type": "object"
+  },
+  "AgentGrantList": {
+    "$defs": {
+      "AgentGrantRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "client_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Host"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "connected_at": {
+            "format": "date-time",
+            "title": "Connected At",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "can_revoke": {
+            "title": "Can Revoke",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "person_id",
+          "display_name",
+          "client_name",
+          "client_host",
+          "scopes",
+          "connected_at",
+          "last_used_at",
+          "can_revoke"
+        ],
+        "title": "AgentGrantRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "grants": {
+        "items": {
+          "$ref": "#/$defs/AgentGrantRow"
+        },
+        "title": "Grants",
+        "type": "array"
+      }
+    },
+    "required": [
+      "enabled",
+      "grants"
+    ],
+    "title": "AgentGrantList",
     "type": "object"
   },
   "NamedInput": {

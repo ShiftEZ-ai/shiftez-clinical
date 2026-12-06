@@ -46,8 +46,12 @@ def generation_search_receipt(snapshot, result, spent_seconds):
     previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
     saved = result.get('continuation')
     if isinstance(saved, dict) and saved.get('from_job_id') == predecessor:
-        current = max(current, search_seconds(saved.get('search_seconds')),
-                      search_seconds(saved.get('total_search_seconds')) - previous)
+        saved_current = search_seconds(saved.get('search_seconds'))
+        saved_total = search_seconds(saved.get('total_search_seconds'))
+        current = max(current, saved_current)
+        # Subtracting a rounded sum can increase an already exact current time.
+        if saved_total > previous + saved_current:
+            current = max(current, saved_total - previous)
     return current, {'from_job_id': predecessor, 'previous_search_seconds': previous,
                      'search_seconds': current, 'total_search_seconds': previous + current}
 
@@ -63,8 +67,11 @@ def may_run(db, identity, job):
 
 
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
-    """Whether this job still owns private preparation that its requester may continue."""
+    """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint):
+        return False
+    from .generation_sequence import BINDING
+    if job.status not in {'queued', 'running'} and job.input_snapshot.get(BINDING):
         return False
     identity = db.get(m.Identity, job.requested_by)
     if not identity or identity.disabled or not may_run(db, identity, job):

@@ -67,6 +67,14 @@ def stage_bar(main):
     return main.locator('.stage-bar')
 
 
+def apply_reviewed(page, n):
+    """A date change can reach published cover, and a credentialer's check sees only their own duties: Preview opens
+    with that limit said, and nothing is saved until Apply."""
+    review = page.locator('.dock-panel.bulk-panel')
+    expect(review).to_contain_text('This preview can only show duties on your schedule.')
+    review.get_by_role('button', name=re.compile(rf'^Apply ready rows \({n}\)')).click()
+
+
 def test_the_bulk_editor_waiting_for_its_saved_views_says_so(browser, live_server, h):
     """Issue 2414 (the Design Lead's words): reloaded on a saved view it remembers, the Bulk editor waits for the views
     under its own skeleton, and the one polite status says "Loading saved views…", not "Loading clinic permissions…"."""
@@ -158,7 +166,8 @@ def test_edit_fill_down_preview_apply_and_undo(browser, live_server, h):
         # Nothing is saved yet.
         assert all(e['ends_on'] == '2026-11-01' for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'])
         stage_bar(main).get_by_role('button', name='Save 3 changes').click()
-        # A clean small change applies at once (the light path) with the one Undo in the toast.
+        apply_reviewed(page, 3)
+        # Applied with the one Undo in the toast.
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('3 clinic permissions changed')
         expect(stage_bar(main)).to_be_hidden()
@@ -510,6 +519,7 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
 
         assert ends() == ['2026-11-01'] * 5
         stage_bar(main).get_by_role('button', name='Save 5 changes').click()
+        apply_reviewed(page, 5)
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('5 clinic permissions changed')
         assert ends() == ['2026-12-16'] * 5
@@ -577,6 +587,7 @@ def test_an_ordinary_list_sheet_reads_its_rows_again_after_apply(browser, live_s
             main.get_by_label('Until (included) for Staff 01(test)').fill(typed)
             page.keyboard.press('Enter')
             stage_bar(main).get_by_role('button', name='Save 1 change').click()
+            apply_reviewed(page, 1)
             expect(page.locator('#toast-tray .toast').filter(has_text='1 clinic permission changed').last).to_be_visible()
             expect(stage_bar(main)).to_be_hidden()
             alex = [e for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'] and e['person_id'] == h.seed['people'][0]]
@@ -1654,9 +1665,14 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
             dialog.get_by_role('button', name=f'Review {count} new rows').click()
             expect(panel.locator('.bulk-sum')).to_contain_text(f'{count} ready')
             expect(panel.get_by_text('This only adds leave. Leave that is not in the file stays as it is.')).to_be_visible()
-            panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and (r.request.post_data_json or {}).get('kind') == 'bulk.apply') as applied:
+                panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            assert applied.value.ok, applied.value.text()
+            expect(panel.get_by_role('heading', name='Results', exact=True)).to_be_visible()
             toast = page.locator('#toast-tray .toast').filter(has_text=f'Rows added: {count}')
             expect(toast).to_be_visible()
+            return toast
 
         choose_workbook()
         expect(dialog.get_by_label('Rows are')).to_have_value('rows')
@@ -1671,7 +1687,9 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         dialog.get_by_role('button', name='Show matched').click()
         expect(lines.get_by_text('New', exact=True)).to_have_count(2)
         assert not active_leave(h, (first, second))
-        apply_rows(3)
+        # The day grid adds the same number of rows and must show its own success message.
+        first_toast = apply_rows(3)
+        first_toast.get_by_role('button', name='Dismiss message', exact=True).click()
         assert len(active_leave(h, (third,))) == 2
         rows = {row['person_id']: row for row in active_leave(h, (first, second))}
         assert rows[first]['start'].startswith('2027-04-03T21:00')

@@ -37,7 +37,7 @@ def test_real_shared_publication_and_precise_absence_overlay(h):
     current=h.get("staff","/api/publications/"+pid)["snapshot"]
     flag,=current['shifts'][0]['double_booking_conflicts']
     assert (flag['code'],flag['label'],flag['start'],flag['end']) == (
-        'UNAVAILABLE','Unavailable',gaps[0]['start'],gaps[0]['end'])
+        'UNAVAILABLE','Other',gaps[0]['start'],gaps[0]['end'])
     assert 'leave' not in flag and 'Private detail' not in str(current)
     # The response has live flags; all issued fields and the stored snapshot stay frozen.
     current['shifts']=[{k:v for k,v in row.items() if k!='double_booking_conflicts'} for row in current['shifts']]
@@ -223,8 +223,7 @@ def competing_publications(h,held_admission_lock):
         w=h.lifecycle(w,"submit")["workspace"]
         candidates.append(h.lifecycle(w,"approve","approver")["workspace"])
     commands=[{"kind":"workspace.publish","target_id":w["id"],"expected_revision":w["revision"],"payload":{"reason":"Competing publication test"}} for w in candidates]
-    conflict_code = "STALE_APPROVAL" if held_admission_lock else {"STALE_APPROVAL", "STALE_INPUTS"}
-    single_command_winner(h,commands,conflict_code,held_admission_lock,publication=True)
+    single_command_winner(h,commands,"STALE_INPUTS",held_admission_lock,publication=True)
     pubs=h.get("coordinator","/api/publications")["publications"]
     assert len(pubs)==1 and pubs[0]["current"]
 

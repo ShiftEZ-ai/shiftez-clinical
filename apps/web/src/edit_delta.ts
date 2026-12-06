@@ -31,14 +31,6 @@ export function withoutOwnCheck(changes:LiveChange[]|null,own:(c:LiveChange)=>bo
   return {changes:rest,skip:rest.length<changes.length&&!rest.length&&!moved};
 }
 
-/** Whether a pulse is this page's own save coming back (`own`: the pulse value the save's reply named and how many of
- *  this page's saves still wait for theirs): at that value, nothing since, not merged with another's, and carrying the
- *  save's changes. The minute's poll reads the same value with no changes: it spends nothing, or the stream's pulse for
- *  that save, arriving after it, would be taken for someone else's change and read the rota and its list again. */
-export function ownSavePulse(pulse:Row,own:{activity:number;n:number},moved:boolean):boolean{
-  return !moved&&!pulse.merged&&Array.isArray(pulse.changes)&&own.n>0&&pulse.activity===own.activity;
-}
-
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
@@ -62,9 +54,11 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale!==false||d.partial||!d.validation||!d.health?.summary
     ||String(d.workspace_id)!==String(held.workspace.id)||Number(d.revision)!==Number(held.workspace.revision)
     ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
+  const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
+  if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
+    ||previous?.evaluated_at&&(!d.validation.evaluated_at||d.validation.evaluated_at<previous.evaluated_at))return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health,
-    current_fingerprint:d.current_fingerprint||d.validation.fingerprint||held.current_fingerprint};
+  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
 }
 
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly

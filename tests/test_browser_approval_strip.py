@@ -90,7 +90,7 @@ def test_review_has_one_status_overdue_in_words_and_per_item_decisions(browser, 
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_out_of_date_review_is_needs_resubmitting_only(browser, live_server, h, view, scheme):
     w = h.lifecycle(h.shift(h.workspace('Out of date review'))['workspace'], 'submit')['workspace']
-    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'}, severity='advisory')  # inputs change after submit
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})
     context, page = sign_in(browser, live_server, 'approver', viewport=view, color_scheme=scheme)
     try:
         navigate(page, 'schedule?approve=' + w['id'])
@@ -117,24 +117,37 @@ def planner_verdict(page, text, publish):
     expect(bar.get_by_role('button', name='Publish…', exact=True)).to_have_count(1 if publish else 0)
 
 
-def test_approved_stale_rota_keeps_one_verdict_while_switching_week_month_day_and_list(browser, live_server, h):
+def _assert_approved_stale_verdict(browser, live_server, h, first):
     w = approved_rota(h, 'Golden-like approved rota')
     h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})  # inputs change after approval
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
-        show(page, f'schedule/week/2026-10-04?edit={w["id"]}')
-        for i, view in enumerate(('Week', 'Month', 'Day', 'List')):
-            if i:
-                pick_view(page, view)
+        navigate(page, 'home')
+        expect(page.locator('.home-month[data-month="2026-10"]')).to_contain_text('Needs resubmitting')
+        show(page, f'schedule/{first.lower()}/2026-10-04?edit={w["id"]}')
+        planner_verdict(page, 'Needs resubmitting', False)
+        for view in ('Week', 'Month', 'Day', 'List'):
+            if view == first:
+                continue
+            pick_view(page, view)
             planner_verdict(page, 'Needs resubmitting', False)
-        pick_view(page, 'Week')
+        pick_view(page, first)
         planner_verdict(page, 'Needs resubmitting', False)
     finally:
         context.close()
 
 
+def test_approved_stale_rota_keeps_one_verdict_while_switching_week_month_day_and_list(browser, live_server, h):
+    _assert_approved_stale_verdict(browser, live_server, h, 'Week')
+
+
+def test_approved_stale_rota_keeps_one_verdict_when_opened_from_list_first(browser, live_server, h):
+    _assert_approved_stale_verdict(browser, live_server, h, 'List')
+
+
 def test_approved_current_rota_offers_publish_in_every_planner_view(browser, live_server, h):
     w = approved_rota(h, 'Golden-like current rota')
+    h.cover_target(2)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         show(page, f'schedule/week/2026-10-04?edit={w["id"]}')
@@ -142,6 +155,29 @@ def test_approved_current_rota_offers_publish_in_every_planner_view(browser, liv
             if i:
                 pick_view(page, view)
             planner_verdict(page, 'Approved', True)
+    finally:
+        context.close()
+
+
+def test_advisory_change_keeps_review_available_from_home_and_every_planner_view(browser, live_server, h):
+    w = h.lifecycle(h.shift(h.workspace('Rota with changed scores'))['workspace'], 'submit')['workspace']
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'}, severity='advisory')
+    context, page = sign_in(browser, live_server, 'approver', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'home')
+        expect(page.locator('.home-month[data-month="2026-10"]')).to_contain_text('Waiting for approval')
+        page.get_by_role('region', name='Needs you', exact=True).get_by_role('button', name=re.compile('^Review, Rota to review')).click()
+        dialog = page.get_by_role('dialog', name='Approve rota', exact=True)
+        expect(dialog).to_be_visible()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        show(page, f'schedule/list/2026-10-04?edit={w["id"]}')
+        bar = page.locator('.topbar .planner-bar')
+        for i, view in enumerate(('List', 'Week', 'Month', 'Day')):
+            if i:
+                pick_view(page, view)
+            expect(bar.locator('.rota-status')).to_have_text('Waiting for approval')
+            expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_be_visible()
+        expect(page.locator('.app-footer .score-pill')).to_have_count(0)
     finally:
         context.close()
 

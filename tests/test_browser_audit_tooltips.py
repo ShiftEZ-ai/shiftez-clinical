@@ -1,4 +1,6 @@
 """The shared hover/focus help stays readable at edges and gives way to the user's actual action."""
+import re
+
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
@@ -436,5 +438,137 @@ def test_visible_help_hit_tests_once_a_frame_while_the_page_changes(browser, liv
           for(const [k,v] of Object.entries({position:'fixed',inset:'0','z-index':'5000',background:'transparent'}))cover.style.setProperty(k,v);
           document.body.append(cover);}""")
         expect(tip).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_panel_grip_and_review_tooltips_stay_unclipped_and_clear_of_rail(browser, live_server, h):
+    """A full-height side-panel resize grip places its tooltip beside the grip (never clipped or overlapping the panel
+    header), and a workspace-edge help icon such as About this review stays clear of the left navigation rail."""
+    w = h.lifecycle(h.shift(h.workspace('Tooltip rail check', '2026-10-04', '2026-10-11'))['workspace'], 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'people')
+        page.locator('#main [data-row]').first.get_by_role('button', name=re.compile(r'^Open ')).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        grip = panel.locator(':scope > .panel-grip')
+        keyboard_focus(grip)
+        tip = page.get_by_role('tooltip')
+        expect(tip).to_have_text('Drag to resize · double-click to reset')
+        geom = page.evaluate("""() => {
+          const tip = document.querySelector('[role=tooltip]'),
+                grip = document.querySelector('.dock-panel > .panel-grip'),
+                head = document.querySelector('.dock-panel .side-head');
+          const tr = tip.getBoundingClientRect(), gr = grip.getBoundingClientRect(), hr = head.getBoundingClientRect();
+          const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+          return {
+            inView: tr.left >= 7.5 && tr.right <= innerWidth - 7.5 && tr.top >= 7.5 && tr.bottom <= innerHeight - 7.5,
+            unclipped: tip.scrollHeight <= tip.clientHeight + 1 && tip.scrollWidth <= tip.clientWidth + 1,
+            overlapsHead: overlaps(tr, hr),
+            overlapsGrip: overlaps(tr, gr),
+          };
+        }""")
+        assert geom == {'inView': True, 'unclipped': True, 'overlapsHead': False, 'overlapsGrip': False}, geom
+        page.keyboard.press('Escape')
+
+        navigate(page, f'schedule/week/2026-10-04?edit={w["id"]}')
+        review_help = page.locator('.review-strip .review-head').get_by_role('button', name='About this review', exact=True)
+        expect(review_help).to_be_visible()
+        review_help.click()
+        expect(tip).to_be_visible()
+        review_geom = page.evaluate("""() => {
+          const tip = document.querySelector('[role=tooltip]'),
+                rail = document.querySelector('.sidebar'),
+                btn = document.querySelector('.review-strip .review-head button[aria-label="About this review"]');
+          const tr = tip.getBoundingClientRect(), rr = rail.getBoundingClientRect(), br = btn.getBoundingClientRect();
+          return {
+            clearOfRail: tr.left >= rr.right - 0.5,
+            nearTrigger: tr.left <= br.right + 24 && tr.right >= br.left - 24,
+            unclipped: tip.scrollHeight <= tip.clientHeight + 1 && tip.scrollWidth <= tip.clientWidth + 1,
+          };
+        }""")
+        assert review_geom == {'clearOfRail': True, 'nearTrigger': True, 'unclipped': True}, review_geom
+    finally:
+        context.close()
+
+
+def test_side_panel_escape_is_not_blocked_by_outside_or_passive_hover_help(browser, live_server):
+    """A focused side panel follows the same Escape rule as a modal: hover help outside the panel or a passive tooltip
+    inside it never steals Escape from closing or guarding the panel, while explicit help and rich cards inside it still
+    dismiss first."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'people')
+        page.evaluate("""async () => {
+          const {el,button,field,hoverCard}=await window.importBundle('dom.js');
+          const {dockPanel}=await window.importBundle('side_panel.js');
+          const outside=el('button',{id:'outside-panel-rich',type:'button'},'Outside card');
+          hoverCard(outside,()=>[el('p',{},'Outside panel rich card')]);
+          const open=button('Open test panel',()=>dockPanel({
+            key:'tooltip-escape-panel',title:'Tooltip escape panel',
+            build:({body})=>{
+              const rich=el('button',{id:'panel-rich',type:'button'},'Panel details');
+              hoverCard(rich,()=>[el('p',{},'Panel rich card content')]);
+              body.append(
+                el('button',{id:'panel-help',type:'button','data-help':'','data-tip':'Deliberate panel explanation'},'About this panel'),
+                rich,field('Panel draft name').wrap);
+            }}));
+          open.id='open-test-panel';
+          document.querySelector('#main').prepend(outside,open);
+        }""")
+        tip = page.get_by_role('tooltip')
+        panel = page.get_by_role('region', name='Tooltip escape panel', exact=True)
+
+        # Hover card on the page beside a focused side panel: one Escape dismisses the card and closes the panel.
+        page.locator('#open-test-panel').click()
+        expect(panel).to_be_visible()
+        page.locator('#outside-panel-rich').hover()
+        expect(tip).to_have_text('Outside panel rich card')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_have_count(0)
+
+        # Passive pointer tooltip inside the side panel (Close panel): one Escape hides it and closes the panel.
+        page.locator('#open-test-panel').click()
+        expect(panel).to_be_visible()
+        close = panel.get_by_role('button', name='Close panel', exact=True)
+        close.hover()
+        expect(tip).to_have_text('Close · Esc')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_have_count(0)
+
+        # Explicit help button inside the side panel dismisses first; the next Escape closes the panel.
+        page.locator('#open-test-panel').click()
+        panel.locator('#panel-help').click()
+        expect(tip).to_have_text('Deliberate panel explanation')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+
+        # Rich hover card inside the side panel dismisses first; the next Escape closes the panel.
+        page.locator('#open-test-panel').click()
+        panel.locator('#panel-rich').hover()
+        expect(tip).to_have_text('Panel rich card content')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+
+        # Dirty side panel with a passive pointer tooltip: Escape drops the tooltip and still triggers the unsaved guard.
+        page.locator('#open-test-panel').click()
+        panel.get_by_label('Panel draft name').fill('Unsaved edit')
+        close.hover()
+        expect(tip).to_have_text('Close · Esc')
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        bar = panel.locator('.unsaved-bar')
+        expect(bar).to_contain_text('Not saved. Close anyway?')
+        bar.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(panel).to_have_count(0)
     finally:
         context.close()

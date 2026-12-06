@@ -39,7 +39,7 @@ CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdate
 CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableViewDefinition, s.TableViewInput,
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
-CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce]
+CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
 CLASSES += [s.CatalogueCounts]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
 CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeResolveBatchInput, s.TimeResolveBatchResult]
@@ -75,6 +75,7 @@ CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
 CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
+CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -257,6 +258,9 @@ def render():
     content += "export const TAG_LIMITS = " + json.dumps(s.TAG_LIMITS) + " as const;\n"
     content += "export const MAX_APPROVALS_REQUIRED = " + json.dumps(s.MAX_APPROVALS_REQUIRED) + ";\n"
     content += "export const BULK_LIMITS = " + json.dumps(s.BULK_LIMITS) + " as const;\n"
+    # Every change reason's bounds (`Reason`), so a reason field counts from the contract.
+    reason = typing.get_args(s.Reason)[1]
+    content += "export const REASON_LIMITS = " + json.dumps({'min': reason.min_length, 'max': reason.max_length}) + " as const;\n"
     content += "export const BULK_DEFAULTS = " + json.dumps(s.BulkSettings().model_dump()) + " as const;\n"
     content += "export const AUTO_SCHEDULE_LIMITS = " + json.dumps(s.AUTO_SCHEDULE_LIMITS) + " as const;\n"
     content += "export const GENERATION_CONTROL_DEFAULTS = " + json.dumps(s.GENERATION_CONTROL_DEFAULTS) + " as const;\n"

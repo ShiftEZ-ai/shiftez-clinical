@@ -45,6 +45,7 @@ class Actor:
     roles: frozenset[str]
     person_id: str | None
     session_id: str
+    agent_grant_id: str | None = None
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -179,6 +180,23 @@ def _session_roles(db, identity_id, department_id, moment):
     return _effective(roles)
 
 
+def agent_roles(db, identity_id, department, moment):
+    """Agents use active department roles and their usual inheritance."""
+    from packages.contracts.schemas import SYSTEM_ROLES
+    day = moment.astimezone(ZoneInfo(db.get(Organisation, department.organisation_id).timezone)).date()
+    return _effective(held_roles(db, identity_id, department.id, day=day)) - {*SYSTEM_ROLES, INSTALLATION_ADMIN_ROLE}
+
+
+def build_agent_actor(db, identity, department, moment, grant_id):
+    roles = agent_roles(db, identity.id, department, moment)
+    require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                  roles, identity.person_id, "", agent_grant_id=grant_id)
+    from .services import workspace_access  # registers the shared graph visibility policy
+    db.info['workspace_actor'] = actor
+    return actor
+
+
 def department_roles(db, department_id: str, effective: bool = True, *, day=None, bindings=None) -> dict[str, frozenset[str]]:
     """Everyone's roles on a date in one query, defaulting to current department access."""
     day = _local_today(db, department_id) if day is None else day
@@ -291,11 +309,15 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
         return None
 
 
-def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None) -> Actor:
+def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None,
+                 expected_session_id: str | None = None) -> Actor:
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
     actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
+    # A stale tab must not record activity for the session that replaced its own.
+    require(expected_session_id is None or expected_session_id == actor.session_id,
+            "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
     request_db = request_database.get()
     if request_db is not None and request_db.activity_at is not None and db.info.get('_restart_auth_read'):
         arrived = request_db.activity_at
@@ -926,8 +948,10 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
             # credential row fails closed and the caller can retry after the edit commits.
             for model, row in ((Account, current_account), (Identity, current_identity)):
                 if row is not None:
+                    # Identity foreign-key checks can proceed while sign-in waits for the previous session.
                     locked_rows[model] = db.scalar(select(model).where(model.id == row.id)
-                        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                        .with_for_update(skip_locked=True, key_share=model is Identity)
+                        .execution_options(populate_existing=True))
                     sign_in_busy |= locked_rows[model] is None
         current_account, current_identity = _login_identity(db, data, settings)
         if sign_in_busy:
@@ -1001,10 +1025,12 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         raise
 
 
-def rotate_session(db, actor, settings):
+def rotate_session(db, actor, settings, *, presented_token):
     """Replace both bearer secrets without extending the original authentication lifetime."""
-    session = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update()
-                        .execution_options(populate_existing=True))
+    # The presented token must still be current after waiting for a competing rotation.
+    session = db.scalar(select(Session).where(Session.id == actor.session_id,
+                                             Session.token_hash == digest(presented_token))
+                        .with_for_update().execution_options(populate_existing=True))
     require(session is not None and session.identity_id == actor.identity_id,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     state, limits = require_live_session(db, session, settings)

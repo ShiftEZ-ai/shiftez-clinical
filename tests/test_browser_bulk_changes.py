@@ -201,10 +201,7 @@ def test_held_back_rows_open_results_and_resolve_reopens_just_them(browser, live
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     errors = errors_of(page)
     try:
-        navigate(page, 'people')
-        page.get_by_role('checkbox', name='Select all people shown').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        open_their_permissions(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Ends|Last day|Until'), 'Set to')
@@ -355,10 +352,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
-        navigate(page, 'people')
-        page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
+        their_leave_of(page, 'Staff 01(test)')
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
@@ -1823,10 +1817,7 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
     sent = []
     page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/bulk/rows' in r.url else None)
     try:
-        navigate(page, 'people')
-        page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
+        their_leave_of(page, 'Staff 01(test)')
         current_only(page)
         more = page.locator('.bulk-more')
         expect(more).to_contain_text('Showing 200 of 205')
@@ -2654,6 +2645,14 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
 
 
 
+def held_choice(route):
+    """A held re-check's one group choice ('skip', another 'fix', or None once undone) and whether it sent `only`."""
+    payload = route.request.post_data_json['payload']
+    chosen = list(payload['resolutions'].values())
+    assert len(chosen) <= 1, payload['resolutions']
+    return (('skip' if chosen[0] == 'skip' else 'fix') if chosen else None), 'only' in payload
+
+
 def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_server, h):
     """Pre-review 2 #6: the overlap's best fix, then Skip all, while the first re-check is slow: Apply waits for the
     re-checks, and when their replies arrive in reverse order the newer choice (Skip) is what Preview shows."""
@@ -2670,7 +2669,7 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        show_their_permissions(page)
         current_only(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -2681,12 +2680,14 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.locator('.bulk-split .button').first.click()
         expect(apply).to_be_disabled()  # waits for the re-check
         group.get_by_role('button', name='Skip all').click()
         expect(apply).to_be_disabled()
         assert len(held) == 2, len(held)
+        # A shortened end reaches published cover: each re-check is the full preview (no `only`), carrying the choice made.
+        assert [held_choice(r) for r in held] == [('fix', False), ('skip', False)], [r.request.post_data_json for r in held]
         for route in (held[1], held[0]):  # the newer reply first, then the older
             with page.expect_response(lambda r: '/api/commands/preview' in r.url):
                 route.continue_()
@@ -2752,7 +2753,7 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        show_their_permissions(page)
         current_only(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -2763,16 +2764,18 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.get_by_role('button', name='Skip all').click()   # A: skip
         group.locator('.bulk-split .button').first.click()      # B: the best fix
         assert len(held) == 2, len(held)
+        assert [held_choice(r) for r in held] == [('skip', False), ('fix', False)], [r.request.post_data_json for r in held]
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[1].continue_()                                 # B's reply
         expect(panel(page).locator('.badge', has_text='Fixed').first).to_be_visible()
         expect(apply).to_be_enabled()
         panel(page).get_by_role('button', name='Undo fix').first.click()   # C
         assert len(held) == 3, len(held)
+        assert held_choice(held[2]) == (None, False), held[2].request.post_data_json
         expect(apply).to_be_disabled()
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[0].continue_()                                 # A's (older) reply

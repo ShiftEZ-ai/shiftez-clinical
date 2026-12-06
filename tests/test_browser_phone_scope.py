@@ -177,6 +177,44 @@ def test_staff_open_the_contact_directory_on_a_phone(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('theme', ['light', 'dark'])
+def test_staff_open_my_hours_directly_on_a_phone(browser, live_server, h, theme):
+    """Employee self-service (My hours) opens directly on a 390 px phone without the desktop gate, phone banner, or team
+    tabs; desktop-only Insights tabs stay gated."""
+    published(h, days=2)
+    context, page = phone(browser, live_server, 'staff', theme)
+    try:
+        expect_loaded(page, 'home')
+        page.get_by_role('button', name='My hours & fairness', exact=True).click()
+        expect_loaded(page, 'insights')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'fairness')
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=20000)
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.get_by_role('heading', name='Best on a desktop', exact=True)).to_have_count(0)
+        expect(page.locator('#main')).not_to_contain_text('Not optimised for phones.')
+        expect(page.locator('.topbar h1')).to_have_text('My hours')
+        expect(page.get_by_role('tab')).to_have_count(0)
+        expect(page.locator('[data-section=score]')).to_have_count(0)
+        dist = page.locator('[data-section=distribution]')
+        expect(dist.locator('h2')).to_have_text('Your duties')
+        expect(dist.locator('.fx-drow')).to_have_count(1)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        # A direct reload on #insights/fairness also stays ungated and banner-free.
+        page.reload()
+        expect_loaded(page, 'insights')
+        expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'fairness')
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=20000)
+        expect(page.locator('#main .desktop-only, #main .phone-banner')).to_have_count(0)
+        expect(page.locator('.topbar h1')).to_have_text('My hours')
+        expect(page.get_by_role('tab')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        # Desktop-only Insights tabs keep the desktop gate on a phone.
+        page.evaluate("location.hash = 'insights/exports'")
+        notice(page, 'Insights')
+    finally:
+        context.close()
+
+
 def test_coordinator_planner_editing_keeps_the_desktop_notice_on_a_phone(browser, live_server, h):
     context, page = phone(browser, live_server, 'coordinator')
     try:
@@ -216,8 +254,10 @@ def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser,
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_every_desktop_only_route_shows_the_notice_and_leads_home(browser, live_server, h, theme):
-    identity(h, 'coordinator_staff', ['coordinator', 'staff'], h.seed['people'][0])
-    context, page = phone(browser, live_server, 'coordinator_staff', theme)
+    # Include admin so the account is permitted to open every desktop-only route (including access/people);
+    # S-32 refuses role-restricted tabs with Restricted page before the phone desktop notice.
+    identity(h, 'admin_coordinator_staff', ['admin', 'coordinator', 'staff'], h.seed['people'][0])
+    context, page = phone(browser, live_server, 'admin_coordinator_staff', theme)
     try:
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))

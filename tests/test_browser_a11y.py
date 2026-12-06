@@ -834,3 +834,102 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
             expect(status).to_have_js_property('tabIndex', -1)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}])
+def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, live_server, viewport):
+    """WCAG 2.4.3: dialogs opened from async buttons or menus, and docked panels/sheets opened from popovers, return
+    focus to their triggering control on close instead of dropping to body or #main."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    try:
+        navigate(page, 'people')
+        page.evaluate("""async () => {
+          const {el, button, menu, showDialog} = await window.importBundle('dom.js');
+          const {dockPanel} = await window.importBundle('side_panel.js');
+          const host = el('div', {id: 'focus-return-fixture'});
+          const asyncBtn = button('Open async dialog', async () => {
+            await new Promise(r => setTimeout(r, 40));
+            showDialog('Async focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Note'})));
+          });
+          asyncBtn.id = 'async-opener';
+          const menuBtn = button('Open dialog menu', () => menu(menuBtn, 'Dialog menu', [
+            {label: 'Open menu dialog', icon: 'edit', run: () => showDialog('Menu focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Item'})))},
+          ]));
+          menuBtn.id = 'menu-opener';
+          const sheetBtn = button('Open panel menu', () => menu(sheetBtn, 'Panel menu', [
+            {label: 'Open docked sheet', icon: 'people', run: () => dockPanel({key: 'focus-test-sheet', title: 'Focus test sheet', build: ({body}) => body.append(el('p', {}, 'Details'))})},
+          ]));
+          sheetBtn.id = 'sheet-opener';
+          host.append(asyncBtn, menuBtn, sheetBtn);
+          document.querySelector('#main').prepend(host);
+        }""")
+
+        # 1. Async button disables while awaiting, then opens dialog; Escape returns focus to that button.
+        async_btn = page.locator('#async-opener')
+        async_btn.click()
+        dialog = page.get_by_role('dialog', name='Async focus dialog', exact=True)
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(async_btn).to_be_focused()
+
+        # 2. Menu item opens dialog; Escape returns focus to the menu trigger button.
+        menu_btn = page.locator('#menu-opener')
+        menu_btn.click()
+        page.get_by_role('menuitem', name='Open menu dialog', exact=True).click()
+        menu_dialog = page.get_by_role('dialog', name='Menu focus dialog', exact=True)
+        expect(menu_dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu_dialog).to_have_count(0)
+        expect(menu_btn).to_be_focused()
+
+        # 3. Menu item opens a docked panel (sheet on phone); closing returns focus to the menu trigger button.
+        sheet_btn = page.locator('#sheet-opener')
+        sheet_btn.click()
+        page.get_by_role('menuitem', name='Open docked sheet', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        expect(sheet_btn).to_be_focused()
+    finally:
+        context.close()
+
+
+MORE_ICON_CONTRAST = r"""() => {
+  const rgb = c => c.match(/[\d.]+/g).map(Number).slice(0, 3);
+  const lum = c => { const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+                     return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
+  const under = n => { for (let e = n; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+                       if (!/rgba\(.*,\s*0\)$/.test(c) && c !== 'transparent') return c; } return getComputedStyle(document.body).backgroundColor; };
+  const out = [];
+  for (const svg of document.querySelectorAll('button.icon-button svg[data-icon=dots]')) {
+    const btn = svg.closest('button');
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(btn).visibility === 'hidden') continue;
+    const style = getComputedStyle(svg);
+    out.push({
+      label: btn.getAttribute('aria-label') || btn.className,
+      ratio: ratio(style.stroke === 'none' ? getComputedStyle(btn).color : style.stroke, under(btn)),
+      strokeWidth: parseFloat(style.strokeWidth),
+    });
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_server, h, scheme):
+    """S-13 (WCAG 2.2 SC 1.4.11): visible More (⋯) icon buttons meet >= 3:1 contrast and render solid dots in both themes."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
+        navigate(page, 'people')
+        expect(page.locator('button.dt-more').first).to_be_visible()
+        measured = page.evaluate(MORE_ICON_CONTRAST)
+        assert measured, 'expected at least one visible More icon button'
+        low = [m for m in measured if m['ratio'] < 3.0 or m['strokeWidth'] < 3.0]
+        assert not low, f'{scheme}: {low}'
+    finally:
+        context.close()
