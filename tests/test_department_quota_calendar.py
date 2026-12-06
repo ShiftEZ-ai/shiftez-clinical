@@ -173,7 +173,7 @@ def test_weekend_changes_preserve_only_approvals_with_an_explicit_working_calend
     if selected_calendar:
         assert h.lifecycle(workspace, 'publish')['workspace']['status'] == 'published'
     else:
-        assert h.lifecycle(workspace, 'publish', status=409)['error']['code'] == 'STALE_APPROVAL'
+        assert h.lifecycle(workspace, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
 
 
 def test_migration_preserves_existing_departments_without_choosing_a_calendar(tmp_path):

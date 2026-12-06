@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
-from apps.api.snapshots import DRAFT_POLICY_BASIS, context_draft_hint, draft_policy_hint
+from apps.api.snapshots import DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, context_draft_hint, draft_policy_hint
 from packages.domain.input_manifest import digest
 from .planning import health
 from .conditional_reads import revision_etag
@@ -33,7 +33,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)
-    stamp = [workspace.revision, workspace.content_revision, workspace.status,
+    stamp = [REVIEW_CURRENCY_PROJECTION, workspace.revision, workspace.content_revision, workspace.status,
              validation_stamp, *parent_revisions, *draft_policy_hint(workspace).values(),
              *context_draft_hint(db, workspace).values()]
     if workspace.base_publication_id:
@@ -107,7 +107,8 @@ def workspace_list_etag(db, actor, representation):
                          (department.revision, department.catalogue_revision, organisation.revision,
                           organisation.input_revision, organisation.availability_revision,
                           today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
-                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION))
+                          related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS, PUBLISHED_CHECK_VERSION,
+                          REVIEW_CURRENCY_PROJECTION))
 
 
 def summary_etag(db, actor, workspace, view, group_version_id):
@@ -191,7 +192,7 @@ def check_projection(workspace, check):
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
         **({'published_check_version': check['published_check_version']}
            if check and 'published_check_version' in check else {}),
-        'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components') if key in manifest},
+        'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components', 'review_token') if key in manifest},
         'health': health(SimpleNamespace(validation=check, accepted_issues=workspace.accepted_issues))}
 
 

@@ -223,8 +223,7 @@ def competing_publications(h,held_admission_lock):
         w=h.lifecycle(w,"submit")["workspace"]
         candidates.append(h.lifecycle(w,"approve","approver")["workspace"])
     commands=[{"kind":"workspace.publish","target_id":w["id"],"expected_revision":w["revision"],"payload":{"reason":"Competing publication test"}} for w in candidates]
-    conflict_code = "STALE_APPROVAL" if held_admission_lock else {"STALE_APPROVAL", "STALE_INPUTS"}
-    single_command_winner(h,commands,conflict_code,held_admission_lock,publication=True)
+    single_command_winner(h,commands,"STALE_INPUTS",held_admission_lock,publication=True)
     pubs=h.get("coordinator","/api/publications")["publications"]
     assert len(pubs)==1 and pubs[0]["current"]
 
