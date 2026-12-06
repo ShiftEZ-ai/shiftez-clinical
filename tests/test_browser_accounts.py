@@ -49,7 +49,8 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         # maintenance: the history reads the contract's words, never the raw action ("invite account", chip "account").
         navigate(page, "system/audit")
         entry = page.locator(".audit-row").filter(has_text="Invited Person (test)").first
-        expect(entry).to_contain_text("invited an account")
+        expect(entry).to_contain_text("invited “Invited Person (test)")
+        expect(entry).not_to_contain_text("invited an account")
         expect(entry.locator(".role-chip")).to_have_text("Accounts")
     finally:
         context.close()
