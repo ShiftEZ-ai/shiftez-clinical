@@ -5,6 +5,7 @@ import pytest
 
 from packages.domain.cp_sat import generate
 from packages.domain.generation import citation_finding_key
+from apps.api.settings import Settings
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.validation import evaluate
 from tests.test_engine_workload_review import policy
@@ -68,7 +69,8 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
     assert len(solved['additions']) == 2
     advisory = [f for f in solved['validation']['findings'] if f['code'] == 'BALANCE_GOAL']
     assert advisory and all(f['severity'] == 'warning' and f['detail']['goal_id'] for f in advisory)
-    applied = reconcile(data, deepcopy(data), solved, list(range(len(solved['additions']))), [])
+    applied = reconcile(data, deepcopy(data), solved, list(range(len(solved['additions']))), [],
+                        subset_search_percent=Settings().proposal_subset_search_percent)
     assert applied['status'] == 'ready'
     assert evaluate(applied['data'])['valid']
 
@@ -97,7 +99,8 @@ def test_protected_approved_leave_keeps_identity_through_final_check_and_apply(h
     assert result['status'] == 'candidate_with_gaps', result.get('message')
     assert result['additions'] and not result['removals']
     assert any(f['code'] == 'UNAVAILABLE' for f in result['issues'])
-    applied = reconcile(data, deepcopy(data), result, list(range(len(result['additions']))), [])
+    applied = reconcile(data, deepcopy(data), result, list(range(len(result['additions']))), [],
+                        subset_search_percent=Settings().proposal_subset_search_percent)
     assert applied['status'] == 'ready'
     assert any(f['code'] == 'UNAVAILABLE' for f in applied['validation']['findings'])
 

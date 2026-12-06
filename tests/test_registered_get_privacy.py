@@ -10,6 +10,8 @@ from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
 from apps.api.db import transaction
+from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_METADATA
+from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
@@ -76,7 +78,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     other = h.workspace('Synthetic comparison draft')['id']
     person = h.seed['people'][0]
     samples = {
-        **dict.fromkeys(('batch_id', 'content_id', 'conversion_id', 'entry_id', 'event_id', 'exception_id',
+        **dict.fromkeys(('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id', 'event_id', 'exception_id',
                          'image_id', 'import_id', 'job_id', 'notification_id', 'occurrence_id', 'policy_id',
                          'publication_id', 'report_id', 'request_id', 'result_id', 'series_id', 'swap_id'), MISSING_ID),
         'catalogue_id': 'people_per_session', 'kind': 'services', 'object_id': h.seed['services'][0],
@@ -92,6 +94,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
         '/api/account-links/{token}': ('LINK_INVALID', None),
         '/api/branding/images/{image_id}': ('NOT_FOUND', 'Branding image not found'),
         '/calendar/{token}.ics': ('NOT_FOUND', 'Calendar not found'),
+        **dict.fromkeys((SERVER_METADATA, RESOURCE_METADATA, RESOURCE_METADATA + AGENT_PATH, AUTHORIZE,
+                         '/api/agent-consents/{consent_id}'), ('NOT_FOUND', 'Agent access is unavailable')),
     }
     contracts = {'/auth/config': s.AuthConfig, '/api/branding': s.BrandingPublic}
     mounts = {'/assets': '/assets/sample.js'}

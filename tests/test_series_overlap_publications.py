@@ -73,7 +73,8 @@ def test_publication_leave_flags_obey_the_reader_and_display_setting_without_cha
         for row in conflicts:
             assert row['code'] == 'UNAVAILABLE'
             if not team or mode == 'none':
-                assert row['label'] == 'Unavailable' and 'leave' not in row
+                assert row['label'] == ('Annual' if not team else 'Unavailable')
+                assert 'leave' not in row
             else:
                 assert row['label'] == ('Annual: ' + NOTE if mode == 'details' else 'Annual')
                 assert row['leave'].get('note') == (NOTE if mode == 'details' else None)

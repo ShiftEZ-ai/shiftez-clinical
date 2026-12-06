@@ -133,6 +133,11 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-npnmdogjappkfdeleookchnidlpgcddhojnklfjjipolfjljainnpincgaccelfd]."
     },
     {
+      "node": "tests/test_client_live_pulse.py::test_the_minute_poll_does_not_spend_the_saves_own_pulse",
+      "owner": "maintainer",
+      "reason": "The value-matched own-save check it tested is replaced by matching each live change to the command that made it; test_client_app_fragments covers own changes in any order or merge."
+    },
+    {
       "node": "tests/test_codeowners.py::test_an_ownerless_rule_unowns_its_paths",
       "owner": "maintainer",
       "reason": "Owner decision 22 Nov, item 6: code-owner review removed (ruleset require_code_owner_review=false); protected pipeline files land with one full-diff review plus tests. .github/CODEOWNERS and the guard's CODEOWNERS parser are deleted, so this test of their content and matching has nothing left to assert; Tier 1 classification stays asserted in tests/test_working_policy.py."

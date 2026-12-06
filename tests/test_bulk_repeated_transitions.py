@@ -81,12 +81,15 @@ def test_registry_decisions_refuse_repeated_state_transitions(h, kind):
     role, command = case(h, kind)
     h.command(role, kind, command.payload, command.target_id, command.expected_revision)
     model = _model(kind, command.payload)
+    withdrawn = issubclass(model, m.Withdrawable) and kind.endswith('.withdraw')
+    opts = {'include_withdrawn': True} if withdrawn else {}
     with transaction(h.app.state.engine) as db:
-        before = record(db.get(model, command.target_id))
-    result = h.command(role, 'bulk.apply', one_item(kind, before, command.payload), status=409)
-    assert result['error']['code'] in {'WORKFLOW_STATE', 'IDENTITY_STATE'}
+        before = record(db.get(model, command.target_id, execution_options=opts))
+    result = h.command(role, 'bulk.apply', one_item(kind, before, command.payload), status=404 if withdrawn else 409)
+    assert result['error']['code'] in ({'NOT_FOUND'} if withdrawn else {
+        'WORKFLOW_STATE', 'IDENTITY_STATE', 'RELATIONSHIP_NOT_WITHDRAWN'})
     with transaction(h.app.state.engine) as db:
-        assert record(db.get(model, before['id'])) == before
+        assert record(db.get(model, before['id'], execution_options=opts)) == before
 
 
 @pytest.mark.parametrize('kind', sorted(DATE_ENDINGS))

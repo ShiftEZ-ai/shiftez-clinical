@@ -325,6 +325,9 @@ def test_a_programme_membership_that_has_not_started_is_withdrawn_and_undo_resto
         expect(explanation).to_be_focused()
         expect(dialog).to_be_visible()
         explanation.fill(reason)
+        # A withdrawal reviews its duty impact before it is saved; nothing is saved until then.
+        expect(dialog.locator('.configuration-impact-output')).to_contain_text(re.compile(r'No duties need cover\.|would need cover'))
+        assert any(r['id'] == membership['id'] for r in h.get('coordinator', '/api/catalogues')['programme_memberships'])
         # D1: withdraw of an upcoming record is one press + Undo (Design Lead review on #768)
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
                                   and r.request.post_data_json.get('kind') == 'programme_membership.withdraw') as withdrawn:

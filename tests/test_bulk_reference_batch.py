@@ -166,7 +166,8 @@ def test_bulk_catalogue_creation_undo_has_bounded_guard_and_creator_queries(h):
 
 
 def test_bulk_people_deferred_flush_preserves_short_code_uniqueness_and_reuse(h):
-    people = h.get('admin', '/api/catalogues')['people'][:2]
+    # The person releasing the code must be saved before the smaller primary key can claim it.
+    people = sorted(h.get('admin', '/api/catalogues')['people'][:2], key=lambda row: row['id'], reverse=True)
     value = {'item_kind': 'catalogue.update', 'common': {'catalogue': 'people'}, 'items': [
         {'target_id': row['id'], 'expected_revision': row['revision'], 'changes': [{'field': 'short_code', 'value': 'SYNCOD'}]}
         for row in people], 'reason': 'Synthetic pending-code conflict'}
@@ -183,6 +184,9 @@ def test_bulk_people_deferred_flush_preserves_short_code_uniqueness_and_reuse(h)
     changed = h.command('admin', 'bulk.apply', value)
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Person, people[1]['id']).short_code == 'SYNCOD'
+    h.command('admin', **changed['undo'])
+    with transaction(h.app.state.engine) as db:
+        assert [db.get(m.Person, row['id']).short_code for row in people] == ['SYNCOD', 'SYNNEW']
 
 
 def test_bulk_people_deferred_flush_refuses_duplicate_new_short_codes(h):

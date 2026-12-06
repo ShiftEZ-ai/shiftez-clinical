@@ -348,3 +348,19 @@ def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browse
         assert len(sent) == 1 and '"reason":"Fictional invitation for a test account"' in sent[0].post_data
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("path", ["/invite/short", "/reset/bad", "/invite/bad!token", "/reset/bad%20token"])
+def test_short_or_malformed_account_links_show_unusable_link_state(browser, live_server, path):
+    """S-18: any non-empty short or malformed invite/reset token renders 'This link cannot be used' instead of
+    silently falling through to the sign-in form."""
+    context = new_context(browser, viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(live_server + path)
+        expect(page.get_by_role("heading", name="This link cannot be used", exact=True)).to_be_visible()
+        expect(page.get_by_role("alert")).to_be_visible()
+        expect(page.get_by_role("link", name="Go to sign-in", exact=True)).to_be_visible()
+        expect(page.get_by_label("Username or email", exact=True)).to_have_count(0)
+    finally:
+        context.close()

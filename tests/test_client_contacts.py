@@ -41,3 +41,16 @@ def test_every_contact_kind_has_exactly_one_entry_in_the_action_mapping():
     kinds = set(typing.get_args(s.ContactTypeInput.model_fields['kind'].annotation))
     assert set(s.CONTACT_KIND_ACTIONS) == kinds
     assert set(s.CONTACT_KIND_ACTIONS.values()) <= {'call', 'email', None}
+
+
+def test_contact_autocomplete_marks_only_own_contact_kinds(client_modules):
+    """WCAG 2.2 SC 1.3.5 (H98): own contact inputs map each contract kind to its HTML autofill token; others stay off."""
+    import typing
+    kinds = sorted(typing.get_args(s.ContactTypeInput.model_fields['kind'].annotation))
+    got = run(client_modules,
+              '{keys:Object.keys(m.CONTACT_AUTOCOMPLETE).sort(),own:Object.fromEntries(input.map(k=>[k,m.contactAutocomplete(k,true)])),'
+              'other:Object.fromEntries(input.map(k=>[k,m.contactAutocomplete(k,false)]))}',
+              kinds)
+    assert got['keys'] == kinds
+    assert got['own'] == {'email': 'email', 'extension': 'tel-extension', 'pager': 'off', 'phone': 'tel'}
+    assert got['other'] == {k: 'off' for k in kinds}
