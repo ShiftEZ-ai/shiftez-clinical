@@ -5,7 +5,7 @@ import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES, SeriesOverlapConflict
+from packages.contracts.schemas import LeaveTypeInput, PERMISSIONS, ROLE_NAMES, SeriesOverlapConflict
 from tests.governance_support import identity
 from tests.test_leave_disclosure import setting
 from tests.test_leave_disclosure_scope import foreign_absence, FOREIGN_TYPE, FOREIGN_NOTE, LOCAL_NOTE
@@ -54,7 +54,8 @@ def test_schedule_leave_flags_obey_display_setting_for_every_role(h, mode):
             assert flag['code'] == 'UNAVAILABLE' and flag['other_shift_id'] is None
             SeriesOverlapConflict.model_validate(flag)
             if not disclosed:
-                assert flag['label'] == 'Unavailable' and 'leave' not in flag
+                assert flag['label'] == ('Annual' if role == 'staff' else 'Unavailable')
+                assert 'leave' not in flag
             else:
                 assert flag['leave']['type'] == 'Annual'
                 assert flag['label'] == ('Annual: ' + NOTE if mode == 'details' else 'Annual')
@@ -81,8 +82,19 @@ def test_schedule_leave_flags_refresh_after_availability_and_disclosure_changes(
     changed = client.get(PATH, headers={'if-none-match': first.headers['etag']})
     assert changed.status_code == 200
     assert changed.json()['shifts'][0]['double_booking_conflicts'][0]['label'] == 'Annual'
+    staff = h.client('staff')
+    staff_tag = staff.get(PATH).headers['etag']
+    leave_type = next(row for row in h.get('staff', '/api/leave-types')['leave_types'] if row['short_code'] == 'ANNUAL')
+    value = {key: leave_type[key] for key in LeaveTypeInput.model_fields}
+    h.configure('leave_types', {**value, 'name': 'Renamed annual leave'}, leave_type['id'], leave_type['revision'])
+    renamed = client.get(PATH, headers={'if-none-match': changed.headers['etag']})
+    staff_renamed = staff.get(PATH, headers={'if-none-match': staff_tag})
+    for fresh in (renamed, staff_renamed):
+        assert fresh.status_code == 200
+        assert fresh.json()['shifts'][0]['double_booking_conflicts'][0]['label'] == 'Renamed annual leave'
+    assert staff.get(PATH, headers={'if-none-match': staff_renamed.headers['etag']}).status_code == 304
     setting(h, 'none')
-    hidden = client.get(PATH, headers={'if-none-match': changed.headers['etag']})
+    hidden = client.get(PATH, headers={'if-none-match': renamed.headers['etag']})
     assert hidden.status_code == 200
     assert hidden.json()['shifts'][0]['double_booking_conflicts'][0]['label'] == 'Unavailable'
     assert NOTE not in hidden.text
@@ -101,10 +113,11 @@ def test_schedule_foreign_leave_flag_never_borrows_an_overlapping_local_reason(h
         foreign = next(row for row in flags if row['availability_id'] == foreign_id)
         assert foreign['label'] == 'Unavailable' and 'leave' not in foreign
         assert FOREIGN_TYPE not in json.dumps(body) and FOREIGN_NOTE not in json.dumps(body)
+        local = next(row for row in flags if row['availability_id'] != foreign_id)
         if role == 'staff':
+            assert local['label'] == 'Annual leave' and 'leave' not in local
             assert LOCAL_NOTE not in json.dumps(body)
         else:
-            local = next(row for row in flags if row['availability_id'] != foreign_id)
             assert local['leave']['note'] == LOCAL_NOTE
 
 

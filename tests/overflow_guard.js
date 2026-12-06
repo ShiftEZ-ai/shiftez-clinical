@@ -27,7 +27,20 @@
     const key = kind + where(el) + detail;
     if (seen.has(key) || allowed(el)) return;
     seen.add(key);
-    found.push({kind, where: where(el), detail: (detail + ' ' + JSON.stringify(text(el))).trim()});
+    let message = (detail + ' ' + JSON.stringify(text(el))).trim();
+    const grid = (kind === 'overflow' || kind === 'clipped') && el.closest('.wk-grid');
+    if (grid) {
+      const scroll = grid.closest('.wk-scroller'), view = grid.closest('.wk');
+      message += ' | Week grid state ' + JSON.stringify({
+        grid: {clientWidth: grid.clientWidth, scrollWidth: grid.scrollWidth, columns: getComputedStyle(grid).gridTemplateColumns},
+        scroller: scroll && {clientWidth: scroll.clientWidth, scrollWidth: scroll.scrollWidth, scrollLeft: scroll.scrollLeft},
+        route: location.hash.slice(1).split(/[/?]/, 1)[0],
+        loadedView: grid.closest('#main')?.getAttribute('data-loaded-view') ?? null,
+        busy: !!grid.closest('[aria-busy="true"]'),
+        animations: view?.getAnimations().map(a => ({name: a.animationName, state: a.playState})) ?? [],
+      });
+    }
+    found.push({kind, where: where(el), detail: message});
   };
   const shown = (el, cs) => {
     if (!el.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;

@@ -16,8 +16,8 @@ export const stepDone=(s:SetupStep)=>s.count>0&&!s.missing;
 /** Where each setup step is done, and whether this person may do it (app.ts setupOpeners). */
 export interface SetupOpeners {catalogue:(kind:string)=>void;page:(view:string)=>void;can?:(kind:string)=>boolean}
 
-/** Ordered department setup, in the order each step needs the one before (C-04): places and services, their hours,
- *  duty types, ranks, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
+/** Ordered department setup, in the order each step needs the one before (C-04): location types, places and services,
+ *  their hours, duty types, ranks, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
 export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={}):SetupStep[]{
   const n=(kind:string)=>counts[kind]??(ctx.catalogues[kind]||[]).filter(r=>r.active!==false).length;
   const cat=(kind:string)=>({kind,why:purposeOf(kind),go:open.can&&!open.can(kind)?undefined:()=>open.catalogue(kind)});
@@ -26,13 +26,14 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   // With calendars in place, what is left is giving those services one: Services, filtered to them.
   const hoursGo=noHours&&n('operating_calendars')&&!(open.can&&!open.can('services'))?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:null;
   return [
+    {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
     {id:'locations',title:'Locations',icon:'grid',count:n('locations'),unit:'locations',...cat('locations'),goLabel:'Add locations'},
     {id:'services',title:'Services',icon:'layers',count:n('services'),unit:'services',...cat('services'),goLabel:'Add services'},
     {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',...cat('operating_calendars'),...(hoursGo?{go:hoursGo}:{}),goLabel:'Set opening hours',
       ...(noHours?{missing:`${noHours} ${noHours===1?'service':'services'} without opening hours`}:{})},
     {id:'types',title:'Duty types',icon:'calendar',count:n('assignment_types'),unit:'duty types',...cat('assignment_types'),goLabel:'Add a duty type'},
     {id:'roles',title:'Ranks & skills',icon:'shield',count:n('categories'),unit:'ranks',...cat('categories'),goLabel:'Add ranks'},
-    {id:'people',title:'People & eligibility',why:'Who can work which duty. Add each person, then give several a rank at once.',icon:'people',count:n('people'),unit:'people',go:()=>open.page('people'),goLabel:'Manage people'},
+    {id:'people',kind:'people',title:'People & eligibility',why:'Add each person, give them a current rank (department membership), and authorise their clinics before scheduling them.',icon:'people',count:n('people'),unit:'people',go:()=>open.page('people'),goLabel:'Manage people'},
     {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:()=>open.page('rules'),goLabel:'Add rules'},
     {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:()=>open.page('planner'),goLabel:'Open the schedule'},
     // SW3-D-10: counted as Configuration's nav and list count them (series grouped), never a second number.
@@ -61,18 +62,19 @@ export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
 }
 
 /** What a rota still needs before it can be planned (H-20), in setupSteps' words: "No duty types yet", or '' when
- *  duty types and locations exist. */
+ *  duty types, location types, locations and services exist. */
 export function missingSetupWords(ctx:Context):string{
-  const kind=['assignment_types','locations'].find(k=>none(ctx,k)),step=kind&&setupSteps(ctx,noOpeners,null).find(s=>s.kind===kind);
+  const kind=['assignment_types','location_types','locations','services'].find(k=>none(ctx,k)),step=kind&&setupSteps(ctx,noOpeners,null).find(s=>s.kind===kind);
   return step?`No ${step.unit} yet`:'';
 }
 
-/** A form choice with nothing to choose from yet (no duty types, locations…): said under the field, with the setup step
- *  that adds them for someone who may, or who does it. Words and destination come from setupSteps (one place). */
-export function missingSetup(ctx:Context,kind:string):HTMLElement|null{
+/** A form choice with nothing to choose from yet (no location types, duty types, locations, services…): said under the
+ *  field, with the setup step that adds them for someone who may, or who does it. Words and destination come from
+ *  setupSteps (one place). `prefix` explains why the prerequisite is required when shown away from its own field. */
+export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null{
   const open=ctx.setup;if(!open||!none(ctx,kind))return null;
   const step=setupSteps(ctx,open,null).find(s=>s.kind===kind);if(!step)return null;
-  const node=el('p',{class:'hint missing-setup',role:'status'},`No ${step.unit} yet. `);
+  const node=el('p',{class:'hint missing-setup',role:'status'},`${prefix?prefix+' ':''}No ${step.unit} yet. `);
   // The form cannot be saved without this choice, so going to set it up closes the form instead of leaving it behind.
   node.append(step.go?button(step.goLabel,()=>{const d=node.closest('dialog');d?.close();d?.remove();if(node.closest('.dock-panel'))closeDock();step.go!();},'link-button')
     :'An admin sets these up in Configuration.');
@@ -96,7 +98,7 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   // Clinics without opening hours always leave the Opening hours step undone (stepDone), so the step says it, once.
   const has=(kind:string)=>all(kind).some(r=>r.active!==false);
   return [
-    {title:'People without a current rank',detail:names(noRank)+' · today · duties open only to some ranks cannot use them.',count:has('categories')?noRank.length:0,fix:()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');},fixLabel:'Show them'},
+    {title:'People without a current rank',detail:names(noRank)+' · today · a current rank (department membership) is required before they can be scheduled.',count:has('categories')?noRank.length:0,fix:()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');},fixLabel:'Show them'},
     {title:'People not eligible for any clinic',detail:names(noClinic)+' · today · add clinic eligibility where they should be assigned.',count:has('services')?noClinic.length:0,fix:()=>{openFiltered('people',{services:['No current eligibility'],status:['Active']});open.page('people');},fixLabel:'Show them'},
     {title:'Ranks sharing a short code',detail:clashes.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · ')+' · give each rank its own code.',
       count:clashes.length,fix:open.can&&!open.can('categories')?undefined:()=>open.catalogue('categories'),fixLabel:'Open ranks'},

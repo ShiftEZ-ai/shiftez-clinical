@@ -262,10 +262,12 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
     if credential == 'eligibility':
         two_person_duty_amendment(h)
         label, verb = 'Clinics', 'End'
+        preview_text = '1 published duty would need cover:'
         name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
     else:
         _role_amendment(h, 'supervisor')
         label, verb = 'Skills', 'Revoke'
+        preview_text = 'This preview can only show duties on your schedule.'
         name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
@@ -274,6 +276,7 @@ def test_published_credential_impact_is_a_warning_with_undo(browser, live_server
         dialog = page.get_by_role('dialog', name=f'{verb} {name}')
         dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
         dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
+        expect(dialog).to_contain_text(preview_text)
         dialog.get_by_role('button', name=verb, exact=True).click()
         warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
         expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
@@ -294,6 +297,7 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
         confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
         confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
+        expect(confirm).to_contain_text('This preview can only show duties on your schedule.')
         confirm.get_by_role('button', name='Revoke', exact=True).click()
         expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         page.get_by_role('button', name='View affected duties').click()
