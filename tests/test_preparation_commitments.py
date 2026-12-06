@@ -120,7 +120,8 @@ def test_cached_preparation_keeps_uncached_deterministic_assignments(monkeypatch
     assert cached['validation'] == reference['validation']
 
 
-def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch):
+@pytest.mark.parametrize('captured, live', [(1, 2), (2, 1)])
+def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch, captured, live):
     from uuid import uuid4
     from apps.api.workspace_baselines import _strictest_policy
     from packages.domain import leadership, solver_resume
@@ -139,7 +140,8 @@ def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkey
                 'definition': {'severity': 'mandatory', 'scope': {}, 'rule': {
                     'kind': 'catalogue', 'id': 'team_leads', 'lines': [line]}}}
 
-    data['policies'] = _strictest_policy(exact_leads(1), exact_leads(2), 'team_lead_requirement')
+    data['policies'] = _strictest_policy(exact_leads(captured), exact_leads(live), 'team_lead_requirement')
+    original = copy.deepcopy(data)
     prepared = []
 
     def checkpoint(state):
@@ -150,13 +152,19 @@ def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkey
     assert fresh['status'] in {'candidate_feasible', 'candidate_with_gaps'}, fresh
     [conflict] = [f for f in validation.evaluate(data)['findings'] if f['code'] == leadership.LEAD_COUNT_CONFLICT]
     assert conflict['detail']['refresh_baseline'] is True
+    assert conflict['detail']['affected_shift_ids'] == [outside['id']]
+    [outside_issue] = [f for f in fresh['outside_scope_issues'] if f['code'] == leadership.LEAD_COUNT_CONFLICT]
+    assert generation.citation_finding_key(outside_issue) == generation.citation_finding_key(conflict)
     [state] = prepared
     raw = solver_resume.decompress_state(state)
     options = GenerationOptions.model_validate(fresh['effective_options'])
     key = solver_resume.resume_key(data, options, False, False)
     restored = solver_resume.restore(raw, key)
     assert restored is not None
-    for view in (restored['data'], restored['before_data']):
+    for view in (restored['before_data'], restored['data']):
+        duty = next(shift for shift in view['shifts'] if shift['id'] == outside['id'])
+        limits = leadership.summary(view, duty)
+        assert (limits['minimum'], limits['maximum']) == (2, 1)
         [same_conflict] = [f for f in validation.evaluate(view)['findings'] if f['code'] == leadership.LEAD_COUNT_CONFLICT]
         assert generation.citation_finding_key(same_conflict) == generation.citation_finding_key(conflict)
 
@@ -167,6 +175,11 @@ def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkey
     resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=state)
     assert resumed['status'] == fresh['status'] and resumed['preparation_reused'], resumed
     assert resumed['outside_scope_issues'] == fresh['outside_scope_issues']
+    stale = solver_resume.compress_state({**raw, 'key': old_key})
+    rebuilt = cp_sat.generate(data, 3, deterministic=True, resume_state=stale)
+    assert rebuilt['status'] == fresh['status'] and not rebuilt['preparation_reused'], rebuilt
+    assert rebuilt['outside_scope_issues'] == fresh['outside_scope_issues']
+    assert data == original
 
 
 def test_staffing_commitments_refresh_when_an_indexed_seat_moves(monkeypatch):
