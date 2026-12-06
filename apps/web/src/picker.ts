@@ -263,13 +263,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     // A short list keeps the groups its values have (Relative values, a rank) but no Chosen / Recent sections.
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
     const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && new Set(drawn.map(sectionOf)).size > 1;
+    const mixedGroups = new Set(drawn.map(it => it.c.group).filter(Boolean)).size > 1;
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
         if (name !== group) { group = name; startGroup(name, shown.filter(s => sectionOf(s) === name)); }
       }
-      // SW3-D-11: a row names its group only when the list mixes groups (one group said under every row is noise).
-      const row = rowFor(it, words, groupNames.length > 1 && (!grouped || onRow(it))); rows.push(row); section.append(row);
+      // SW3-D-11: a row names its group only when the drawn list mixes groups (one group said under every row is noise).
+      const row = rowFor(it, words, mixedGroups && (!grouped || onRow(it))); rows.push(row); section.append(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {

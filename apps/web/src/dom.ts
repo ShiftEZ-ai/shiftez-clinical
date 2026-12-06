@@ -1645,22 +1645,31 @@ function stackToasts(tray:Element){
     const r=bar.getBoundingClientRect();
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
-  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
-  // over the page column, never over the panel's controls. A phone's full-width sheet starts at the left edge: not beside.
+  // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
+  // tray above it so toasts never cover the open panel.
   let left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
-    const l=p.getBoundingClientRect().left;if(!p.closest('dialog')&&p.getClientRects().length&&l>innerWidth/3)left=Math.min(left,l);}
+    if(p.closest('dialog')||!p.getClientRects().length)continue;
+    const r=p.getBoundingClientRect();
+    if(r.left>innerWidth/3)left=Math.min(left,r.left);
+    else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
+  }
+  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
 }
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
+let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
   if(layoutWatch)return;let queued=false;
-  layoutWatch=new MutationObserver(()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
-    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;return;}stackToasts(tray);});});
-  // A page's own panel opens by losing its hidden attribute, not by being added.
-  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
+    stackToasts(tray);});};
+  layoutWatch=new MutationObserver(schedule);
+  // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
+  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
+  layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
 }
 /** Ctrl/⌘ Z outside a text field undoes the newest change that offers Undo (its message's own button), as in any editor
  *  (owner decision OD-8); Ctrl/⌘ Shift Z and Ctrl Y redo (SW3-A-06): the newest message's Redo, else the page's Redo

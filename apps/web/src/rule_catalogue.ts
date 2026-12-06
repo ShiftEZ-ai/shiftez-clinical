@@ -586,7 +586,7 @@ export function ruleViewKey(){
   const k=tableKey(RULE_MARKS);
   return {...k,
     /** A numbers element (numbersEl): its strengths, inherited numbers and, where it reads min – max → target, its notation. */
-    numbers(n:HTMLElement,notation=true){if(notation&&/[–≥≤→]/.test(n.textContent||''))k.mark(n,'numbers');
+    numbers(n:HTMLElement,notation=true){if(notation&&/[≥≤→]| – /.test(n.textContent||''))k.mark(n,'numbers');
       for(const b of n.querySelectorAll<HTMLElement>('.rc-level'))k.mark(b,b.dataset.level==='mandatory'?'mandatory':b.dataset.level==='advisory'?'advisory':'inherit');
       for(const i of n.querySelectorAll('.rc-inh'))k.mark(i,'inherited');return n;},
     stamp<T extends Child|Child[]>(nodes:T):T{for(const n of [nodes].flat())if(n instanceof Element)for(const m of [n,...n.querySelectorAll('[data-rule-mark]')])
@@ -2267,7 +2267,7 @@ export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElemen
   const inactive=(field:string,id:string)=>{const kind=RULE_FIELDS.find(x=>x.key===field)?.kind;return !!kind&&(ctx.catalogues[kind]||[]).some(r=>r.id===id&&r.active===false);};
   // The section here is the field (Person, Rank…), so a person's rank and its place are not carried: one list by name under Person.
   const choices=ruleConditionFields(ctx).flatMap(f=>f.choices.filter(c=>!inactive(f.key,c.value)).map(c=>({...c,value:f.key+'|'+c.value,group:c.group==='Tags'?'Tags':f.label,groupOrder:undefined,
-    label:f.key==='eligible_service_ids'?'Can work at '+c.label:c.label})));
+    label:f.key==='eligible_service_ids'?'Can work at '+c.label:f.key==='usual_assignee_ids'?'Usually '+c.label:c.label})));
   openPicker(anchor,anchor.parentElement!,{label:'New line',choices,multiple:false,selected:new Set(),onPick:value=>{
     const [key,id]=value.split('|'),tree:Conditions={match:'all',conditions:[{field:key as Condition['field'],op:'any',values:[id]}]};
     const line:RuleLine={...newLine(e),numbers:{},...(SESSION_FIELDS.includes(key)?{where:tree}:{who:tree})};

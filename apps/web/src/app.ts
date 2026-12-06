@@ -1011,9 +1011,26 @@ const inNav=(id:string)=>allowed(id)&&phoneNav(id)&&!(id==='insights'&&me!.roles
 /** How many rotas exist, once read (setup guide, sidebar badges): the setup step "Create your first rota" counts only for
  * people who can see rotas, so the guide, the sidebar badge and the sidebar entry agree. */
 let rotaTotal:number|null=null,configPicked=false;
-const rotaCount=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?rotaTotal:null;
+const canReadRotas=()=>permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+const rotaCount=()=>canReadRotas()?rotaTotal:null;
 const requiredSteps=(counts?:Record<string,number>)=>setupSteps(ctx(),setupOpeners(),rotaCount(),counts).filter(x=>!x.optional);
 function setupComplete(){return requiredSteps().every(stepDone);}
+async function ensureRotaTotal(){
+  if(canReadRotas()&&rotaTotal===null)rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0').catch(()=>({total:null as number|null}))).total;
+}
+function syncSetupProgress(counts?:Record<string,number>){
+  const steps=requiredSteps(counts),done=steps.filter(stepDone).length,complete=done===steps.length;
+  if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)){
+    if(!complete)navBadges.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};
+    else delete navBadges.configuration;
+    applyNavBadges();
+  }
+  const setupBtn=document.querySelector<HTMLElement>('.config-nav [data-section="setup"]');
+  if(setupBtn&&!complete){
+    const count=setupBtn.querySelector<HTMLElement>('.nav-count-muted');
+    if(count)count.textContent=`${done}/${steps.length}`;
+  }
+}
 function accountMenu(anchor:HTMLElement){
   popover(anchor,(panel,close)=>{
     // Escape closes the menu and folds the rail it opened from (LIVE-49); focus stays on the account button (APG menu button).
@@ -1509,7 +1526,8 @@ function applyNavBadges(){
 const ROTA_KINDS=['workspace.','shift.','draft.','generation.','series.','job.'];
 const BADGE_SOURCES:Record<string,{kinds:string[];live:LiveScope[]}>={schedule:{kinds:ROTA_KINDS,live:['workspace']},
   reviews:{kinds:[...ROTA_KINDS,'review_route.','review_delegation.'],live:['workspace','rules','availability']},
-  requests:{kinds:['request.','availability_pattern.','availability.','swap.','person.workload.','person.overtime.','calendar.protection.'],live:['requests','swaps','availability','rules']}};
+  requests:{kinds:['request.','availability_pattern.','availability.','swap.','person.workload.','person.overtime.','calendar.protection.'],live:['requests','swaps','availability','rules']},
+  configuration:{kinds:['catalogue.','policy.','rule.','workspace.','person.','membership.','eligibility.','grant.'],live:['catalogue','rules','workspace','people']}};
 /** The coordinator's draft session count. Actionable reviews come from Home. */
 function scheduleBadge(rotas:Row[]):{text:string;label:string}|undefined{
   const open=rotas.filter(w=>w.status==='draft').reduce((a,w)=>a+(w.health?.summary?.sessions_with_gaps||0),0);
@@ -2065,7 +2083,7 @@ async function drawPage(live=false){
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   try{if(needsDeferredCatalogues())await ensureCatalogues();
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:schedulePage,
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
@@ -4576,6 +4594,23 @@ function fillBox(c:FixCause,s:Row,data:WorkspaceData,again:()=>void):HTMLElement
         // under load, or with the rota's check in flight, that redraw can take long).
         again();await refresh();}}));
 }
+/** On the Fix list page (phones and desktop), tapping a date chip for a non-assignable, locked or closed session opens
+ *  an inline session summary with actions instead of only toggling focus on the chip. */
+function sessionFocusBox(c:FixCause,s:Row,data:WorkspaceData):HTMLElement{
+  const id=data.workspace.id;
+  const loc=s.location_id?name('locations',s.location_id):'';
+  const clinics=((s.service_ids||[]) as string[]).map(sid=>name('services',sid)).filter(Boolean).join(', ');
+  const who=((s.participants||[]) as Row[]).map(p=>personName(String(p.person_id),name('people',String(p.person_id)))).filter(Boolean).join(', ')||'Unassigned';
+  const details=[loc,clinics,who].filter(Boolean).join(' · ');
+  const flags=[s.locked?badge('Locked','neutral'):'',isClosed(s)?badge('Closed','neutral'):''].filter(Boolean);
+  const edit=button('Edit session',()=>shiftForm(ctx(),data,s),'primary small');
+  const open=button('Open on schedule',()=>{workspaceId=id;draftNone=false;focusOn(id,{cause:c.id,shift:s.id,chosen:true});toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));},'secondary small');
+  return el('div',{class:'fix-fill-box fix-session-box',role:'region','aria-label':`${formatDay(s.start,zone())} ${s.type_snapshot?.name||'Session'}`},
+    el('div',{class:'fix-fill-head'},el('strong',{class:'fix-fill-day'},formatDay(s.start,zone())),
+      el('span',{class:'muted truncate'},`${s.type_snapshot?.name||'Session'} · ${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`),...flags),
+    details?el('p',{class:'fix-session-meta muted'},details):'',
+    el('div',{class:'actions'},edit,open));
+}
 /** What the Fix list's rows do in place for a coordinator of the draft (the panel and the page alike). */
 function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>void,panel:boolean):Partial<FixHooks>{
   if(!data||data.workspace.status!=='draft'||data.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return {};
@@ -4586,7 +4621,7 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
     again();if(panel)ringCause(focusedCause(l,data),true);};
   return {chips:c=>causeChips(c,data,at?.cause.id===c.id?at.shift?.id||'':'',s=>go(c,s),again),
     assign:c=>assignable(c)&&at?.cause.id!==c.id?()=>{const sid=String(c.fixes?.[0]?.scope?.shift_id||''),s=sessionsOf(c,data).find(x=>x.id===sid)||sessionsOf(c,data)[0];if(s)go(c,s);}:null,
-    fill:c=>at?.cause.id===c.id&&at.shift&&assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):null};
+    fill:c=>at?.cause.id===c.id&&at.shift?(assignable(c)&&!at.shift.locked&&!isClosed(at.shift)?fillBox(c,at.shift,data,again):!panel&&fixFocus?.chosen?sessionFocusBox(c,at.shift,data):null):null};
 }
 /** A rota's whole Fix list as held (the panel and the page): read again only when the rota or its check changed. A list
  *  an edit's fix_list_delta brought up to date counts as read for that revision, so an edit never costs a read; the
@@ -5282,12 +5317,14 @@ function openCatalogueSource(target:HTMLElement){
  * missing stays one click away. Until setup is done (or a section is picked), Configuration opens on the guide. */
 async function configurationPage(target:HTMLElement){
   const sections=configSections();
+  if(sections.includes('setup'))await ensureRotaTotal();
   if(!routeParts.length&&!configPicked&&sections.includes('setup')&&!setupComplete()){routeParts=['setup'];writeAddress(routeHash(view,routeParts));}
   await renderCatalogue(target,sections);}
 /** Configuration › Setup guide: the steps to get the department ready to plan (coordinators see the ones they can do). */
-async function setupGuide(t:HTMLElement){if(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
+async function setupGuide(t:HTMLElement){if(canReadRotas())rotaTotal=(await get<{total:number}>('/api/workspaces?limit=1&offset=0')).total;const work=rotaCount(),open=setupOpeners();
   // SW3-D-11: ranks sharing a code, the server's own check (kept for the nav's count; a failed read lists none).
   if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.AUDITOR))rankCodeClashes=(await get<{duplicates:RankCodeClash[]}>('/api/catalogues/categories/duplicate-codes').catch(()=>({duplicates:[]}))).duplicates;
+  syncSetupProgress();
   setupGuidePage(t,setupSteps(ctx(),open,work),dataHealth(ctx(),open,rankCodeClashes),allowed('system')&&tabsFor('system').some(x=>x.key==='imports')?()=>navigate('system/imports'):undefined);}
 /** A settings page's Discard: its values are drawn again from the server's (the unsaved guard is not asked). */
 const discardSettings=()=>{leaveCheck=null;return renderPage();};
@@ -5633,7 +5670,7 @@ const withCount=(b:HTMLButtonElement,n:number)=>{b.append(el('span',{class:'nav-
  *  and people who left are not counted. */
 const navCount=(kind:string)=>kind==='recurring_series'?seriesGroups(ctx(),toLocal(new Date().toISOString(),zone()).slice(0,10)).length:rows(kind).filter(r=>r.active!==false).length;
 /** After a record is switched on or off in place, only the section counts change. */
-const recount=async()=>{document.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const n=b.querySelector('.nav-count-muted');if(n&&b.dataset.section!=='setup')n.textContent=String(navCount(b.dataset.section!));});};
+const recount=async()=>{document.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const n=b.querySelector('.nav-count-muted');if(n&&b.dataset.section!=='setup')n.textContent=String(navCount(b.dataset.section!));});syncSetupProgress();};
 async function renderCatalogue(target:HTMLElement,kinds:string[]){
   // Every section has its own address (#configuration/department, #configuration/setup), so a link, a reload or Back
   // opens that section; a bare #configuration opens the last section shown and writes its address.
@@ -5656,6 +5693,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
     const old=before.querySelector<HTMLElement>('.config-pane');
     if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton('panel',`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
   }
+  if(kinds.includes('setup'))await ensureRotaTotal();
   const pane=el('div',{class:'config-pane','data-kind':shown});
   // The current section's button opens it afresh (its data read again), never a dead click.
   const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(health?'Data health':kindLabel(kind),()=>navigate(page+'/'+addressOf(kind)),'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
@@ -5670,6 +5708,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
   const grouped=kinds.every(k=>CONFIG_GROUPS.some(([,list])=>list.includes(k)));
   const nav=el('nav',{class:'tabs config-nav','aria-label':grouped?'Configuration sections':'Sections'},...(grouped?CONFIG_GROUPS.filter(([,list])=>list.some(k=>kinds.includes(k))).map(([label,list])=>el('div',{class:'config-group'},el('span',{class:'config-group-label'},label),...list.filter(k=>kinds.includes(k)).map(navButton))):kinds.map(navButton)));
   target.append(el('div',{class:'config-layout'},nav,pane));
+  if(kinds.includes('setup'))syncSetupProgress();
   // Phones show the sections as one sideways strip: bring the current one into view.
   requestAnimationFrame(()=>{const a=nav.querySelector<HTMLElement>('.active');if(a&&nav.scrollWidth>nav.clientWidth)nav.scrollLeft=a.offsetLeft-(nav.clientWidth-a.offsetWidth)/2;});
   target=pane;
@@ -7126,7 +7165,8 @@ async function rulesPage(target:HTMLElement){
       list.querySelector(ruleMark(x.ids))?.querySelector<HTMLElement>('.rl-text')?.click();}};};
   /** One rule (or an older family of copies) as a row: one mark, what it asks in a sentence, where and its name, its
    *  numbers, who it reaches; the row opens its sheet. */
-  const ruleRow=(family:Row[],sizes:Map<string,number>)=>{
+  const pillSigns=(p:string)=>({min:/≥| – /.test(p),max:/≤| – /.test(p),target:/→/.test(p)});
+  const ruleRow=(family:Row[],sizes:Map<string,number>,pillKey:[string,string]|null)=>{
     const policy=family[0],single=family.length===1,rule=policy.definition.rule;
     const lineOf=single&&(sizes.get(familyKey(policy))||0)>1;
     const ruleName=single&&!lineOf?labelOf(policy):ruleStem(policy);
@@ -7171,9 +7211,10 @@ async function rulesPage(target:HTMLElement){
       ...(live.length&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?[{label:TERMS.checkRuleAgainstRotas,icon:'shield' as const,run:()=>void ruleReview(single?policy:toCheck,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),permits(CAPABILITY.APPROVER)&&mayDecide(me!,'rule.activate',toCheck.some(p=>p.status==='proposed'&&p.created_by===me!.identity_id)),refresh,name,zone(),false,[],ruleName,plain,ctx())}]:[]),
       ...(single&&policy.status!=='retired'&&canPropose?[{label:'Change…',icon:'edit' as const,run:()=>ruleChangeForm(ctx(),policy)}]:[])]),{class:'bare','data-tip':'More'}),'menu');
     // The row's mark and numbers pill are drawn as their key entries (dom.ts legend; every mark has one).
+    const signs=pillSigns(pill),pillNode=pill?Object.assign(numbersEl([{text:pill}]),{title:pill}):null;
     return el('section',{class:'rule-item rl-row','data-rule-ids':family.map(p=>p.id).join(' '),tabindex:'-1'},pick,
       legendKey.mark(markEl(mark,trouble[0]||MARKS_TEXT[mark]),'mark:'+mark,keyMark,MARKS_TEXT[mark],['attn','prop','mand','adv'].indexOf(mark)),text,
-      pill?legendKey.mark(Object.assign(numbersEl([{text:pill}]),{title:pill}),'pill',numbersEl([{text:'≥ 2'}]),'Minimum · ≤ maximum · → target',4):el('span'),who,el('div',{class:'rl-actions'},primary,showOnPlanner(family),more));
+      pillNode?(pillKey&&(signs.min||signs.max||signs.target)?legendKey.mark(pillNode,'pill',numbersEl([{text:pillKey[0]}]),pillKey[1],4):pillNode):el('span'),who,el('div',{class:'rl-actions'},primary,showOnPlanner(family),more));
   };
   /** An older family of copies (the same rule for different people or dates): its copies in a table. */
   const familySheet=(family:Row[],title:string,ruleName:string,position?:PanelPosition)=>{
@@ -7223,12 +7264,21 @@ async function rulesPage(target:HTMLElement){
     for(const f of entries)byGroup.get(groupOf(f))!.push(f);
     const [sortKey,direction]=rulesView.sort||['name','asc'];ruleOrder=[];
     const sortValue=(f:Row[]):string|number=>sortKey==='people'?(reachNow[f[0].id]??-1):sortKey==='start'?String(f[0].starts_on):ruleStem(f[0]);
+    let hasMin=false,hasMax=false,hasTarget=false;
+    for(const [groupName,fams] of byGroup){
+      if(!fams.length||(groupName&&rulesView.collapsed.includes(groupName)))continue;
+      for(const f of fams){const s=pillSigns(limitPill(f.flatMap(p=>allLimits(p.definition))));hasMin||=s.min;hasMax||=s.max;hasTarget||=s.target;}
+    }
+    const pillKey:[string,string]|null=hasMin&&hasMax&&hasTarget?['≥ 2','Minimum · ≤ maximum · → target']
+      :hasMin?['≥ 2',[ 'Minimum',hasMax?'≤ maximum':'',hasTarget?'→ target':''].filter(Boolean).join(' · ')]
+      :hasMax?['≤ 2',hasTarget?'Maximum · → target':'Maximum']
+      :hasTarget?['→ 2','Target']:null;
     for(const [groupName,fams] of byGroup){
       if(!fams.length)continue;
       fams.sort((a,b)=>{const x=sortValue(a),y=sortValue(b),c=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));return (direction==='desc'?-c:c)||ruleStem(a[0]).localeCompare(ruleStem(b[0]));});
       if(!groupName||!rulesView.collapsed.includes(groupName))ruleOrder.push(...fams.map(f=>({ids:f.map(p=>p.id).join(' '),group:groupName})));
       const fill=(body:HTMLElement)=>{const shown=rulesView.more.includes(groupName)?fams:fams.slice(0,SECTION_PAGE);
-        body.replaceChildren(...shown.map(f=>ruleRow(f,sizes)),...(shown.length<fams.length?[button(`Show ${fams.length-shown.length} more`,()=>{rulesView.more=[...rulesView.more,groupName];fill(body);},'ghost small')]:[]));};
+        body.replaceChildren(...shown.map(f=>ruleRow(f,sizes,pillKey)),...(shown.length<fams.length?[button(`Show ${fams.length-shown.length} more`,()=>{rulesView.more=[...rulesView.more,groupName];fill(body);},'ghost small')]:[]));};
       if(!groupName){const body=el('div',{class:'rule-group-body'});fill(body);list.append(el('section',{class:'rule-group','aria-label':'Rules'},body));continue;}
       const topic=RULE_TOPICS.find(t=>t.name===groupName),open=!rulesView.collapsed.includes(groupName);
       const waiting=fams.filter(f=>f.some(p=>p.status==='proposed')).length,off=fams.filter(f=>f.some(p=>problems.get(p.id)?.length)).length;
@@ -7409,6 +7459,12 @@ async function exportsPage(target:HTMLElement){
       .catch(e=>{if(!sessionChanged(e))pending.replaceWith(calendar(null,true));});
   }
   if(subscription&&full)target.append(subscription);
+  else if(!me?.person_id){
+    const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
+    target.append(el('section',{class:'panel subscription'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
+      el('p',{class:'muted'},'Your account is not linked to a person record yet. Link it to subscribe to your own duties in a calendar app.'),
+      ...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
+  }
 }
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the
