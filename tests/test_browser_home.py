@@ -1212,7 +1212,7 @@ def test_phone_home_short_staffing_rows_open_published_duties(browser, live_serv
     a, b, c = h.seed['people']
     today = local_today()
     day_iso = today.isoformat()
-    at = lambda hour: f'{day_iso}T{hour:02}:00:00+03:00'
+    at = lambda hour: f'{day_iso}T{hour:02}:00:00+02:00'
 
     svc_names = {row['id']: row['name'] for row in h.get('coordinator', '/api/catalogues')['services']}
     group_clinic = svc_names[h.seed['services'][0]]
