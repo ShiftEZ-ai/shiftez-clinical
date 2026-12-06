@@ -20,15 +20,18 @@ def node(script):
 
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
     resumable = cut(source, r'const resumable\s*=\s*(.*?);')
     got = node(r"""
-const check=reason=>{
+const check=(reason,bound=false)=>{
   const editable=true,cpSat=true,currentDraft=true,stale=false,discarded=false,canContinue=false;
-  const latest={currency:'',status:'succeeded'},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const latest={currency:'',status:'succeeded',sequence_bound:bound},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const continuationAllowed=(""" + allowed + r""");
   return (""" + resumable + r""");
 };
-console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau')}));""")
-    assert got == {'optimal': False, 'model': False, 'plateau': True}
+console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau'),bound:check('plateau',true)}));""")
+    # A run bound to a scheduling sequence never offers Continue, even after a plateau.
+    assert got == {'optimal': False, 'model': False, 'plateau': True, 'bound': False}
 
 
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):

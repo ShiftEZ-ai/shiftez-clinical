@@ -37,6 +37,8 @@ Data split
   files and cache entries belong to the row or scope they were made for, and their keys carry that scope.
   Agent grants belong to their organisation. Agent tokens and call records carry that same organisation through
   a composite foreign key to the grant.
+- Linked scheduling sequence inputs, step bindings and apply receipts belong to the sequence job's department.
+  Each referenced draft and generation job is checked in that department.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement
