@@ -577,9 +577,13 @@ def test_new_request_layout_and_a_kind_with_nothing_to_send(browser, live_server
         dialog.get_by_role('radio', name=re.compile('^Swap a duty')).check()
         expect(dialog.get_by_text('No colleague can receive a swap offer yet: offers go to colleagues whose staff sign-in is linked to their profile.')).to_be_visible()
         expect(dialog.get_by_role('button', name='Ask your coordinator instead', exact=True)).to_be_visible()
-        expect(dialog.get_by_role('button', name='Send offer', exact=True)).to_be_disabled()
+        send_offer = dialog.get_by_role('button', name='Send offer', exact=True)
+        expect(send_offer).to_be_disabled()
+        expect(dialog.locator('#' + send_offer.get_attribute('aria-describedby'))).to_have_text('Nothing to send for this request.')
         dialog.get_by_role('radio', name=re.compile('^Leave')).check()
-        expect(dialog.get_by_role('button', name='Send request', exact=True)).to_be_enabled()
+        send_request = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send_request).to_be_enabled()
+        expect(send_request).not_to_have_attribute('aria-describedby', re.compile('.+'))
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         page.get_by_role('button', name=re.compile('^Discard')).click()
         page.evaluate("id => location.hash = 'requests?open=' + id", made['id'])
@@ -1581,6 +1585,86 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         page.get_by_role('dialog', name='Approve leave').get_by_role('button', name='Approve', exact=True).click()
         warning.get_by_role('button', name='Approve below zero', exact=True).click()
         expect(panel.locator('.request-history')).to_contain_text('Approved below zero')
+    finally:
+        context.close()
+
+
+def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h):
+    """S-09: opening New request with no kind chosen explains why Send request is disabled, then clears the reason."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='New request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New request')
+        send = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send).to_be_disabled()
+        why_id = send.get_attribute('aria-describedby')
+        assert why_id
+        why = dialog.locator('#' + why_id)
+        expect(why).to_be_visible()
+        expect(why).to_have_text('Choose what you need first.')
+        dialog.get_by_role('radio', name=re.compile('^Leave')).check()
+        expect(send).to_be_enabled()
+        expect(why).to_be_hidden()
+        expect(send).not_to_have_attribute('aria-describedby', re.compile('.+'))
+    finally:
+        context.close()
+
+
+def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browser, live_server, h):
+    """S-34: clickable request cards expose role=button, a concise accessible name, keyboard Enter/Space open, and
+    independently operable inner buttons."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        card = page.locator('#main article.dt-card').filter(has_text='Leave').first
+        expect(card).to_be_visible()
+        expect(card).to_have_attribute('tabindex', '0')
+        expect(card).to_have_attribute('role', 'button')
+        expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
+        expect(card.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        card.focus()
+        page.keyboard.press('Enter')
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(card).to_be_focused()
+        page.keyboard.press('Space')
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_escape_closes_docked_request_panel_at_desktop_even_with_tooltip_visible(browser, live_server, h):
+    """S-35: at 1440 px, hovering the Close button tooltip ('Close · Esc') or another passive tooltip does not swallow
+    Escape before the docked request panel closes, while an open modal dialog still takes Escape first."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).hover()
+        expect(page.locator('.help-tooltip')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.help-tooltip')).to_have_count(0)
+        # Reopen and open Approve modal on top: Escape closes the modal first, then a second Escape closes the panel.
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Approve', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
     finally:
         context.close()
 

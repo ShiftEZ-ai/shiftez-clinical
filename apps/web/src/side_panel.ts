@@ -47,7 +47,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
   if(!o.dock)pagePanel(aside,o.key,o.dismiss);
-  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();o.close!();}});
+  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open],.popover')){e.preventDefault();e.stopPropagation();o.close!();}});
   return aside;
 }
 
@@ -240,8 +240,7 @@ function finish(back:boolean,leaving=false){
   cur.g.dispose();cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener; when a save redrew it, to the open item's row.
-  const row=cur.mark?document.querySelector(cur.mark):null;
-  const opener=cur.opener?.isConnected&&cur.opener!==document.body?cur.opener:null,fallback=document.querySelector<HTMLElement>('#main');
+  const opener=cur.opener?.isConnected&&cur.opener!==document.body?cur.opener:null,row=cur.mark?document.querySelector(cur.mark):null,fallback=document.querySelector<HTMLElement>('#main');
   (opener||rowFocus(row)||fallback)?.focus();
   if(!opener&&!row&&cur.mark&&fallback&&document.activeElement===fallback){const to={mark:cur.mark,fallback,route:location.hash};focusReturn=to;
     // Its onClose may take the panel's own part off the address once the close settles (a rule line link): same route.
@@ -252,7 +251,7 @@ function finish(back:boolean,leaving=false){
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('focusin',e=>{if(focusReturn&&e.target!==focusReturn.fallback)focusReturn=null;});
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('keydown',e=>{
   const cur=live(),t=e.target as HTMLElement|null;
-  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input,textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
+  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input:not([type=checkbox],[type=radio]),textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
   e.preventDefault();pending=null;cur.g.tryClose();});
 /** Close the docked panel at once (after an action inside it, or when what it shows is gone); a page panel it covers
  *  comes back. */
