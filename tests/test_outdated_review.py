@@ -9,7 +9,10 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.people import CONTACT_FIELDS
 from packages.contracts.schemas import PersonInput
-from packages.domain.input_manifest import feasibility_token
+from packages.domain.input_manifest import feasibility_token, manifest
+from packages.domain.validation import evaluate
+from .test_resources_calendars import update
+from .test_rule_catalogue_api import approve, line, propose
 
 
 def assert_review_currency(h, workspace, *, stale, fresh):
@@ -23,6 +26,17 @@ def assert_review_currency(h, workspace, *, stale, fresh):
         assert review['stale_inputs'] is stale
         assert review['can_decide'] is (not stale and workspace['status'] == 'submitted')
         assert detail['workspace']['validation_current'] is fresh
+
+
+def legacy_review_draft(h, name):
+    actor_id = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = m.Workspace(id=m.uid(), created_at=m.now(), department_id=h.seed['department_id'],
+            created_by=actor_id, last_edited_by=actor_id, name=name, starts_on=date(2026, 10, 4),
+            ends_on=date(2026, 10, 11), status='draft', revision=1, content_revision=1)
+        db.add(workspace)
+        db.flush()
+        return {'id': workspace.id, 'revision': workspace.revision}
 
 
 def test_submitted_rota_becomes_outdated_when_inputs_change(h):
@@ -90,8 +104,6 @@ def test_advisory_changes_keep_review_current_but_require_a_fresh_check(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('basis', ['live-rules', 'legacy', 'captured-advisory', 'duty'])
 def test_skill_dependencies_keep_advisory_changes_out_of_review_currency(h, basis):
-    from .test_resources_calendars import update
-
     person = h.seed['people'][0]
     skill = h.configure('capabilities', {'name': 'Synthetic review skill', 'starts_on': '2026-01-01'})['record']
     h.command('credentialer', 'grant.create', {'person_id': person, 'capability_id': skill['id'],
@@ -110,14 +122,7 @@ def test_skill_dependencies_keep_advisory_changes_out_of_review_currency(h, basi
 
     name = 'Review with skill dependencies'
     if basis == 'legacy':
-        actor_id = h.seed['identities']['coordinator']
-        with transaction(h.app.state.engine, write=True) as db:
-            workspace = m.Workspace(id=m.uid(), created_at=m.now(), department_id=h.seed['department_id'],
-                created_by=actor_id, last_edited_by=actor_id, name=name, starts_on=date(2026, 10, 4),
-                ends_on=date(2026, 10, 11), status='draft', revision=1, content_revision=1)
-            db.add(workspace)
-            db.flush()
-            draft = {'id': workspace.id, 'revision': workspace.revision}
+        draft = legacy_review_draft(h, name)
     else:
         draft = h.command('coordinator', 'workspace.create', {
             'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
@@ -143,6 +148,78 @@ def test_skill_dependencies_keep_advisory_changes_out_of_review_currency(h, basi
         assert result['error']['code'] == 'STALE_INPUTS'
     else:
         assert result['workspace']['status'] == 'approved'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('basis', ['live', 'legacy'])
+@pytest.mark.parametrize('level', ['mandatory', 'medium'])
+def test_skill_scoped_limit_removal_binds_the_affected_check(h, basis, level):
+    person = h.seed['people'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic workload skill', 'starts_on': '2026-01-01'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': person, 'capability_id': skill['id'],
+        'starts_on': '2026-01-01', 'evidence': 'Synthetic review qualification'})
+    holders = {'conditions': [{'field': 'capability_ids', 'values': [skill['id']]}]}
+    mandatory = level == 'mandatory'
+    lines = [line(numbers={'max': {'value': 2, 'level': level}}),
+             line(who=holders, numbers={'max': {'value': None, 'level': level}})]
+    approve(h, propose(h, 'hours_per_week', lines)['record'])
+
+    name = 'Review with a skill-scoped workload limit'
+    if basis == 'legacy':
+        draft = legacy_review_draft(h, name)
+    else:
+        draft = h.command('coordinator', 'workspace.create', {
+            'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+            'baseline': {'mode': 'custom', 'sources': ['calendars', 'display']},
+        })['workspace']
+    submitted = h.lifecycle(h.shift(draft, people=[person])['workspace'], 'submit')['workspace']
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    before = h.snapshot(submitted)
+    assert not any(f['code'] == 'MAX_HOURS' for f in evaluate(before)['findings'])
+
+    update(h, 'capabilities', skill, starts_on='2026-12-01')
+    after = h.snapshot(submitted)
+    checked = evaluate(after)
+    assert checked['valid'] is not mandatory
+    assert [f['severity'] for f in checked['findings'] if f['code'] == 'MAX_HOURS'] == [
+        'error' if mandatory else 'warning']
+    assert after['fingerprint'] != before['fingerprint']
+    assert (after['input_manifest']['review_token'] != before['input_manifest']['review_token']) is mandatory
+    assert (feasibility_token(after) != feasibility_token(before)) is mandatory
+    assert_review_currency(h, submitted, stale=mandatory, fresh=False)
+    result = h.lifecycle(submitted, 'approve', 'approver', status=409 if mandatory else 200)
+    if mandatory:
+        assert result['error']['code'] == 'STALE_INPUTS'
+    else:
+        assert result['workspace']['status'] == 'approved'
+
+
+def test_skill_used_by_an_inherited_level_binds_mandatory_currency(h):
+    from .test_rule_lines_inherit import made, n, person as person_scope
+
+    person = h.seed['people'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic inherited skill', 'starts_on': '2026-01-01'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': person, 'capability_id': skill['id'],
+        'starts_on': '2026-01-01', 'evidence': 'Synthetic review qualification'})
+    draft = h.shift(legacy_review_draft(h, 'Review with inherited strength'), people=[person])['workspace']
+    data = h.snapshot(draft)
+    # Historical lines can retain a blank level and inherit from the subject who actually matches.
+    policy = made('hours_per_week', [
+        {'numbers': {'max': n(100)}},
+        {'who': {'conditions': [{'field': 'capability_ids', 'values': [skill['id']]}]},
+         'numbers': {'max': n(100, 'medium')}},
+        {'who': person_scope(person), 'numbers': {'max': n(2, None)}},
+    ])
+    data = {**data, 'policies': [{**policy, 'department_id': data['workspace']['department_id']}]}
+    before = manifest(data, include_review=True)
+    assert [(finding['code'], finding['severity']) for finding in evaluate(data)['findings']] == [('MAX_HOURS', 'warning')]
+
+    capabilities = {**data['capabilities'], skill['id']: {**data['capabilities'][skill['id']], 'starts_on': '2026-12-01'}}
+    changed = {**data, 'capabilities': capabilities}
+    after = manifest(changed, include_review=True)
+    assert [(finding['code'], finding['severity']) for finding in evaluate(changed)['findings']] == [('MAX_HOURS', 'error')]
+    assert after['review_token'] != before['review_token']
+    assert feasibility_token({'input_manifest': after}) != feasibility_token({'input_manifest': before})
 
 
 def test_existing_full_fingerprint_submissions_keep_their_review_evidence(h):

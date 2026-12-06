@@ -1123,6 +1123,19 @@ def selector_sources(policies, tree, cache=None):
     return sources
 
 
+def selector_scopes(policies, scopes, cache=None):
+    """Include the scopes that supply applicability or strength through internal selectors."""
+    scopes = list(scopes)
+    seen = {id(scope) for scope in scopes}
+    for scope in scopes:
+        for source in selector_sources(policies, scope.get('conditions'), cache):
+            referred = source['definition']['scope']
+            if id(referred) not in seen:
+                seen.add(id(referred))
+                scopes.append(referred)
+    return scopes
+
+
 def _inherited_level(data, value, person, a, b, *, shift=None):
     from datetime import date
     from zoneinfo import ZoneInfo
@@ -1492,14 +1505,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
     from .validation import ancestor_ids, person_rows, within_dates
-    scopes = list(scopes)
-    seen = {id(scope) for scope in scopes}
-    for scope in scopes:
-        for source in selector_sources(data.get('policies', []), scope.get('conditions'), data.get('_line_index_cache')):
-            referred = source['definition']['scope']
-            if id(referred) not in seen:
-                seen.add(id(referred))
-                scopes.append(referred)
+    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'))
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
     date_selections, date_conditions, skill_presence = set(), [], False
 

@@ -8,7 +8,7 @@ import hashlib
 from itertools import chain
 import json
 
-from .conditions import absolute_values, active_rules
+from .conditions import COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, selector_scopes
 from .serialization import json_default
 from .time import aware, local_midnight
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS, GenerationOptions
@@ -114,6 +114,8 @@ def skill_dependencies(inputs, granted):
             if values is None or node.get('op') in {'empty', 'not_empty'}:
                 return True
             named.update(values)
+        if node.get('field') == COUNT_BUCKET:
+            return any(uses_any(_bucket_descriptor(value)[0]) for value in absolute_values(node) or ())
         named.update(node.get('capability_ids') or ())
         if skill := node.get('capability_id'):
             named.add(skill)
@@ -142,22 +144,35 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     # Fairness leave accounting can extend the objective horizon for the selected population.
     lo = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
     first = lo.date().isoformat()
-    policies = [row for row in active_rules(data['policies'], context=data)
+    active_policies = active_rules(data['policies'], context=data)
+    policies = [row for row in active_policies
                 if row['department_id'] in departments and dated(row)]
     active_shifts = [row for row in data['shifts'] if not inactive(row)]
     granted = {row['capability_id'] for row in data.get('grants', ())
                if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
                and dated(row) and not row.get('revoked')}
+    selector_cache = {}
+
+    def policy_skill_inputs(mandatory):
+        scopes = []
+        for row in policies:
+            definition = row['definition']
+            if (definition['severity'] == 'mandatory') != mandatory:
+                continue
+            yield definition
+            scopes.append(definition['scope'])
+            if '_count_scope' in row:
+                scopes.append(row['_count_scope'])
+        yield from selector_scopes(active_policies, scopes, selector_cache)
+
     # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.
     mandatory_skill_ids = skill_dependencies(chain(
         (effective_type_definition(data, row) for row in active_shifts),
-        (row[key] for row in policies if row['definition']['severity'] == 'mandatory'
-         for key in ('definition', '_count_scope') if key in row),
+        policy_skill_inputs(mandatory=True),
         (data.get('applied_planning_population'),),
     ), granted)
     advisory_skill_ids = skill_dependencies(chain(
-        (row[key] for row in policies if row['definition']['severity'] != 'mandatory'
-         for key in ('definition', '_count_scope') if key in row),
+        policy_skill_inputs(mandatory=False),
         (data.get('generation_options'),),
     ), granted - mandatory_skill_ids)
     skill_ids = mandatory_skill_ids | advisory_skill_ids
