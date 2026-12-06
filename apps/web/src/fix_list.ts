@@ -3,7 +3,7 @@ import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed} from './dom.js';
 import {get,keptRead,ApiError,type KeptReadOptions} from './api.js';
 import {CHECK_AGAIN,summaryCheckWords} from './rule_check_api.js';
-import {addDays} from './planner_logic.js';
+import {addDays,isClosed} from './planner_logic.js';
 import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,fetchViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
@@ -147,8 +147,31 @@ export interface FixHooks{
   fill?:(c:FixCause)=>HTMLElement|null;
   /** A cause one Assign can fix and not in focus: its button puts it in focus. Null: the cause's own action. */
   assign?:(c:FixCause)=>(()=>void)|null;
+  /** A mandatory session breach fixable by replacing an assigned colleague on the session. Null: keep the cause's own action. */
+  replace?:(c:FixCause)=>(()=>void)|null;
   /** Set by the list that draws the rows: draw them again (a chip moved the focus). */
   redraw?:()=>void;
+}
+/** A mandatory session breach whose default action only opens the rule (e.g. a safety rule such as minimum rest):
+ *  returns an unlocked, open session and the affected person's assignment so the coordinator can replace them directly. */
+export function replaceableSession(c:FixCause,shifts:readonly Row[],preferredShift?:string):{shift:Row;assignment:Row}|null{
+  if(c.level!=='must'||c.action?.kind!=='open_line')return null;
+  const pids=new Set([...(c.person_ids||[]),...(c.action?.scope?.person_ids||[]),...(c.evidence||[]).map(e=>e.person_id||'')].filter(Boolean));
+  if(!pids.size)return null;
+  const sids=new Set([...(c.shift_ids||[]),...(c.action?.scope?.shift_ids||[]),...(c.evidence||[]).flatMap(e=>[e.shift_id||'',...(e.shift_ids||[])])].filter(Boolean));
+  if(!sids.size)return null;
+  const matching=shifts.filter(s=>sids.has(String(s.id))&&!s.locked&&!isClosed(s)).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  if(!matching.length)return null;
+  const ordered=[
+    ...(preferredShift?matching.filter(s=>String(s.id)===preferredShift):[]),
+    ...matching.filter(s=>String(s.id)!==preferredShift&&!!c.session_findings?.[String(s.id)]),
+    ...matching.filter(s=>String(s.id)!==preferredShift&&!c.session_findings?.[String(s.id)]),
+  ];
+  for(const shift of ordered){
+    const assignment=((shift.participants||[]) as Row[]).find(p=>pids.has(String(p.person_id))&&p.id);
+    if(assignment)return {shift,assignment};
+  }
+  return null;
 }
 /** A fix kind's word comes from the contract (FIX_ACTION_LABELS, FIXLIST-BACKEND §3), only when the server offers that fix. */
 export const fixLabel=(c:FixCause,kind:string,fallback:string)=>{const f=c.fixes?.find(x=>x.kind===kind);return f?FIX_ACTION_LABELS[f.kind]||fallback:fallback;};
@@ -206,10 +229,12 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   // Every safety cause says so (it changes what may be done: no waiver), at both levels and on every surface.
   const text=needText([c.sentence,c.new?badge('New','info','fix-tag'):'',c.safety?safetyTag():''],meta,{id,cls:'fix-meta',tip:meta});  // SW-22: one line; cut, the shared hover card says it all, and focus in the row unclamps it
   const focus=h.act?h.fill?.(c)||null:null,assign=h.act&&!focus?h.assign?.(c)||null:null;
-  const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign?'primary':'secondary')+' small',{'aria-describedby':id}):null;
-  // Assign is the row's fix when one assignment can fix it; the cause's own action then joins its other fixes (▾).
-  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'}):own;  // #1436: its save, in the footer's words
-  const aside=(focus||assign)&&!ASSIGN_KINDS.has(c.action?.kind)?own:null;  // the server's action is often Assign itself
+  const replace=h.act&&!focus&&!assign?h.replace?.(c)||null:null;
+  const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
+  // Assign (open place) or Find a replacement (mandatory session breach) is the row's direct fix; the cause's own action then joins its other fixes (▾).
+  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'})
+    :replace?button('Find a replacement',replace,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;
+  const aside=(focus||assign||replace)&&!ASSIGN_KINDS.has(c.action?.kind)?own:null;  // the server's action is often Assign itself
   const detail=o.detail===false?null:deferredEvidence.has(c)?el('div',{class:'fix-detail'}):evidence(c,h,aside);
   // A worded toggle (no arrow glyph): "Show evidence" / "Hide evidence", its state in aria-expanded, its cause by aria-describedby.
   const more=detail?el('button',{type:'button',class:'link-button small fix-more','aria-expanded':'false','aria-controls':id+'-d','aria-describedby':id},'Show evidence'):null;

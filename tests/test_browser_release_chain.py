@@ -233,7 +233,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         auditor_context, auditor = sign_in(browser, cp_server, 'auditor')
         contexts.callback(auditor_context.close)
         navigate(auditor, 'system/audit')
-        references = auditor.get_by_role('button', name=re.compile(r'^Copy reference for \d\d:\d\d(–\d\d:\d\d)? change$'))
+        references = auditor.get_by_role('button', name=re.compile(r'^Copy reference for \d\d:\d\d(–\d\d:\d\d)? change, '))
         expect(references.first).to_be_visible()
         expected = {
             'admin': ['catalogue.create', 'catalogue.create', 'membership.create', 'membership.create'],
