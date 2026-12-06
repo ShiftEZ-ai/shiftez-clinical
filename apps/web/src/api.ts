@@ -320,11 +320,61 @@ let owning=0;
 const ownKeys=new Set<string>();
 export const ownChange=(c:{command?:string|null})=>!!c.command&&ownKeys.has(c.command);
 export async function ownErrors<T>(run:()=>Promise<T>):Promise<T>{owning++;try{return await run();}finally{owning--;}}
-export async function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
+type DraftWrites={tail:Promise<void>;first?:number;workspace?:Row;changed:Map<string,number>;unknownSince?:number};
+const draftWrites=new Map<string,DraftWrites>();
+function queueDraft<T>(id:string,run:(writes:DraftWrites)=>Promise<T>):Promise<T>{
+  const generation=sessionGeneration,writes=draftWrites.get(id)??{tail:Promise.resolve(),changed:new Map()};
+  const result=writes.tail.then(()=>{requireSession(generation);return run(writes);});
+  const tail=result.then(()=>{},()=>{});
+  writes.tail=tail;draftWrites.set(id,writes);
+  void tail.then(()=>{if(draftWrites.get(id)===writes&&writes.tail===tail)draftWrites.delete(id);});
+  return result;
+}
+/** Only revisions proved by this tab's successful writes can advance a queued command. */
+function followsOwnWrites(writes:DraftWrites,revision:number):boolean{
+  const latest=writes.workspace?.revision;
+  return typeof latest==='number'&&writes.first!==undefined&&revision>=writes.first&&revision<=latest;
+}
+async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Record<string,unknown>,target?:string,revision?:number,fingerprint?:string):Promise<T>{
+  const result=await sendCommand<T>(kind,payload,target,revision,fingerprint);
+  const reply=result as Row,workspace=reply?.workspace;
+  if(revision===undefined||workspace?.id!==id||workspace.revision!==revision+1){
+    writes.first=undefined;writes.workspace=undefined;writes.changed.clear();writes.unknownSince=undefined;
+    return result;
+  }
+  if(writes.workspace?.revision!==revision){
+    writes.first=revision;writes.changed.clear();writes.unknownSince=undefined;
+  }
+  writes.workspace=workspace;
+  if(Array.isArray(reply.shifts)&&Array.isArray(reply.removed_shift_ids)){
+    for(const shift of reply.shifts)writes.changed.set(shift.id,workspace.revision);
+    for(const shift of reply.removed_shift_ids)writes.changed.set(shift,workspace.revision);
+  }else writes.unknownSince=workspace.revision;
+  return result;
+}
+export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
+  const undo=kind==='workspace.undo'||kind==='workspace.redo';
+  const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
+  if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint);
+  return queueDraft(id,writes=>{
+    let revision=expected_revision;
+    if(!undo&&revision!==undefined&&followsOwnWrites(writes,revision)){
+      // A full session replacement must keep the revision it was based on if a queued save already changed that session.
+      const replaced=typeof payload.shift_id==='string'?writes.changed.get(payload.shift_id):undefined;
+      const staleShift=kind==='shift.update'&&Math.max(replaced??0,writes.unknownSince??0)>revision;
+      if(!staleShift)revision=writes.workspace!.revision;
+    }
+    return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint);
+  });
+}
+async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string):Promise<T> {
+  const generation=sessionGeneration;
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
-  const body=JSON.stringify(value),id=await bodyId(body),key=pending.get(id)||crypto.randomUUID(),generation=sessionGeneration;
+  const body=JSON.stringify(value),id=await bodyId(body);
+  requireSession(generation);
+  const key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
   const own=!automatic(kind,payload);inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
@@ -600,8 +650,23 @@ let afterUndo:(done:Undone)=>Promise<void>=async()=>{};
 export const onUndone=(run:(done:Undone)=>Promise<void>)=>{afterUndo=run;};
 let pageUndo:((done:Undone)=>boolean|Promise<boolean>)|null=null;
 export const undoInPlace=(apply:(done:Undone)=>boolean|Promise<boolean>)=>{pageUndo=apply;};
-/** Shows what an Undo did (also one sent directly, as Undo last edit does). */
-export async function applyUndone(done:Undone){if(!await pageUndo?.(done))await afterUndo(done);}
+/** Reconcile a confirmed Undo or Redo without changing the outcome of the write. */
+export async function applyUndone(done:Undone,update?:()=>unknown){
+  const generation=sessionGeneration,signal=pageReadSignal();
+  const current=()=>generation===sessionGeneration&&!signal.aborted;
+  try{
+    let applied=false;
+    try{applied=await pageUndo?.(done)===true;}
+    catch(error){if(sessionChanged(error))return;}
+    if(!current())return;
+    if(!applied){readAfresh();await afterUndo(done);}
+    if(current())await update?.();
+  }catch(error){
+    if(!current()||sessionChanged(error))return;
+    readAfresh();
+    window.dispatchEvent(new CustomEvent('undo-refresh-failed',{detail:error}));
+  }
+}
 /** Redo (SW3-A-06): a draft's Undo can be redone by the same person until the rota changes again. The rota the Undo left,
  *  or null when what was undone is not a draft edit. */
 export const redoable=(done:Undone):Row|null=>{const w=done.length===1&&done[0].kind==='workspace.undo'?done[0].result?.workspace:null;return w?.id?w:null;};
@@ -611,6 +676,22 @@ export async function redoDraft(w:{id:string;revision:number}):Promise<Undone>{
   const done=[{kind:'workspace.redo',result:await command('workspace.redo',{reason:'Redo'},w.id,w.revision).catch(e=>{throw undoRefused(e);})}];
   await applyUndone(done);return done;}
 export const STALE_UNDO='Already undone, or the rota changed since. Nothing was undone.';
+export type UndoEdit={id:string;revision:number;own:boolean;author:string|null;label:string;at:string};
+/** The toolbar's Undo follows this tab's queued edits. A confirmation always stays bound to the edit it named. */
+export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;done:Undone}>{
+  return queueDraft(id,async writes=>{
+    let target=edit;
+    if(edit.own&&followsOwnWrites(writes,edit.revision)&&writes.workspace!.revision!==edit.revision){
+      const latest=writes.workspace!;
+      if(latest.can_undo===false)throw new Error('Nothing left to undo.');
+      if(!latest.undo_edit?.own)throw new Error(STALE_UNDO);
+      target=latest.undo_edit;
+    }
+    const kind='workspace.undo',result=await writeDraft(writes,id,kind,{reason:'Undo',undo_of:target.id},id,target.revision)
+      .catch(error=>{throw undoRefused(error);});
+    return {edit:target,done:[{kind,result}]};
+  });
+}
 /** An Undo's (or Redo's) own commands: those of an Undo run, a draft's undo/redo, and the reverse commands (reason "Undo…"). */
 const isUndo=(kind:string,payload:Record<string,unknown>)=>undoing||kind==='workspace.undo'||kind==='workspace.redo'||/^(Undo|Redo)\b/.test(String(payload.reason||''));
 /** G-04: an Undo or Redo the server refused because the record moved on (STALE_*) is one plain outcome: nothing was undone. */
@@ -656,7 +737,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
     catch(e){if(sessionChanged(e))throw e;const why=undoRefused(e) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
     // The page shows what was undone before Undo reports done, so nobody acts on a page that is about to change.
-    finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done).catch(()=>undefined);}}
+    finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done);}}
     if(kept&&generation===sessionGeneration)throw new Error(`Not everything was undone: ${kept}`);
     return done;
   }};
@@ -878,4 +959,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);};
-export function clearSessionState(){sessionGeneration++;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}
+export function clearSessionState(){sessionGeneration++;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}

@@ -205,6 +205,8 @@ export interface CalendarOptions{
   pick:(day:string)=>void;open:(day:string,view:SchedView,draft?:string)=>void;
   /** Reads a day-summary address (the page reuses answers it already has). */
   read?:(path:string)=>Promise<unknown>;
+  /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
+  checks?:boolean;
 }
 const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,i,15))));
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
@@ -225,8 +227,10 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     return stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone);
   };
   // A day's dot is two entries: its fill (published, draft or both) and its colour (the day's worst state).
-  const stateDot=(n:HTMLElement,state:string,tone:string)=>key.mark(key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0),
-    't:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
+  const stateDot=(n:HTMLElement,state:string,tone:string)=>{
+    const marked=key.mark(n,'s:'+state,el('span',{class:'sd-dot key '+state,'aria-hidden':'true'}),state==='both'?'Two rotas on one day':state==='draft'?'Draft':'Published',0);
+    return o.checks===false?marked:key.mark(marked,'t:'+tone,el('span',{class:'sd-dot '+tone,'aria-hidden':'true'}),TONE[tone],1);
+  };
   const marks=(day:string)=>data.date_set_markers?.[day];
   const describe=(day:string,list:DayEntry[])=>`${formatDate(day,zone)}${marks(day)?.length?' · '+dateMarkWords(marks(day)):''}: ${list.length?list.map(e=>{const s=sources.get(e.source)!;
     return `${s.name}, ${s.kind==='draft'?'draft':'published'}, ${plural(e.sessions,'session')}${e.open?`, ${placesOf(e)}`:''}${e.errors?`, ${mustWords(e.errors)}`:''}`;}).join('; '):'not planned'}${day===o.today?', today':''}`;
