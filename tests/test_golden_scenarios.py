@@ -1,4 +1,4 @@
-"""The reviewed golden scenarios; fixtures share executed coverage receipts."""
+"""The reviewed golden scenarios and their executed coverage receipts."""
 from contextlib import contextmanager
 import json
 
@@ -6,7 +6,7 @@ import pytest
 
 from scripts.golden_scenarios import PACK, load_pack
 from tests.conftest import sqlite_harness
-from tests.golden_checks import check_scenario, scenario_checks
+from tests.golden_checks import check_scenario, scenario_checks, scenario_coverage
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
 
@@ -17,9 +17,14 @@ OTHER_SCENARIOS = [scenario_id for scenario_id in SCENARIOS if scenario_id != RE
 
 
 @pytest.mark.parametrize('scenario_id', SCENARIOS)
-def test_golden_scenario(scenario_id, golden_case):
+def test_golden_scenario(scenario_id, golden_case, record_property):
+    spec = SCENARIOS[scenario_id]
     receipt = golden_case(scenario_id)
+    report = scenario_coverage(spec, receipt)
+    product_gaps = json.loads((PACK / 'known-gaps.json').read_text(encoding='utf-8')).get('product_gaps', {})
+    assert product_gaps.get(scenario_id, {}).keys() <= receipt['assertions'], (scenario_id, product_gaps.get(scenario_id))
     assert receipt['bindings'] and all(value > 0 for value in receipt['bindings'].values())
+    record_property('golden_coverage', json.dumps(report, sort_keys=True))
 
 
 def test_golden_first_trainee_place_choices(golden_case):

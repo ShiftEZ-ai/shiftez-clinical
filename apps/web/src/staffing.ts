@@ -1,4 +1,4 @@
-import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf} from './dom.js';
+import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {collectionToolbar} from './table_view.js';
 import {dockPanel} from './side_panel.js';
@@ -51,7 +51,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     };
     function draw(result:Row){
       const can=shown.filter(c=>!c.person_blockers),cannot=shown.filter(c=>c.person_blockers);bar.shown(result.total,undefined,['person','people']);  // searched on the server
-      output.replaceChildren(note(`${shown.length} of ${result.total} matching people checked. The original draft has ${result.baseline_mandatory_findings} mandatory findings. No changes saved.`),
+      output.replaceChildren(note(`${shown.length} of ${plural(result.total,'matching person','matching people')} checked. The original draft has ${plural(result.baseline_mandatory_findings,'mandatory finding')}. No changes saved.`),
         note(`Reserved slot: ${formatTime(result.slot.start,zone)}–${formatTime(result.slot.end,zone)} · ${result.slot.participation}${result.slot.segments.length?' · exact existing presence segments retained':''}. All findings must be resolved before review/publication.`));
       if(can.length)output.append(el('h3',{class:'candidate-group'},`Can work this session · ${can.length}`),...can.map(c=>row(result,c,true)));
       if(cannot.length)output.append(el('h3',{class:'candidate-group'},`Not available or would break a rule · ${cannot.length}`),...cannot.map(c=>row(result,c,false)));
