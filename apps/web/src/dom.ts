@@ -634,10 +634,27 @@ function focusWhenLoaded(host:HTMLElement,failed:HTMLElement){
 /** The one phone breakpoint, the width of app.css `@media (max-width:720px)`. Scripts read this,
  *  never their own query. */
 // Read on first use, not at import: the client's modules also load in Node (tests/test_client_projection.py), with no window.
-let phoneList:MediaQueryList|null=null;
-const phoneMedia=()=>phoneList||=typeof matchMedia==='function'?matchMedia('(max-width: 720px)'):null;
-export const phoneQuery={get matches(){return !!phoneMedia()?.matches;},addEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.addEventListener(type,listener),
-  removeEventListener:(type:'change',listener:()=>void)=>phoneMedia()?.removeEventListener(type,listener)};
+// Only notify when the 720 px breakpoint is actually crossed: print preview, full-page screenshots and resizes can fire
+// `change` with the same `matches` value, which must not clear the rendered view or redraw sheets/tables.
+let phoneList:MediaQueryList|null=null,lastPhone:boolean|null=null;
+const phoneListeners=new Set<(e:MediaQueryListEvent)=>void>();
+const phoneMedia=()=>{
+  if(phoneList||typeof matchMedia!=='function')return phoneList;
+  phoneList=matchMedia('(max-width: 720px)');
+  lastPhone=phoneList.matches;
+  phoneList.addEventListener?.('change',e=>{
+    const now=typeof e?.matches==='boolean'?e.matches:!!phoneList?.matches;
+    if(now===lastPhone)return;
+    lastPhone=now;
+    for(const listener of [...phoneListeners])listener(e);
+  });
+  return phoneList;
+};
+export const phoneQuery={
+  get matches(){return !!phoneMedia()?.matches;},
+  addEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{if(phoneMedia())phoneListeners.add(listener);},
+  removeEventListener:(_type:'change',listener:(e:MediaQueryListEvent)=>void)=>{phoneListeners.delete(listener);},
+};
 /** The viewer's own default for the screen size in use: a person keeps one for a desktop and one for a phone.
  *  Here, not in table_view.ts, so print_presets.ts reads it without importing the lists (an import cycle). */
 export const ownDefault=(d:TableViewDefaults)=>phoneQuery.matches?{screen:'phone' as const,set:d.phone_set,id:d.phone_view_id}:{screen:'desktop' as const,set:d.personal_set,id:d.personal_view_id};
@@ -1477,12 +1494,12 @@ export function enhanceTooltips(){
     if(!hoverNode?.contains(e.target as Node))dismiss();
   },true);
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
-    const modal=e.target instanceof Element?e.target.closest('dialog[open]'):null;
-    // A passive label in the focused modal must not take an Escape from its close/unsaved-changes guard. Nor may help on
-    // a control behind that modal (shown while the modal was still loading; the next frame's hit test drops it).
-    const modalEscape=!!modal&&(!hoverTarget||!modal.contains(hoverTarget)
+    const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
+    // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
+    // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
+    const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
       ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
-    if(!helpFromFocus&&!modalEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+    if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
@@ -2381,19 +2398,23 @@ export function askDirtyDialog(then?:()=>void){
   const d=open[at];guards.get(d)!.tryCloseThen(()=>{closers.get(d)?.();then?.();});
   return true;
 }
-/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button;
- *  never on the header's Close, which the browser would pick. Fields a form draws a moment later still get the focus,
- *  unless the person already moved it. */
+/** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
+ *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
+ *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
+ *  first other control is taken only once that moment has passed. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),.pick-button';
+const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
-  const pick=()=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>visible(n)&&!n.closest('[inert],[hidden]'))
-    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible);
+  const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
+  const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
+    ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
-  const settle=()=>{if(!dialog.open)return false;const target=pick();if(!target)return false;
+  const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
-  if(!settle())requestAnimationFrame(()=>{settle();});
+  if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog, noted when it opens: the control, its row key, the record row it sits in and its name. */
 type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string};

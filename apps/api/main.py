@@ -53,6 +53,7 @@ from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, projection_json_value
+from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
@@ -271,9 +272,10 @@ def create_app(settings: Settings | None = None, engine=None):
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
+        bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
-            after_response.add_task, has_session_cookie=bool(request.cookies.get(cookie_name)))
+            after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         started = time.monotonic()
         limiter = current_default_thread_limiter()
@@ -289,7 +291,14 @@ def create_app(settings: Settings | None = None, engine=None):
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
         monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-        if not safe_method and not monitor_webhook and request.headers.get("origin") != settings.public_origin:
+        origin = request.headers.get("origin")
+        if bearer_endpoint:
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+        else:
+            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+        if bearer_endpoint and not app.state.settings.agent_access_enabled:
+            response = Response(status_code=404)
+        elif rejects_origin:
             request.state.error_code = "ORIGIN_REJECTED"
             # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
             response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
@@ -957,12 +966,13 @@ def create_app(settings: Settings | None = None, engine=None):
             build = available_bundle_version(WEB)
             # Rotas, swaps and requests changed by someone else: open pages refresh when this moves.
             activity = live_updates.activity(db, actor.department_id)
-            if changes is not None and not actor.permits(*s.TEAM_READER_ROLES):
-                # Workspace edit payloads are planner data.  Staff retain the
-                # existing compact invalidation hint and its full-read fallback.
-                changes = [{key: value for key, value in change.items()
-                            if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
-                           for change in changes]
+            if changes is not None:
+                changes = live_updates.changes_for_reader(changes, actor.identity_id)
+                if not actor.permits(*s.TEAM_READER_ROLES):
+                    # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
+                    changes = [{key: value for key, value in change.items()
+                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
+                               for change in changes]
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
@@ -1399,9 +1409,9 @@ def create_app(settings: Settings | None = None, engine=None):
         return json.dumps(sorted(shared + policy_versions(db, actor, [record(row) for row in rows]),
                                  key=lambda row: row['id']), default=str, separators=(',', ':'))
 
-    def build_list(db, actor, kind, manages, today):
+    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active'):
         from .auth import can_read_catalogue, can_read_rules
-        if not can_read_catalogue(actor, kind):
+        if not can_read_catalogue(actor, kind) and (kind, people_scope) != ('people', 'organisation'):
             return []
         cls = LISTS[kind][0]
         if kind in {"department_content", "events"} and not manages:
@@ -1419,8 +1429,16 @@ def create_app(settings: Settings | None = None, engine=None):
                 return policy_versions(db, actor, [record(row) for row in rows])
             return [record(row) for row in rows]
         query = select(cls.id, cls.heading, cls.cancelled) if kind == 'events' else select(cls)
-        query = query.where(department_person(actor.organisation_id, actor.department_id) if cls is m.Person
-                            else cls.department_id == actor.department_id)
+        if cls is m.Person:
+            if people_scope == 'department':
+                query = query.where(department_person(actor.organisation_id, actor.department_id))
+            else:
+                query = query.where(cls.organisation_id == actor.organisation_id)
+                if people_scope == 'active':
+                    from .services.people import current_department_member
+                    query = query.where(current_department_member(actor.department_id, today))
+        else:
+            query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
         limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
@@ -1430,10 +1448,16 @@ def create_app(settings: Settings | None = None, engine=None):
         label = getattr(cls, "display_name", None) or getattr(cls, "name", None) or getattr(cls, "heading", None)
         order = [cls.sort_order] if kind in {'leave_types', 'categories'} else []
         query = query.order_by(*order, *([label] if label is not None else []), cls.id).limit(limit + 1)
-        rows = list(db.execute(query)) if kind == 'events' else list(db.scalars(query))
+        if kind == 'programme_memberships':
+            # Rotation choices need labels for authorised trainees even before their first rank.
+            query = query.join(m.Person, and_(m.Person.id == cls.person_id,
+                department_person(actor.organisation_id, actor.department_id))).add_columns(m.Person.display_name)
+        rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
         require(len(rows) <= limit, "CATALOGUE_LIMIT", "This catalogue exceeds the current bounded UI; pagination upgrade required", 409)
         if kind == 'events':
             return [{'id': row.id, 'name': row.heading, 'active': not row.cancelled} for row in rows]
+        if kind == 'programme_memberships':
+            return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = [record(r) for r in rows]
         if kind == "people":
             from .services.people import current_people, imported_aliases
@@ -1459,17 +1483,40 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/catalogues")
     def catalogues(request: Request, response: Response, known: str | None = Query(None, max_length=2000), boot: bool = False,
-                   include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False):
+                   include: list[str] = Query([], max_length=40), active_only: bool = False, counts_only: bool = False,
+                   people_scope: s.PeopleCatalogueScope = 'active'):
         """Every list the app keeps in memory, with `_versions` (a short hash per list). With `known` (the versions the
-        app holds, comma-separated), only the lists that changed are sent: a save reloads what it changed."""
+        app holds, comma-separated), only the lists that changed are sent. An organisation read returns just people
+        and always records an audit event, including on repeated requests."""
+        if people_scope == 'organisation':
+            from .services.independence import today as local_today
+
+            def read_organisation(db):
+                actor = actor_for(request, db)
+                require_permission(actor, 'access.system_roles')
+                require(set(include) <= {'people'} and not counts_only, 'PEOPLE_SCOPE',
+                        'An organisation read returns only the people catalogue')
+                rows = build_list(db, actor, 'people', False, local_today(db, actor.department_id), people_scope)
+                db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
+                    action='person.organisation_read', target_id=actor.organisation_id,
+                    reason='Organisation people catalogue read', detail={'count': len(rows)},
+                    correlation_id=request.state.correlation_id))
+                return JSONResponse({'people': rows}, headers={'Cache-Control': 'private, no-store'})
+
+            return retry_write(engine, read_organisation, serialize=False)
+
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor)
+            if people_scope == 'department':
+                require_permission(actor, 'membership.create')
             from .auth import can_read_catalogue, can_read_rules
             reads_rules = can_read_rules(actor)
             catalogue_access = tuple((kind, can_read_catalogue(actor, kind)) for kind in LISTS)
 
             def list_version(kind, fragment):
+                if kind == 'people':
+                    fragment = f'{people_scope}:{fragment}'
                 return hashlib.sha256(f'{kind}:{tuple(sorted(actor.roles))}:{can_read_catalogue(actor, kind)}:{reads_rules}:{fragment}'.encode()).hexdigest()[:12]
 
             # Boot keeps people and picker references. Full records load through this same endpoint when needed.
@@ -1503,6 +1550,13 @@ def create_app(settings: Settings | None = None, engine=None):
             fragments, versions = {}, {}
             from zoneinfo import ZoneInfo
             today = m.now().astimezone(ZoneInfo(timezone)).date()
+            from .services.workspace_access import shared_scope
+            if people_scope == 'department' and 'people' in lists:
+                # A sign-in can create an affiliation without changing the input revisions.
+                with shared_scope(db, actor):
+                    fragments['people'] = json.dumps(build_list(db, actor, 'people', manages, today, people_scope),
+                                                     default=str, separators=(',', ':'))
+                versions['people'] = list_version('people', fragments['people'])
             from .services.training import led_programmes
             restricted = led_programmes(db, actor) is not None
             receipt_stamp = None
@@ -1515,6 +1569,7 @@ def create_app(settings: Settings | None = None, engine=None):
             cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
+                                      people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
                                        timezone, today, restricted, receipt_stamp,
                                        exception_identity_stamp(exception_identities)))
@@ -1524,6 +1579,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return cached
                 response.headers.update(cached)
             for kind, (_, sources) in lists.items():
+                if kind in fragments:
+                    continue
                 key = (actor.department_id, tuple(sorted(actor.roles)), can_read_catalogue(actor, kind), reads_rules,
                        (actor.identity_id, actor.person_id) if restricted or kind == 'people' else None, kind)
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
@@ -1540,10 +1597,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     return (hit if fresh else None), building, owner
                 hit, building, owner = cached()
                 if building is not None:
-                    # After a write, every open page asks at once.  Do not pin a
-                    # request worker to a cold build: a prior fragment is safe for
-                    # this display-only picker (commands re-check current rows),
-                    # while a cold miss gets a retryable response.
+                    # Concurrent readers can reuse a prior fragment on timeout.
+                    # Person labels require the current stamp because access can change.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -1551,13 +1606,12 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None:
+                        if hit is None or (kind in {'people', 'programme_memberships'} and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
                 if hit is None:
                     try:
-                        from .services.workspace_access import shared_scope
                         with shared_scope(db, actor):
                             fragment = json.dumps(build_list(db, actor, kind, manages, today), default=str, separators=(",", ":"))
                         hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
@@ -1621,7 +1675,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 dependency = rule_catalogue.in_force_dependency_stamp(today, timezone, input_revision, versions)
                 from .services.conditional_reads import conditional_response, revision_etag
                 tag = revision_etag("catalogue-counts", actor.department_id, actor.identity_id, actor.person_id,
-                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, dependency)
+                                    sorted(actor.roles), catalogue_access, reads_rules, sorted(requested_lists), active_only, versions.get('people'),
+                                    dependency)
                 cached = conditional_response(request, tag, cache_control="private, no-cache")
                 if isinstance(cached, Response):
                     return cached
@@ -1812,7 +1867,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 db.info['_request_parents'] = {}
                 before = capture_before(db, actor_for(request, db, write=True), command,
                                         skip_contact_snapshots=skip_contact_snapshots)
-            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before))
+            return retry_write(engine, lambda db: prepare_preview(db, actor_for(request, db, write=True), command, before, settings))
 
         def prepare():
             prepared = capture_and_trial(skip_contact_snapshots=True)
@@ -2493,6 +2548,43 @@ def create_app(settings: Settings | None = None, engine=None):
             people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"]))}
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies})}
+
+    @app.get("/api/workspaces/{workspace_id}/closure-proposal")
+    def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
+        """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).
+        Read only: nothing closes until the planner applies. Leave reasons follow the department's display setting."""
+        from .snapshots import domain_snapshot
+        from .services.planning import require_open_draft
+        from .services.planning_groups import unrestricted
+        from .services.workspace_access import require_edit
+        from packages.domain import recurrence
+        from packages.domain.time import aware, local_midnight
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            access = require_edit(db, actor, workspace)
+            require_open_draft(workspace)
+            require(unrestricted(db, actor, access), 'SESSION_DEFINITION_AUTHORITY',
+                    'Only the Rota Coordinator can change session definitions', 403)
+            first, last = schedule.window(db, workspace)
+            starts_on = max(starts_on or first, first)
+            ends_on = min(ends_on or last, last)
+            require(starts_on < ends_on, "INVALID_PERIOD", "The period must end after it starts")
+            zone = schedule.zone_of(db, workspace.department_id)
+            start, end = local_midnight(starts_on, zone), local_midnight(ends_on, zone)
+            # The last duty can finish after the period's local start-day cutoff.
+            shift = m.Shift
+            finish = db.scalar(select(func.max(shift.end)).where(shift.workspace_id == workspace.id,
+                shift.start >= start, shift.start < end, shift.series_id.is_not(None),
+                shift.cancelled.is_(False), shift.locked.is_(False)))
+            sessions = []
+            if finish is not None:
+                data = domain_snapshot(db, workspace, coverage_window=(start, aware(finish)),
+                                       include_objectives=False, include_fairness=False, include_manifest=False)
+                sessions = recurrence.closure_proposal(data, start, end)
+            return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
+                                              "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
@@ -3396,7 +3488,7 @@ def create_app(settings: Settings | None = None, engine=None):
         """Duplicates, overlaps, warnings and issues of these lines, as you type (nothing is saved)."""
         from .services import rule_catalogue
         with transaction(engine) as db:
-            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body))
+            return JSONResponse(rule_catalogue.check(db, actor_for(request, db), catalogue_id, body, display_strengths=True))
 
     @app.get('/api/rules/catalogue/{catalogue_id}/history')
     def rule_catalogue_history(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),
@@ -4089,6 +4181,20 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator")
             return {"batch": record(scoped(db, m.ImportBatch, batch_id, actor))}
 
+    @app.get("/api/agent-grants", response_model=s.AgentGrantList)
+    def department_agent_grants(request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings)
+
+    @app.get("/api/people/{person_id}/agent-grants", response_model=s.AgentGrantList)
+    def person_agent_grants(person_id: s.ID, request: Request):
+        from .services.agent_grants import connected
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return connected(db, actor, app.state.settings, person_id=person_id)
+
     @app.get("/api/access")
     def access_list(request: Request):
         with transaction(engine) as db:
@@ -4610,6 +4716,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def account_link_page(token: str):
         return await index()  # the app reads the token from the address and asks the API about it
 
+    agent_oauth.register(app, actor_for, admit_before_writer, peer_key)
     return app
 
 

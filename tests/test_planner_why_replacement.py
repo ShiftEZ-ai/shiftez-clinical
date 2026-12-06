@@ -112,6 +112,93 @@ def test_runner_up_keeps_the_paired_trainees_named_supervisor(h):
     assert h.detail(w)['shifts'][0]['participants'] == shift['participants']
 
 
+@pytest.mark.parametrize('blocker', [None, 'maximum', 'rest'])
+def test_runner_up_keeps_the_only_alternative_when_its_minimum_improves(h, blocker):
+    from packages.domain.validation import evaluate
+
+    incumbent, alternative, busy = h.seed['people']
+    scope = {'person_id': alternative}
+    block = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    minimum = h.policy({**block, 'comparison': 'minimum', 'amount': 3}, scope)
+    if blocker == 'maximum':
+        h.policy({**block, 'comparison': 'maximum', 'amount': 1}, scope)
+    if blocker == 'rest':
+        h.policy({'kind': 'min_rest', 'hours': 12}, scope)
+    w = h.shift(h.workspace(), people=[alternative])['workspace']
+    start, end = (('2026-10-04T17:00:00+03:00', '2026-10-04T21:00:00+03:00') if blocker == 'rest'
+                  else ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'))
+    w = h.shift(w, start, end, location=1, people=[busy])['workspace']
+    selected = h.shift(w, start, end, people=[incumbent])
+    w, duty_id = selected['workspace'], selected['shift_id']
+    source = h.snapshot(w)
+    before = evaluate(source)
+    duty = next(row for row in source['shifts'] if row['id'] == duty_id)
+    duty['participants'][0]['person_id'] = alternative
+    after = evaluate(source)
+    for check, actual in ((before, 1), (after, 2)):
+        [finding] = [f for f in check['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['rule_id'] == minimum['id']]
+        assert (finding['severity'], finding['detail']['amount'], finding['detail']['actual']) == ('error', 3, actual)
+    if blocker:
+        code = 'QUOTA_ABOVE_MAXIMUM' if blocker == 'maximum' else 'MIN_REST'
+        assert not any(f['code'] == code for f in before['findings'])
+        assert any(f['code'] == code and f['severity'] == 'error' for f in after['findings'])
+    session = why(h, w, [duty_id], person_id=incumbent, runner_up=True)['sessions'][0]
+    assert session['score_status'] == 'complete'
+    runner_up = session['runner_up']
+    assert (runner_up['person_id'] if runner_up else None) == (alternative if blocker is None else None)
+
+
+@pytest.mark.parametrize('case', ['prohibited', 'missing-baseline', 'missing-shortlist', 'missing-exact', 'work-limit'])
+def test_why_distinguishes_incomplete_quota_evidence_from_a_complete_refusal(h, monkeypatch, case):
+    from apps.api.services import staffing
+    from packages.domain.validation import evaluate, finding_observations
+
+    selected, alternative, busy = h.seed['people']
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 0 if case == 'prohibited' else 4,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_id': alternative})
+    placed = h.shift(h.workspace(), people=[selected])
+    w, sid = placed['workspace'], placed['shift_id']
+    w = h.shift(w, people=[busy], location=1)['workspace']
+    source = h.snapshot(w)
+    incomplete = {**source['quota_context'], 'complete': False}
+    assert evaluate(source)['quota_report']['complete']
+    if case == 'missing-baseline':
+        source = {**source, 'quota_context': incomplete}
+        checked = evaluate(source)
+        assert not checked['quota_report']['complete']
+        assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in finding_observations(checked))
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+
+    observed = []
+    if case in {'missing-shortlist', 'missing-exact'}:
+        prefix = 'candidate-' if case == 'missing-shortlist' else 'why-'
+
+        def check(data, **kwargs):
+            placed = any(p['id'] == prefix + alternative for shift in data['shifts'] for p in shift['participants'])
+            if placed and (case == 'missing-exact' or not data.get('_skip_staffing_quota')):
+                result = evaluate({**data, 'quota_context': incomplete}, **kwargs)
+                assert not result['quota_report']['complete']
+                assert any(f['code'] == 'QUOTA_CONTEXT_MISSING' for f in finding_observations(result))
+                observed.append(True)
+                return result
+            return evaluate(data, **kwargs)
+
+        monkeypatch.setattr(staffing, 'evaluate', check)
+    elif case == 'work-limit':
+        monkeypatch.setattr(staffing, 'WHY_SCORE_WORK', 0)
+
+    result = why(h, w, [sid], person_id=selected, runner_up=True)
+    [session] = result['sessions']
+    status = {'prohibited': 'complete', 'work-limit': 'work_limit'}.get(case, 'not_applicable')
+    assert session['score_status'] == status and session['runner_up'] is None
+    assert (session['rows'][0].get('effect') is not None) == (case != 'work-limit')
+    if case in {'missing-shortlist', 'missing-exact'}:
+        assert observed
+    if status == 'not_applicable':
+        assert 'Incomplete quota checks' in result['basis']
+
+
 def test_runner_up_cannot_inherit_a_lead_role_without_its_qualification(h):
     selected, alternative, unqualified = h.seed['people']
     rank = h.configure('categories', {'name': 'Synthetic lead qualification', 'starts_on': '2020-01-01'})['record']['id']

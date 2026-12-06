@@ -104,9 +104,10 @@ def test_filtered_strip_says_what_the_search_and_filters_hide_none_left_included
         {'searching': True, 'filters': 1, 'count': 10, 'of': 10, 'noun': rules},
         {'searching': True, 'filters': 0, 'count': 1, 'noun': rules},
         {'searching': False, 'filters': 1, 'count': 0, 'noun': ['person', 'people']},
+        {'searching': True, 'filters': 0, 'count': 0, 'of': 1, 'noun': ['person', 'people']},
         {'searching': True, 'filters': 0, 'count': 2, 'of': 5, 'noun': rules, 'options': 'Exact text'},
         {'searching': False, 'filters': 1, 'count': 2, 'of': 5, 'noun': rules, 'options': 'Exact text'},
     ]
     assert run(client_modules, f"{json.dumps(cases)}.map(m.filteredWords)") == [
         None, 'Filtered: 3 of 10 rules shown', 'Filtered: 0 of 10 rules shown', None, 'Filtered: 1 rule shown',
-        'Filtered: 0 people shown', 'Filtered: 2 of 5 rules shown · Exact text', 'Filtered: 2 of 5 rules shown']
+        'Filtered: 0 people shown', 'Filtered: 0 of 1 person shown', 'Filtered: 2 of 5 rules shown · Exact text', 'Filtered: 2 of 5 rules shown']

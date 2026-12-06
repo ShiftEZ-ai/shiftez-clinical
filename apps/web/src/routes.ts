@@ -1,4 +1,18 @@
 import {CAPABILITY} from './dom.js';
+import {recordCurrentRoute} from './feedback_context.js';
+
+/** The last hash the router handled. A different hash may have a hashchange still to come. */
+export let routeSeen='';
+export function rememberAddress(){routeSeen=location.hash;}
+
+/** Replacing an address keeps its history step unless the router assigns a new one. */
+export function writeAddress(url?:string|URL,{push=false,state}:{push?:boolean;state?:unknown}={}){
+  if(push)history.pushState(state??null,'',url);
+  else history.replaceState(state??history.state,'',url);
+  recordCurrentRoute();
+  if(url!==undefined)rememberAddress();
+}
+
 /** Addresses: one place that knows every page, its tabs and every old address (SSOT for redirects).
  * An address is `#page[/tab or record…][?query]`. Old pages that were merged redirect here, so bookmarks,
  * notification links, saved links and tests that use them keep working. */
@@ -41,7 +55,8 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
 /** `phone`: the tab opens on a phone (phone scope, maintenance); a tabbed page fits a phone through its phone tabs only. */
 export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];phone?:boolean}[]>=withoutPrototype({
   insights:[
-    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD]},
+    // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights stays desktop.
+    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:true},
     {key:'workload',label:'Workload',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
     {key:'exports',label:'Exports',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
   ],

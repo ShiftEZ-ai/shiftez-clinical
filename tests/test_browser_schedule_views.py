@@ -862,3 +862,24 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
             assert nav.nth(i).evaluate(IN_SIGHT), f'The period row is covered: {nav.nth(i).inner_text() or nav.nth(i).get_attribute("aria-label")}'
     finally:
         context.close()
+
+
+def test_new_rota_appears_once_on_every_schedule_view(browser, live_server, h):
+    """S-19: without a draft, New rota appears exactly once on Day, Week, Coverage and Month — in the empty state when
+    a view is empty (never duplicated in the toolbar) and in the toolbar when sessions are present."""
+    october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        # Empty period across all four views: one New rota in the empty state, none in the toolbar.
+        for slug, label in (('day', 'Day'), ('week', 'Week'), ('coverage', 'Coverage'), ('month', 'Month')):
+            show(page, f'schedule/{slug}/2028-04-10?edit=none')
+            expect(view(page, label).locator('.empty-state').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(0)
+            expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+        # Populated published period across all four views: one New rota in the toolbar (12 Oct has published sessions).
+        for slug in ('day', 'week', 'coverage', 'month'):
+            show(page, f'schedule/{slug}/2026-10-12?edit=none')
+            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+            expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+    finally:
+        context.close()
