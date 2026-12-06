@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from apps.api import db as database, models as m
 from apps.api.db import make_engine, retry_write, transaction
-from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, JOB_GENERATION_CURRENCY,
+                                   job_result_projection)
 from apps.api.services.generation_resume import requeue_conflicted_generation
 from apps.worker import main as worker
 from apps.worker.generation_preparation import candidate_evidence_for_followup
@@ -373,15 +374,20 @@ def department_generation_finish(scale_harness, monkeypatch):
     @contextmanager
     def tracked(engine, write=False, **options):
         previous = getattr(held, 'phase', None)
-        phase = options.get('context', {}).get('job_phase') if write else None
+        context = options.get('context', {}) if write else {}
+        phase = context.get('job_phase')
+        timed = phase or ('shift.create' if context.get('command_kind') == 'shift.create' else None)
         try:
             with transaction(engine, write, **options) as db:
                 started = perf_counter()
+                if timed:
+                    @event.listens_for(db, 'after_commit')
+                    def committed(session):
+                        if not session.in_nested_transaction():
+                            timings.append((timed, options.get('serialize', True), perf_counter() - started))
                 held.phase = phase
                 yield db
                 callback = db.info.get('saved_native_callback')
-            if phase:
-                timings.append((phase, options.get('serialize', True), perf_counter() - started))
             if callback:
                 saved_callback.set()
         finally:
@@ -463,9 +469,18 @@ def department_generation_finish(scale_harness, monkeypatch):
         if writer_free:
             with engine.begin() as db:
                 assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
+        payload = {'workspace_id': other['id'], 'assignment_type_id': pg.seed['type'],
+                   'location_id': pg.seed['locations'][0], 'service_ids': [pg.seed['services'][0]],
+                   'start': start, 'end': end, 'participants': [], 'attributes': {},
+                   'override_reason': 'Synthetic assignment for independent validation'}
         started = perf_counter()
-        other = pg.shift(other, start=start, end=end, people=[])['workspace']
-        saves.append(perf_counter() - started)
+        saved = pg.command('coordinator', 'shift.create', payload, revision=other['revision'],
+                           hydrate_validation=False)['workspace']
+        committed = perf_counter()
+        other = pg.detail(saved['id'])['workspace']
+        hydrated = perf_counter()
+        assert other['id'] == saved['id'] and other['revision'] == saved['revision']
+        saves.append({'command': committed - started, 'followup_read': hydrated - committed, 'total': hydrated - started})
 
     monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
@@ -503,8 +518,10 @@ def department_generation_finish(scale_harness, monkeypatch):
     finally:
         event.remove(engine, 'before_cursor_execute', reads)
 
-    print('Generation writer seconds by phase:', {phase: max(seconds for name, _, seconds in timings if name == phase)
-          for phase, _, _ in timings}, 'concurrent save seconds:', saves)
+    print('Shared writer hold seconds by phase:', {phase: max(seconds for name, shared, seconds in timings
+          if name == phase and shared) for phase, shared, _ in timings if shared},
+          'candidate row write seconds:', [seconds for _, shared, seconds in timings if not shared],
+          'save journey seconds:', saves)
     return engine, job_id, len(rows), writer_work, finish_reads, timings, saves
 
 
@@ -515,7 +532,8 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     assert len(saves) == 3
     # The lease heartbeat can commit the last checkpoint before the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
-        ('heartbeat', True), ('stage_candidate', False), ('finish', True)}
+        ('heartbeat', True), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
+    assert sum(phase == 'shift.create' for phase, _, _ in timings) >= len(saves)
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)
@@ -531,8 +549,122 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
 @pytest.mark.wall_benchmark
 def test_department_generation_writer_and_concurrent_save_budgets(department_generation_finish):
     *_, timings, saves = department_generation_finish
-    assert max(saves) < 5
+    assert max(save['command'] for save in saves) < 5
     assert max(seconds for _, shared, seconds in timings if shared) < 5
+
+
+def role_scoped_generation(h):
+    from .test_generation_population import create, scope
+
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    return create(h, workspace, scope('roles', 'staff'))['id']
+
+
+def scoped_proposal(snapshot):
+    assert snapshot['generation_scope'] and snapshot['generation_role_bindings']
+    return {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
+            'additions': [], 'removals': [], 'validation': worker.evaluate(snapshot)}
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_scoped_candidate_writers_do_not_read_frozen_input(cp_sat_engine, backend, monkeypatch):
+    from packages.domain import cp_sat
+
+    h = cp_sat_engine
+    job_id = role_scoped_generation(h)
+    engine = h.app.state.engine
+    reads = {'stage_candidate': [], 'checkpoint': []}
+
+    def observe(connection, _cursor, statement, *_args):
+        phase = connection.info.get('rota_write', {}).get('context', {}).get('job_phase')
+        if phase in reads and statement.lstrip().startswith('SELECT'):
+            reads[phase].append(statement)
+
+    def solve(snapshot, *, checkpoint, **_kwargs):
+        proposal = scoped_proposal(snapshot)
+        checkpoint({'key': 'candidate', 'result': proposal, 'has_solution': True})
+        return proposal
+
+    # Drain the pending incumbent through the explicit checkpoint writer after candidate staging.
+    inactive_monitor = SimpleNamespace(start=lambda: None, join=lambda: None)
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
+    monkeypatch.setattr(cp_sat, 'generate', solve)
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        assert worker.process_one(engine, settings=h.settings)
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and worker.validated_proposal(job.result, job.input_fingerprint)
+    for statements in reads.values():
+        assert any('SELECT identities.person_id, role_bindings.role' in sql for sql in statements)
+    assert {phase: [sql for sql in statements if re.search(r'jobs\.input_snapshot\b', sql)]
+            for phase, statements in reads.items()} == {'stage_candidate': [], 'checkpoint': []}
+    assert JOB_GENERATION_CURRENCY not in worker.json.dumps(h.get('coordinator', f'/api/jobs/{job_id}?full=true'))
+
+
+@pytest.mark.parametrize('change', ['requester', 'role_binding', 'rebound', 'build', 'attempt', 'fingerprint'])
+def test_scoped_candidate_writers_refuse_changed_authority_or_lease(h, monkeypatch, change):
+    from apps.api.snapshots import generation_role_bindings
+
+    job_id = role_scoped_generation(h)
+    engine = h.app.state.engine
+    persist = worker.persist_generation_candidate
+    writes = []
+
+    def change_then_write(engine, claim, proposal, **kwargs):
+        with transaction(engine, write=True) as db:
+            job = db.get(m.Job, job_id)
+            if change == 'requester':
+                db.get(m.Identity, job.requested_by).disabled = True
+            elif change in {'role_binding', 'rebound'}:
+                binding = db.scalar(select(m.RoleBinding).where(
+                    m.RoleBinding.department_id == job.department_id, m.RoleBinding.role == 'staff',
+                    m.RoleBinding.identity_id == h.seed['identities']['staff']))
+                binding.revoked = True
+                if change == 'rebound':
+                    # A replacement can share the base fingerprint while binding a different set of roles.
+                    bindings = generation_role_bindings(db, db.get(m.Workspace, job.workspace_id))
+                    assert bindings != claim['input']['generation_role_bindings']
+                    job.input_snapshot = {**job.input_snapshot, 'generation_role_bindings': bindings}
+            elif change == 'build':
+                monkeypatch.setattr(worker.proof_identity, 'identity', lambda: {'source_digest': 'different-build'})
+            elif change == 'attempt':
+                job.attempts += 1
+            else:
+                job.input_fingerprint = 'different-input'
+        staged = persist(engine, claim, proposal, **kwargs)
+        checkpointed = retry_write(engine, lambda db: worker.checkpoint_job(
+            db, claim, {'key': 'candidate', 'has_solution': True, 'result': proposal}))
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            writes.append((staged, checkpointed, job.result, job.resume_state, job.resume_checkpoint))
+        return staged
+
+    monkeypatch.setattr(worker, 'persist_generation_candidate', change_then_write)
+    assert worker.process_one(engine, settings=h.settings, scheduler=lambda snapshot, **_: scoped_proposal(snapshot))
+    assert writes == [(False, False, None, None, None)]
+
+
+def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h):
+    job_id = role_scoped_generation(h)
+    engine = h.app.state.engine
+    claim = retry_write(engine, claim_job)
+    assert claim['id'] == job_id and worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        job.read_metadata = {key: value for key, value in job.read_metadata.items() if key != JOB_GENERATION_CURRENCY}
+    proposal = scoped_proposal(claim['input'])
+    assert retry_write(engine, lambda db: worker.checkpoint_job(
+        db, claim, {'key': 'candidate', 'has_solution': True, 'result': proposal}))
+    assert worker.persist_generation_candidate(engine, claim, proposal)
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'running' and job.result == proposal
+        assert job.resume_state and job.resume_checkpoint['key'] == 'candidate'
+        assert 'result' not in job.resume_checkpoint
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
