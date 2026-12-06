@@ -59,6 +59,22 @@ def check_required_lead_order(data, ids, spec):
     assert not unordered_errors
     check_engines(ordered, first)
 
+    after_capture = copy.deepcopy(ordered)
+    rank = ids['rank']
+    live_rank = {**after_capture['categories'][rank], 'ends_on': shift(after_capture, sid)['start'][:10]}
+    after_capture['_current_safety_scope_inputs'] = {'categories': {**after_capture['categories'], rank: live_rank}}
+    live_policy = next(p for p in after_capture['policies'] if p['id'] == policy['id'])
+    live_policy['_current_safety_scope'] = True
+    [live_line] = live_policy['definition']['rule']['lines']
+    live_line['settings']['team_lead_requirement']['selection_order'] = [
+        {'conditions': [{'field': 'category_ids', 'values': [rank]}, {'field': 'person_ids', 'values': [first]}]},
+        {'conditions': [{'field': 'person_ids', 'values': [fallback]}]},
+    ]
+    live_lead = ids[spec['expect']['live_rank_lead']]
+    check_engines(after_capture, live_lead)
+    place(after_capture, sid, [{'person_id': first, 'team_lead': True}, fallback])
+    assert lead_errors(after_capture) == ordered_errors
+
     only_fallback = copy.deepcopy(ordered)
     duty = shift(only_fallback, sid)
     for definition in (duty['type_snapshot']['definition'], only_fallback['types'][ids['type']]['definition']):
@@ -218,7 +234,7 @@ def check_lead_preference(data, ids, spec):
     assert [(duty['id'], p['person_id']) for duty in candidate['shifts']
             for p in duty['participants'] if p.get('team_lead')] == [(sid, ordered_fallback)]
     return {'assertions': {'preferred_lead', 'seed_robustness', 'score_item', 'mixed_levels', 'concurrent_lead',
-                           'score_margin', 'required_lead_order'},
+                           'score_margin', 'required_lead_order', 'live_rank_lead'},
             'bindings': {'pref': bindings, 'lead': lead_bindings}}
 
 

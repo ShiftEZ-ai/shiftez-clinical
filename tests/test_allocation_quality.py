@@ -73,6 +73,23 @@ def test_api_adds_limit_to_an_approved_line_without_one(h, monkeypatch):
     assert saved_line['apply_max_deficit'] == 0
 
 
+def test_resumed_proposal_keeps_its_quota_measurement(h, quota):
+    from packages.domain import cp_sat, solver_resume
+    from .test_solver_search_budget import store_checkpoints
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    saved = []
+    first = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert first['status'] == 'candidate_feasible', first
+    limits = allocation_quality_limits(data)
+    quality = allocation_quality_receipt(limits, first['validation']['quota_report'])
+    assert [(row['policy_id'], row['decision']) for row in quality] == [(quota['id'], 'passed')]
+
+    resumed = cp_sat.generate(data, 3, deterministic=True, resume_state=solver_resume.compress_state(saved[0]))
+    assert resumed['status'] == first['status'] and resumed['preparation_reused'], resumed
+    assert allocation_quality_receipt(limits, resumed['validation']['quota_report']) == quality
+
+
 def test_limit_versions_and_undo_preserve_the_approved_value(h, quota):
     def maximum(policy):
         return policy['definition']['rule']['lines'][0]['apply_max_deficit']

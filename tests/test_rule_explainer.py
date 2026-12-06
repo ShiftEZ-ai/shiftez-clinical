@@ -171,6 +171,20 @@ def test_explainer_renders_usual_assignee_condition_without_placeholder(h):
     assert 'conditions apply' not in rendered
 
 
+def test_complete_condition_text_preserves_group_operators_and_redacts_unavailable_people():
+    labels = {'_review_rule_labels': True, 'people': {}, 'tags': {'A': {'name': 'First'}, 'B': {'name': 'Second'}}}
+    tags = {'field': 'tags', 'op': 'all', 'values': ['A', 'B']}
+    other = {'field': 'person_ids', 'op': 'any', 'values': ['outside-scope']}
+    tree = {'match': 'all', 'conditions': [
+        {'match': 'any', 'conditions': [tags, other]},
+        {'field': 'tags', 'op': 'none', 'values': ['B']},
+    ]}
+    text = _condition_text(labels, tree, complete=True)
+    assert '(tags include all of First, Second or people include any of Unavailable person)' in text
+    assert 'and tags include none of Second' in text
+    assert 'outside-scope' not in text
+
+
 def test_explainer_collapses_equal_mandatory_minimum_and_advisory_target(h):
     rank, person_id, clinic = h.seed['category'], h.seed['people'][0], h.seed['services'][0]
     policy = propose(h, 'kind_per_session', [line(

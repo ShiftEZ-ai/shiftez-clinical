@@ -18,13 +18,30 @@ def test_snapshot_input_registry_is_covered_by_flush_listener():
     assert {cls for _name, cls, *_ in specs} == set(snapshot_input_listener_classes())
     assert {category for _name, _cls, category, *_ in specs} == {'general', 'availability'}
     assert len(specs) == len({cls for _name, cls, *_ in specs})
-    for _name, cls, _category, _scope, _shape, exclusions in specs:
-        for exclusion in exclusions:
+    for spec in specs:
+        for exclusion in spec.exclusions:
             column, _, key = exclusion.partition('.')
-            assert column in cls.__table__.columns
+            assert column in spec.model.__table__.columns
             if key:
-                assert cls is m.Department and column == 'generation_defaults'
+                assert spec.model is m.Department and column == 'generation_defaults'
                 assert key in GENERATION_RUNTIME_OPTIONS & GenerationOptions.model_fields.keys()
+
+
+def test_every_snapshot_input_and_settings_column_is_classified():
+    specs = snapshots.snapshot_input_specs()
+    known = snapshots.SNAPSHOT_INPUT_BASELINE
+    assert len({spec.key for spec in specs}) == len(specs)
+    keys = {spec.key for spec in specs} | {'department_ids'}
+    for key in sorted(keys):
+        assert key in known, f'Unclassified snapshot input {key}'
+        baseline = known[key]
+        assert baseline is not None and baseline.classification in {'captured', 'captured_safety', 'live'}, key
+    for key, model in [('departments', m.Department), ('organisation', m.Organisation)]:
+        fields = known[key].fields or {}
+        columns = set(model.__mapper__.column_attrs.keys())
+        missing = columns - fields.keys()
+        assert not missing, f'Unclassified {model.__name__} columns: {sorted(missing)}'
+        assert fields.keys() <= columns
 
 
 def test_general_input_moves_once_per_transaction_and_non_input_does_not(backend):

@@ -1,7 +1,7 @@
 {
   "id": "A-COVER-01",
   "check": "check_cover",
-  "revision": 3,
+  "revision": 4,
   "title": "Cover (two distinct eligible people)",
   "intent": "Hard scoped cover overcomes advisory pressure for one participant",
   "pressure": "Safety kinds are always mandatory. An advisory daily duty cap penalizes each placement while the hard cover minimum requires two.",
@@ -28,6 +28,23 @@
       }
     },
     {
+      "key": "opening",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "operating_calendars",
+        "value": {
+          "name": "A-COVER-01 Overnight opening",
+          "starts_on": "2020-01-01",
+          "definition": {
+            "timezone": "Asia/Riyadh",
+            "week": [{"weekday": 6, "windows": [{"start_time": "20:00", "end_time": "24:00"}]}]
+          }
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
       "key": "service",
       "role": "admin",
       "kind": "catalogue.create",
@@ -35,7 +52,8 @@
         "catalogue": "services",
         "value": {
           "name": "A-COVER-01 Clinic (cover pressure)",
-          "starts_on": "2020-01-01"
+          "starts_on": "2020-01-01",
+          "calendar_id": "$opening"
         },
         "reason": "Reviewed synthetic golden scenario"
       }
@@ -286,6 +304,28 @@
         "participants": []
       },
       "revision": "$workspace.revision"
+    },
+    {
+      "key": "extended_opening",
+      "role": "admin",
+      "kind": "catalogue.update",
+      "target": "$opening",
+      "revision": "$opening.revision",
+      "payload": {
+        "catalogue": "operating_calendars",
+        "value": {
+          "name": "A-COVER-01 Overnight opening",
+          "starts_on": "2020-01-01",
+          "definition": {
+            "timezone": "Asia/Riyadh",
+            "week": [
+              {"weekday": 6, "windows": [{"start_time": "20:00", "end_time": "24:00"}]},
+              {"weekday": 0, "windows": [{"start_time": "00:00", "end_time": "08:00"}]}
+            ]
+          }
+        },
+        "reason": "Extend overnight hours after the draft was captured"
+      }
     }
   ],
   "expect": {
@@ -312,6 +352,11 @@
       "code": "SCOPED_COVERAGE_GAP",
       "person": null,
       "session": "cover_shift"
+    },
+    "captured_opening": {
+      "code": "CALENDAR_CLOSED",
+      "session": "cover_shift",
+      "person": null
     },
     "seed_robustness": {
       "seeds": [
