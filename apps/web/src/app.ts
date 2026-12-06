@@ -86,7 +86,7 @@ import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,h
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError} from './findings.js';
-import {issuesPage,issueKey,type IssuesHooks} from './issues.js';
+import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
@@ -567,7 +567,9 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   people:{title:'People',roles:[CAPABILITY.STAFF,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:()=>true,  // maintenance: every role gets the staff contact directory on a phone
     live:['people','availability','publication','catalogue','access']},
   programmes:{title:'Programmes & rotations',help:'External rotations block overlapping duties. Internal rotations allow duties when the person is clinically eligible.',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD],live:['people','catalogue','availability','rules']},
-  insights:{title:'Insights',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
+  // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights (fairness.read_team)
+  // and desktop-only tabs (Workload, Exports) keep the desktop notice (PAGE_TABS `phone`).
+  insights:{title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
   rules:{title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
   configuration:{title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
@@ -1134,7 +1136,7 @@ function applyDisplay(){
   codeRules.titles=[...(Array.isArray(d.honorifics)?d.honorifics as string[]:HONORIFIC_DEFAULTS)];codeRules.particles=[...(Array.isArray(d.name_particles)?d.name_particles as string[]:NAME_PARTICLE_DEFAULTS)];forgetNames();}
 /** Names of pages that were merged, so Ctrl K still finds them. */
 const OLD_NAMES:Record<string,string>={home:'overview today dashboard',requests:'availability leave wishes swaps shift swap absence',people:'directory contacts eligibility',
-  'insights/fairness':'fairness','insights/workload':'reports workload hours','insights/exports':'reports export csv calendar subscription','access/routes':'governance delegation review routes approvals',
+  'insights/fairness':'fairness my hours','insights/workload':'reports workload hours','insights/exports':'reports export csv calendar subscription','access/routes':'governance delegation review routes approvals',
   'system/imports':'data import spreadsheet','system/operations':'operations service health outbox','system/audit':'audit history log'};
 function openCommandMenu(){
   if(!me)return;
@@ -1163,10 +1165,14 @@ function openPaletteRota(w:Row,auto=false){
 }
 function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('people'):directoryRows||[]){
   const items:PaletteItem[]=[],inPalette=(id:string)=>allowed(id)&&phoneNav(id);
-  for(const [,ids] of [...navGroups,['Account',['inbox']] as [string,string[]]])for(const id of ids.filter(inPalette))items.push({group:'Pages',label:navLabel(id),icon:navIcons[id]||'grid',keywords:paths[id].title+' '+(paths[id].help||'')+' '+(OLD_NAMES[id]||'')+(PAGE_TABS[id]&&tabsFor(id).length===1?' '+tabsFor(id)[0].label+' '+(OLD_NAMES[`${id}/${tabsFor(id)[0].key}`]||''):''),run:()=>navigate(id)});
+  const paletteTabs=(id:string)=>{const all=tabsFor(id),phone=desktopNow()?[]:all.filter(t=>t.phone);return phone.length?phone:all;};
+  for(const [,ids] of [...navGroups,['Account',['inbox']] as [string,string[]]])for(const id of ids.filter(inPalette)){
+    const tabs=PAGE_TABS[id]?paletteTabs(id):[],label=id==='insights'&&!desktopNow()&&fitsPhone('insights')?'My hours':navLabel(id);
+    items.push({group:'Pages',label,icon:navIcons[id]||'grid',keywords:paths[id].title+' '+(paths[id].help||'')+' '+(OLD_NAMES[id]||'')+(tabs.length===1?' '+tabs[0].label+' '+(OLD_NAMES[`${id}/${tabs[0].key}`]||''):''),run:()=>navigate(id)});
+  }
   // Each tab of a merged page by its own name ("Audit log", "Review routes"); old page names find their new home.
   // A page with one tab for this person is that tab: listing both would name the same place twice.
-  for(const [id,list] of Object.entries(PAGE_TABS))if(inPalette(id)&&tabsFor(id).length>1)for(const t of tabsFor(id))items.push({group:'Pages',label:t.label,hint:navLabel(id),icon:navIcons[id]||'grid',keywords:`${t.label} ${OLD_NAMES[`${id}/${t.key}`]||''}`,run:()=>navigate(`${id}/${t.key}`)});
+  for(const [id] of Object.entries(PAGE_TABS))if(inPalette(id)&&paletteTabs(id).length>1)for(const t of paletteTabs(id))items.push({group:'Pages',label:t.label,hint:navLabel(id),icon:navIcons[id]||'grid',keywords:`${t.label} ${OLD_NAMES[`${id}/${t.key}`]||''}`,run:()=>navigate(`${id}/${t.key}`)});
   if(inPalette('configuration')&&configSections().includes('setup'))items.push({group:'Pages',label:'Setup guide',hint:'Configuration',icon:'star',keywords:'setup getting started checklist',run:()=>navigate('configuration/setup')});
   // Each Configuration section is reachable by name (e.g. "duty types", "auto-schedule", "timezone").
   for(const kind of !inPalette('configuration')?[]:configSections().filter(k=>k!=='setup'))items.push({group:'Pages',label:kindLabel(kind),hint:'Configuration',icon:'settings',
@@ -1389,7 +1395,8 @@ window.addEventListener('rota-conflict',e=>{const d=(e as CustomEvent).detail||{
 /** The app frame (sidebar, top bar, footer) is built once per account and kept across pages: a page change only marks
  *  its nav item, puts back its title and empty action slot, and swaps in a fresh #main (SH-07). */
 let frame:{key:string;root:HTMLElement;nav:HTMLElement;drawer:(open:boolean,back?:boolean)=>void;sidebar:HTMLElement;top:HTMLElement;actions:HTMLElement;footer:HTMLElement}|null=null;
-const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{title:paths[view]?.title||''},paths[view]?.title||''),paths[view]?.help?pageInfo(paths[view].help!):null);
+const viewTitle=()=>view==='insights'&&phoneLite('insights')&&fitsPhone('insights',routeParts,routeQuery)?'My hours':paths[view]?.title||'';
+const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{title:viewTitle()},viewTitle()),paths[view]?.help?pageInfo(paths[view].help!):null);
 const pageInfo=(text:string)=>el('button',{type:'button',class:'icon-button bare page-info','aria-label':'About this page','data-help':'','data-tip':text},icon('help'));
 function shell(){
   if(!me)return;
@@ -1652,6 +1659,7 @@ function navigate(target:string){
 function openPage():Promise<void>{
   adoptPicker(PLANNER_DRAFTS,null);
   if(feedVisit&&view!=='home')feedVisit.shown=null;
+  forgetLastBatch();
   const serial=renderSerial+1;
   return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
     if(error){pageReadsFrom=-1;showStale(true,error);return;}  // a check of the kept replies it shows failed: they are its data
@@ -1977,7 +1985,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false){return latestRender=drawPage(live);}
 async function drawPage(live=false){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;const route=paths[view]||paths.home;leaveCheck=null;if(view!=='rules')revealRules=[];
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules')revealRules=[];
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
   // Owner, 6 Nov 2026: the top bar only for what the person is waiting for (a page or address being opened, their own
@@ -1990,7 +1998,7 @@ async function drawPage(live=false){
   dockOutlived(view==='schedule'?workspaceId:'');
   const composite=active?.closest<HTMLElement>('[role=tablist],[role=radiogroup]');
   const focus=composite&&active&&['tab','radio'].includes(active.getAttribute('role')||'')?{role:active.getAttribute('role'),label:active.getAttribute('aria-label')||active.textContent,group:composite.getAttribute('role'),index:[...root.querySelectorAll(`[role=${composite.getAttribute('role')}]`)].indexOf(composite)}:null;
-  documentTitle(route.title);
+  documentTitle(viewTitle()||paths.home.title);
   // A search box being typed in keeps its focus and caret when the page redraws around it (live search).
   const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
   // (Not on the Planner: its redraws keep the grid and manage focus themselves.)
@@ -7507,8 +7515,9 @@ function subscriptionPanel(visit:FeedVisit){
       el('a',{class:'button secondary',href:'https://calendar.google.com/calendar/r?cid='+encodeURIComponent(webcal),target:'_blank',rel:'noopener noreferrer'},'Google Calendar'),
       el('a',{class:'button secondary',href:`https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(url)}&name=Rota`,target:'_blank',rel:'noopener noreferrer'},'Outlook on the web')):null;
     // Focus follows the change: the new link, or Subscribe once sharing stopped (not dropped to the page).
-    // This panel while shown (a window too); else the page's panel a live redraw put in its place.
-    const settle=()=>visit.current()&&(box.isConnected?box:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
+    // This panel while shown (a window too); else the page's panel a live redraw put in its place. A window closed while
+    // the request ran keeps its panel inside it: the focus then stays where the person put it, never on the page behind.
+    const settle=()=>visit.current()&&(box.isConnected?box:box.closest('dialog')?null:document.querySelector<HTMLElement>('#main .subscription'))?.querySelector<HTMLElement>('.feed-url, .subscription .button.primary:not(a), [aria-label="More link actions"]')?.focus();
     // One change at a time per visit: a different action stays visibly held until it settles, never merged into it.
     const change=(kind:'create'|'revoke')=>{
       if(!usable()||visit.changing)return;

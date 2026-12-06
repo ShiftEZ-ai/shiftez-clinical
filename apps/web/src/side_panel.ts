@@ -69,7 +69,7 @@ export function panelHead(o:{title:Child;sub?:Child;lead?:Child;position?:PanelP
   const pos=p?el('small',{class:'side-pos'}):null;
   const arrows=p?[btn(`Previous ${noun}`,`Previous ${noun}`,'chevronUp',()=>p!.go(p!.index-1)),btn(`Next ${noun}`,`Next ${noun}`,'chevronDown',()=>p!.go(p!.index+1))]:[];
   // The list may be drawn again (a save, a live update): "N of M" and ↑ ↓ then follow the new list.
-  const paint=(q:PanelPosition)=>{p=q;pos!.textContent=`${prefix}${noun.charAt(0).toUpperCase()+noun.slice(1)} ${q.number??q.index+1} of ${q.total}`;arrows[0].disabled=q.index<=0;arrows[1].disabled=q.index>=q.total-1;};
+  const paint=(q:PanelPosition)=>{const number=q.number??p?.number;p=number===undefined?q:{...q,number};pos!.textContent=`${prefix}${noun.charAt(0).toUpperCase()+noun.slice(1)} ${number??q.index+1} of ${q.total}`;arrows[0].disabled=q.index<=0;arrows[1].disabled=q.index>=q.total-1;};
   if(p)paint(p);
   const back=o.back?backLink(o.back):null;
   const head=el('header',{class:'side-head'},o.lead||null,
