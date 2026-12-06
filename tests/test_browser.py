@@ -74,7 +74,7 @@ def _wait_for_live_server(origin,alive,log_path,*,process=None):
         except httpx.HTTPError as exc:
             last_status=None
             last_error=type(exc).__name__[:80]
-        time.sleep(.01)
+        time.sleep(.05)
 
 
 def _observe_session_activity(original, logger):
