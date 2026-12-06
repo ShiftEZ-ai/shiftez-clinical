@@ -233,7 +233,15 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         expect(link).to_be_focused()
         assert h.get('staff', '/api/calendar-feed')['active'] is True
         detail = dialog.get_by_role('radio', name='Event and date', exact=True)
-        detail.click()
+        held = []
+        page.route('**/api/commands', lambda route: held.append(route))
+        with page.expect_request('**/api/commands'):
+            detail.click()
+        [save] = held
+        assert save.request.post_data_json['kind'] == 'calendar_feed.settings'
+        expect(dialog.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
+        save.continue_()
+        page.unroute('**/api/commands')
         expect(detail).to_have_attribute('aria-checked', 'true')
         assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
         dialog.get_by_role('button', name='Close dialog', exact=True).click()

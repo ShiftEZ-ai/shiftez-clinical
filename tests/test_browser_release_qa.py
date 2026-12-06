@@ -6,6 +6,7 @@ from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 
 pytestmark = pytest.mark.browser
 PHONE = {"width": 390, "height": 844}
+DESKTOP = {"width": 1440, "height": 900}
 
 
 def test_required_dropdown_starts_on_choose_and_blocks_an_untouched_save(browser, live_server, h):
@@ -127,5 +128,32 @@ def test_phone_planner_bar_is_two_compact_rows(browser, live_server, h):
         expect(blocked.locator('.num')).to_have_text(str(must))
         expect(blocked).to_be_in_viewport()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP], ids=['phone', 'desktop'])
+def test_rota_title_stays_readable_beside_long_status_badge(browser, live_server, h, viewport):
+    """S-39: a long status badge (e.g. Amendment · Waiting for approval) must not crush the rota title to four letters."""
+    people = h.seed['people']
+    w = h.shift(h.workspace('October 2026'), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[people[0]])['workspace']
+    pub_id = h.publish(w)['publication_id']
+    amend = h.workspace('Amendment — October 2026', w['starts_on'], w['ends_on'], base=pub_id)
+    amend = h.lifecycle(amend, 'validate')['workspace']
+    amend = h.lifecycle(amend, 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    try:
+        page.goto(live_server + f'/#schedule/week/2026-10-05?edit={amend["id"]}')
+        title = page.locator('.topbar .rota-switcher h1')
+        badge = page.locator('.topbar .rota-status')
+        expect(title).to_be_visible()
+        expect(badge).to_contain_text('Amendment · Waiting for approval')
+        title_box = title.bounding_box()
+        badge_box = badge.bounding_box()
+        assert title_box['width'] >= 130, (title_box, badge_box)
+        if viewport == PHONE:
+            # On phone width, status sits on row 2 so the rota title keeps the row-1 width.
+            assert badge_box['y'] >= title_box['y'] + title_box['height'] - 2, (title_box, badge_box)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     finally:
         context.close()
