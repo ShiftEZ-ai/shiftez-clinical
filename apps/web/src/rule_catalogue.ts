@@ -34,7 +34,7 @@ import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › con
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
-import {routeHash} from './routes.js';
+import {routeHash,writeAddress} from './routes.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
@@ -458,7 +458,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const version=catalogueVersion(ctx);
   // An old link to a rule catalogue v2 folded into another (keep_off → workload_limit) opens that rule; Back is not trapped.
   const moved=version===2?folded(o.parts[0]):undefined;
-  if(moved){o={...o,parts:[moved,...o.parts.slice(1)]};history.replaceState(history.state,'',routeHash('rules',o.parts,new URLSearchParams(location.hash.split('?')[1]||'')));}
+  if(moved){o={...o,parts:[moved,...o.parts.slice(1)]};writeAddress(routeHash('rules',o.parts,new URLSearchParams(location.hash.split('?')[1]||'')));}
   // What an advisory strength weighs (the department's, over the defaults), for the strength badges' tooltips.
   void capabilities().then(r=>setAdvisoryWeights({...r.generation_defaults?.scoring?.strengths,...ctx.me.department.generation_defaults?.scoring?.strengths})).catch(()=>undefined);
   const canEdit=editsRules(ctx);
@@ -968,7 +968,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // Closed by navigating (leaving), the address is the destination's: a line link followed from here keeps its line.
         // A redraw (a live update) replaces the panel with the same line's: that is not an end, so the link stays.
         if(lineShown===next)lineShown=null;
-        if(!leaving)queueMicrotask(()=>{if(lineShown!==next&&location.hash.startsWith(`#rules/${e.id}/`))history.replaceState(history.state,'',`#rules/${e.id}`);});},
+        if(!leaving)queueMicrotask(()=>{if(lineShown!==next&&location.hash.startsWith(`#rules/${e.id}/`))writeAddress(`#rules/${e.id}`);});},
       build:d=>{
         id=next;dock=d;lineShown=next;
         const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
@@ -1501,7 +1501,7 @@ const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person 
   selection_order:'Only the first group with someone available counts. None: everyone counts.',selection_period:'Each week keeps one group for all its duties.',
   overtime_extension_days:'With overtime, a run may go this many days past the limit. 0 turns it off.',
   weight:'How much this goal counts against other goals; 1 is usual.',optimize_greedy:'The basic scheduler weighs this goal too.',
-  within:'Needed for a share; the duties each person should do this share of.',partners:'Needed when it counts duties shared with a partner: who the partners are (for example consultants).',target_share:'For example 0.5: half of each person’s duties.',distribution_period:'Used for spread and pair limits.'};
+  within:'Needed for a share; the duties each person should do this share of.',partners:'Needed when it counts duties shared with a partner: who the partners are (for example supervisors).',target_share:'For example 0.5: half of each person’s duties.',distribution_period:'Used for spread and pair limits.'};
 /** When a setting ("kind.field") or one of its choices ("kind.field=value") applies, by the rule's other settings
  *  (field → allowed values). The contract says it (`x-applies-to` on a field, `x-choice-metrics` on its choices, in
  *  /api/policies/capabilities); hidden otherwise, and a hidden setting is not kept. `need`: required while shown.
@@ -2502,7 +2502,7 @@ export function otherRulesContext(ctx:Context,kept:Row[],o:Options,refresh:()=>P
       bulk:canDecide?ids=>{const others=pending.filter(p=>ids.includes(p.id)&&p.created_by!==ctx.me.identity_id);if(!others.length)return [];
         return [{label:`Decline ${others.length}`,icon:'close',danger:true,run:(_:string[],done:()=>void)=>confirmAction(`Decline ${plural(others.length,'proposal')}`,'They are kept in History.',
           // One bulk change (one command, one Undo), as the legacy Rules page declines several.
-          async reason=>{await runBulk({collection:'policies',noun:['proposal','proposals'],destructive:true,verb:'Decline',message:'{n} proposals declined.',onDone:async()=>{done();await changed();},
+          async reason=>{await runBulk({collection:'policies',noun:['proposal','proposals'],destructive:true,verb:'Decline',message:n=>`${plural(n,'proposal')} declined.`,onDone:async()=>{done();await changed();},
             body:{item_kind:'policy.decline',items:others.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Decline')}];}:undefined}).root)}),'secondary'),'clock');
   return el('span',{},context,waiting);
 }

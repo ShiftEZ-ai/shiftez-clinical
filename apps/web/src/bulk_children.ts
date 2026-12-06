@@ -7,6 +7,7 @@ import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,
 import {showDay,shiftDay} from './date_picker.js';
 import {isTyped,kindOf} from './conditions.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {writeAddress} from './routes.js';
 import {recordText,isStructured} from './record_text.js';
 
 /* "Show their…": from a parent selection, the child records of every selected
@@ -79,7 +80,7 @@ export async function relatedPage(target:HTMLElement,child:string){
   chip.addEventListener('click',()=>menu(chip,'Parents',()=>[
     {label:`Back to ${p.label} (keeps the selection)`,icon:'chevronLeft',run:back},'separator',
     ...p.ids.slice(0,50).map(id=>({label:`Remove ${bulkContext().labelOf(p.collection,id)}`,icon:'close' as const,run:()=>{p.ids=p.ids.filter(x=>x!==id);
-      history.replaceState(null,'',address(p,child));chip.querySelector('.dt-tool-label')!.textContent=`For ${plural(p.ids.length,'selected '+p.noun[0],'selected '+p.noun[1])}`;
+      writeAddress(address(p,child));chip.querySelector('.dt-tool-label')!.textContent=`For ${plural(p.ids.length,'selected '+p.noun[0],'selected '+p.noun[1])}`;
       // Fewer parents: the list is drawn afresh for them, keeping only the selected rows still in it.
       carry=table?.selected()||[];table=null;void load();},
       // The last parent stays: a child list needs at least one.
