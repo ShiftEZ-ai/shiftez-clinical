@@ -11154,7 +11154,8 @@
               "stop_by",
               "slice_limit",
               "operator_stop",
-              "conflict"
+              "conflict",
+              "failed"
             ],
             "type": "string"
           },

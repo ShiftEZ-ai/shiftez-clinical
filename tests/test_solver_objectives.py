@@ -530,6 +530,9 @@ def test_fair_share_search_keeps_the_incumbent_and_reports_why_the_weighted_stag
     assert [row['participant']['person_id'] for row in result['additions']] == incumbent
 
     details = job_detail_result('generation', result)
+    from packages.contracts.schemas import JobResult
+    assert JobResult.model_validate(result).stop_reason == ('failed' if infeasible else 'time_limit')
+    assert JobResult.model_validate(details).stop_reason == ('failed' if infeasible else 'time_limit')
     weighted = next(row for row in details['objectives'] if row['name'] == 'weighted')
     reason = 'failed' if infeasible else 'time_limit'
     assert weighted['search_status'] == ('INFEASIBLE' if infeasible else 'UNKNOWN')
