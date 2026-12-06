@@ -23,6 +23,7 @@ from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
+from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
@@ -1454,13 +1455,30 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     trainee_place_rows(data, duties, trainee_place_pairs(data, duties), order_rules, reached=reached)
                     reach_by_week[week] = reached
                 reached = reach_by_week[week]
-                supervisors = [p['person_id'] for p in shift['participants'] if qualified_supervisor(data, shift, p, a, b)]
-                reach_pairs = {(pid, supervisor) for pid in pool if pid not in current_ids
-                               for supervisor in supervisors if supervisor != pid
-                               and (policy := trainee_place_policy(data, shift, pid, {supervisor}, order_rules)) is not None
-                               and counts_distinct_trainees(policy)
-                               and (policy['definition']['rule']['session_priority'], supervisor) not in filled_places
-                               and (trainee_place_source(policy), week, pid) not in reached}
+                staff_presence = [(p, presence_intervals(p)) for p in shift['participants']]
+                for pid in pool:
+                    if pid in current_ids:
+                        continue
+                    intervals = trainee_intervals(data, shift, {
+                        'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                        'participation': participation_for(data, pid, shift, a, b),
+                    })
+                    if not intervals:
+                        continue
+                    for staff, pres in staff_presence:
+                        supervisor = staff['person_id']
+                        if supervisor == pid:
+                            continue
+                        if not all(any(lo <= start and end <= hi for lo, hi in pres)
+                                   and qualified_supervisor(data, shift, staff, start, end)
+                                   for start, end in intervals):
+                            continue
+                        policy = trainee_place_policy(data, shift, pid, {supervisor}, order_rules)
+                        if (policy is not None and counts_distinct_trainees(policy)
+                                and (prefer_places or trainee_place_placement(policy, options['allocation_order']) == 'tier')
+                                and (policy['definition']['rule']['session_priority'], supervisor) not in filled_places
+                                and (trainee_place_source(policy), week, pid) not in reached):
+                            reach_pairs.add((pid, supervisor))
             new_trainees = {pid for pid, _ in reach_pairs}
             # A candidate books the whole duty and consumes the only seat in every capped window.
             skill_gaps = {(f['detail']['capability_id'], aware(f['start']), aware(f['end']))
@@ -1501,12 +1519,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 -settings[pid][2] - overtime_priorities.get(pid, 0)))
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
-            filled_places = set()
-            if trainee_order_rules and definition.get('supervision'):
-                for trainee, supervisor in recorded_trainee_pairs(data, shift):
-                    policy = trainee_place_policy(data, shift, trainee, {supervisor}, order_rules)
-                    if policy is not None:
-                        filled_places.add((policy['definition']['rule']['session_priority'], supervisor))
             for pid, overtime in candidates:
                 if pid in current_ids:
                     continue

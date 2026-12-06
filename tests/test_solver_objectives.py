@@ -6,7 +6,7 @@ from ortools.sat.python import cp_model
 from pydantic import ValidationError
 from packages.contracts.schemas import GenerationOptions, ScoreWeights
 from packages.domain.cp_sat import generate
-from packages.domain.fill_priority import distinct_trainee_credits
+from packages.domain.fill_priority import distinct_trainee_credits, trainee_place_rows
 from packages.domain.score import flags, schedule_score
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
@@ -19,15 +19,90 @@ def test_objective_order_requires_all_four_priorities_once():
 
 def test_distinct_trainee_place_count_is_exact_even_without_maximizing_it():
     model = cp_model.CpModel()
-    group = {0: (1, [('trainee one', 1), ('trainee two', 1)]),
-             1: (1, [('trainee one', 1)]), 2: (0, [('trainee three', 1)])}
-    observed = distinct_trainee_credits(group, lambda: None)
+    group = {0: (1, [('trainee one', 1), ('trainee two', 1), ('trainee inactive', 0)]),
+             1: (1, [('trainee one', 1)]), 2: (0, [('trainee three', 1)]),
+             3: (1, [('trainee inactive', 0)])}
+    reached = set()
+    observed = distinct_trainee_credits(group, lambda: None, reached=reached, source=('r', None, ()), week='2026-10-05')
     compiled = distinct_trainee_credits(group, lambda: None, model)
     count = sum(compiled.values())
     model.minimize(count)
     solver = cp_model.CpSolver()
     assert solver.solve(model) == cp_model.OPTIMAL
     assert solver.value(count) == sum(observed.values()) == 2
+    assert ('r', None, (), '2026-10-05', 'trainee inactive') not in reached
+
+
+def test_trainee_place_rows_orders_tier_before_weighted_and_handles_none_line_id():
+    dept, sup, t1, t2 = 'dept-1', 'sup-1', 'trainee-1', 'trainee-2'
+    shift = {
+        'id': 'shift-1',
+        'start': '2026-10-05T08:00:00+03:00',
+        'end': '2026-10-05T12:00:00+03:00',
+        'assignment_type_id': 'type-1',
+        'service_id': 'svc-1',
+        'location_id': 'loc-1',
+        'participants': [],
+    }
+    data = {
+        'organisation': {'timezone': 'Asia/Riyadh', 'week_start': 0},
+        'types': {'type-1': {'id': 'type-1', 'department_id': dept, 'definition': {}}},
+        'people': {pid: {'id': pid, 'categories': [], 'programmes': [], 'tags': [], 'capabilities': []}
+                   for pid in (sup, t1, t2)},
+        'services': {'svc-1': {'id': 'svc-1', 'location_id': 'loc-1'}},
+        'locations': {'loc-1': {'id': 'loc-1', 'parent_id': None}},
+        'policies': [],
+    }
+    tier_distinct = {
+        'id': 'rule-tier', 'department_id': dept, 'status': 'active', 'template_line': {'id': 'line-tier'},
+        'definition': {
+            'severity': 'mandatory',
+            'scope': {'person_ids': [t1]},
+            'rule': {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10,
+                     'first_trainee_places': True, 'count': 'distinct_trainees'},
+        },
+    }
+    weighted_places = {
+        'id': 'rule-weighted', 'department_id': dept, 'status': 'active', 'template_line': {'id': 'line-weighted'},
+        'definition': {
+            'severity': 'advisory', 'strength': 'low',
+            'scope': {'person_ids': [t2]},
+            'rule': {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10,
+                     'first_trainee_places': True, 'count': 'places'},
+        },
+    }
+    rows = trainee_place_rows(
+        data, {'shift-1': shift},
+        {('shift-1', t1, sup): 1, ('shift-1', t2, sup): 1},
+        [weighted_places, tier_distinct],
+    )
+    by_id = {policy['id']: filled for _, _, _, policy, filled in rows}
+    assert by_id['rule-tier'] == 1, rows
+
+    same_rule_no_line = {
+        'id': 'shared-rule', 'department_id': dept, 'status': 'active', 'template_line': None,
+        'definition': {
+            'severity': 'mandatory',
+            'scope': {'person_ids': [t1]},
+            'rule': {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10,
+                     'first_trainee_places': True, 'count': 'distinct_trainees'},
+        },
+    }
+    same_rule_with_line = {
+        'id': 'shared-rule', 'department_id': dept, 'status': 'active', 'template_line': {'id': 'line-1'},
+        'definition': {
+            'severity': 'mandatory',
+            'scope': {'person_ids': [t2]},
+            'rule': {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10,
+                     'first_trainee_places': True, 'count': 'distinct_trainees'},
+        },
+    }
+    stable_rows = trainee_place_rows(
+        data, {'shift-1': shift},
+        {('shift-1', t1, sup): 1, ('shift-1', t2, sup): 1},
+        [same_rule_with_line, same_rule_no_line],
+    )
+    assert sum(filled for *_, filled in stable_rows) == 1, stable_rows
 
 
 def test_reserved_hours_balance_and_configurable_stability_weight(h):

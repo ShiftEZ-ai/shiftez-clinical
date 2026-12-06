@@ -180,6 +180,24 @@ def check_distinct_trainee_reach(data, ids, spec):
         assert seen == set(trainees)
         assert evaluate(candidate)['trainee_places'][0]['filled'] == 2
 
+    broad = deepcopy(trial)
+    non_trainee = ids['p1']
+    place(broad, first, [{'person_id': supervisor, 'participation': 'supervisor', 'fixed': True},
+                         {'person_id': trainees[0], 'participation': 'trainee',
+                          'supervisor_person_id': supervisor, 'fixed': True}])
+    broad_line, = policy(broad, ids['order'])['definition']['rule']['lines']
+    broad_line['who'] = None
+    prefer_non_trainee = policy(broad, ids['prefer_first'])['definition']
+    prefer_non_trainee['scope'].update(weekdays=list(range(7)), person_ids=[non_trainee])
+    prefer_non_trainee['rule'].pop('supervisor_ids', None)
+    for result in (greedy(broad, 5, deterministic=True), solve(broad, seed)):
+        candidate = feasible(broad, result)
+        [assigned] = [p for p in shift(candidate, second)['participants'] if p['person_id'] != supervisor]
+        assert assigned['person_id'] in {ids['p3'], ids['p4']}
+        assert assigned['person_id'] != non_trainee
+        assert assigned['participation'] == 'trainee'
+        assert evaluate(candidate)['trainee_places'][0]['filled'] == 2
+
     named = {'participation': 'trainee', 'supervisor_person_id': supervisor}
     trial['types'][ids['duty_type']]['definition']['requirements'][0]['maximum'] = 3
     shift(trial, first)['type_snapshot']['definition']['requirements'][0]['maximum'] = 3

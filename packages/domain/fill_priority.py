@@ -146,10 +146,15 @@ def trainee_place_rows(data, shifts, pairings, rules, model=None, *, reached=Non
             sources[key].setdefault(source, (policy, []))[1].append((pid, pair))
     rows = []
     reach_groups = defaultdict(dict)
+    def _source_key(item):
+        policy = item[0]
+        rule_id, line_id, bucket = trainee_place_source(policy)
+        return (trainee_place_placement(policy, 'weighted') != 'tier',
+                counts_distinct_trainees(policy), rule_id, line_id or '', bucket)
+
     for (rank, sid, supervisor), cell in sources.items():
         check()
-        source_rows = sorted(cell.values(),
-                             key=lambda item: (counts_distinct_trainees(item[0]), trainee_place_source(item[0])))
+        source_rows = sorted(cell.values(), key=_source_key)
         distinct_competition = len(source_rows) > 1 and any(counts_distinct_trainees(p) for p, _ in source_rows)
         previous = None
         for policy, members in source_rows:
@@ -186,7 +191,7 @@ def distinct_trainee_credits(group, check, model=None, reached=None, source=None
     """Credit each distinct trainee through one filled place, with a maximum matching for the chosen rota."""
     if model is None:
         from .validation import distinct_matches
-        matched = distinct_matches({cell: [pid for pid, _ in members] for cell, (available, members) in group.items()
+        matched = distinct_matches({cell: [pid for pid, pair in members if pair] for cell, (available, members) in group.items()
                                     if available}, check)
         if reached is not None:
             reached.update((source, week, pid) for pid in matched)
