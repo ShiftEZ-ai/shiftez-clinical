@@ -2530,7 +2530,7 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   if(o.el.deref()?.id==='main'&&document.activeElement===t0)return;
   if(!t0||document.activeElement!==t0){
     if(o.fallback){returnFocus(o.fallback,fallbackEl);return;}
-    const r=focusRegion(o.el.deref()??null);if(r){r.focus({preventScroll:true});if(document.activeElement===r)region=new WeakRef(r);}
+    const previous=o.el.deref()??null,r=focusRegion(previous);if(r){r.focus({preventScroll:true});if(document.activeElement===r)region=new WeakRef(r);}
   }
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
