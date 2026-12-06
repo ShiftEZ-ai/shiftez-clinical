@@ -1,4 +1,4 @@
-import {probeValidity,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {request,command,ApiError} from './api.js';
@@ -55,7 +55,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
     return running;};
   const calculate=button('Calculate draft impact',calc,'secondary');
   async function run(){
-    if(!form.reportValidity())return;
+    if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
     captured='';fingerprint='';refused='';const started=epoch;let body='';
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
@@ -86,7 +86,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:()=>Command|Pr
   // this form has no reason, so it offers to save without them.
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
     return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id))))}`,()=>without!(ids),'secondary small')]:[];};
-  const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}};
+  const invalidate=()=>{epoch++;refused='';if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}else if(output.querySelector('.notice.error'))output.replaceChildren();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   // Live mode: recalculate a moment after each change while the form is valid. Still nothing is saved.
   if(live){let timer=0;const again=()=>{window.clearTimeout(timer);timer=window.setTimeout(()=>{if(!saving&&form.isConnected&&!calculate.disabled&&probeValidity(form))calculate.click();},900);};

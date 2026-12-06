@@ -105,6 +105,53 @@ def test_participant_options_are_inline_and_saves_still_book_the_whole_duty(brow
         context.close()
 
 
+def test_add_session_missing_duty_type_or_clinic_focuses_and_shows_clear_error(browser, live_server, h):
+    """Clicking Calculate draft impact or Save draft session with Duty type at 'Choose…' or no clinic ticked
+    surfaces visible error feedback (inline + alert) and moves focus to the missing field; ticking any clinic
+    clears the clinic error."""
+    configured_type(h)  # 2+ duty types so Duty type starts on "Choose…"
+    h.workspace()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page)
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        form = page.locator('.dock-panel')
+        duty_type = form.get_by_label('Duty type', exact=True)
+        clinics = form.locator('fieldset[name="Clinics"]')
+
+        # Missing Duty type: Calculate and Save both focus Duty type and show clear visible error feedback.
+        form.get_by_role('button', name='Calculate draft impact', exact=True).click()
+        expect(duty_type).to_have_attribute('aria-invalid', 'true')
+        expect(duty_type).to_be_focused()
+        expect(form.locator('.field-error:visible').first).to_have_text('Choose a duty type')
+        expect(form.locator('[role=alert]').first).to_contain_text('Choose a duty type')
+
+        form.get_by_role('button', name='Save draft session', exact=True).click()
+        expect(duty_type).to_be_focused()
+        expect(form.locator('[role=alert]').last).to_contain_text('Choose a duty type')
+
+        # Choose a staffed duty type, leave Clinics unticked: Calculate and Save focus the first clinic checkbox
+        # and show the error directly on the Clinics fieldset + alert.
+        duty_type.select_option(h.seed['type'])
+        form.get_by_role('button', name='Calculate draft impact', exact=True).click()
+        first_clinic = clinics.locator('input[type=checkbox]').first
+        expect(first_clinic).to_have_attribute('aria-invalid', 'true')
+        expect(first_clinic).to_be_focused()
+        expect(clinics.locator(':scope > .field-error')).to_have_text('Choose at least one clinic.')
+        expect(form.locator('[role=alert]').first).to_contain_text('Choose at least one clinic.')
+
+        form.get_by_role('button', name='Save draft session', exact=True).click()
+        expect(first_clinic).to_be_focused()
+        expect(form.locator('[role=alert]').last).to_contain_text('Choose at least one clinic.')
+
+        # Ticking the second clinic clears the error on the fieldset and the alert.
+        clinics.locator('input[type=checkbox]').nth(1).check()
+        expect(clinics.locator('[aria-invalid=true]')).to_have_count(0)
+        expect(clinics.locator('.field-error:visible')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_changing_session_start_date_keeps_duty_duration_intact(browser, live_server, h):
     """Moving Session start to another day shifts Session end by the same delta, preserving
     same-day, custom, and overnight duty durations without triggering end-before-start errors."""
