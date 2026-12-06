@@ -3,7 +3,7 @@ action that reads them (docs/design/backend-scale-performance.md › Item 10 han
 import json
 import re
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -58,7 +58,7 @@ def test_lean_pages_load_setup_counts_without_hydrating_lists(browser, live_serv
         expect(config).to_have_attribute('aria-describedby', 'nav-badge-configuration')
         expect(config).not_to_have_attribute('aria-description', re.compile('.*'))
         expect(page.locator('#nav-badge-configuration.sr-only')).to_have_text(re.compile(r'^\d+ of \d+ setup steps done$'))
-        assert reads[0] == {'boot': ['true']}, reads
+        assert reads[0] == {'boot': ['true'], 'people_scope': ['department']}, reads
         assert any('counts_only' in query for query in reads), reads
         assert all('boot' in query or 'counts_only' in query for query in reads), reads
         assert not held
@@ -137,7 +137,8 @@ def test_department_scale_boot_transfer_and_home_time(browser, live_server, h):
     'before' replays the old boot (the full catalogue first) in the same run."""
     from .test_backend_scale import scale_department
     scale_department(h)
-    h.get('admin', '/api/catalogues')  # both runs meet a warm server list cache
+    h.get('admin', '/api/catalogues?people_scope=department')
+    h.get('admin', '/api/catalogues?people_scope=department&boot=true')
     out = {}
     for label in ('before', 'after'):
         context = new_context(browser)
@@ -147,8 +148,14 @@ def test_department_scale_boot_transfer_and_home_time(browser, live_server, h):
             sizes, old = [], label == 'before'
 
             def catalogues(r):
-                url = r.request.url.replace('?boot=true', '') if old else r.request.url
+                url = r.request.url
+                if old:
+                    parts = urlsplit(url)
+                    query = parse_qs(parts.query)
+                    query.pop('boot', None)
+                    url = parts._replace(query=urlencode(query, doseq=True)).geturl()
                 reply = route_fetch(r, url=url)
+                assert reply.ok
                 sizes.append((url, len(reply.body())))
                 r.fulfill(response=reply)
             context.route(re.compile(r'/api/catalogues(\?|$)'), catalogues)
