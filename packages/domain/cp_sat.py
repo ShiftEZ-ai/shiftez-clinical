@@ -1029,9 +1029,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     zone = data['organisation']['timezone']
     coverage_inputs = coverage_boundary_inputs(data)
-    authority, _ = coverage_inputs
-    peer_bounds = {aware(s[k]) for s in shifts for k in ('start', 'end')}
-    peer_bounds.update(aware(p[k]) for p in participants.values() for k in ('start', 'end'))
+    shared_boundaries = set(coverage_inputs[0])
+    shared_boundaries.update(aware(s[k]) for s in shifts for k in ('start', 'end'))
+    shared_boundaries.update(aware(p[k]) for p in participants.values() for k in ('start', 'end'))
     shift_lookup = {s['id']: s for s in shifts}
     @cache
     def presence(sid, pid):
@@ -1411,7 +1411,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for pid in by_shift[sid]:
                 model.add(staffed >= choices[sid, pid])
             model.add(staffed <= sum(choices[sid, pid] for pid in by_shift[sid]))
-        bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))} | {t for t in authority | peer_bounds if start < t < end}
+        bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))}
+        bounds.update(t for t in shared_boundaries if start < t < end)
         bounds.update(rule_boundaries(start, end))
         if sid in ordered_lead_duties:
             bounds.update(coverage_boundaries(data, shift, start, end, inputs=coverage_inputs))

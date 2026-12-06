@@ -36,7 +36,7 @@ def test_coverage_boundary_clocks_accept_missing_scope_without_changing_stored_r
                  'ends_on': '2026-10-07'}]}
     before = deepcopy(data)
     dates, clocks = coverage_boundary_inputs(data)
-    assert dates == {datetime(2026, 10, day, tzinfo=timezone.utc) for day in (5, 7)}
+    assert dates == [datetime(2026, 10, day, tzinfo=timezone.utc) for day in (5, 7)]
     assert clocks == {(tuple(range(7)), '00:00', '24:00'), ((1,), '09:00', '11:00')}
     assert data == before
 
