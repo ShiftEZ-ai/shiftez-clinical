@@ -262,12 +262,12 @@ def _check_manifest(manifest):
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False):
+               current_mandatory=False, edit_sources=None):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions."""
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
-        current_mandatory=current_mandatory)
+        current_mandatory=current_mandatory, edit_sources=edit_sources)
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
     if reuse and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
@@ -647,7 +647,8 @@ def assignment_validation_scope(data, before, previous):
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
-            staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None):
+            staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
+            edit_sources=None):
     """Every draft edit: one ChangeSet (one Undo) and a synchronous check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -706,7 +707,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     if prepared is None:
         overlap_result = {}
         result = revalidate(db, workspace, now, data_out=captured, external_snapshot=external_snapshot,
-                            shared_inputs=shared_inputs, _overlap_witness=overlap_witness, _incremental=incremental,
+                            shared_inputs=shared_inputs, edit_sources=edit_sources,
+                            _overlap_witness=overlap_witness, _incremental=incremental,
                             # Preview replies use content and findings, without per-session flags.
                             _overlap_before=None if db.info.get('_planner_preview') else before,
                             _overlap_output=overlap_result,
@@ -1436,6 +1438,7 @@ def create_workspace(db, actor, command, settings):
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
     shared_inputs = baseline.canonical_payload
+    edit_sources = {'shared_inputs': shared_inputs}
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
         db.add(m.WorkspaceForkBase(department_id=actor.department_id, workspace_id=workspace.id,
             source_workspace_id=fork_source.id, source_revision=fork_source.revision,
@@ -1443,8 +1446,11 @@ def create_workspace(db, actor, command, settings):
             fork_content=workspace_content(db, workspace), session_map=fork_session_map, actor_id=actor.identity_id,
             reason='Created private draft from current rota'))
         db.flush()
-    template_data = domain_snapshot(db, workspace, shared_inputs=shared_inputs,
-        **({'own_shifts': []} if not (base or value.source_workspace_id) else {})) if value.series_ids else None
+    template_data = None
+    if value.series_ids:
+        own_shifts = [] if not (base or value.source_workspace_id) else None
+        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
+                                        complete_own_shifts=own_shifts is not None)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
@@ -1471,7 +1477,7 @@ def create_workspace(db, actor, command, settings):
             queue_validation(db, actor, workspace, data)
         result = None
     else:
-        result = revalidate(db, workspace, external_snapshot=template_data, shared_inputs=shared_inputs,
+        result = revalidate(db, workspace, external_snapshot=template_data, edit_sources=edit_sources,
                             final_compute=not value.generate_assignments)
     if value.generate_assignments:
         from .jobs import create_job
@@ -2620,12 +2626,15 @@ def expand_series(db, actor, command):
     require_change_authority(db, actor, workspace, before, session_definitions=True)
     count = 0
     organisation = db.get(m.Organisation, actor.organisation_id)
-    shared_inputs = held.get('inputs')
-    if shared_inputs is None:
-        shared_inputs = snapshots.prepared_snapshot_inputs(db, organisation)
+    edit_sources = held.get('edit_sources')
+    if edit_sources is None:
+        shared_inputs = held.get('inputs')
+        if shared_inputs is None:
+            shared_inputs = snapshots.prepared_snapshot_inputs(db, organisation)
+        edit_sources = {'shared_inputs': shared_inputs}
     template_data = held.get('data')
     if template_data is None:
-        template_data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
+        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
     skipped_people, batch = [], {'inputs': {'organisation': organisation}}
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
@@ -2655,7 +2664,7 @@ def expand_series(db, actor, command):
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
-                     external_snapshot=template_data, shared_inputs=shared_inputs)
+                     external_snapshot=template_data, edit_sources=edit_sources)
     result["created_count"] = count
     result['template_skipped'] = skipped_people
     return result
