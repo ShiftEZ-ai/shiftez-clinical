@@ -166,11 +166,16 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         yield from selector_scopes(active_policies, scopes, selector_cache)
 
     # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.
-    mandatory_skill_ids = skill_dependencies(chain(
-        (effective_type_definition(data, row) for row in active_shifts),
-        policy_skill_inputs(mandatory=True),
-        (data.get('applied_planning_population'),),
-    ), granted)
+    # An incomplete issued definition cannot establish that any granted skill is irrelevant.
+    mandatory_skill_ids = granted
+    issued_snapshots = (row.get('type_snapshot') for row in active_shifts)
+    if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
+                       for snapshot in issued_snapshots):
+        mandatory_skill_ids = skill_dependencies(chain(
+            (effective_type_definition(data, row) for row in active_shifts),
+            policy_skill_inputs(mandatory=True),
+            (data.get('applied_planning_population'),),
+        ), granted)
     advisory_skill_ids = skill_dependencies(chain(
         policy_skill_inputs(mandatory=False),
         (data.get('generation_options'),),

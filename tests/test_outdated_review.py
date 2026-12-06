@@ -222,6 +222,23 @@ def test_skill_used_by_an_inherited_level_binds_mandatory_currency(h):
     assert feasibility_token({'input_manifest': after}) != feasibility_token({'input_manifest': before})
 
 
+def test_duty_with_no_issued_definition_keeps_granted_skills_in_review_currency(h):
+    person = h.seed['people'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic legacy duty skill', 'starts_on': '2026-01-01'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': person, 'capability_id': skill['id'],
+        'starts_on': '2026-01-01', 'evidence': 'Synthetic review qualification'})
+    draft = h.shift(legacy_review_draft(h, 'Review with incomplete duty evidence'), people=[person])['workspace']
+    data = h.snapshot(draft)
+    duty, = data['shifts']
+    data = {**data, 'shifts': [{**duty, 'type_snapshot': {}}]}
+    before = manifest(data, include_review=True)
+
+    capabilities = {**data['capabilities'], skill['id']: {**data['capabilities'][skill['id']], 'starts_on': '2026-12-01'}}
+    after = manifest({**data, 'capabilities': capabilities}, include_review=True)
+    assert after['review_token'] != before['review_token']
+    assert feasibility_token({'input_manifest': after}) != feasibility_token({'input_manifest': before})
+
+
 def test_existing_full_fingerprint_submissions_keep_their_review_evidence(h):
     submitted = h.lifecycle(h.shift(h.workspace('Existing submitted rota'))['workspace'], 'submit')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
