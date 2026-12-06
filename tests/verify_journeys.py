@@ -468,7 +468,7 @@ def read_fairness(run):
     name = next(row["display_name"] for row in run.catalogues["people"] if row["id"] == run.staff)
     distribution = section(page, "distribution")
     with page.expect_response(lambda response: "/api/fairness/sessions?" in response.url) as captured:
-        distribution.get_by_role("button", name=re.compile(rf"^{re.escape(name)}: 1 duties\b")).click()
+        distribution.get_by_role("button", name=re.compile(rf"^{re.escape(name)}: 1 duty\b")).click()
     reply = captured.value
     require(reply.ok, "The Fairness drill-down read failed")
     result = reply.json()
