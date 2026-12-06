@@ -1,7 +1,8 @@
 """The remembered catalogue never hides a change: any edit shows on the next read."""
 from collections import OrderedDict
 import pytest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from inspect import getclosurevars
 from types import SimpleNamespace
 
 from packages.contracts.schemas import ROLE_NAMES
@@ -58,15 +59,47 @@ def test_non_rotation_catalogues_keep_the_2000_row_bound(h):
 
 def test_edits_show_immediately_and_unchanged_reads_are_not_resent(h):
     client = h.client('coordinator')
-    first = client.get('/api/catalogues')
+    path = '/api/catalogues?people_scope=department'
+    first = client.get(path)
     tag = first.headers['etag']
-    assert client.get('/api/catalogues', headers={'If-None-Match': tag}).status_code == 304
+    assert client.get(path, headers={'If-None-Match': tag}).status_code == 304
     person = h.configure('people', {'display_name': 'Cache Newcomer'})['record']
-    after = client.get('/api/catalogues', headers={'If-None-Match': tag})
+    after = client.get(path, headers={'If-None-Match': tag})
     assert after.status_code == 200 and any(p['id'] == person['id'] for p in after.json()['people'])
     h.command('coordinator', 'catalogue.bulk_update', {'catalogue': 'people', 'items': [{'id': person['id'], 'revision': person['revision']}], 'set': {'display_name': 'Cache Renamed'}, 'reason': 'Rename'})
-    names = {p['id']: p['display_name'] for p in client.get('/api/catalogues').json()['people']}
+    names = {p['id']: p['display_name'] for p in client.get(path).json()['people']}
     assert names[person['id']] == 'Cache Renamed'
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_programme_membership_labels_stay_private_when_access_expires_during_a_cache_rebuild(h, monkeypatch):
+    moment = datetime(2026, 10, 3, 20, 59, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, lambda: moment)
+    programme = h.configure('programmes', {'name': 'Synthetic programme', 'starts_on': '2026-01-01'})['record']
+    lead = h.seed['people'][0]
+    label = 'Synthetic trainee without a rank'
+    trainee = h.configure('people', {'display_name': label})['record']
+    for person, ends_on in ((lead, '2026-10-04'), (trainee['id'], '2027-01-01')):
+        h.configure('programme_memberships', {'person_id': person, 'programme_id': programme['id'],
+                    'starts_on': '2026-10-01', 'ends_on': ends_on})
+    identity(h, 'expiring_programme_lead', ['programme_lead'], person=lead)
+    client = h.client('expiring_programme_lead')
+    path = '/api/catalogues?include=programme_memberships'
+    allowed = client.get(path)
+    assert allowed.status_code == 200
+    assert {row['person_id']: row['person_name'] for row in allowed.json()['programme_memberships']}[trainee['id']] == label
+
+    endpoint = next(route.endpoint for route in h.app.routes if getattr(route, 'path', None) == '/api/catalogues')
+    cache_state = getclosurevars(endpoint).nonlocals
+    key, = (key for key in cache_state['list_cache'] if key[-1] == 'programme_memberships')
+    moment += timedelta(minutes=2)  # Cross the department's midnight without a write or a role change.
+    with monkeypatch.context() as rebuild:
+        rebuild.setitem(cache_state['list_building'], key, SimpleNamespace(wait=lambda timeout: False))
+        first = client.get(path, headers={'If-None-Match': allowed.headers['etag']})
+    assert first.status_code == 503
+    assert first.json()['error']['code'] == 'CATALOGUE_BUSY'
+    assert label not in first.text
+    assert h.get('expiring_programme_lead', path)['programme_memberships'] == []
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -157,9 +190,10 @@ def test_boot_and_hydrated_catalogues_keep_permissions(h, role):
 
 
 def test_boot_catalogues_keep_live_edits(h):
-    initial = h.get('admin', '/api/catalogues?boot=true')
+    path = '/api/catalogues?boot=true&people_scope=department'
+    initial = h.get('admin', path)
     person = h.configure('people', {'display_name': 'Boot newcomer'})['record']
-    changed = h.get('admin', '/api/catalogues?boot=true&known=' + ','.join(initial['_versions'].values()))
+    changed = h.get('admin', path + '&known=' + ','.join(initial['_versions'].values()))
     assert any(p['id'] == person['id'] for p in changed['people'])
     assert changed['_versions']['people'] != initial['_versions']['people']
 

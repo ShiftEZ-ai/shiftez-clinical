@@ -91,7 +91,8 @@ def test_representative_manifest_and_coupled_salvage_measurement(pg, monkeypatch
     result = {'removals': [], 'additions': [{'shift_id': row['id'], 'participant': {
         'person_id': pg.seed['people'][0], 'start': row['start'], 'end': row['end']}} for row in (first, second)]}
     started, cpu = time.monotonic(), time.process_time()
-    plan = reconcile(current, frozen, result, [0, 1], [])
+    plan = reconcile(current, frozen, result, [0, 1], [],
+                     subset_search_percent=pg.settings.proposal_subset_search_percent)
     measurement = {'people': len(current['people']), 'sessions': len(shifts), 'rules_including_history': len(current['policies']),
         'acquisition': acquisition, 'projection': projection,
         'coupled_reconciliation': {'wall_seconds': time.monotonic() - started, 'cpu_seconds': time.process_time() - cpu,

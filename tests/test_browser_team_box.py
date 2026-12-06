@@ -16,7 +16,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, close_popover, live_server, navigate, open_session, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, open_session, pick_view, route_fetch, sign_in, show_names, view_settings  # noqa: F401
 from .test_browser_rule_catalogue import flag
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
@@ -550,7 +550,12 @@ def test_every_surface_draws_the_same_person_pill(browser, live_server, h, width
             expect(page.locator('.wk-panel .wk-session')).to_be_visible()
         else:
             open_session(page, 'Fictional teaching clinic')
-        looks['panel'] = page.locator('.wk-panel .wk-session .team-box .pchip').first.evaluate(PILL_STYLE)
+        panel_pill = page.locator('.wk-panel .wk-session .team-box .pchip').first
+        looks['panel'] = panel_pill.evaluate(PILL_STYLE)
+        if width == 390:
+            # Keeps the 24 px pill look while still meeting the 44 px phone touch target via ::after (DESIGN.md).
+            hit_h = panel_pill.evaluate("n=>{const r=n.getBoundingClientRect(),a=getComputedStyle(n,'::after');return a.content!=='none'&&a.position==='absolute'?Math.max(r.height,r.height-parseFloat(a.top)-parseFloat(a.bottom)):r.height;}")
+            assert hit_h >= 43.5, hit_h
         page.keyboard.press('Escape')
         if width == 390:
             open_view(page, w, 'Week', layout='Agenda')
@@ -560,5 +565,83 @@ def test_every_surface_draws_the_same_person_pill(browser, live_server, h, width
         open_view(page, w, 'Month')
         month = page.locator('#schedule-view .wk-grid .pchip').first.evaluate(PILL_STYLE)
         assert month[:4] == looks['week'][:4] and month[-1] == '20px', month  # --pill-h-compact, same pill otherwise
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_phone_cell_issue_marker_does_not_cover_first_pill_marker(browser, live_server, h, role):
+    """On a phone, a week cell's 44 px issue-marker tap area grows inward without covering the first pill's own marker
+    or encroaching on the second line, both with and without the selection checkbox (issue 2667)."""
+    person, other = sorted(h.seed['people'][:2])
+    person_name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == person)
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'private_reason': 'Synthetic leave',
+    })
+    w = h.workspace('Phone cell marker tap')
+    created = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[person, other])
+    w = h.lifecycle(created['workspace'], 'validate')['workspace']
+    findings = h.detail(w)['workspace']['validation']['findings']
+    assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == 'error' and not f.get('person_id') for f in findings), findings
+    assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' and f.get('person_id') == person for f in findings), findings
+    context, page = sign_in(browser, live_server, role, viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+    try:
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid', exact=True).click()
+        grid = page.locator('.planner-main .wk-grid')
+        expect(grid).to_be_visible()
+        cell = grid.locator(f'.wk-cell[data-session~="{created["shift_id"]}"]')
+        cell_mark = cell.locator(':scope > .wk-cell-mark > button.iss-mark')
+        first_pill = cell.locator(':scope > .pchip.wk-first')
+        pill_mark = first_pill.locator(':scope > .iss-mark')
+        second_pill = cell.locator(':scope > .pchip:not(.wk-first):not(.gap)')
+        expect(cell_mark).to_be_visible()
+        expect(pill_mark).to_be_visible()
+        expect(second_pill).to_have_count(1)
+        expect(cell.locator(':scope > .wk-check-hit')).to_have_count(1 if role == 'coordinator' else 0)
+        expect(first_pill).to_have_attribute('data-person', person)
+        expect(second_pill).to_have_attribute('data-person', other)
+        pill_mark.scroll_into_view_if_needed()
+        geom = cell.evaluate('''c=>{
+          const cr=c.getBoundingClientRect();
+          const cm=c.querySelector(':scope > .wk-cell-mark > button.iss-mark');
+          const cmr=cm.getBoundingClientRect();
+          const after=getComputedStyle(cm,'::after');
+          const tap={left:cmr.left+parseFloat(after.left),right:cmr.right-parseFloat(after.right),
+            top:cmr.top+parseFloat(after.top),bottom:cmr.bottom-parseFloat(after.bottom)};
+          const first=c.querySelector(':scope > .pchip.wk-first');
+          const pm=first.querySelector(':scope > .iss-mark');
+          const fr=first.getBoundingClientRect(),pmr=pm.getBoundingClientRect();
+          const sr=c.querySelector(':scope > .pchip:not(.wk-first):not(.gap)').getBoundingClientRect();
+          const cx=pmr.left+pmr.width/2,cy=pmr.top+pmr.height/2;
+          const hit=document.elementFromPoint(cx,cy);
+          return {cellRight:cr.right,tap,tapW:tap.right-tap.left,tapH:tap.bottom-tap.top,
+            firstRight:fr.right,pmCenterX:cx,pmRight:pmr.right,secondTop:sr.top,
+            hitInPillMark:!!hit&&(hit===pm||pm.contains(hit)),hitTag:hit?`${hit.tagName}.${hit.className}`:null};
+        }''')
+        assert geom['tapW'] >= 43.5 and geom['tapH'] >= 43.5, geom
+        assert geom['tap']['right'] <= geom['cellRight'] + 0.5, geom
+        assert geom['firstRight'] <= geom['tap']['left'] + 0.5, geom
+        assert geom['pmCenterX'] < geom['tap']['left'], geom
+        assert geom['secondTop'] >= geom['tap']['bottom'] - 0.5, geom
+        assert geom['hitInPillMark'], geom
+        pill_mark.tap()
+        pop = issues_dialog(page)
+        expect(pop).to_be_visible()
+        expect(pop.locator('.iss-pop-title')).to_have_text(person_name)
+        expect(pop).not_to_contain_text(cover['name'])
+        page.keyboard.press('Escape')
+        expect(issues_dialog(page)).to_have_count(0)
+        cell_mark.tap()
+        pop = issues_dialog(page)
+        expect(pop).to_be_visible()
+        expect(pop.locator('.iss-pop-title')).to_contain_text('Clinical review session')
+        expect(pop).to_contain_text(cover['name'])
+        page.keyboard.press('Escape')
+        expect(issues_dialog(page)).to_have_count(0)
     finally:
         context.close()

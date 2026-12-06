@@ -228,11 +228,15 @@ def test_ending_a_rank_says_so_with_undo(browser, live_server, h):
         ranks = section(panel, "Rank")
         ranks.get_by_role("button", name=f"End {rank['name']}").first.click()
         form = page.get_by_role("dialog", name=f"End {rank['name']}")
+        expect(form).to_be_visible()
         form.get_by_label("Reason").fill("Moves to the next year")
         form.get_by_role("button", name="End", exact=True).click()
+        expect(form).to_have_count(0)
         toast = page.locator("#toast-tray .toast").filter(has_text=f"{rank['name']} ends")
         expect(toast).to_be_visible()
-        toast.get_by_role("button", name="Undo").click()
+        undo = toast.get_by_role("button", name="Undo", exact=True)
+        expect(undo).to_be_visible()
+        undo.click()
         expect(page.locator("#toast-tray")).to_contain_text("The earlier dates are back.")
         rows = [r for r in h.get("coordinator", "/api/catalogues")["memberships"] if r["person_id"] == p["id"] and r["category_id"] == rank["id"]]
         assert any(r["ends_on"] is None for r in rows), rows

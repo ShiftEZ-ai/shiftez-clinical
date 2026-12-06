@@ -53,8 +53,8 @@ console.log(JSON.stringify(result));
 def checked_rota(h):
     """The scale department's draft, checked, with its sessions from templates and every kind of finding the walk words:
     a cover gap, a double booking, a leave clash and a rule window before the rota."""
-    w, data, _, _ = scale_department(h)
-    person = next(iter(data['people']))
+    w, _, assignments, _ = scale_department(h)
+    person = assignments[0]['participant']['person_id']
     quota(h, scope={'person_id': person}, starts_on='2026-09-01', ends_on='2026-12-01', window_days=28, amount=0)
     with transaction(h.app.state.engine, write=True) as db:
         workspace = db.get(m.Workspace, w['id'])
