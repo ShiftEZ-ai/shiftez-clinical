@@ -72,6 +72,8 @@ export interface Column<T>{
   /** Group puts a row under one value only: the first in `ordered` (a person's rank in the department's rank order),
    *  else its first (the main area). Filter still matches any of its values. */
   groupFirst?:boolean;
+  /** Fixed unit shown in the column heading and card label (e.g. "hours", "minutes"), leaving edit labels concise. */
+  unit?:string;
   /** Inline editing (click the cell). With several rows selected, the value can go to all of them. */
   edit?:EditSpec<T>;
 }
@@ -1377,6 +1379,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       // One menu per column header (table_menu.ts): sort, filter, group, wrap, hide, move; saved with the view.
       const others=cols.slice(1),at=others.indexOf(c);
       const b=columnHeader({label:c.label,
+        content:c.unit?el('span',{class:'dt-column-label'},c.label,' ',el('span',{class:'dt-col-unit'},`(${c.unit})`)):undefined,
         sort:sortableCols.includes(c)?{dir,set:d=>{v.sort=d?[c.key,d]:null;v.then_sort=[];v.page=0;draw();}}:undefined,
         filter:own&&c.facet&&values(c).length?panel=>panel.append(multiPick(c.label,values(c).map(([x,n])=>({value:x,label:x,hint:c.options?undefined:String(n)})),v.filters[c.key]||[],
           picked=>{if(picked.length)v.filters[c.key]=picked;else delete v.filters[c.key];v.page=0;draw();},'Any').wrap):undefined,
@@ -1386,13 +1389,14 @@ export function dataTable<T>(spec:TableSpec<T>){
         hide:i>0?()=>{v.hidden=[...v.hidden,c.key];draw();}:undefined,
         move:i>0&&others.length>1?{left:at>0,right:at<others.length-1,go:by=>{const keys=orderedCols().slice(1).map(x=>x.key),from=keys.indexOf(c.key),to=from+by;
           [keys[from],keys[to]]=[keys[to],keys[from]];v.order=keys;draw();
-          [...body.querySelectorAll<HTMLElement>('thead .dt-sort')].find(x=>x.firstChild?.textContent===c.label)?.focus({preventScroll:true});}}:undefined,
+          body.querySelector<HTMLElement>(`thead th[data-col="${CSS.escape(c.key)}"] .dt-sort`)?.focus({preventScroll:true});}}:undefined,
         // Read when the menu opens: a resize since this heading was drawn offers it at once, a reset withdraws it.
         get resetWidth(){return v.widths?.[c.key]?()=>{setWidth(c.key,undefined);draw();}:undefined;},
         // D-057: an open column menu stays on this column of this table across a redraw (a late refresh included).
         keep:`[data-table="${CSS.escape(spec.id)}"] thead th[data-col="${CSS.escape(c.key)}"] > .dt-sort`});
       // Its name is the column's alone: the resize separator inside it is a control of its own, named by itself.
-      const th=el('th',{scope:'col',class:cls,'aria-label':c.label||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
+      const headingLabel=c.unit?`${c.label} (${c.unit})`:c.label;
+      const th=el('th',{scope:'col',class:cls,'aria-label':headingLabel||undefined,'data-col':c.key,'data-reorder':i>0&&others.length>1?'':undefined,...(sortableCols.includes(c)?{'aria-sort':on?(dir==='asc'?'ascending':'descending'):'none'}:{})},b,widthGrip(c));
       sized(th,v.widths?.[c.key]);if(i>0&&others.length>1)dragToOrder(th,c);return th;}),
       ...(spec.rowActions||spec.rowButtons?[el('th',{class:'dt-actions-col'},el('span',{class:'sr-only'},'Actions'))]:[]));
     trackWidths(head);
@@ -1520,7 +1524,7 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(c.key===group&&said!==null&&list(c.facet?.(r)).includes(said.trim()))return [];
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
-        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.label),el('dd',{},val)];})),
+        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
       buttons.length?el('div',{class:'dt-card-actions'},...buttons):null),r);
   }
   // A group's heading counts, and its box selects, the whole group on every page, not only the rows on this page.
@@ -1642,9 +1646,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(shownView?.empty){const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));
       body.replaceChildren(empty(shownView.empty[0],shownView.empty[1],every?button(`Show ${every.label.toLowerCase()}`,()=>applyBuiltin(every),'secondary small'):null,'check'));
       pager.replaceChildren();drawn=null;return;}
-    if(!rows.length){const none=total||(filtered&&!!(spec.onFilter||spec.onSearch)),clearable=searching||Object.keys(v.filters).length>0||!!v.conditions;
+    if(!rows.length){
+      const hasFilters=Object.keys(v.filters).length>0||!!v.conditions||!!v.as_of;
+      // Server-side narrowing hides rows beyond `total` only for the mechanisms this table delegates to the server:
+      // a list with `onSearch` alone (like Feedback or Inbox) still holds every unfiltered row in `spec.rows` when not searching.
+      const none=total||(searching&&!!spec.onSearch)||((hasFilters||!!spec.narrowed?.())&&!!spec.onFilter);
+      const clearable=searching||hasFilters;
       const [title,line]=none?['No matching '+spec.noun[1],clearable?optionWords():'Nothing matches this view.']:spec.empty||['Nothing here yet',''];
-      body.replaceChildren(empty(title,line,null,'search'));pager.replaceChildren();drawn=null;return;}
+      const clear=none&&hasFilters?button('Clear filters',()=>{
+        v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.page=0;
+        if(v.as_of)setAsOf('');
+        if(bar.search)bar.search.value='';
+        draw();
+      },'secondary small'):null;
+      body.replaceChildren(empty(title,line,clear,'search'));pager.replaceChildren();drawn=null;return;}
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key)]);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;

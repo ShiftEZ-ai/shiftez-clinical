@@ -33,8 +33,8 @@ def test_person_local_probe_uses_canonical_rest_rule(h):
     rule = h.policy({'kind': 'min_rest', 'hours': 24})
     wish(h, '2026-10-05', kind='prefer_on')
     workspace = h.shift(h.workspace(), people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     original = copy.deepcopy(data)
     reason = declined_wishes(data, evaluate(data))[0]['reasons'][0]
@@ -70,7 +70,7 @@ def test_optional_extra_cover_is_not_reported_as_required(h, kind, extra_cover, 
     extra = {'assignment_type_id': typ} if kind == 'avoid_shift_type' else {}
     row = wish(h, '2026-10-04', kind=kind, **extra)['wish']
     workspace = h.shift(h.workspace(), typ=typ, people=[{'person_id': person, 'overtime': True,
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}])['workspace']
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}])['workspace']
     data = h.snapshot(workspace)
     checked = evaluate(data)
     assert checked['valid'], checked['findings']
@@ -99,7 +99,7 @@ def test_cover_reason_counts_only_the_persons_eligible_presence(h, unavailable):
         data['availability'].append({'id': 'synthetic-absence', 'person_id': person,
                                      'start': participant['start'], 'end': participant['end']})
     else:
-        participant['segments'] = [{'start': participant['start'], 'end': '2026-10-04T09:00:00+03:00'}]
+        participant['segments'] = [{'start': participant['start'], 'end': '2026-10-04T09:00:00+02:00'}]
     # The other person covers the minimum alone; the declined person's envelope is not evidence of cover.
     reasons = declined_wishes(data, evaluate(data))[0]['reasons']
     assert all(reason['kind'] != 'cover' for reason in reasons)
@@ -141,8 +141,8 @@ def test_honoured_incumbent_is_only_competing_when_capacity_requires_replacement
     workspace = h.shift(h.workspace(), people=[other], typ=typ)['workspace']
     if kind == 'prefer_shift_type':
         # A type wish is neutral on a day off; a different duty makes this one genuinely unmet.
-        workspace = h.shift(workspace, start='2026-10-04T16:00:00+03:00',
-                            end='2026-10-04T20:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T16:00:00+02:00',
+                            end='2026-10-04T20:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     original = copy.deepcopy(data)
     receipt = next(row for row in declined_wishes(data, evaluate(data)) if row['wish_id'] == lower['id'])
@@ -159,12 +159,12 @@ def test_incumbents_wish_is_not_displaced_when_another_duty_still_honours_it(h, 
     lower = wish(h, '2026-10-04', kind=kind, points=1, **extra)['wish']
     wish(h, '2026-10-04', kind=kind, points=4, person=other, role='coordinator', **extra)
     workspace = h.shift(h.workspace(), people=[other], typ=typ)['workspace']
-    workspace = h.shift(workspace, start='2026-10-04T12:00:00+03:00', end='2026-10-04T16:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-04T12:00:00+02:00', end='2026-10-04T16:00:00+02:00',
                         people=[other], typ=typ)['workspace']
     if kind == 'prefer_shift_type':
         # A type wish is neutral on a day off; a different duty makes this one genuinely unmet.
-        workspace = h.shift(workspace, start='2026-10-04T16:00:00+03:00',
-                            end='2026-10-04T20:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T16:00:00+02:00',
+                            end='2026-10-04T20:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     receipt = next(row for row in declined_wishes(data, evaluate(data)) if row['wish_id'] == lower['id'])
     assert receipt['reasons'][0]['kind'] == 'tradeoff'
@@ -209,7 +209,7 @@ def test_worker_receipt_survives_apply_review_publication_and_is_private_for_sta
     typ = h.configure('assignment_types', {'name': 'One published place', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
     workspace = h.shift(h.workspace(), people=[], typ=typ)['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                         people=[person], typ=typ)['workspace']
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:
@@ -264,10 +264,10 @@ def test_greedy_receipt_uses_the_canonical_wish_outcomes(h):
     ('avoid_shift_type', {'wanted'}, 0), ('avoid_shift_type', {'different'}, 1),
 ])
 def test_wish_evaluator_preserves_all_kinds_and_local_start_day(kind, types, expected):
-    data = {'organisation': {'timezone': 'Asia/Riyadh'},
+    data = {'organisation': {'timezone': 'Etc/GMT-2'},
             'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-05'},
             'shifts': [{'id': str(i), 'cancelled': False, 'assignment_type_id': typ,
-                        'participants': [{'person_id': 'p', 'start': '2026-10-03T22:00:00Z'}]}
+                        'participants': [{'person_id': 'p', 'start': '2026-10-03T23:00:00Z'}]}
                        for i, typ in enumerate(types)],
             'wishes': [{'id': 'w', 'person_id': 'p', 'first_day': '2026-10-04', 'last_day': '2026-10-05',
                         'kind': kind, 'assignment_type_id': 'wanted'}]}
@@ -287,7 +287,7 @@ def department_declined_wishes():
             return super().__iter__()
 
     shifts, wishes, cover, evidence = CountedShifts(), [], [], []
-    data = {'organisation': {'timezone': 'Asia/Riyadh'},
+    data = {'organisation': {'timezone': 'Etc/GMT-2'},
             'workspace': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'},
             'policies': [], 'people': {}, 'shifts': shifts, 'wishes': wishes}
     for person in range(150):
@@ -302,9 +302,9 @@ def department_declined_wishes():
         for session in range(50):
             sid = f'{day}-{session}'
             shift = {'id': sid, 'cancelled': False, 'assignment_type_id': 'duty', 'type_snapshot': {'name': 'Clinic'},
-                     'start': day + 'T08:00:00+03:00', 'end': day + 'T12:00:00+03:00',
-                     'participants': [{'person_id': str(uuid.UUID(int=session * 3 + i + 1)), 'start': day + 'T08:00:00+03:00',
-                                       'end': day + 'T12:00:00+03:00'} for i in range(3)]}
+                     'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00',
+                     'participants': [{'person_id': str(uuid.UUID(int=session * 3 + i + 1)), 'start': day + 'T08:00:00+02:00',
+                                       'end': day + 'T12:00:00+02:00'} for i in range(3)]}
             shifts.append(shift)
             cover.append({'shift_id': sid, 'required': 3, 'scheduled': 3, 'available_eligible': 3,
                           'start': shift['start'], 'end': shift['end']})
@@ -365,8 +365,8 @@ def test_competitor_must_be_present_during_the_capacity_interval(h, kind, winner
     workspace = h.shift(h.workspace(), people=[other, colleague], typ=typ)['workspace']
     if kind == 'prefer_shift_type':
         # A type wish is neutral on a day off; a different duty makes this one genuinely unmet.
-        workspace = h.shift(workspace, start='2026-10-04T16:00:00+03:00',
-                            end='2026-10-04T20:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T16:00:00+02:00',
+                            end='2026-10-04T20:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     shift = data['shifts'][0]
     # A fourth eligible person keeps the tested interval full without reusing a participant ID.
@@ -379,7 +379,7 @@ def test_competitor_must_be_present_during_the_capacity_interval(h, kind, winner
     source = next(p for p in shift['participants'] if p['person_id'] == colleague)
     clone = {**copy.deepcopy(source), 'id': str(uuid.uuid4()), 'person_id': fourth}
     shift['participants'].append(clone)
-    gap_start, gap_end = '2026-10-04T10:00:00+03:00', '2026-10-04T11:30:00+03:00'
+    gap_start, gap_end = '2026-10-04T10:00:00+02:00', '2026-10-04T11:30:00+02:00'
     gap = [{'start': shift['start'], 'end': gap_start}, {'start': gap_end, 'end': shift['end']}]
     incumbent = next(p for p in shift['participants'] if p['person_id'] == other)
     # Everyone reserves the whole duty; one person has an explicit off-cover gap in the tight interval.
@@ -420,7 +420,7 @@ def test_off_winner_is_not_attributed_when_it_cannot_replace_required_cover(h, m
     extra = {'assignment_type_id': typ} if kind == 'avoid_shift_type' else {}
     lower = wish(h, '2026-10-04', kind=kind, points=1, **extra)['wish']
     wish(h, '2026-10-04', kind=kind, points=4, person=other, role='coordinator', **extra)
-    first, last = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    first, last = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': person, 'start': first, 'end': last,
                      'participation': 'staff' if constraint == 'capability' else 'supervisor'}]
     if constraint == 'supervision':
@@ -475,7 +475,7 @@ def test_on_winner_is_not_attributed_when_replacement_loses_required_cover(h, ki
     extra = {'assignment_type_id': typ} if kind == 'prefer_shift_type' else {}
     lower = wish(h, '2026-10-04', kind=kind, points=1, **extra)['wish']
     higher = wish(h, '2026-10-04', kind=kind, points=4, person=other, role='coordinator', **extra)['wish']
-    first, last = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    first, last = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': other, 'start': first, 'end': last,
                      'participation': 'staff' if constraint == 'capability' else 'supervisor'}]
     if constraint == 'supervision':
@@ -486,8 +486,8 @@ def test_on_winner_is_not_attributed_when_replacement_loses_required_cover(h, ki
     workspace = h.shift(h.workspace(), people=participants, typ=typ)['workspace']
     if kind == 'prefer_shift_type':
         # A type wish is neutral on a day off; another duty makes this one genuinely unmet.
-        workspace = h.shift(workspace, start='2026-10-04T16:00:00+03:00',
-                            end='2026-10-04T20:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T16:00:00+02:00',
+                            end='2026-10-04T20:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     if constraint == 'supervision':
         assert next(p for p in data['shifts'][0]['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == other

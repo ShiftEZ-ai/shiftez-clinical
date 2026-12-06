@@ -328,9 +328,13 @@ class ImporterV34Tests(unittest.TestCase):
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
             ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
+            ('release merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
             ('preview push', 'push', 'refs/heads/preview', True, {}, full),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
             ('default branch push', 'push', 'refs/heads/dev', True, {}, full),
+            ('failed browser', 'push', 'refs/heads/dev', True, {'browser': 'failure'}, full),
+            ('skipped browser', 'push', 'refs/heads/dev', True,
+             {'browser': 'skipped'}, full - {'browser'}),
             ('dispatch', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
             ('admitted nightly', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
             ('declined nightly', 'schedule', 'refs/heads/dev', False, {}, {'nightly-budget', 'ci-gate'}),
@@ -346,6 +350,9 @@ class ImporterV34Tests(unittest.TestCase):
             queue_run = label == 'queue landing' and default == 'main'
             if label == 'queue landing' and not queue_run:
                 expected = full
+            merge_base = 'refs/heads/release/v1.2.3' if label == 'release merge group' else 'refs/heads/' + default
+            if default == 'main' and label in {'merge group', 'default branch push'}:
+                expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
 
@@ -368,6 +375,12 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
+                        "github.event_name == 'push'": event == 'push',
+                        "github.event_name == 'merge_group'": event == 'merge_group',
+                        "github.event.merge_group.base_ref == 'refs/heads/main'": (
+                            event == 'merge_group' and merge_base == 'refs/heads/main'
+                        ),
+                        "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "github.event_name != 'schedule'": event != 'schedule',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
                         "github.event.repository.private": False,
@@ -377,6 +390,7 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
                         "needs.checks.outputs.queue_run == ''": not queue_run,
+                        "needs.browser.result == 'success'": results.get('browser') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
                         "needs.checks.outputs.pr_unit_only != 'true'": not unit_only,
@@ -405,6 +419,10 @@ class ImporterV34Tests(unittest.TestCase):
         expected = {
             'ci.yml': {
                 'group': '${{ github.workflow }}-' + pr_ref,
+                'cancel-in-progress': pr_only,
+            },
+            'ci-toolchain.yml': {
+                'group': "ci-toolchain-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
                 'cancel-in-progress': pr_only,
             },
             'working-policy.yml': {
@@ -678,6 +696,11 @@ class ImporterV34Tests(unittest.TestCase):
             if name == 'ci.yml':
                 self.assertIn("github.event_name == 'schedule'", jobs['nightly-budget']['if'])
                 runner_jobs.remove('nightly-budget')
+                coverage_if = jobs['browser-coverage']['if']
+                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", coverage_if)
+                self.assertIn("github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'", coverage_if)
+                self.assertNotIn("pull_request", coverage_if)
+                runner_jobs.remove('browser-coverage')
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
@@ -720,10 +743,10 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
     def test_pipeline_limits_follow_hosted_measurements(self):
-        # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
+        # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [44114266718, 44131154009])
+        self.assertCountEqual(source_runs, [47207812846, 47210019795])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
@@ -767,8 +790,9 @@ class ImporterV34Tests(unittest.TestCase):
             if name == 'ci.yml':
                 # A label added by a person must not start a new run and cancel the running one, and marking a
                 # draft ready must not run the same head again (drafts already run CI on opened and synchronize).
+                # Edits must recheck the pull request body.
                 self.assertEqual(doc['on']['pull_request']['types'],
-                                 ['opened', 'synchronize', 'reopened'])
+                                 ['opened', 'synchronize', 'reopened', 'edited'])
                 self.assertEqual(jobs['nightly-budget']['permissions'], {'actions': 'read', 'contents': 'read'})
                 self.assertEqual(jobs['checks']['needs'], 'nightly-budget')
                 plan = next(step for step in jobs['checks']['steps'] if step.get('id') == 'plan')

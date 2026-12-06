@@ -156,7 +156,7 @@ def test_preview_and_commit_use_shared_rotation_leave_findings(timeline, policy,
     h.configure("rotation_types", {"name": typ["name"], "starts_on": typ["starts_on"], "leave_policy": policy},
                 typ["id"], typ["revision"])
     h.command("coordinator", "availability.record", {"person_id": value["person_id"], "kind": "off_duty",
-        "start": "2026-10-03T00:00:00+03:00", "end": "2026-10-04T00:00:00+03:00", "private_reason": REASON})
+        "start": "2026-10-03T00:00:00+02:00", "end": "2026-10-04T00:00:00+02:00", "private_reason": REASON})
     preview = check(h, value)
     assert preview["can_apply"] is allowed
     assert [f["code"] for f in preview["conflicts"]] == ([code] if code else [])

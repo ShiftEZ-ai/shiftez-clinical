@@ -16,7 +16,7 @@ def test_event_attendance_access_change_stales_only_blocking_generation(h, tmp_p
     day = '2026-10-01' if ended else '2026-10-04'
     if blocks is not None:
         event(h, event_type(h, blocks_duties=blocks, default_audience={'roles': ['approver']}),
-            start=f'{day}T09:00:00+03:00', end=f'{day}T10:00:00+03:00')
+            start=f'{day}T09:00:00+02:00', end=f'{day}T10:00:00+02:00')
     grant = {'identity_id': staff, 'role': 'approver', 'starts_on': '2020-01-01',
              'reason': 'Synthetic event audience access'}
     binding = None
@@ -27,8 +27,8 @@ def test_event_attendance_access_change_stales_only_blocking_generation(h, tmp_p
         disabled = h.command('admin', 'identity.disable', {'reason': 'Temporarily disable event attendance'},
             staff, identity_revision)['record']
         identity_revision = disabled['revision']
-    workspace = h.shift(h.workspace(start=day), start=f'{day}T08:00:00+03:00',
-        end=f'{day}T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(h.workspace(start=day), start=f'{day}T08:00:00+02:00',
+        end=f'{day}T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(workspace)
     shift = before['shifts'][0]
     job = completed_proposal(h, workspace, [{'shift_id': shift['id'], 'participant': {

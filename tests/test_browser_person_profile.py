@@ -84,11 +84,11 @@ def related(h, programme_role='admin'):
     h.configure('programme_calendar_entries', {'name': 'Profile academic block', 'kind': 'academic_block',
                                               'programme_id': programme['id'], **dates})
     h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-              'start': f'{day(2)}T09:00:00+03:00', 'end': f'{day(2)}T12:00:00+03:00', 'private_reason': PRIVATE})
-    request = h.command('staff', 'request.create', {'person_id': a, 'start': f'{day(1)}T09:00:00+03:00',
-                        'end': f'{day(1)}T11:00:00+03:00', 'private_reason': 'Profile request reason', 'kind': 'leave'})['record']
-    h.command('coordinator', 'request.create', {'person_id': b, 'start': f'{day(2)}T09:00:00+03:00',
-              'end': f'{day(2)}T11:00:00+03:00', 'private_reason': 'Other person private request', 'kind': 'meeting'})
+              'start': f'{day(2)}T09:00:00+02:00', 'end': f'{day(2)}T12:00:00+02:00', 'private_reason': PRIVATE})
+    request = h.command('staff', 'request.create', {'person_id': a, 'start': f'{day(1)}T09:00:00+02:00',
+                        'end': f'{day(1)}T11:00:00+02:00', 'private_reason': 'Profile request reason', 'kind': 'leave'})['record']
+    h.command('coordinator', 'request.create', {'person_id': b, 'start': f'{day(2)}T09:00:00+02:00',
+              'end': f'{day(2)}T11:00:00+02:00', 'private_reason': 'Other person private request', 'kind': 'meeting'})
     return request
 
 

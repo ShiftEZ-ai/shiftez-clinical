@@ -60,7 +60,7 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         options = dialog.get_by_label('Role', exact=True).locator('option')
         expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
-        expect(dialog.locator('.dialog-head p')).to_have_text('')
+        expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
         dialog.get_by_role('button', name='Give role', exact=True).click()
@@ -230,7 +230,7 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
     """Review maintenance item 3 (security): sign out of account A, sign in as another organisation's admin (B) in the same
     tab, open Access: B's own read is made and drawn, and none of A's identities or role bindings appear."""
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name='Other hospital', timezone='Asia/Riyadh', week_start=6)
+        org = m.Organisation(name='Other hospital', timezone='Etc/GMT-2', week_start=6)
         db.add(org); db.flush()
         dept = m.Department(organisation_id=org.id, name='Elsewhere')
         db.add(dept); db.flush()

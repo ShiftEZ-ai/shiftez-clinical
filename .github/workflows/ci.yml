@@ -978,12 +978,86 @@ jobs:
         if files:
             os.execlp("python", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *files)
         PY
+  browser-coverage:
+    name: Browser coverage
+    needs: [checks, browser]
+    if: >-
+      always() && !cancelled() && needs.checks.result == 'success' &&
+      needs.browser.result == 'success' &&
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: .
+    steps:
+    - name: Require GitHub-hosted execution
+      env:
+        HOSTED_KIND: ${{ runner.environment }}
+      working-directory: .
+      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ needs.checks.outputs.candidate_sha }}
+        path: candidate
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Load artifact transport from the workflow commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.workflow_sha }}
+        path: .artifact-transport
+        sparse-checkout: |
+          .github/scripts
+          ci
+        persist-credentials: false
+        submodules: false
+        lfs: false
+    - name: Download the exact Checks plan and browser shard artifacts
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ATTEMPT: ${{ needs.checks.outputs.artifact_attempt }}
+      run: |
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
+          --artifact "ci-plan-$ARTIFACT_ATTEMPT" .browser-evidence/plan
+        python3 -I .artifact-transport/.github/scripts/ci_artifacts.py --trusted-controls .artifact-transport \
+          --reports .browser-evidence/shards --report-suite browser
+    - name: Generate browser coverage from the planned browser shards
+      run: |
+        python3 -I - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+
+        path = Path('.browser-evidence/plan/shard-plan.json')
+        plan = json.loads(path.read_bytes())
+        assert plan['sha'] == os.environ['GITHUB_SHA'], 'The browser plan differs from the candidate'
+        plan['suites'] = {'browser': plan['suites']['browser']}
+        path.write_text(json.dumps(plan), encoding='utf-8')
+        PY
+        python3 -I candidate/.github/scripts/latest_reports.py .browser-evidence/shards --plan .browser-evidence/plan/shard-plan.json
+        python3 -I candidate/scripts/ui_coverage_map.py .browser-evidence/shards .run/ui-coverage --head "$GITHUB_SHA"
+    - name: Match browser coverage to the candidate
+      run: python3 -I -c 'import json, os; assert json.load(open(".run/ui-coverage/coverage.json"))["head"] == os.environ["GITHUB_SHA"]'
+    - name: Keep the browser coverage map
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ui-coverage-${{ github.run_attempt }}
+        path: .run/ui-coverage/
+        if-no-files-found: error
+        retention-days: 7
 'on':
   pull_request:
     types:
     - opened
     - synchronize
     - reopened
+    - edited
   merge_group:
     types:
     - checks_requested

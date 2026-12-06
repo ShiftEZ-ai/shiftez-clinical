@@ -329,7 +329,8 @@ def reason(page, text, label):
 
 def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, live_server, h):
     flag(h, legacy=False)
-    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}})])
+    rule = v2_rule(h, 'allocation_order', [line({'session_priority': {'value': 10, 'level': 'medium'}},
+        settings={'allocation_preference': {'first_trainee_places': True}})])
     first = rule['definition']['rule']['lines'][0]['id']
     context, page = themed(browser, live_server, 'coordinator')
     try:
@@ -337,11 +338,16 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         panel = page.locator('.rc-line-panel')
         panel.get_by_role('button', name='Edit…', exact=True).click()
         settings = page.get_by_role('dialog', name='Allocation order settings', exact=True)
-        control = settings.locator('.rc-line-setting').filter(has_text='Fill first trainee places')
+        control = settings.locator('.rc-line-setting').filter(has_text='Trainee place with each supervisor')
         control.get_by_role('radio', name='Own value', exact=True).click()
-        control.get_by_role('checkbox', name='Fill first trainee places', exact=True).check()
+        place_number = control.get_by_role('spinbutton', name='Trainee place with each supervisor', exact=True)
+        expect(place_number).to_have_value('1')
+        place_number.fill('2')
+        counting = settings.locator('.rc-line-setting').filter(has_text='Count trainee placements')
+        counting.get_by_role('radio', name='Own value', exact=True).click()
+        counting.get_by_role('combobox', name='Count trainee placements', exact=True).select_option('distinct_trainees')
         settings.get_by_role('button', name='Keep', exact=True).click()
-        expect(panel.locator('.rc-lp-settings')).to_contain_text('Fill first trainee places')
+        expect(panel.locator('.rc-lp-settings')).to_contain_text('Trainee place with each supervisor')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True).click()
@@ -352,7 +358,8 @@ def test_allocation_order_line_saves_the_first_trainee_places_setting(browser, l
         proposals = h.get('coordinator', '/api/policies?status=proposed')['policies']
         [saved] = [row for proposal in proposals for row in proposal['definition']['rule'].get('lines', [])
                    if row['id'] == first]
-        assert saved['settings']['allocation_preference']['first_trainee_places'] is True
+        assert saved['settings']['allocation_preference']['trainee_place'] == 2
+        assert saved['settings']['allocation_preference']['count'] == 'distinct_trainees'
     finally:
         context.close()
 

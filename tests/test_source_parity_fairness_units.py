@@ -84,8 +84,8 @@ def test_distribution_units_reach_fairness_and_person_api_profiles(h, distributi
                     {'person_id': person}, severity='advisory')
     workspace = h.workspace(start='2026-10-05', end='2026-10-19')
     for day in (5, 6):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[person, partner])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[person, partner])['workspace']
     dashboard = h.get('coordinator', '/api/fairness/goals?workspace_id=' + workspace['id'])
     profile = h.get('coordinator', f"/api/people/{person}/fairness?workspace_id={workspace['id']}")
     for response in (dashboard, profile):

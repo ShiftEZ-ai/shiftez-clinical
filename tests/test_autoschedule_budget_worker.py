@@ -16,6 +16,7 @@ from apps.api import models as m
 from apps.api.db import DatabaseWriteTimeout, make_engine, retry_write, transaction
 from apps.worker import main as worker
 from packages.domain import cp_sat, solver_control
+from packages.domain.input_manifest import digest
 from packages.domain.solver_control import SolverControl
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.time import aware
@@ -999,7 +1000,14 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
     job_id = job['id']
     heartbeat_saved = threading.Event()
     checkpoint_job, generate, solve = worker.checkpoint_job, cp_sat.generate, SolverControl.solve
+    recover_saved = worker.recover_saved_checkpoint
     checkpoints, terminal = [], []
+
+    def recover_before_write(db_job, terminal_result):
+        from sqlalchemy.orm import object_session
+
+        assert 'rota_write' not in object_session(db_job).connection().info
+        return recover_saved(db_job, terminal_result)
 
     def capture_write(db, claim, state, **kwargs):
         alive = checkpoint_job(db, claim, state, **kwargs)
@@ -1078,6 +1086,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
     expected = 'candidate_feasible' if recovered else error_status
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
     monkeypatch.setattr(worker, 'checkpoint_job', capture_write)
+    monkeypatch.setattr(worker, 'recover_saved_checkpoint', recover_before_write)
     monkeypatch.setattr(cp_sat, 'generate', generate_error)
     monkeypatch.setattr(SolverControl, 'solve', fail_completion)
     if ending == 'lease':
@@ -1411,7 +1420,7 @@ def test_housekeeping_throttle_follows_live_engines_not_recycled_ids(h, monkeypa
 
 
 @pytest.mark.parametrize('instant', [
-    '2026-10-03T20:59:59.999999+00:00', '2026-10-03T21:00:00+00:00',
+    '2026-10-03T21:59:59.999999+00:00', '2026-10-03T22:00:00+00:00',
     '2026-10-03T23:59:59.999999+00:00', '2026-10-04T00:00:00+00:00',
 ])
 def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatch, instant):
@@ -1879,6 +1888,9 @@ def test_checkpointed_finish_retains_only_non_error_stops(budget_h, error, stop_
         row = db.get(m.Job, job_id)
         assert (row.resume_state is not None and row.resume_checkpoint is not None) is kept
         assert ('resume_available' in (row.result or {})) is kept
+        if kept:
+            retained = {key: value for key, value in row.result.items() if key != 'resume_available'}
+            assert row.input_snapshot['generation_manifest']['result']['hash'] == digest(retained)
 
 
 @pytest.mark.parametrize('invalidate', ['inputs', 'permission'])

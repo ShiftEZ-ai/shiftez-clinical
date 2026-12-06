@@ -121,7 +121,7 @@ def test_day_headers_tools_menu_and_footer_say_each_thing_once(browser, live_ser
         expect(grid.locator('.wk-head .wk-day').filter(has_text='Published')).to_have_count(0)
         expect(grid.get_by_role('columnheader', name=re.compile('published, read-only$'))).not_to_have_count(0)
         expect(grid.locator('.wk-corner').first).to_have_text('Service')
-        expect(page.locator('.app-footer')).not_to_contain_text('Asia/Riyadh')
+        expect(page.locator('.app-footer')).not_to_contain_text('Etc/GMT-2')
         page.get_by_role('button', name='Rota tools', exact=True).click()
         menu = page.get_by_role('menu', name='Rota tools')
         expect(menu).to_be_visible()
@@ -246,7 +246,7 @@ def test_an_undated_year_link_opens_where_it_is_and_the_draft_list_shows_dates_w
     # A rota published for today's week (the audit's case), and a draft months later.
     now = date.fromisoformat(today())
     current = h.shift(h.workspace('This week', now.isoformat(), (now + timedelta(days=7)).isoformat()),
-                      f'{now.isoformat()}T08:00:00+03:00', f'{now.isoformat()}T12:00:00+03:00', people=[h.seed['people'][0]])['workspace']
+                      f'{now.isoformat()}T08:00:00+02:00', f'{now.isoformat()}T12:00:00+02:00', people=[h.seed['people'][0]])['workspace']
     h.publish(current)
     later = h.workspace('Far away draft', (now + timedelta(days=120)).isoformat(), (now + timedelta(days=127)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -313,7 +313,7 @@ def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_ser
     w = h.workspace('Big copy draft', '2026-10-18', '2026-10-25')
     for i in range(101):
         day, hour = 18 + i % 7, 6 + i // 7  # 101 sessions, at most one per hour per day
-        w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+03:00', f'2026-10-{day}T{hour:02}:30:00+03:00', people=[])['workspace']
+        w = h.shift(w, f'2026-10-{day}T{hour:02}:00:00+02:00', f'2026-10-{day}T{hour:02}:30:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         show(page, f"schedule/week/2026-10-18?edit={w['id']}")
@@ -379,8 +379,8 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
     double booking with the one evaluator (clashesOf): an absence overlapping a session is not one."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Unchecked draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+03:00',
-              'end': '2026-10-20T10:00:00+03:00', 'kind': 'actual_absence', 'private_reason': 'Fictional appointment'})
+    h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+02:00',
+              'end': '2026-10-20T10:00:00+02:00', 'kind': 'actual_absence', 'private_reason': 'Fictional appointment'})
     flags = h.detail(d)['shifts'][0].get('double_booking_conflicts') or []
     assert flags and all(f['code'] != 'TIME_OVERLAP' for f in flags), flags
     context, page = sign_in(browser, live_server, 'approver')
@@ -860,5 +860,26 @@ def test_phone_month_header_stays_in_its_grid_under_the_toolbar(browser, live_se
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
         for i in range(nav.count()):
             assert nav.nth(i).evaluate(IN_SIGHT), f'The period row is covered: {nav.nth(i).inner_text() or nav.nth(i).get_attribute("aria-label")}'
+    finally:
+        context.close()
+
+
+def test_new_rota_appears_once_on_every_schedule_view(browser, live_server, h):
+    """S-19: without a draft, New rota appears exactly once on Day, Week, Coverage and Month — in the empty state when
+    a view is empty (never duplicated in the toolbar) and in the toolbar when sessions are present."""
+    october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        # Empty period across all four views: one New rota in the empty state, none in the toolbar.
+        for slug, label in (('day', 'Day'), ('week', 'Week'), ('coverage', 'Coverage'), ('month', 'Month')):
+            show(page, f'schedule/{slug}/2028-04-10?edit=none')
+            expect(view(page, label).locator('.empty-state').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(0)
+            expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+        # Populated published period across all four views: one New rota in the toolbar (12 Oct has published sessions).
+        for slug in ('day', 'week', 'coverage', 'month'):
+            show(page, f'schedule/{slug}/2026-10-12?edit=none')
+            expect(page.locator('.planner-toolbar').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
+            expect(page.locator('#main').get_by_role('button', name='New rota', exact=True)).to_have_count(1)
     finally:
         context.close()

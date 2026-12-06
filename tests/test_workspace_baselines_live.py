@@ -126,7 +126,7 @@ def test_live_time_change_refuses_publication_without_an_earlier_snapshot_assert
     draft = h.lifecycle(h.lifecycle(draft, "submit")["workspace"], "approve", "approver")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         setattr(db.get(m.Organisation, h.seed["organisation_id"]), field, value)
-    assert h.lifecycle(draft, "publish", status=409)["error"]["code"] == "STALE_APPROVAL"
+    assert h.lifecycle(draft, "publish", status=409)["error"]["code"] == "STALE_INPUTS"
 
 
 @BACKENDS

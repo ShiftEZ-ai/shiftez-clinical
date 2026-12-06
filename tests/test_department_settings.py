@@ -127,7 +127,7 @@ def test_settings_are_audited_stale_safe_and_preserve_publications(request, data
     h = request.getfixturevalue(database)
     publication = h.publish(h.shift(h.workspace())['workspace'])
     w = h.shift(h.workspace('Next week', start='2026-10-11', end='2026-10-18'),
-        start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+        start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     w = h.lifecycle(h.lifecycle(w, 'submit')['workspace'], 'approve', 'approver')['workspace']
     before = h.get('admin', '/api/me')
     org, dept = before['organisation'], before['department']
@@ -143,7 +143,7 @@ def test_settings_are_audited_stale_safe_and_preserve_publications(request, data
     saved = h.command('admin', 'department.settings', payload, dept['id'], org['revision'])
     assert saved['organisation']['input_revision'] == org['input_revision'] + 1
     assert saved['organisation']['timezone'] == 'UTC' and saved['organisation']['week_start'] == 0
-    assert h.lifecycle(w, 'publish', status=409)['error']['code'] == 'STALE_APPROVAL'
+    assert h.lifecycle(w, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
     h.command('admin', 'department.settings', payload, dept['id'], org['revision'], status=409)
     payload['department_revision'] = saved['department']['revision']
     unchanged = h.command('admin', 'department.settings', payload, dept['id'], saved['organisation']['revision'])
@@ -264,7 +264,7 @@ def test_weekend_days_are_one_audited_department_setting_that_leaves_rotas_alone
     assert dept['weekend_days'] == [4, 5]
     assert dept['operating_calendar_id'] is not None
     w = h.shift(h.workspace('Weekend check', start='2026-10-11', end='2026-10-18'),
-        start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+        start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     w = h.lifecycle(h.lifecycle(w, 'submit')['workspace'], 'approve', 'approver')['workspace']
     org = h.get('admin', '/api/me')['organisation']
     payload = {'department_name': dept['name'], 'department_revision': dept['revision'], 'organisation_name': org['name'],

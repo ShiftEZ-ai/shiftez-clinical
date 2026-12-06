@@ -25,16 +25,16 @@ def switch_account(page, role):
 def test_people_leave_does_not_follow_a_coordinator_into_an_auditor_session(browser, live_server, h):
     h.shift(h.workspace("Private leave cache journey"))
     h.command("coordinator", "availability.record", {
-        "person_id": h.seed["people"][0], "start": "2026-10-04T08:00:00+03:00",
-        "end": "2026-10-04T12:00:00+03:00", "kind": "actual_absence",
+        "person_id": h.seed["people"][0], "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00", "kind": "actual_absence",
         "private_reason": "Fictional private reason",
     })
     typ = h.configure('leave_types', {'name': 'Assignable leave', 'short_code': 'ASGN',
                                      'counts_as_unavailable': False})['record']
     for person_id, type_id in ((h.seed['people'][1], typ['id']), (h.seed['people'][2], None)):
         row = h.command('coordinator', 'availability.record', {
-            'person_id': person_id, 'start': '2026-10-04T08:00:00+03:00',
-            'end': '2026-10-04T12:00:00+03:00', 'kind': 'actual_absence', 'leave_type_id': type_id, 'private_reason': 'Synthetic absence reason',
+            'person_id': person_id, 'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00', 'kind': 'actual_absence', 'leave_type_id': type_id, 'private_reason': 'Synthetic absence reason',
         })['record']
         if type_id is None:
             h.command('coordinator', 'availability.retract', {'reason': 'Synthetic retraction'}, row['id'], row['revision'])

@@ -1,7 +1,7 @@
 """Proposed closures: sessions whose usual people are all away are listed for review and close only on apply."""
 import json
 from copy import deepcopy
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -10,8 +10,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.recurrence import closure_proposal
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import prepare_assignment_trials
+from tests.conftest import TEST_ZONE
 from tests.governance_support import identity, second_department
 from tests.test_event_calendar import event_row
 from tests.test_planning_groups_drafts import integrated, private
@@ -133,6 +134,31 @@ def assert_pooled_closure(h, *, peer, minimum, gap):
     assert bool(gaps) is gap
     assert all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
     assert not any(f.get('rule_id') == individual['id'] for f in checked['findings'])
+
+
+def closed_and_submitted(h):
+    """A draft whose two proposed sessions are closed through the proposal, plus one staffed session, submitted."""
+    one, two, three = h.seed['people']
+    templates = [series(h, 'Synthetic Monday list', 0, [one], 0), series(h, 'Synthetic Tuesday list', 1, [two], 1)]
+    away_all_week(h, one)
+    away_all_week(h, two)
+    w = h.workspace()
+    for row in templates:
+        w = materialise(h, row, w)
+    w = h.shift(w, '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00', people=[three])['workspace']
+    ids = [row['shift_id'] for row in h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']]
+    assert len(ids) == 2
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'action': 'cancel', 'reason': REASON,
+        'shift_ids': ids}, revision=w['revision'])['workspace']
+    return h.lifecycle(w, 'submit')['workspace'], ids
+
+
+def test_the_approver_reads_every_closed_session_with_its_reason(h):
+    w, ids = closed_and_submitted(h)
+    read = h.get('approver', '/api/workspaces/' + w['id'])
+    assert read['workspace']['status'] == 'submitted'
+    closed = {row['id']: row['cancellation_reason'] for row in read['shifts'] if row['cancelled']}
+    assert closed == dict.fromkeys(ids, REASON)
 
 
 def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h):
@@ -333,8 +359,11 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     person = h.seed['people'][0]
     away_all_week(h, person)
     w = materialise(h, series(h, 'Synthetic morning occurrence', 0, [person], 0))
+    [morning] = h.detail(w)['shifts']
+    morning_end = aware(morning['end'])
     w = materialise(h, series(h, 'Synthetic later occurrence', 2, [person], 0), w)
-    peer = h.shift(w, '2026-10-05T10:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[])['shifts'][0]
+    peer = h.shift(w, (morning_end - timedelta(hours=2)).isoformat(),
+                   (morning_end + timedelta(hours=2)).isoformat(), people=[])['shifts'][0]
     captured = []
     acquire = snapshots.workspace_shifts
 
@@ -352,5 +381,34 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     monkeypatch.setattr(input_manifest, 'manifest', unused)
     url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
     [proposed] = h.get('coordinator', url)['sessions']
-    assert captured == [((aware('2026-10-05T00:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
+    assert captured == [((local_midnight(date(2026, 10, 5), TEST_ZONE), morning_end),
                          {proposed['shift_id'], peer['id']})]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_coverage_window_reads_database_sessions_and_ignores_whole_rota_edit_inputs(h):
+    from apps.api import snapshots
+
+    draft = h.workspace()
+    inside = h.shift(draft, people=[])
+    outside_service = h.configure('services', {'name': 'Outside coverage window',
+        'starts_on': draft['starts_on']})['record']['id']
+    outside = h.command('coordinator', 'shift.create', {
+        'workspace_id': draft['id'], 'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [outside_service],
+        'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00',
+    }, revision=inside['workspace']['revision'])
+    window = (aware('2026-10-04T08:00:00+03:00'), aware('2026-10-04T12:00:00+03:00'))
+    options = dict(include_objectives=False, include_fairness=False, include_manifest=False)
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        edit_sources = {}
+        complete = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources, **options)
+        assert set(complete['focus_ids']) == {inside['shift_id'], outside['shift_id']}
+        assert outside_service in complete['services']
+        db.info['_prepared_shift_edit'] = (workspace.id, [
+            row for row in complete['shifts'] if row['id'] == outside['shift_id']])
+        bounded = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources,
+                                            coverage_window=window, **options)
+    assert bounded['focus_ids'] == [inside['shift_id']]
+    assert outside_service not in bounded['services']

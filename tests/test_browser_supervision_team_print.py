@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.postgres]
 def test_personal_team_print_preserves_names_ranks_and_times(browser, live_server, h, width):
     trainee, supervisor, unrelated = h.seed['people']
     identity(h, 'synthetic_print_supervisor', ['staff'], supervisor)
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace(), typ=supervision_type(h), people=[
         {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'},

@@ -19,7 +19,7 @@ from .test_browser_fairness_dashboard import october, section
 from .test_browser_fair_share_dials import fair_share_rule
 
 pytestmark = pytest.mark.browser
-DAY = '2026-10-{:02d}T{}:00+03:00'
+DAY = '2026-10-{:02d}T{}:00+02:00'
 
 
 def supervised_october(h):

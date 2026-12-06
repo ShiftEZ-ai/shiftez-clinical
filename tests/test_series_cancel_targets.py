@@ -18,7 +18,7 @@ def test_one_sided_conflict_cancels_only_its_duty_and_undo_preserves_other(h, ki
     w = made['workspace']
     if kind == 'unavailable':
         h.command('coordinator', 'availability.record', {'person_id': own, 'kind': 'recorded_leave',
-            'start': '2026-10-05T09:00:00+03:00', 'end': '2026-10-05T10:00:00+03:00',
+            'start': '2026-10-05T09:00:00+02:00', 'end': '2026-10-05T10:00:00+02:00',
             'private_reason': 'Private fictional absence'})
     else:
         _, _, cohort = programme(h)

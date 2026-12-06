@@ -430,7 +430,7 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
     kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
     reason = 'Synthetic leave note'
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+02:00', 'end': '2026-10-04T20:00:00+02:00',
               'private_reason': reason})
     context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
     try:
@@ -525,7 +525,7 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
     typ = clinic(h)
     w = h.workspace('Long rota', '2026-10-07', '2027-01-08')
     for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
-        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][person]], typ=typ)['workspace']
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[h.seed['people'][person]], typ=typ)['workspace']
     h.lifecycle(w, 'validate')
     context, page = sign_in(browser, live_server, 'coordinator')
     reads = sessions_reads(page)

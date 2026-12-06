@@ -23,7 +23,7 @@ SENTENCE = 'Weekend UCC evenings need a 2nd Consultant'
 def two_gaps(h, name):
     """A draft with two empty sessions, the cause's two places to fill."""
     w = h.shift(h.workspace(name), people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     return w, [s['id'] for s in sorted(h.detail(w)['shifts'], key=lambda s: s['start'])]
 
 
@@ -278,6 +278,46 @@ def test_no_eligible_people_offers_who_can_work_it_and_where_names_the_chips(bro
         expect(row.get_by_role('button', name='Who can work it', exact=True)).to_be_visible()
         expect(row.get_by_role('button', name=re.compile(r'^Assign'))).to_have_count(0)
         expect(row.locator('.fix-fill-box')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_mandatory_breach_offers_find_a_replacement_in_fix_list(browser, live_server, h):
+    """A mandatory session safety breach (such as minimum rest) offers Find a replacement directly on its Fix list row
+    and opens the session replacement picker for that colleague, while keeping Change the rule… under Show evidence."""
+    w = h.workspace('Fix list mandatory replacement', '2026-10-04', '2026-10-11')
+    person = h.seed['people'][0]
+    w = h.shift(w, start='2026-10-04T20:00:00+03:00', end='2026-10-05T08:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T16:00:00+03:00', people=[person])['workspace']
+    s1, s2 = [s['id'] for s in sorted(h.detail(w)['shifts'], key=lambda s: s['start'])]
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        body = serve(page, w['id'])
+        breach = cause(1, 'must', 1, 'Minimum rest broken between sessions.', '4–5 Oct 2026', 'open_line',
+                       shift_ids=[s1, s2], person_ids=[person], safety=True, acknowledgeable=False,
+                       detail_line='2 sessions · Minimum rest',
+                       session_findings={s2: 'min-rest-finding-1'})
+        breach['action']['scope']['shift_ids'] = [s1, s2]
+        breach['action']['scope']['person_ids'] = [person]
+        breach['fixes'] = [{**breach['action'], 'available': True, 'unavailable_reason': None}]
+        body['causes'][0] = breach
+        page.route(f'**/api/workspaces/{w["id"]}/fix-list*', lambda r: fix_list_reply(r, body))
+        page.reload()
+        open_rota(page, w['id'])
+        fix_pill(page, 'err').click()
+        page.locator('.popover.fix-pop').get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+        row = page.locator('.dock-panel.fix-side li[data-cause=c1]')
+        replace_btn = row.get_by_role('button', name='Find a replacement', exact=True)
+        expect(replace_btn).to_be_visible()
+        # Change the rule… stays accessible behind Show evidence rather than being the only action on a safety breach.
+        row.get_by_role('button', name='Show evidence', exact=True).click()
+        expect(row.locator('.fix-detail').get_by_role('button', name='Change the rule…', exact=True)).to_be_visible()
+        replace_btn.click()
+        # Opens the session panel in replacement mode for that person.
+        panel = page.locator('.wk-panel')
+        expect(panel).to_be_visible()
+        expect(panel.locator('#wk-panel-title')).to_contain_text('Replace ')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
