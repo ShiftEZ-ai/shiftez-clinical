@@ -29,7 +29,7 @@ def test_home_strip_projects_large_workspace_and_pages(h):
     assert response.status_code == 200
     assert len(full) > 500_000 and len(response.content) < 4_000
     rows = response.json()['workspaces']
-    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health'}
+    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health', 'outdated'}
     assert next(r for r in rows if r['id'] == w['id'])['health']['summary']['places_open'] == 500
     page = h.get('coordinator', path + '&limit=1')
     last = h.get('coordinator', path + '&limit=1&offset=1')

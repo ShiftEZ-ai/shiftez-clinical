@@ -67,9 +67,11 @@ def test_approval_reuses_writer_fingerprint_across_review_only_writes(h, monkeyp
     w = h.lifecycle(h.shift(h.workspace())['workspace'], 'submit')['workspace']
     def forbidden(*a, **kw):
         pytest.fail('Review-only writes must reuse the fingerprint already acquired under the writer lock')
-    monkeypatch.setattr(reviews, 'fingerprint', forbidden)
-    w = h.lifecycle(w, 'approve', 'approver')['workspace']
-    assert h.lifecycle(w, 'publish')['publication_id']
+    monkeypatch.setattr(reviews, 'fingerprints', forbidden)
+    w = h.command('approver', 'workspace.approve', {'reason': 'Independent test review decision'},
+                  w['id'], w['revision'], hydrate_validation=False)['workspace']
+    assert h.command('coordinator', 'workspace.publish', {'reason': 'Publish the reviewed rota'},
+                     w['id'], w['revision'], hydrate_validation=False)['publication_id']
 
 
 def test_publication_ledgers_are_written_once_in_final_writer(backend, monkeypatch):

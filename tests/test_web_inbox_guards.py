@@ -61,3 +61,11 @@ def test_person_label_switch_sits_with_the_names_default():
     # The switch is in the top panel for an admin, not in a section after the people list.
     assert "isAdmin?personLabelsPanel():'')," in names
     assert "el('h3',{},'Person label'),personLabelsPanel())" not in names
+
+
+def test_inbox_unread_view_uses_server_side_unread_filtering():
+    page = body('inboxPage')
+    assert "const inboxUnreadOnly=" in APP
+    assert "unread:'true'" in APP
+    assert "onFilter:reload,onSearch:reload" in page
+    assert "options:['Unread','Read']" in page
