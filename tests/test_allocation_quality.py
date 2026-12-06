@@ -176,9 +176,9 @@ def test_kept_limit_reports_the_number_strength_when_it_becomes_mandatory(h, quo
     assert updated['numbers']['min']['level'] == 'mandatory'
 
 
-def record_leave(h, person_id, *, end='2026-10-11T00:00:00+03:00'):
+def record_leave(h, person_id, *, end='2026-10-11T00:00:00+02:00'):
     return h.command('coordinator', 'availability.record', {
-        'person_id': person_id, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
+        'person_id': person_id, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
         'end': end, 'private_reason': 'Synthetic leave for quota review'})
 
 
@@ -241,10 +241,10 @@ def test_apply_keeps_the_reconciliation_reason_when_no_changes_fit(h, monkeypatc
         workspace = h.command('coordinator', 'shift.update', {
             'workspace_id': workspace['id'], 'shift_id': original['id'],
             **{key: original[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
-            'start': '2026-10-08T08:00:00+03:00', 'end': '2026-10-08T12:00:00+03:00', 'participants': []},
+            'start': '2026-10-08T08:00:00+02:00', 'end': '2026-10-08T12:00:00+02:00', 'participants': []},
             revision=workspace['revision'])['workspace']
     else:
-        record_leave(h, h.seed['people'][0], end='2026-10-05T00:00:00+03:00')
+        record_leave(h, h.seed['people'][0], end='2026-10-05T00:00:00+02:00')
         workspace = h.detail(workspace)['workspace']
     before = h.snapshot(workspace)
     limits = allocation_quality_limits(before)
@@ -292,7 +292,7 @@ def later_quota_pass(h, monkeypatch, request):
     typ = h.configure('assignment_types', {'name': 'Quota review session', 'starts_on': '2026-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
     workspace = h.shift(h.workspace(), typ=typ['id'], people=[counted, other])['workspace']
-    workspace = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                         typ=typ['id'], people=[])['workspace']
     day_one, day_two = sorted(h.snapshot(workspace)['shifts'], key=lambda shift: shift['start'])
     first = completed_proposal(h, workspace, [{'shift_id': day_two['id'], 'participant': {
@@ -360,7 +360,7 @@ def test_removal_only_can_fix_a_mandatory_problem_without_worsening_the_quota(h,
     approve(h, target(h, 0))
     other = h.seed['people'][1]
     workspace = h.shift(h.workspace(), people=[other])['workspace']
-    record_leave(h, other, end='2026-10-05T00:00:00+03:00')
+    record_leave(h, other, end='2026-10-05T00:00:00+02:00')
     workspace = h.detail(workspace)['workspace']
     before = h.snapshot(workspace)
     check = evaluate(before)

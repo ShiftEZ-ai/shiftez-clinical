@@ -154,3 +154,104 @@ def test_the_bell_opens_on_the_first_click_while_its_read_is_slow(browser, live_
         expect(menu).to_have_count(0)
     finally:
         context.close()
+
+
+def test_unread_view_pages_and_searches_unread_on_server_behind_hundred_read_notices(browser, live_server, h):
+    """Older unread notices behind 100+ newer read notices appear on page 1 of Unread, and Search, counts and Show more
+    all respect the active Unread filter on the server."""
+    import re
+    from datetime import timedelta
+    at = m.now()
+    recipient = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:
+        read_boxes = [m.Outbox(id=str(uuid.uuid4()), department_id=h.seed['department_id'],
+                               event_key=f'inbox-unread-read:{i}', kind='announcement', payload={}) for i in range(105)]
+        unread_boxes = [m.Outbox(id=str(uuid.uuid4()), department_id=h.seed['department_id'],
+                                 event_key=f'inbox-unread-open:{i}', kind='announcement', payload={}) for i in range(105)]
+        db.add_all(read_boxes + unread_boxes)
+        db.flush()
+        db.add_all([m.Notification(
+            outbox_id=box.id, identity_id=recipient, title=f'Newer read duty notice {i}',
+            message='Synthetic read archive notice', created_at=at - timedelta(minutes=i),
+            read_at=at - timedelta(minutes=i)) for i, box in enumerate(read_boxes)])
+        db.add_all([m.Notification(
+            outbox_id=box.id, identity_id=recipient,
+            title=('Older unread duty change 0' if i == 0
+                   else 'Deepest unread duty change 104' if i == 104
+                   else f'Older unread notice {i}'),
+            message='Synthetic unread notice', created_at=at - timedelta(minutes=200 + i),
+            read_at=None) for i, box in enumerate(unread_boxes)])
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'inbox')
+        main = page.locator('#main')
+        count = page.locator('.app-footer .dt-count')
+        more = page.locator('.inbox-more')
+        views_btn = main.get_by_role('button', name=re.compile('^Saved views'))
+
+        # Page 1 of Unread shows the older unread notice sitting behind 105 newer read notices.
+        expect(views_btn).to_contain_text('Unread')
+        expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_be_visible()
+        expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_have_count(0)
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', 'Inbox · 105 unread')
+        expect(count).to_have_text('105 notifications')
+        expect(more).to_contain_text('Showing 100 of 105 notifications.')
+
+        # Saved views menu reports both server totals accurately (not capped at 100 or conflated).
+        views_btn.click()
+        menu = page.get_by_role('menu', name='Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^All notifications'))).to_contain_text('210')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^Unread'))).to_contain_text('105')
+        page.keyboard.press('Escape')
+
+        # Show more pages the remaining unread notices on the server.
+        more.get_by_role('button', name='Show more', exact=True).click()
+        expect(page.locator('.note-item').get_by_text('Deepest unread duty change 104', exact=True)).to_be_attached()
+        expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_have_count(0)
+        expect(more).to_be_hidden()
+        expect(count).to_have_text('105 notifications')
+
+        # Search under Unread runs on the server with unread=true: finds both unread matches and excludes 105 read matches.
+        search = main.get_by_role('searchbox', name='Search notifications', exact=True)
+        search.fill('duty')
+        expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_be_visible()
+        expect(page.locator('.note-item').get_by_text('Deepest unread duty change 104', exact=True)).to_be_visible()
+        expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_have_count(0)
+        expect(count).to_have_text('2 notifications')
+        expect(more).to_be_hidden()
+
+        # Switching to All notifications while searching reloads all matching notices (read + unread).
+        views_btn.click()
+        menu = page.get_by_role('menu', name='Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^All notifications'))).to_contain_text('107')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^Unread'))).to_contain_text('2')
+        menu.get_by_role('menuitemradio', name=re.compile('^All notifications')).click()
+        expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_be_visible()
+        expect(count).to_have_text('107 notifications')
+        expect(more).to_contain_text('Showing 100 of 107 notifications.')
+
+        # Clearing search on All shows the latest 100 of 210; switching back to Unread reloads older unread on page 1.
+        search.fill('')
+        expect(count).to_have_text('210 notifications')
+        expect(more).to_contain_text('Showing 100 of 210 notifications.')
+        expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_have_count(0)
+        views_btn.click()
+        page.get_by_role('menu', name='Saved views').get_by_role('menuitemradio', name=re.compile('^Unread')).click()
+        expect(page.locator('.note-item').get_by_text('Older unread duty change 0', exact=True)).to_be_visible()
+        expect(count).to_have_text('105 notifications')
+        expect(more).to_contain_text('Showing 100 of 105 notifications.')
+
+        # Filter popover still offers Read even while only unread rows are loaded, and switching to Read loads read rows.
+        main.get_by_role('button', name=re.compile('^Filter')).click()
+        pop = page.get_by_role('dialog', name='Filter')
+        expect(pop).to_be_visible()
+        pop.get_by_role('button', name=re.compile('^Read: ')).click()
+        picker = page.locator('.picker')
+        expect(picker.get_by_role('option', name='Read', exact=True)).to_be_visible()
+        picker.get_by_role('option', name='Unread', exact=True).uncheck()
+        picker.get_by_role('option', name='Read', exact=True).check()
+        page.keyboard.press('Escape')
+        page.keyboard.press('Escape')
+        expect(page.locator('.note-item').get_by_text('Newer read duty notice 0', exact=True)).to_be_visible()
+    finally:
+        context.close()

@@ -15,7 +15,7 @@ def test_recurring_delta_preview_save_and_undo_leave_untouched_projection(h, mon
     peer = reviewed(h, value)
     if absent_peer:
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1],
-            'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00',
+            'kind': 'recorded_leave', 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
             'private_reason': 'Synthetic unavailable usual assignee'})
     workspace = h.workspace(start='2026-10-01', end='2026-11-01')
     workspace = h.command('coordinator', 'series.expand', {'workspace_id': workspace['id'],
@@ -53,7 +53,7 @@ def test_recurring_delta_keeps_unchanged_peer_when_overlap_flags_clear(h):
     workspace = h.workspace(start='2026-10-01', end='2026-11-01')
     workspace = h.command('coordinator', 'series.expand', {'workspace_id': workspace['id'],
         'series_id': source['id']}, revision=workspace['revision'])['workspace']
-    created = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', service=1)
+    created = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', service=1)
     workspace = created['workspace']
     before = h.detail(workspace)['shifts']
     occurrence = next(row for row in before if row['series_id'] and row['occurrence_on'] == '2026-10-05')
@@ -96,7 +96,7 @@ def test_reconciliation_removals_return_only_removed_ids_and_undo_created_rows(h
 
 def test_changed_delta_keeps_old_content_when_validation_focus_narrows(h, monkeypatch):
     first = h.shift(h.workspace())
-    second = h.shift(first['workspace'], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    second = h.shift(first['workspace'], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     from apps.api.services import published_changes
     publication_id = h.publish(second['workspace'])['publication_id']
     workspace = h.workspace(base=publication_id)

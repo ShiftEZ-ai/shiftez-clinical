@@ -134,6 +134,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
+  after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)

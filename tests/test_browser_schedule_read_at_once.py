@@ -25,9 +25,9 @@ def draft(h, *, warning=False):
     w = h.workspace('Schedule read fixture', end='2026-10-18')
     w = h.shift(w)['workspace']
     if warning:
-        w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+        w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                     people=[person])['workspace']
-    w = h.shift(w, start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     return w, [s['id'] for s in sorted(h.detail(w)['shifts'], key=lambda s: s['start'])]
 

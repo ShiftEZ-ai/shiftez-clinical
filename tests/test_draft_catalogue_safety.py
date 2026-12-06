@@ -193,7 +193,7 @@ def issue_overlapping_duty(h, location_id):
         'name': 'Issued rota fixture', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
         'purpose': 'integrated',
     })['workspace']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     workspace = h.command('coordinator', 'shift.create', {
         'workspace_id': workspace['id'], 'start': start, 'end': end,
         'assignment_type_id': h.seed['type'], 'location_id': location_id,
@@ -450,7 +450,7 @@ def test_issued_duty_counts_against_both_captured_and_issued_capacity(stored_mem
         'captured-parent': {'capacity': 6},
         'live-parent': {'capacity': 4},
     }
-    start, end = map(validation.aware, ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'))
+    start, end = map(validation.aware, ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'))
     own = {'id': 'draft-duty', 'workspace_id': 'draft', 'location_id': 'own-room', 'start': start, 'end': end}
     neighbour = {**own, 'id': 'published-duty', 'workspace_id': 'published', 'location_id': 'issued-room'}
     duties = [own, neighbour]

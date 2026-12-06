@@ -21,7 +21,7 @@ from .governance_support import retire_rule
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def line(typ, people=(), minimum=1, maximum=1, continuity='whole_duty', **kw):
@@ -257,8 +257,8 @@ def test_new_whole_duty_requires_same_people_legacy_continuous_allows_handover(h
     activate(h, proposal(h,[line(typ['id'])]))
     data = h.snapshot(w)
     ps = data['shifts'][0]['participants']
-    ps[0].update(end='2026-10-04T10:00:00+03:00',team_lead=True)
-    ps[1].update(start='2026-10-04T10:00:00+03:00',team_lead=True)
+    ps[0].update(end='2026-10-04T10:00:00+02:00',team_lead=True)
+    ps[1].update(start='2026-10-04T10:00:00+02:00',team_lead=True)
     assert errors(data)
     for policy in data['policies']:
         if policy['definition']['rule'].get('id') == 'team_leads':
@@ -397,7 +397,7 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     draft = h.workspace()
     first = h.shift(draft, typ=typ['id'], people=[])
     second = h.shift(first['workspace'], typ=typ['id'], people=[],
-                     start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+                     start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     draft = second['workspace']
     new_line = line(typ['id'], minimum=live, maximum=live)
     current = activate(h, proposal(h, [new_line], expected_policy_id=old['id'], expected_revision=old['revision']))
@@ -521,9 +521,9 @@ def test_concurrent_duties_partial_overlap_counts_each_interval(h):
                        'shared_duty_reason': 'Synthetic concurrent leadership'}})['record']
     w = h.workspace()
     w = h.shift(w, typ=typ['id'], people=[a])['workspace']
-    w = h.shift(w, start='2026-10-04T10:00:00+03:00', end='2026-10-04T14:00:00+03:00',
+    w = h.shift(w, start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
                 typ=typ['id'], people=[b])['workspace']
-    w = h.shift(w, start='2026-10-04T11:00:00+03:00', end='2026-10-04T15:00:00+03:00',
+    w = h.shift(w, start='2026-10-04T11:00:00+02:00', end='2026-10-04T15:00:00+02:00',
                 typ=typ['id'], people=[h.seed['people'][2]])['workspace']
     requirement = line(typ['id'], [a, b])
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
@@ -611,7 +611,7 @@ def test_conversion_freezes_publication_and_future_cutover_then_retire(h):
         current=domain_snapshot(db,db.get(m.Workspace,w['id']),current_scheduling=True)
     shift=current['shifts'][0]
     assert 'legacy' in leadership.requirements(current,shift,START,END)[0]
-    shifted={**shift,'start':'2026-10-05T08:00:00+03:00','end':'2026-10-05T12:00:00+03:00'}
+    shifted={**shift,'start':'2026-10-05T08:00:00+02:00','end':'2026-10-05T12:00:00+02:00'}
     assert 'policy' in leadership.requirements(current,shift,shifted['start'],shifted['end'])[0]
     retire_rule(h, p, 'Retire approved leadership with visible review')
     with transaction(h.app.state.engine) as db:

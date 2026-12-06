@@ -46,7 +46,7 @@ def published_absence_case(h, request):
     kind = getattr(request, 'param', 'leave')
     assert kind in ('leave', 'pattern')
     own, other = h.seed['people'][:2]
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     created = h.shift(h.workspace('Fictional issued absence journey'), start, end, people=[own])
     own_shift = created['shift_id']
     created = h.shift(created['workspace'], start, end, people=[other], location=1)
@@ -56,7 +56,7 @@ def published_absence_case(h, request):
     assert attention(h) == []
     absence(h, kind)
     h.command('coordinator', 'availability.record', {'person_id': other, 'kind': 'actual_absence',
-        'start': '2026-10-06T09:00:00+03:00', 'end': '2026-10-06T10:00:00+03:00',
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00',
         'private_reason': 'PRIVATE_OTHER_ISSUED_ABSENCE'})
     team, = attention(h)
     # Cover is the coordinator's work (maintenance, SW3-C-01): staff Home has no row; they read their own warning on Schedule.
@@ -228,7 +228,7 @@ def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(bro
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
     person = h.seed['people'][0]
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
@@ -246,7 +246,7 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
     person = h.seed['people'][0]
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
@@ -326,7 +326,7 @@ def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass
 
 
 def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
-    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     pub, amendment = two_person_duty_amendment(h, end=duty_end)
     [draft_duty] = h.detail(amendment)['shifts']
     [issued_duty] = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']

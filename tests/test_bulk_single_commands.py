@@ -44,7 +44,7 @@ def recorded_leave(db, manifest):
         typ = resolve(db, SimpleNamespace(department_id=source.department_id), text=leave['type'])
         row = m.Availability(department_id=source.department_id,
             person_id=mappings['person:'+leave['staffId']].target_id,
-            start=local_midnight(begin, 'Asia/Riyadh'), end=local_midnight(end, 'Asia/Riyadh'),
+            start=local_midnight(begin, 'Etc/GMT-2'), end=local_midnight(end, 'Etc/GMT-2'),
             kind='recorded_leave', leave_type=leave['type'], recorded_by=provenance.id,
             leave_type_id=typ.id, counts_as_unavailable=typ.counts_as_unavailable,
             private_reason=leave.get('note', ''))
@@ -157,7 +157,7 @@ def test_shortening_confirmation_reports_the_actual_before_and_after_dates():
 
 def availability(h, **changes):
     return h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'private_reason': 'PRIVATE original explanation', **changes})['record']
 
 
@@ -165,7 +165,7 @@ def test_availability_retype_and_dates_keep_reason_and_return_checked_reverse(h)
     row = availability(h)
     typ = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
     changed = h.command('coordinator', 'availability.update', {'kind': 'actual_absence', 'leave_type_id': typ['id'],
-        'end': '2026-10-04T13:00:00+03:00', 'reason': 'Correct recorded leave type'}, row['id'], row['revision'])
+        'end': '2026-10-04T13:00:00+02:00', 'reason': 'Correct recorded leave type'}, row['id'], row['revision'])
     assert changed['record']['kind'] == 'actual_absence' and changed['record']['counts_as_unavailable'] is False
     assert changed['record']['manual_type_override'] is True
     assert 'PRIVATE' not in str(changed) and 'private_reason' not in changed['record']
@@ -187,7 +187,7 @@ def test_availability_date_edit_keeps_archived_type_captured_default_and_noop_re
                                'counts_as_unavailable': True}, typ['id'], typ['revision'])
     same = h.command('coordinator', 'availability.update', {'end': row['end'], 'reason': 'Keep current date'}, row['id'], row['revision'])
     assert same['record']['revision'] == row['revision']
-    edited = h.command('coordinator', 'availability.update', {'end': '2026-10-04T13:00:00+03:00', 'reason': 'Correct end'},
+    edited = h.command('coordinator', 'availability.update', {'end': '2026-10-04T13:00:00+02:00', 'reason': 'Correct end'},
                        row['id'], row['revision'])['record']
     assert edited['counts_as_unavailable'] is False and edited['leave_type_id'] == typ['id']
     assert edited['manual_type_override'] is False
@@ -214,7 +214,7 @@ def test_availability_undo_restores_archived_type_and_original_captured_default(
 
 def test_receipt_backed_availability_undo_refuses_tampering_other_owners_and_newer_data(h):
     row = availability(h)
-    changed = h.command('coordinator', 'availability.update', {'end': '2026-10-04T13:00:00+03:00', 'reason': 'Correct end'},
+    changed = h.command('coordinator', 'availability.update', {'end': '2026-10-04T13:00:00+02:00', 'reason': 'Correct end'},
                         row['id'], row['revision'])
     inverse = changed['undo']
     h.command('coordinator', inverse['kind'], {**inverse['payload'], 'previous_snapshot': {'counts_as_unavailable': False}},
@@ -223,7 +223,7 @@ def test_receipt_backed_availability_undo_refuses_tampering_other_owners_and_new
               row['id'], changed['record']['revision'], status=404)
     identity(h, 'other_coordinator', ['coordinator'])
     undo(h, 'other_coordinator', inverse, status=404)
-    later = h.command('coordinator', 'availability.update', {'end': '2026-10-04T14:00:00+03:00', 'reason': 'Later correction'},
+    later = h.command('coordinator', 'availability.update', {'end': '2026-10-04T14:00:00+02:00', 'reason': 'Later correction'},
                        row['id'], changed['record']['revision'])['record']
     undo(h, 'coordinator', inverse, status=409)
     h.command('coordinator', inverse['kind'], inverse['payload'], row['id'], later['revision'], status=409)
@@ -233,7 +233,7 @@ def test_bulk_availability_preview_and_receipt_backed_undo_roundtrip(h):
     row = availability(h)
     payload = {'item_kind': 'availability.update', 'items': [{'target_id': row['id'], 'expected_revision': row['revision'],
                'changes': [{'field': 'kind', 'value': 'actual_absence'},
-                           {'field': 'end', 'value': '2026-10-04T13:00:00+03:00'}]}], 'reason': 'Bulk absence corrections'}
+                           {'field': 'end', 'value': '2026-10-04T13:00:00+02:00'}]}], 'reason': 'Bulk absence corrections'}
     preview = h.client('coordinator').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': payload})
     assert preview.status_code == 200, preview.text
     assert preview.json()['counts']['ready'] == 1
@@ -249,7 +249,7 @@ def test_bulk_availability_preview_and_receipt_backed_undo_roundtrip(h):
         assert restored.private_reason == 'PRIVATE original explanation'
 
 
-@pytest.mark.parametrize('payload', [{'end': '2026-10-04T08:00:00+03:00'}, {'end': '2028-10-04T12:00:00+03:00'},
+@pytest.mark.parametrize('payload', [{'end': '2026-10-04T08:00:00+02:00'}, {'end': '2028-10-04T12:00:00+02:00'},
                                     {'kind': 'off_duty', 'leave_type_id': 'unknown'}, {'private_reason': 'overwrite private note'}])
 def test_availability_update_validates_merged_values(h, payload):
     row = availability(h)
@@ -258,7 +258,7 @@ def test_availability_update_validates_merged_values(h, payload):
 
 def test_availability_update_requires_coordinator_and_independence(h):
     row = availability(h)
-    payload = {'end': '2026-10-04T13:00:00+03:00', 'reason': 'Correct end'}
+    payload = {'end': '2026-10-04T13:00:00+02:00', 'reason': 'Correct end'}
     h.command('credentialer', 'availability.update', payload, row['id'], row['revision'], status=403)
     identity(h, 'own_absence', ['coordinator'], person=row['person_id'])
     refusal = h.command('own_absence', 'availability.update', payload, row['id'], row['revision'], status=403)
@@ -488,7 +488,7 @@ def test_bulk_tag_members_sees_pending_adds_and_removals_with_history(h, operati
 def test_new_updates_never_cross_the_department_boundary(h, kind):
     if kind == 'availability':
         row, role = availability(h), 'coordinator'
-        cls, action, payload = m.Availability, 'update', {'end': '2026-10-04T13:00:00+03:00'}
+        cls, action, payload = m.Availability, 'update', {'end': '2026-10-04T13:00:00+02:00'}
     else:
         row, _, role = relationship(h, kind)
         cls = {'membership': m.Membership, 'eligibility': m.Eligibility, 'grant': m.CapabilityGrant}[kind]

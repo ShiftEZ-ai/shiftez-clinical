@@ -143,7 +143,7 @@ def test_native_seed_defaults_convert_with_later_legacy_rules_and_undo_exactly(h
     source = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     workspace = h.workspace()
     for day in (4, 5):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, people=[{
             'person_id': h.seed['people'][0], 'start': start, 'end': end, 'team_lead': lead_cap}])['workspace']
     before = h.snapshot(workspace)

@@ -42,10 +42,10 @@
      "payload": {"name": "A-SKILL-VALIDITY-01", "starts_on": "2027-01-04", "ends_on": "2027-01-06"}},
     {"key": "effective", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"],
-       "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+       "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": []}},
     {"key": "expired", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
      "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"],
-       "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}},
+       "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": []}},
     {"key": "end_skill", "role": "admin", "kind": "catalogue.update", "target": "$skill", "revision": "$skill.revision",
      "payload": {"catalogue": "capabilities", "value": {"name": "Current synthetic duty skill", "starts_on": "2027-01-01", "ends_on": "2027-01-05"},
        "reason": "End the skill after the rota was captured"}}

@@ -165,7 +165,7 @@ def test_each_engine_uses_configured_distribution_when_filling_a_gap(h, engine, 
     workspace = h.workspace(start='2026-10-05', end='2026-10-19')
     rows = ((5, 1, first), (12, 0, second), (13, 1, None)) if distribution == 'share' else ((5, 0, first), (12, 0, second), (13, 0, None))
     for day, clinic, person in rows:
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00',
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00',
                             typ=duty['id'], service=clinic, people=[person] if person else [])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
@@ -218,7 +218,7 @@ def test_each_engine_avoids_repeated_named_supervision(h, engine):
             'require_pairing': True}}})['record']
     workspace = h.workspace()
     for day in (5, 6):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         people = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'supervisor'} for pid in (first, second)]
         if day == 5:
             people.append({'person_id': trainee, 'start': start, 'end': end,
@@ -244,9 +244,9 @@ def test_existing_balance_dimensions_opt_into_greedy_without_changing_its_defaul
     for week in range(4):
         for offset, pid, selected in ((week * 7, first, True), (week * 7 + 1, second, False)):
             day = (date(2026, 10, 5) + timedelta(days=offset)).isoformat()
-            workspace = h.shift(workspace, start=day + 'T08:00:00+03:00', end=day + 'T12:00:00+03:00',
+            workspace = h.shift(workspace, start=day + 'T08:00:00+02:00', end=day + 'T12:00:00+02:00',
                                 typ=typ if selected else h.seed['type'], people=[pid])['workspace']
-    workspace = h.shift(workspace, start='2026-11-02T08:00:00+03:00', end='2026-11-02T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-11-02T08:00:00+02:00', end='2026-11-02T12:00:00+02:00',
                         typ=typ, people=[])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}
@@ -312,8 +312,8 @@ def test_dense_present_pair_product_fails_with_configured_diagnostic(h):
               'aim': 'target', 'amount': 1, 'partners': tree('person_ids', [second])},
              {'person_id': first}, severity='advisory')
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(workspace)
     data['generation_options'] = {'pair_limit_max_opportunities': 1}
     result = cp_generate(data, 20)

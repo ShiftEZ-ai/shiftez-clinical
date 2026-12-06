@@ -110,8 +110,8 @@ def test_companion_roles_are_acquired_and_versioned_in_an_ordinary_draft(h):
     h.policy(rule, workspace_id=workspace['id'])
     workspace = h.refresh_draft_baseline(h.detail(workspace)['workspace'])
     before = h.snapshot(workspace)
-    first = {'start': '2026-10-04T08:00:00+03:00'}
-    next_day = {'start': '2026-10-05T08:00:00+03:00'}
+    first = {'start': '2026-10-04T08:00:00+02:00'}
+    next_day = {'start': '2026-10-05T08:00:00+02:00'}
     assert cover_trigger_ids(before, rule, first, [person]) == {person}
     assert cover_trigger_ids(before, rule, next_day, [person]) == set()
 

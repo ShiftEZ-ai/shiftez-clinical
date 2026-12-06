@@ -23,8 +23,8 @@ FLASHES = """() => { window.__flashes = []; new MutationObserver(() => {
 
 def two_open_sessions(h):
     w = h.workspace('Next edit rota', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[], location=1)['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[], location=1)['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 

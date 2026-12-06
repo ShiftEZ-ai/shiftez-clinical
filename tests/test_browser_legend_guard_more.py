@@ -64,7 +64,7 @@ def three_types(h):
                                                'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     w = h.workspace('Fix list legend')
     for day, typ in ((4, None), (6, clinic(h)), (7, evening)):
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00', people=[], typ=typ)['workspace']
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     return w, [s['id'] for s in shifts], [s['assignment_type_id'] for s in shifts]
 

@@ -23,7 +23,7 @@ def test_fill_panel_assign_runs_once_under_writer_then_worker_checks_and_undo_re
     freeze_clock(monkeypatch)
     typ = optional_type(h)
     w = h.shift(h.workspace(), people=[], typ=typ)['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                 people=[], typ=typ)['workspace']
     shift, peer = h.detail(w)['shifts']
     job = enqueue(h, w, shift['id'])['job']
@@ -156,7 +156,7 @@ def test_candidate_input_changes_replace_the_stamp_and_refuse_the_old_one(h, cha
     result = options(h, w, shift['id'])
     stamp = result['assignment_stamp']
     if changed == 'session':
-        w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     elif changed == 'rule':
         h.policy({'kind': 'min_rest', 'hours': 12})
     elif changed == 'availability':

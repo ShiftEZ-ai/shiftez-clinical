@@ -55,7 +55,7 @@ def test_greedy_discloses_omissions_for_candidates_and_early_returns(h, status):
         person = next(iter(data['people'].values()))
         data['people'] = {f'person-{i}': person for i in range(generation.MANIFEST['max_people'] + 1)}
     elif status == 'unsupported_period':
-        data['shifts'][0]['end'] = '2026-12-04T12:00:00+03:00'
+        data['shifts'][0]['end'] = '2026-12-04T12:00:00+02:00'
     elif status == 'unsupported_rules':
         data['policies'] = [{'id': 'unknown-rule', 'status': 'active', 'kind': 'unknown_kind',
                              'definition': {'rule': {'kind': 'unknown_kind'}}}]

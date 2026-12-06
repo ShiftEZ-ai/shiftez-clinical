@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DatabaseError
 
+from .conftest import TEST_ZONE
 from .governance_support import identity, retire_rule
 from apps.api import models as m
 from apps.api.db import transaction
@@ -172,7 +173,7 @@ def test_expired_duty_skill_with_valid_grant_blocks_publication(h, use):
     skill = h.configure("capabilities", {"name": "Captured duty skill", "starts_on": "2026-01-01"})["record"]
     grant = h.command("credentialer", "grant.create", {"person_id": supervisor, "capability_id": skill["id"],
         "starts_on": "2026-01-01", "evidence": "Synthetic duty qualification"})["record"]
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     if use == "cover":
         definition = {"requirements": [{"minimum": 1, "capabilities": [{"capability_id": skill["id"], "minimum": 1}]}]}
         people = [supervisor]
@@ -256,13 +257,13 @@ def test_review_uses_the_current_workload_number_and_keeps_captured_safety(h, mo
     from .test_rule_catalogue_api import approve, line, person, propose
     from .test_rule_catalogue_v2_api import proposed
 
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     conversion = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
               conversion['id'], conversion['revision'])
     rota = h.workspace('Captured mixed workload')
     for day in ('05', '06', '07'):
-        rota = h.shift(rota, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00')['workspace']
+        rota = h.shift(rota, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00')['workspace']
     cap = line(numbers={'max': {'value': 1}}, settings={'max_duties': {'window': 'week'}})
     restricted = h.seed['people'][0 if blocked else 1]
     restriction = line(who=person(restricted), numbers={'apply': {}}, weekdays=[1], settings={'restriction': {}})
@@ -510,7 +511,7 @@ def test_draft_fingerprint_tracks_live_bound_inputs(h):
         after_rule = fingerprint(db, db.get(m.Workspace, draft["id"]))
     assert after_rule != before
     h.command("coordinator", "availability.record", {"person_id": h.seed["people"][0], "kind": "recorded_leave",
-        "start": "2026-10-04T00:00:00+03:00", "end": "2026-10-05T00:00:00+03:00", "private_reason": "test leave"})
+        "start": "2026-10-04T00:00:00+02:00", "end": "2026-10-05T00:00:00+02:00", "private_reason": "test leave"})
     with transaction(h.app.state.engine) as db:
         after_leave = fingerprint(db, db.get(m.Workspace, draft["id"]))
     assert after_leave != after_rule
@@ -549,8 +550,8 @@ def test_single_and_batch_fingerprints_share_the_live_overlay(h, with_sessions):
                          exception["id"], exception["revision"])["record"]
     assert approved["status"] == "approved"
     h.command("coordinator", "availability.record", {
-        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T00:00:00+03:00",
-        "end": "2026-10-05T00:00:00+03:00", "private_reason": "Fingerprint invariant",
+        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T00:00:00+02:00",
+        "end": "2026-10-05T00:00:00+02:00", "private_reason": "Fingerprint invariant",
     })
     checked = h.lifecycle(draft, "validate")["workspace"]
     after = values(checked)
@@ -844,7 +845,7 @@ def test_recurring_creation_uses_live_inputs_omitted_by_display_capture(h):
     with transaction(h.app.state.engine, write=True) as db:
         series = m.RecurringSeries(department_id=h.seed["department_id"], name="Synthetic display-only series",
             assignment_type_id=h.seed["type"], location_id=h.seed["locations"][0], starts_on=date(2026, 10, 4),
-            definition=SeriesDefinition(anchor=date(2026, 10, 4), service_ids=[h.seed["services"][0]],
+            definition=SeriesDefinition(timezone=TEST_ZONE, anchor=date(2026, 10, 4), service_ids=[h.seed["services"][0]],
                 days=[{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                 default_person_ids=[h.seed["people"][0]]).model_dump(mode="json"))
         db.add(series)
@@ -1348,7 +1349,7 @@ def test_recurring_series_comparison_ignores_outer_order_and_rejects_a_real_edit
     def series(name, weekday):
         return h.configure("recurring_series", {"name": name, "starts_on": "2026-10-04",
             "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0],
-            "definition": {"anchor": "2026-10-04", "days": [
+            "definition": {"timezone": TEST_ZONE, "anchor": "2026-10-04", "days": [
                 {"weekday": weekday, "start_time": "08:00", "end_time": "10:00"},
                 {"weekday": weekday - 1, "start_time": "13:00", "end_time": "15:00"},
             ]}})["record"]
@@ -1411,7 +1412,8 @@ def test_review_uses_the_authorized_labels_for_recurring_assignees(h):
         unavailable_id = unavailable.id
     series = h.configure("recurring_series", {"name": "Synthetic assignee review", "starts_on": "2026-10-04",
         "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0],
-        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 1, "start_time": "08:00", "end_time": "10:00"}],
+        "definition": {"timezone": TEST_ZONE, "anchor": "2026-10-04",
+                       "days": [{"weekday": 1, "start_time": "08:00", "end_time": "10:00"}],
                        "default_person_ids": [first], "usual_assignees_fixed": False}})["record"]
     draft = h.workspace("Review usual assignees")
     changed = update(h, "recurring_series", series, definition={**series["definition"], "default_person_ids": [second]})
@@ -1447,7 +1449,8 @@ def test_series_review_shows_both_valid_versions_and_the_mixed_draft_incompatibi
                                           "definition": {"fields": [field]}})["record"]
     series = h.configure("recurring_series", {"name": "Synthetic choice series", "starts_on": "2026-10-04",
         "assignment_type_id": duty["id"], "location_id": h.seed["locations"][0],
-        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 2, "start_time": "08:00", "end_time": "10:00"}],
+        "definition": {"timezone": TEST_ZONE, "anchor": "2026-10-04",
+                       "days": [{"weekday": 2, "start_time": "08:00", "end_time": "10:00"}],
                        "attributes": {"choice": "Option A"}}})["record"]
     draft = h.shift(h.workspace("Review changing duty choices"), typ=duty["id"])["workspace"]
     update(h, "recurring_series", series, definition={**series["definition"], "attributes": {"choice": "Option B"}})
@@ -1808,8 +1811,8 @@ def test_draft_follows_live_leave_without_drift(h):
     person = h.seed["people"][0]
     assert not any(row["person_id"] == person for row in h.snapshot(draft)["availability"])
     leave = h.command("coordinator", "availability.record", {
-        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T08:00:00+03:00",
-        "end": "2026-10-04T12:00:00+03:00", "private_reason": "Synthetic leave",
+        "person_id": person, "kind": "recorded_leave", "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00", "private_reason": "Synthetic leave",
     })["record"]
     assert leave["id"] in {row["id"] for row in h.snapshot(draft)["availability"]}
     assert not h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["changes"]
@@ -1818,8 +1821,8 @@ def test_draft_follows_live_leave_without_drift(h):
 def test_draft_follows_live_closures_without_drift(h):
     draft = h.shift(h.workspace("Live place closure"))["workspace"]
     closure = h.command("coordinator", "closure.create", {
-        "location_id": h.seed["locations"][0], "start": "2026-10-04T08:00:00+03:00",
-        "end": "2026-10-04T12:00:00+03:00", "reason": "Synthetic maintenance closure",
+        "location_id": h.seed["locations"][0], "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00", "reason": "Synthetic maintenance closure",
     })["record"]
     assert closure["id"] in {row["id"] for row in h.snapshot(draft)["closures"]}
     validation = h.lifecycle(draft, "validate")["validation"]

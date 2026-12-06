@@ -183,7 +183,7 @@ def test_the_fix_box_never_lists_the_people_who_cannot_work_it(browser, live_ser
                                      'reason_short': '12 hours this week', 'week_hours': 12, 'rota_hours': 12,
                                      'rest_before_hours': 40, 'can_lead': False, 'fills': True, **x}
     options = {'candidates': [person(1, 'ok'), person(2, 'ok')] + [person(i, 'blocked') for i in range(3, 139)],
-               'slot': {'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'participation': 'staff',
+               'slot': {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participation': 'staff',
                         'overtime': False, 'segments': []},
                'source_fingerprint': 'f', 'workspace_revision': w['revision']}
     try:
@@ -210,7 +210,7 @@ def test_phone_home_reaches_the_drafts_fix_list_without_a_current_check(browser,
     two = h.configure('assignment_types', {'name': 'Fictional two-place Home clinic', 'starts_on': '2020-01-01',
                                            'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace('Phone stale Home draft'), typ=two, people=[])['workspace']  # nobody on two places: must fix
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=[])['workspace']
     h.policy({'kind': 'min_rest', 'hours': 11})  # A structural edit checked itself; changed rule inputs make that check stale.
     row = next(i for i in h.get('coordinator', '/api/home')['attention'] if i.get('rota_id') == w['id'])
     assert row['key'] == 'blocking' and row['checked'] is False, row
@@ -342,7 +342,7 @@ def test_phone_home_reaches_an_unchecked_drafts_fix_list_the_same_way(browser, l
     to fix at the last check (the server's `unchecked` row) shows on a phone like a must-fix draft: its name, Needs a
     check, and Fix list opening the page."""
     w = h.shift(h.workspace('Phone unchecked Home draft'))['workspace']  # one person on a one-place session: nothing must be fixed
-    h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')
+    h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')
     h.policy({'kind': 'min_rest', 'hours': 11})  # Preserve the stored clear check while changing the inputs it checked.
     row = next(i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'unchecked' and i['rota_id'] == w['id'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
@@ -372,7 +372,7 @@ def test_phone_fix_box_folds_the_warned_people_and_never_cuts_a_name(browser, li
                                            'reason_short': '12 hours this week', 'week_hours': 12, 'rota_hours': 12,
                                            'rest_before_hours': 40, 'can_lead': False, 'fills': True}
     options = {'candidates': [person(1, 'ok', long), person(2, 'ok')] + [person(i, 'warn', 'Fictional Dr. Felix Xu' if i == 3 else None) for i in range(3, 8)],
-               'slot': {'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'participation': 'staff',
+               'slot': {'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participation': 'staff',
                         'overtime': False, 'segments': []},
                'source_fingerprint': 'f', 'workspace_revision': w['revision']}
     try:
