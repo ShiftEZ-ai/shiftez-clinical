@@ -208,8 +208,8 @@ def test_unlinked_admin_exports_shows_personal_calendar_subscription_guidance(br
 def test_phone_fix_list_date_chip_opens_session_box_for_non_assignable_finding(browser, live_server, h):
     w = h.workspace('Phone fix chip draft')
     p = h.seed['people'][0]
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[p])['workspace']
-    w = h.shift(w, start='2026-10-05T09:00:00+03:00', end='2026-10-05T13:00:00+03:00', people=[p])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p])['workspace']
+    w = h.shift(w, start='2026-10-05T09:00:00+02:00', end='2026-10-05T13:00:00+02:00', people=[p])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
     try:
         navigate(page, f'schedule/issues?draft={w["id"]}')
