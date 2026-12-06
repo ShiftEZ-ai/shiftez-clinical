@@ -768,12 +768,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         return append_objective(score_breaches[key], score_math.positive(expression))
     # Only kept work occupies supervisors while candidate assignments are being prepared.
     data['_supervision_commitments'] = supervision_commitments(protected)
+    lead_terms, lead_vars, lead_demand, ordered_lead_duties = {}, {}, set(), set()
     for done, shift in enumerate(shifts):
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
         sid = shift['id']
         original = {p['person_id']: p for p in shift['participants']}
         a, b = aware(shift['start']), aware(shift['end'])
         definition = shift['type_snapshot']['definition']
+        lead = leadership.summary(data, shift)
+        if lead and lead['minimum']:
+            lead_demand.add(sid)
+        if lead and any(r.get('selection_order') for r in lead['_requirements']):
+            ordered_lead_duties.add(sid)
         restriction_policies = []
         for policy in data['policies']:
             if (policy['definition']['rule']['kind'] != 'restriction'
@@ -841,6 +847,27 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     model.add_hint(x, 1)
             else:
                 participant, x = {**original[pid]}, model.new_constant(1)
+
+            # Set lead eligibility before copying the participant into the workload rows.
+            was_lead = bool(participant.get('team_lead'))
+            may_lead = (lead and sid in editable and leadership.qualified(
+                data, pid, shift, aware(participant['start']), aware(participant['end']))
+                and (lead['continuity'] != 'whole_duty' or leadership.covers_required(data, participant, shift)
+                     and leadership.qualified(data, pid, shift, a, b)))
+            can_promote = may_lead and not was_lead and (can_promote_usual_assignee(data, shift, participant)
+                or not assignment_fixed(shift, participant) and not protects_existing(data, shift, participant))
+            if fixed and not can_promote:
+                lead_terms[sid, pid] = int(was_lead)  # Kept as booked.
+            elif not lead:
+                lead_terms[sid, pid] = x if was_lead else 0
+            elif may_lead:
+                var = lead_terms[sid, pid] = lead_vars[sid, pid] = model.new_bool_var(f'lead:{sid}:{pid}')
+                model.add(var <= x)
+                model.add_hint(var, int(was_lead))
+            else:
+                lead_terms[sid, pid] = 0
+                participant['team_lead'] = False
+
             choices[sid, pid], participants[sid, pid] = x, participant
             if sid in editable and not fixed and definition.get('extra_cover', False):
                 overtime_choices[sid, pid] = x
@@ -1163,40 +1190,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             coverage.append(minutes * deficit)
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
                                         'start': start.isoformat(), 'end': end.isoformat(), 'rule_id': rule_id})
-
-    # Team lead: a variable only for people allowed to lead throughout the duty. Existing leads are hints
-    # (or constants when kept as they are). A fixed usual assignee can gain the flag while keeping the
-    # same booking. Without a lead setting the existing flag rides along with the person.
-    lead_terms, lead_vars, lead_demand, ordered_lead_duties = {}, {}, set(), set()
-    for shift in shifts:
-        sid, lead = shift['id'], leadership.summary(data, shift)
-        if lead and lead['minimum']:
-            lead_demand.add(sid)
-        if lead and any(r.get('selection_order') for r in lead['_requirements']):
-            ordered_lead_duties.add(sid)
-        control.check()
-        start, end = aware(shift['start']), aware(shift['end'])
-        for pid in by_shift[sid]:
-            p = participants[sid, pid]
-            was_lead, decided = bool(p.get('team_lead')), (sid, pid) in decisions
-            may_lead = (lead and sid in editable and leadership.qualified(data, pid, shift, aware(p['start']), aware(p['end']))
-                        and (lead['continuity'] != 'whole_duty' or leadership.covers_required(data, p, shift)
-                             and leadership.qualified(data, pid, shift, start, end)))
-            can_promote = may_lead and not was_lead and (can_promote_usual_assignee(data, shift, p)
-                or not assignment_fixed(shift, p) and not protects_existing(data, shift, p))
-            if not decided and not can_promote:
-                lead_terms[sid, pid] = int(was_lead)  # kept exactly (fixed, locked, or fill-gaps with its lead)
-            elif not lead:
-                lead_terms[sid, pid] = choices[sid, pid] if was_lead else 0
-            elif may_lead:
-                if not decided:
-                    participants[sid, pid] = dict(p)  # A kept person's lead flag can still change.
-                var = lead_terms[sid, pid] = lead_vars[sid, pid] = model.new_bool_var(f'lead:{sid}:{pid}')
-                model.add(var <= choices[sid, pid])
-                model.add_hint(var, int(was_lead))
-            else:
-                lead_terms[sid, pid] = 0
-                p['team_lead'] = False  # No lead variable will overwrite this flag in the proposal.
 
     for shift in shifts:
         lead = leadership.summary(data, shift)
@@ -2505,7 +2498,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 f"{', '.join(skipped)} were not run because coverage was not proven.")
 
     def constrain_shortfalls(candidate_model):
-        # The seed must carry the actual shortfall even if the next optimization times out.
+        # The seed must carry actual coverage shortfalls even if the next search times out.
+        # Fill credits share each target across tiers, and fill costs are bounds until optimized.
+        # Leave both free so the fill objectives can choose the credits and minimize their costs.
         for index, gaps in repair_shortfalls.items():
             control.check()
             candidate_model.add_max_equality(candidate_model.get_int_var_from_proto_index(index), [0, *gaps])

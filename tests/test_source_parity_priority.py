@@ -7,6 +7,7 @@ from ortools.sat.python import cp_model
 from packages.domain.cp_sat import generate as cp_generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.fill_priority import FillPriority
+from packages.domain.solver_control import SolverControl
 
 
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])
@@ -85,6 +86,44 @@ def test_fill_stage_objective_never_improves_by_adding_surplus(extra):
     assert solver.solve(model) == cp_model.OPTIMAL
     assert solver.value(ranked) == 1000  # The kept person already meets the single required place.
     assert solver.value(unranked) == 0
+
+
+def test_saved_staffing_leaves_credit_and_cost_for_fill_optimization(h, monkeypatch):
+    person = h.seed['people'][0]
+    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
+             {'person_id': person}, 'advisory')
+    duty = h.configure('assignment_types', {'name': 'Single ranked place', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    data = h.snapshot(h.shift(h.workspace(), typ=duty['id'], people=[])['workspace'])
+    data['people'] = {person: data['people'][person]}
+    [shift] = data['shifts']
+    saved = {'checkpoint_assignments': [[shift['id'], person]]}
+    run, repaired = SolverControl.solve, []
+
+    def solve(control, solver, model, tier):
+        if tier != 'repair':
+            return run(control, solver, model, tier)
+        assert not model.has_objective()
+        variables = {name: [index for index, var in enumerate(model.proto.variables) if var.name == name]
+                     for name in ('fill_stage_credit', 'fill_stage_cost')}
+        [credit_index], [cost_index] = variables.values()
+        # With staffing fixed, either credit is feasible at the upper cost. Start with the uncredited seed.
+        for credit in (1, 0):
+            probe = model.clone()
+            probe.add(probe.get_int_var_from_proto_index(credit_index) == credit)
+            probe.add(probe.get_int_var_from_proto_index(cost_index) == 1000)
+            status = run(control, solver, probe, tier)
+            assert status == cp_model.OPTIMAL
+        repaired.append(status)
+        return status
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_generate(data, 5, deterministic=True, resume_state=saved)
+    assert repaired == [cp_model.OPTIMAL]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert [row['participant']['person_id'] for row in result['additions']] == [person]
+    [fill] = [row for row in result['objectives'] if row['name'].startswith('fill:mandatory_cover:')]
+    assert fill['value'] == 0 and fill['search_status'] == 'OPTIMAL' and fill['proven_optimal']
 
 
 @pytest.mark.parametrize('engine', [greedy_generate, cp_generate])

@@ -582,6 +582,7 @@ class FillPriority:
                 credits.append(credit)
             model.add(sum(credits) <= quantity * chosen)
             all_credits.extend(credits)
+        # A shared credit budget lets the ordered objectives decide how to divide credit among tiers.
         model.add(sum(all_credits) <= amount * active)
         maximum = sum(quantity for quantity, _, _ in terms)
         upper = max(0, maximum - amount)
