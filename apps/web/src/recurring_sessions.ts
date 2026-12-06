@@ -223,7 +223,7 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
   }
 
   const list=dataTable<SeriesGroup>({id:'catalogue-recurring_series',noun:['session','sessions'],rows:groups,rowId:g=>g.id,
-    searchLabel:'Search recurring sessions',searchPlaceholder:'Clinic, duty type, person or day',columns,
+    searchLabel:'Search recurring sessions',searchPlaceholder:'Clinic, duty or person',columns,
     defaults:{group:'clinic',layout:'calendar',sort:['name','asc']},
     calendar,
     // A row is a kind of session; the series it holds are counted too (the Configuration list counts rows).

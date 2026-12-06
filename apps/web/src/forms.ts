@@ -9,7 +9,7 @@ import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './a
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
-import {configurationImpact} from './configuration_impact.js';
+import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {runBulk} from './bulk_change.js';
 import {leaveTypes,leaveTypeName} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
@@ -58,6 +58,27 @@ export function keptAttendance(own:Attendance,was:{start:string;end:string},star
   kept[0].start=start;kept[kept.length-1].end=end;
   return {start,end,segments:kept,cut};
 }
+const LOCAL_DATETIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const localDateTimeMs=(v:string):number|null=>{if(!LOCAL_DATETIME.test(v))return null;const ms=Date.parse(v+':00Z');return Number.isNaN(ms)?null:ms;};
+const defaultTimingMinutes=(timing:{start_time?:string;end_time?:string}|null|undefined):number=>{
+  if(!timing?.start_time||!timing?.end_time)return 240;
+  const mins=(t:string)=>t==='24:00'?1440:+t.slice(0,2)*60+ +t.slice(3,5);
+  const start=mins(timing.start_time),end=mins(timing.end_time);
+  const diff=end>start?end-start:end+1440-start;
+  return Number.isFinite(diff)&&diff>0?diff:240;
+};
+/** When Session start moves to another day, shift Session end so the duty duration stays intact (falling back to the
+ *  duty type's default duration when Session end was empty or not after the prior start). Same-day start-time edits
+ *  leave Session end alone so extending or trimming a session's start keeps its end. */
+export function shiftedSessionEnd(previousStart:string,nextStart:string,currentEnd:string,fallbackMinutes=240):string|null{
+  const nextMs=localDateTimeMs(nextStart);
+  if(nextMs===null||nextStart===previousStart)return null;
+  const prevMs=localDateTimeMs(previousStart);
+  if(prevMs!==null&&previousStart.slice(0,10)===nextStart.slice(0,10))return null;
+  const endMs=localDateTimeMs(currentEnd);
+  const durationMs=prevMs!==null&&endMs!==null&&endMs>prevMs?endMs-prevMs:Math.max(1,fallbackMinutes)*60000;
+  return new Date(nextMs+durationMs).toISOString().slice(0,16);
+}
 type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 function all(ctx:Context,kind:'people'):PersonRow[];
@@ -65,6 +86,9 @@ function all(ctx:Context,kind:string):Row[];
 function all(ctx:Context,kind:string):Row[]{return ctx.catalogues[kind]||[];}
 /** Rank choices, each chip in its rank's one tint (`rankColour`, C21). */
 const rankOptions=(ctx:Context)=>options(all(ctx,'categories')).map(c=>({...c,tone:'duty-'+rankColour(c.value)}));
+/** Leave type sort_order is stored 0-based (0..100000); display and edit 1-based (1..100001) so Order starts at 1 (S-24). */
+export const displayOrder=(stored:unknown)=>Number(stored||0)+1;
+export const storedOrder=(shown:unknown)=>Number(shown)-1;
 /** Dated facts apply from their start, up to (but not including) their end. */
 export const activeOn=(r:Row|undefined,day:string)=>!!r&&!r.revoked&&r.active!==false&&(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day);
 /** Why this person may not lead a session of this duty type on this day ('' = may lead, or no lead setting). Only the
@@ -330,7 +354,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const person=personField(row?.person_id||''),programme=select('Programme',options(all(ctx,'programmes')),row?.programme_id||'');
       // An external rotator: a trainee of another programme placed here, managed by this department's programme lead.
       const external=check('External rotator',row?.external===true,'A trainee from another programme, placed here for these dates.');
-      const home=field('Home programme','text',row?.home_programme||'',{maxlength:160,placeholder:'e.g. Internal medicine'});
+      const home=field('Home programme','text',row?.home_programme||'',{maxlength:160,placeholder:'e.g. Visiting clinical programme'});
       const syncExternal=()=>{home.wrap.hidden=!external.input.checked;};external.input.addEventListener('change',syncExternal);syncExternal();
       programme.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,programme.wrap,dates,external.wrap,home.wrap);
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:start.input.value,ends_on:end.input.value,
@@ -356,12 +380,13 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       // A type applies from its next use: leave already recorded or asked for keeps its type and whether it blocks.
       const code=field('Short code','text',row?.short_code||'',{required:true,maxlength:6,pattern:'[A-Z0-9]{1,6}',autocomplete:'off'});
       code.input.addEventListener('input',()=>{code.input.value=code.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');});
-      const order=field('Order in lists','number',row?.sort_order??Math.max(-1,...all(ctx,'leave_types').map(t=>Number(t.sort_order)||0))+1,{required:true,min:0,max:100000,step:1});
+      const nextOrder=Math.max(-1,...all(ctx,'leave_types').map(t=>Number(t.sort_order)||0))+1;
+      const order=field('Order in lists','number',displayOrder(row?.sort_order??nextOrder),{required:true,min:1,max:100001,step:1});
       const colour=colourSwatches(row?.colour||'',true,'Shown beside this type wherever leave appears.');
       const blocks=check('Blocks duties',row?.counts_as_unavailable!==false,'On: people on this leave cannot be scheduled. Off: shown on the rota only, for example study time they can be called from.');
       const offered=check('Offered for new leave',row?.active!==false,'Off archives it: old leave keeps its type, new leave cannot choose it.');
       name.wrap.classList.add('span-2');form.append(name.wrap,code.wrap,order.wrap,colour.wrap,el('div',{class:'switch-group'},blocks.wrap,offered.wrap));
-      value=()=>({name:name.input.value,short_code:code.input.value,sort_order:Number(order.input.value),colour:colour.input.value,counts_as_unavailable:blocks.input.checked,active:offered.input.checked});
+      value=()=>({name:name.input.value,short_code:code.input.value,sort_order:storedOrder(order.input.value),colour:colour.input.value,counts_as_unavailable:blocks.input.checked,active:offered.input.checked});
     }else if(kind==='contact_types'){
       // D68: what each contact is, who sees it, who edits it and how it dials; the card reads only these rows.
       const mode=select('Who can see it',Object.entries(CONTACT_VISIBILITY).map(([value,label])=>({value,label})),row?.visibility?.mode||'self_and_admins');
@@ -920,9 +945,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
     const end=field('Session end','datetime-local',base?moved(base.end):`${day}T12:00`,{required:true,step:60});
-    let customTiming=Boolean(base);
+    let customTiming=Boolean(base),lastStart=start.input.value;
     // The end must come after the start: said on the field itself, as the browser shows any field error.
     const order=()=>end.input.setCustomValidity(start.input.value&&end.input.value&&end.input.value<=start.input.value?'The session must end after it starts.':'');
+    // Moving Session start to another day shifts Session end so the duty duration stays intact.
+    start.input.addEventListener('change',()=>{
+      const now=start.input.value;
+      const shifted=shiftedSessionEnd(lastStart,now,end.input.value,defaultTimingMinutes(lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing));
+      if(localDateTimeMs(now)!==null)lastStart=now;
+      if(shifted&&shifted!==end.input.value){end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}
+    });
     for(const input of [start.input,end.input]){input.addEventListener('input',()=>{customTiming=true;});input.addEventListener('change',order);input.addEventListener('input',order);}
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
@@ -931,6 +963,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const day=start.input.value.slice(0,10)||ws.starts_on,next=new Date(day+'T00:00:00Z');
       if(timing.end_time==='24:00'||timing.end_time<timing.start_time)next.setUTCDate(next.getUTCDate()+1);
       start.input.value=day+'T'+timing.start_time;end.input.value=next.toISOString().slice(0,10)+'T'+(timing.end_time==='24:00'?'00:00':timing.end_time);
+      lastStart=start.input.value;
       start.input.dispatchEvent(new Event('change'));end.input.dispatchEvent(new Event('change'));
       return true;
     };
@@ -977,7 +1010,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       // A duty type without a team lead setting offers no lead (a lead kept from before stays visible so it can be cleared).
       if(!lead){noLeadWrap.hidden=!leadInputs.some(i=>i.checked);for(const i of leadInputs)i.closest('label')!.hidden=!i.checked;}
       else for(const i of leadInputs)i.closest('label')!.hidden=false;
-      manyHint.textContent=`Choose “Team lead” on ${most===Infinity?'any number of':'up to '+most} people below.`;
+      manyHint.textContent=`Choose “Team lead” on ${most===Infinity?'any number of people':`up to ${plural(most,'person','people')}`} below.`;
       leadSyncs.forEach(f=>f());
       if(many&&leadInputs.filter(i=>i.checked).length>=most)leadInputs.forEach(i=>{if(!i.checked)i.disabled=true;});
     };
@@ -1104,10 +1137,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
         onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:start.input.value,ends_on:end.input.value||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
-      await command(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
+      const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:start.input.value,ends_on:end.input.value||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       // Said with Undo (the one Undo registry, api.ts): a record just made is taken back as if never added. Said before the
       // refresh, so a slow refresh cannot hand the Undo to the generic "Saved." fallback.
-      notify(said[kind]);await ctx.refresh();};
+      if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);
+      else notify(said[kind]);
+      await ctx.refresh();};
   },titles[kind]);
 }
 
@@ -1121,7 +1156,7 @@ export function programmeEligibilityForm(ctx:Context){
     const roster=el('div',{class:'span-2'});
     const people=()=>new Map<string,string|undefined>(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
       &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>[String(m.person_id),m.person_name]));
-    const update=()=>{const members=people();roster.replaceChildren(note(`${members.size} people have membership for these full dates.`),
+    const update=()=>{const members=people();roster.replaceChildren(note(`${plural(members.size,'person','people')} ${members.size===1?'has':'have'} membership for these full dates.`),
       ...(members.size?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},
         ...[...members].map(([id,name])=>{const row=lookup(ctx,'people',id);return el('li',{},row?fullNameOf(row):name||fullNameOf(undefined));}))]:[]));};
     for(const input of [programme.input,start.input,end.input])input.addEventListener('change',update);
@@ -1129,7 +1164,7 @@ export function programmeEligibilityForm(ctx:Context){
     return async()=>{const ids=[...people().keys()];if(!ids.length)throw new Error('No programme members cover the full selected dates.');
       const result=await command('eligibility.programme',{programme_id:programme.input.value,person_ids:ids,
         service_ids:services.values(),starts_on:start.input.value,ends_on:end.input.value,reason:reason.input.value});
-      notify(`${result.created_count} clinical permissions saved for ${result.people_count} people.`);await ctx.refresh();};
+      notify(`${plural(result.created_count,'clinical permission')} saved for ${plural(result.people_count,'person','people')}.`);await ctx.refresh();};
   },'Authorise reviewed roster');
 }
 
@@ -1263,7 +1298,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       if(clash&&await clash.duplicate(input,range))throw new Error(input.person===ctx.me.person_id?'You already asked for exactly this. Open it under Requests instead of sending it again.':'This person already has exactly this request. Open it under Requests instead of sending it again.');
       const common={...range,private_reason,kind:input.kind,leave_type_id:input.leaveType};
       if(ids.length>1){
-        await runBulk({collection:'availability',noun:['leave record','leave records'],message:'Saved for {n} people. Review pending requests and staffing gaps.',onDone:()=>ctx.refresh(),
+        await runBulk({collection:'availability',noun:['leave record','leave records'],message:n=>`Saved for ${plural(n,'person','people')}. Review pending requests and staffing gaps.`,onDone:()=>ctx.refresh(),
           body:{item_kind:'availability.record',common,items:ids.map(id=>({payload:{person_id:id}})),reason:'Leave recorded for several people'}});return;}
       const result=await command<{message:string;approval_required?:boolean;warnings?:string[]}>(edit?'request.edit':requestOnly?'request.create':'availability.record',{person_id:ids[0],...common},edit?.id,edit?.revision);
       if(result.approval_required)notify(result.message);
@@ -1454,7 +1489,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const showProg=()=>on()&&shown.has('programme'),showDates=()=>!goal&&(!on()||shown.has('dates'));
   const changed=()=>wrap.dispatchEvent(new Event('change',{bubbles:true}));
   const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'pp-pager'});
-  const search=panelSearch('Find a line','Find a person or programme',undefined,'pp-search');
+  const search=panelSearch('Find a line','Person or programme',undefined,'pp-search');
   const summary=el('span',{class:'muted'});
   const whoText=(r:PersonAmount)=>[nameOf(people,r.person_id),nameOf(programmes,r.programme_id)].filter(Boolean).join(' ');
   function rowNode(r:PersonAmount){
