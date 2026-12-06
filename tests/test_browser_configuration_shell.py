@@ -131,7 +131,7 @@ def test_configuration_nav_keeps_active_section_in_view_without_layout_shift(bro
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
-        for slug, kind in (('sign-in', 'sign_in'), ('notifications', 'notifications'), ('event-types', 'event_types')):
+        for slug, kind in (('announcements', 'department_content'), ('notifications', 'notifications'), ('event-types', 'event_types')):
             navigate(page, f'configuration/{slug}')
             expect(page.locator(f'.config-pane[data-kind="{kind}"]')).to_be_visible()
             nav_state = page.evaluate("""() => {
@@ -150,7 +150,7 @@ def test_configuration_nav_keeps_active_section_in_view_without_layout_shift(bro
 
         if view['width'] >= 1024:
             boxes = {}
-            for kind in ('locations', 'department', 'times_of_day', 'notifications', 'integrations', 'sign_in'):
+            for kind in ('locations', 'department', 'times_of_day', 'notifications', 'auto_schedule', 'event_types'):
                 page.locator(f'.config-nav [data-section="{kind}"]').click()
                 pane = page.locator(f'.config-pane[data-kind="{kind}"]')
                 expect(pane.locator(':scope > .section-head h2')).to_be_visible()

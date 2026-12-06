@@ -893,7 +893,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 
 /* ---------- Configuration layout ---------- */
-.config-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start}
+.config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
 .config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
@@ -6225,9 +6225,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .dn-panel h3{margin:0}
 @container dn-panel (max-width:620px){
   .dn-panel>.table-scroll{border:0;border-radius:0;background:transparent;overflow:visible;max-height:none}
-  .dn-table,.dn-table tbody{display:block;width:100%}
-  .dn-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .dn-table tbody tr{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line-soft)}
+  .dn-table,.dn-table tbody{display:block;width:100%;min-width:0}
+  .dn-table thead{display:block;position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dn-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;border-top:1px solid var(--line-soft);min-width:0}
   .dn-table tbody tr:first-child{border-top:0;padding-top:4px}
   .dn-table tbody tr:hover td{background:transparent}
   .dn-table td{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;padding:0;border:0;min-width:0}
@@ -6238,6 +6238,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .dn-table td[data-col=alert]{flex-direction:column;align-items:stretch;gap:4px}
   .dn-table .dn-alert{width:100%}
   .dn-table select{width:100%;max-width:100%;min-width:0}
+  .dn-table input.switch{margin-inline-end:6px}
 }
 .lvl-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .lvl-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
