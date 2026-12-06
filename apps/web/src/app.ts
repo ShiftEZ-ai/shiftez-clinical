@@ -78,7 +78,7 @@ import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
 import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider,SWAP_KIND_WORDS} from './governance.js';
-import {requestsPage,requestsWaiting} from './requests.js';
+import {requestsPage,requestsWaiting,refreshRequests} from './requests.js';
 import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
 import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
@@ -107,7 +107,7 @@ import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {CalendarFeedChangeInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse} from './generated.js';
 import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf} from './person_label.js';
 import {personCard} from './person_card.js';
-import {CONTACT_KINDS,contactAudience} from './contacts.js';
+import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
@@ -1043,7 +1043,7 @@ function accountMenu(anchor:HTMLElement){
         // Feedback: captured before the menu's own page state changes (the menu closes first).
         menuItem('Send feedback','message',()=>{close();openFeedback();},{},phoneQuery.matches?'':FEEDBACK_KEY),
         menuItem('My feedback','inbox',()=>{close();navigate('feedback');}),
-        menuItem(`About ${brand().short_name}`,'help',()=>{close();aboutDialog();}),
+        menuItem(`About ${brand().app_name}`,'help',()=>{close();aboutDialog();}),
         me!.account?menuItem('Change password','lock',()=>{close();changePasswordDialog(me!.account!.username);}):null,
         el('hr',{class:'menu-sep'}),
         menuItem('Sign out','logout',()=>{close();void signOut();},{class:'danger'})));
@@ -1099,7 +1099,7 @@ const WEB_RELEASE=APP_VERSION+(WEB_COMMIT?`+${WEB_COMMIT}`:'');
  *  page or a worker still on another image during a deploy. Builds compare as version+commit (two DEV builds of one
  *  version differ); this bundle's comes from APP_VERSION (generated.ts) and WEB_COMMIT (stamped at build). */
 function aboutDialog(){
-  const {dialog}=showDialog(`About ${brand().short_name}`,'',body=>{
+  const {dialog}=showDialog(`About ${brand().app_name}`,'',body=>{
     body.append(skeleton('lines'));
     get<About>('/api/about').then(a=>{
       const when=(iso:string|null)=>iso?`${formatDate(iso,zone())} ${formatTime(iso,zone())}`:'Not recorded';
@@ -1114,7 +1114,7 @@ function aboutDialog(){
         ['Web page',WEB_RELEASE],['Worker',a.worker?`${workerRelease} · seen ${when(a.worker.last_seen_at)}`:'Not seen yet'],
         ['Solver',a.engines.compiler],['Validator',a.engines.validator],['Greedy fill',a.engines.greedy],['Score',a.engines.score],['Fairness',a.engines.fairness]];
       const copy=button('Copy details',async()=>{
-        try{await navigator.clipboard.writeText(`${brand().short_name} ${a.release}\n`+facts.map(([k,v])=>`${k}: ${v}`).join('\n'));notify('Details copied.');}
+        try{await navigator.clipboard.writeText(`${brand().app_name} ${a.release}\n`+facts.map(([k,v])=>`${k}: ${v}`).join('\n'));notify('Details copied.');}
         catch{notify('Copying is blocked here. Select the details and press Ctrl+C.','info');}});
       body.replaceChildren(el('p',{class:'about-release'},a.version),
         a.dev_build?el('p',{class:'muted about-dev-build'},a.dev_build):'',
@@ -1517,6 +1517,11 @@ function scheduleBadge(rotas:Row[]):{text:string;label:string}|undefined{
   const open=rotas.filter(w=>w.status==='draft').reduce((a,w)=>a+(w.health?.summary?.sessions_with_gaps||0),0);
   if(permits(CAPABILITY.COORDINATOR)&&open)return {text:open>99?'99+':String(open),label:`${plural(open,'session')} with open places in drafts`};
 }
+function setRequestsBadge(n:number){
+  if(n)navBadges.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};
+  else delete navBadges.requests;
+  applyNavBadges();
+}
 /** `list`: the rota list already being read (boot's read-ahead), so the counts never ask for it a second time. */
 async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|null,list?:Promise<RotaList>|null){
   if(me&&badgesLoading&&force){const all=(o:{saved?:string[];scopes?:Set<LiveScope>|null})=>!o.saved&&!o.scopes;
@@ -1539,7 +1544,8 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       if(me===account&&run===badgesRun&&view!=='home')setScheduleReviews(reviewAttention(r)?.count??0);
     }).catch(()=>{}));
     // The dot on Requests counts what waits on you (requests to decide, weekly availability to approve, swaps to answer or prepare).
-    if(reads('requests')&&(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)||(!!account.person_id&&permits(CAPABILITY.STAFF))))jobs.push(background<RequestListPage>('/api/requests/all?status=waiting&limit=1').then(r=>{const n=r.counts.to_decide;if(n)next.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};}).catch(()=>{}));
+    // When Requests itself is open, its own list read supplies counts.to_decide via setRequestsBadge (no duplicate read).
+    if(view!=='requests'&&reads('requests')&&(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)||(!!account.person_id&&permits(CAPABILITY.STAFF))))jobs.push(background<RequestListPage>('/api/requests/all?status=waiting&limit=1').then(r=>{const n=r.counts.to_decide;if(n)next.requests={text:n>99?'99+':String(n),label:`${n} waiting for you`};}).catch(()=>{}));
     // The live pulse already carries the unread count; before the first pulse (or after marking read) the server's total.
     const unreadNow=seenUnread!==null?Promise.resolve(seenUnread):background<NotificationList>('/api/notifications?limit=1').then(r=>r.unread_total??0);
     jobs.push(unreadNow.then(n=>{if(n)next.inbox=unreadCount(n);}).catch(()=>{}));
@@ -1549,6 +1555,7 @@ async function loadNavBadges(force=false,saved?:string[],scopes?:Set<LiveScope>|
       const counts=await setupCounts(ctx());
       if(counts){const steps=requiredSteps(counts),done=steps.filter(stepDone).length;if(done<steps.length)next.configuration={text:`${done}/${steps.length}`,label:`${done} of ${steps.length} setup steps done`};}}
     if(me!==account||run!==badgesRun)return;
+    if(view==='requests'){if(navBadges.requests)next.requests=navBadges.requests;else delete next.requests;}
     navBadges=next;badgesLoaded=Date.now();applyNavBadges();
   }finally{if(run===badgesRun){badgesLoading=false;const owed=badgesOwed;badgesOwed=null;if(owed)void loadNavBadges(true,owed.saved,owed.scopes);}}
 }
@@ -1831,7 +1838,7 @@ async function refreshOnce(stale=()=>false){
     redrawOwed=false;
     // A "Show their…" child list re-reads in place (keeps Show more; bulk_children.ts). A failed re-read shows its own
     // error and keeps the stale banner.
-    const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):undefined;
+    const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(inPlace!==undefined){if(inPlace)showStale(false);return;}
     foregroundRender=!quiet;await renderPage(quiet);}
   catch(e){if(sessionChanged(e)||stale())return;refreshFailed=true;showConnection(false,e);
@@ -2074,7 +2081,7 @@ async function drawPage(live=false){
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
       routeQuery=q;writeAddress(routeHash(view,routeParts,q));},
-      showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1))}),
+      showDay:(day,person)=>navigate(routeHash('schedule',['week',day],{person}).slice(1)),onCount:setRequestsBadge}),
     people:peoplePage,
     programmes:programmesPage,
     insights:t=>pageTabs(t,{fairness:async t=>{await fairnessPage(ctx(),t,allowed('schedule')?{publication:id=>{publicationId=id;navigate('published');},focus:()=>plannerRota}:{});
@@ -3254,7 +3261,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // A published session (or anything in the published-only schedule) opens read-only.
   // A session without the planner's panel beside it (a published session, or a draft's on the phone's day list): the
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
-  const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]})=>dockPanel({key:'session-details',title:`${formatDay(s.start,zone())} · ${s.type_snapshot.name}`,
+  const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]})=>dockPanel({key:'session-details',width:384,title:`${formatDay(s.start,zone())} · ${s.type_snapshot.name}`,
     sub:`${formatTime(s.start,zone())}–${formatTime(s.end,zone())} · ${labelOf(locations[s.location_id])}${s.context||!draftData?' · Published':''}`,
     build:dock=>{const {body,close}=dock;
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
@@ -6008,29 +6015,37 @@ async function peoplePage(target:HTMLElement){
       edit:inlineField('people','short_code',{kind:'text',maxLength:6})},
   ];
   // Build optional columns and search terms only from contacts already disclosed to this reader.
+  const allContacts:VisibleContact[]=[];
   const contactTypes=new Map<string,VisibleContact>();
   const contactValues=new Map(people.map(p=>{
     const values=new Map<string,string>();
     for(const c of (p.contacts||[]) as VisibleContact[]){
+      allContacts.push(c);
       if(c.legacy_field==='work_phone'||c.legacy_field==='work_extension')continue;
       contactTypes.set(c.contact_type_id,c);
       values.set(c.contact_type_id,c.value);
     }
     return [p.id,values] as const;
   }));
+  const configuredContactTypes=rows('contact_types') as {legacy_field?:string|null;name?:string}[];
+  const extraContactNames=new Set([...contactTypes.values()].map(c=>contactTypeLabel(c).toLowerCase()));
+  const rawPhoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile');
+  const phoneLabel=extraContactNames.has(rawPhoneLabel.toLowerCase())?'Work phone':rawPhoneLabel;
+  const rawExtLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes,'Extension');
+  const extLabel=extraContactNames.has(rawExtLabel.toLowerCase())?'Work extension':rawExtLabel;
   const extraContacts:Column<Row>[]=[...contactTypes.values()]
     .sort((a,b)=>a.sort_order-b.sort_order||a.name.localeCompare(b.name)||a.contact_type_id.localeCompare(b.contact_type_id))
     .map(c=>{
       const text=(p:Row)=>contactValues.get(p.id)?.get(c.contact_type_id)||'';
-      return {key:'contact_'+c.contact_type_id,label:c.name,text,cell:p=>text(p)||none()};
+      return {key:'contact_'+c.contact_type_id,label:contactTypeLabel(c),text,cell:p=>text(p)||none()};
     });
   const contact:Column<Row>[]=[
     // The title shown: the recorded one, else the current rank (display_title; the directory sends it as title).
     // The recorded title only: the rank is its own column (P-02).
     {key:'title',label:'Title',text:p=>String(p.title??''),facet:p=>String(p.title??''),cell:p=>p.title||none()},
     {key:'section',label:'Section',field:'directory_section',text:sectionLabel,facet:sectionLabel,cell:p=>sectionLabel(p)||none()},
-    {key:'phone',label:'Work phone',field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p.work_phone)},
-    {key:'ext',label:'Extension',field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>extensions(p.work_extension)},
+    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p.work_phone)},
+    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>extensions(p.work_extension)},
     ...extraContacts,
   ];
   // Columns follow the role: contacts for everyone; ranks, eligibility and skills for planners; what a credentialer authorises.
@@ -9846,7 +9861,8 @@ async function onPulse(given?:Row){
       if(deferredPulse)hold(pulse);
       else{adopt();seenActivity=pulse.activity;const scopes=new Set(changes.map(c=>c.scope));
         // The Schedule's own edit: its check, once it lands, reads the counts (autoCheck settle), as the redraw did before.
-        if(!(ownPulse&&view==='schedule'&&plannerMemo)&&Object.values(BADGE_SOURCES).some(b=>b.live.some(s=>scopes.has(s))))void loadNavBadges(true,[],scopes);}}
+        // Requests' own save already refreshed in place and updated its nav badge from counts.to_decide.
+        if(!(ownPulse&&(view==='schedule'&&plannerMemo||view==='requests'))&&Object.values(BADGE_SOURCES).some(b=>b.live.some(s=>scopes.has(s))))void loadNavBadges(true,[],scopes);}}
     // Any dialog holds it, open or not: the browser closes a dialog with unsaved changes by itself (a repeated Escape)
     // and showDialog opens it again a task later, so a restart in that instant would drop it unsaid. Every app dialog
     // is removed when it closes (showDialog, palette, the sign-in shade on resuming), so none holds it for ever.
@@ -9907,5 +9923,5 @@ installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{c
 readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(!runProviderRecoveryTab()){
   // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
   // when the page has already waited past 300 ms for this module (no blink).
-  const wait=skeleton('boot',`Connecting to ${brand().short_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');
+  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');
   document.querySelector('#main.boot>.sk-boot')?.replaceWith(wait);void boot();}

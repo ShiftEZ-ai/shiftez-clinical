@@ -11,7 +11,7 @@ from sqlalchemy import insert
 from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
-from packages.contracts.schemas import ROLE_LABELS
+from packages.contracts.schemas import DEFAULT_CONTACT_TYPES, ROLE_LABELS
 from .governance_support import add_current_rank, add_department_people, identity, second_department
 from .test_browser import TEST_PASSWORD, browser, live_server, sign_in, navigate, filter_by, save_dialog, pick, wait_held, wait_until  # noqa: F401
 from .test_browser_access_page import sign_out
@@ -21,15 +21,17 @@ from .test_browser_w3_setup_today import no_page_overflow
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
+PHONE_LABEL = next(t['name'] for t in DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone')
+EXT_LABEL = next(t['name'] for t in DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_extension')
 # Columns each role sees by default (desktop), in order; the first is always Person.
 COLUMNS = {
-    'staff': ['Person', 'Title', 'Section', 'Work phone', 'Extension'],
-    'admin': ['Person', 'Current rank', 'Clinical eligibility', 'Skills', 'Tags', 'Work phone', 'Extension'],
-    'coordinator': ['Person', 'Current rank', 'Clinical eligibility', 'Skills', 'Tags', 'Work phone', 'Extension'],
-    'credentialer': ['Person', 'Clinical eligibility', 'Skills', 'Work phone', 'Extension'],
-    'approver': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', 'Work phone', 'Extension'],
-    'auditor': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', 'Work phone', 'Extension'],
-    'programme_lead': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', 'Work phone', 'Extension'],
+    'staff': ['Person', 'Title', 'Section', PHONE_LABEL, EXT_LABEL],
+    'admin': ['Person', 'Current rank', 'Clinical eligibility', 'Skills', 'Tags', PHONE_LABEL, EXT_LABEL],
+    'coordinator': ['Person', 'Current rank', 'Clinical eligibility', 'Skills', 'Tags', PHONE_LABEL, EXT_LABEL],
+    'credentialer': ['Person', 'Clinical eligibility', 'Skills', PHONE_LABEL, EXT_LABEL],
+    'approver': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', PHONE_LABEL, EXT_LABEL],
+    'auditor': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', PHONE_LABEL, EXT_LABEL],
+    'programme_lead': ['Person', 'Current rank', 'Clinical eligibility', 'Tags', PHONE_LABEL, EXT_LABEL],
 }
 # Side panel tabs per role (accessible names; Workload, Requests and Quotas are their short labels).
 SHORT = {'Workload & fairness': 'Workload', 'Leave & requests': 'Requests', 'Quotas & offers': 'Quotas'}
@@ -689,5 +691,36 @@ def test_a_directory_read_held_across_a_sign_in_never_shows_the_last_accounts_pe
         expect(main).to_have_attribute('data-loaded-view', 'people')
         expect(main).not_to_contain_text(person['display_name'])
         expect(main).not_to_contain_text('+1 555 0124')
+    finally:
+        context.close()
+
+
+def test_people_list_and_person_card_use_the_same_contact_type_label(browser, live_server, h):
+    """S-43: the People/Directory list and the colleague detail card read the same configured contact-type label,
+    both with the default contact type name and after an administrator renames it."""
+    person = contact(h)
+    typ = next(t for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'work_phone')
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'people')
+        main = page.locator('#main')
+        expect(main.locator('th', has_text=PHONE_LABEL)).to_have_count(1)
+        expect(main.locator('th', has_text='Work phone')).to_have_count(0)
+        row(page, person['display_name']).locator('strong').first.click()
+        panel = page.get_by_role('region', name=person['display_name'])
+        expect(panel.locator('.pc-contacts')).to_contain_text(PHONE_LABEL)
+        expect(panel.locator('.pc-contacts')).to_contain_text('+1 555 0124')
+        # Rename the contact type and verify both list header and detail card reflect the single new label.
+        h.configure('contact_types', {**{k: typ[k] for k in ('kind', 'icon', 'sort_order', 'visibility', 'edited_by',
+                    'person_may_change', 'required', 'one_tap', 'dial', 'format', 'starts_on', 'ends_on', 'active')},
+                    'name': 'On-call line'}, typ['id'], typ['revision'])
+        page.reload()
+        navigate(page, 'people')
+        expect(main.locator('th', has_text='On-call line')).to_have_count(1)
+        expect(main.locator('th', has_text=PHONE_LABEL)).to_have_count(0)
+        row(page, person['display_name']).locator('strong').first.click()
+        panel = page.get_by_role('region', name=person['display_name'])
+        expect(panel.locator('.pc-contacts')).to_contain_text('On-call line')
+        expect(panel.locator('.pc-contacts')).to_contain_text('+1 555 0124')
     finally:
         context.close()

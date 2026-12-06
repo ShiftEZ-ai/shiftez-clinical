@@ -896,3 +896,50 @@ def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, l
         shot(page, 'exchange-refusal-1440-light', full_page=False)
     finally:
         context.close()
+
+
+def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_hover_card(browser, live_server, h):
+    """S-37: opening a duty panel beside the Week grid keeps all seven days including Saturday inside the grid viewport
+    and suppresses stray hover cards on another duty that shifts under the stationary pointer until the mouse moves."""
+    people = h.seed['people'][:2]
+    w = h.workspace('Duty open grid rota', '2026-10-04', '2026-10-11')
+    for day in range(4, 11):
+        w = h.shift(w, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
+                    people=[people[day % len(people)]])['workspace']
+    pub = h.workspace('Published duty open rota', '2026-10-11', '2026-10-18')
+    for day in range(11, 18):
+        pub = h.shift(pub, start=f'2026-10-{day:02d}T08:00:00+03:00', end=f'2026-10-{day:02d}T12:00:00+03:00',
+                      people=[people[day % len(people)]])['workspace']
+    h.publish(pub)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        for route, panel_sel in ((f"schedule/week/2026-10-04?edit={w['id']}", '.wk-panel'),
+                                 ('schedule/week/2026-10-11?edit=none', '.dock-panel')):
+            navigate(page, route)
+            chips = page.locator('.wk-grid button.pchip')
+            expect(chips.nth(3)).to_be_visible()
+            target = chips.nth(3)
+            box = target.bounding_box()
+            assert box
+            page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+            page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+            expect(page.locator(panel_sel)).to_be_visible()
+            # All seven day columns (Sunday through Saturday) remain visible without clipping Saturday.
+            fit = page.evaluate("""() => {
+              const scroller = document.querySelector('#schedule-view .wk-scroller').getBoundingClientRect();
+              const days = [...document.querySelectorAll('#schedule-view .wk-head > .wk-day')];
+              const last = days.at(-1).getBoundingClientRect();
+              return {count: days.length, clipped: last.right - scroller.right, scrollerRight: scroller.right, lastRight: last.right};
+            }""")
+            assert fit['count'] == 7 and fit['clipped'] <= 2, fit
+            # Resting pointer after layout reflow must not pop open a hover card for a different duty.
+            page.clock.run_for(500)
+            expect(page.locator('.hovercard')).to_have_count(0)
+            # Moving the mouse genuinely restores hover cards.
+            page.locator('.wk-grid button.pchip').first.hover()
+            page.clock.run_for(400)
+            expect(page.locator('.hovercard')).to_have_count(1)
+            page.clock.resume()
+            page.keyboard.press('Escape')
+    finally:
+        context.close()

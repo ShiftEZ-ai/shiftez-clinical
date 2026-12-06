@@ -1585,6 +1585,48 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         context.close()
 
 
+def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
+    """W-12: sending a request on desktop updates the Requests list in place without dropping back to
+    'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        expect(page.locator('#main .dt-toolbar')).to_be_visible()
+        page.evaluate("""() => {
+          document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
+          window._requestWipes = 0;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .page-sk') || document.querySelector('#main')?.textContent?.includes('Loading Requests'))
+              window._requestWipes++;
+          }).observe(document.querySelector('#main'), {childList: true, subtree: true});
+        }""")
+        dialog = new_request(page, 'Leave')
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day())
+        dialog.get_by_label('Last day', exact=True).fill(day())
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Conference travel')
+        post_save_reads = []
+        saved_flag = {'done': False}
+
+        def track(req):
+            if req.method == 'POST' and req.url.endswith('/api/commands') and 'request.create' in (req.post_data or ''):
+                saved_flag['done'] = True
+            elif saved_flag['done'] and req.method == 'GET' and '/api/requests/all' in req.url:
+                post_save_reads.append(req.url)
+
+        page.on('request', track)
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
+        expect(row(page, 'Annual')).to_be_visible()
+        page.clock.run_for(1200)
+        assert page.evaluate("document.querySelector('#main .dt-toolbar')?.dataset.kept") == 'yes', 'Requests page was rebuilt'
+        assert page.evaluate("window._requestWipes") == 0, 'Requests wiped to Loading Requests…'
+        assert len(post_save_reads) == 1, post_save_reads
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('role,width', [('coordinator', 1440), ('coordinator', 1024), ('staff', 1440), ('staff', 1024)])
 def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role, width):
     """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
