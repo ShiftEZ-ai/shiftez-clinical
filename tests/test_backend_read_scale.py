@@ -4,10 +4,11 @@ from datetime import date, timedelta
 
 import pytest
 
-from apps.api import models as m
+from apps.api import models as m, snapshots
 from apps.api.db import transaction
 from packages.domain.quotas import METRIC_VERSION
 from .clock_support import freeze_clock
+from .test_backend_scale import measure
 from .test_home import big_department
 
 
@@ -60,3 +61,33 @@ def test_home_and_workspace_reads_wall_budget(pg, monkeypatch):
     state = test_home_and_workspace_reads_stay_bounded_at_five_year_scale(pg, monkeypatch)
     assert max(state['list_times']) < 2.0, state['list_times']
     assert max(state['home_times']) < 2.0, state['home_times']
+
+
+@pytest.mark.postgres
+def test_cold_home_does_not_rebuild_stale_amendments_at_department_scale(pg, monkeypatch):
+    freeze_clock(monkeypatch)
+    big_department(pg)
+    start, end = '2026-11-01', '2026-11-08'
+    draft = pg.workspace(start=start, end=end)
+    for day in range(1, 8):
+        draft = pg.shift(draft, f'2026-11-{day:02}T08:00:00+03:00', f'2026-11-{day:02}T12:00:00+03:00')['workspace']
+    publication_id = pg.publish(draft)['publication_id']
+    amendments = {pg.workspace(start=start, end=end, base=publication_id)['id'] for _ in range(3)}
+    pg.command('coordinator', 'availability.record', {'person_id': pg.seed['people'][0], 'kind': 'actual_absence',
+        'start': '2026-11-03T08:00:00+03:00', 'end': '2026-11-03T12:00:00+03:00', 'private_reason': 'Synthetic absence'})
+
+    builds = []
+    build = snapshots._domain_snapshot
+
+    def counted(db, workspace, *args, **kwargs):
+        if workspace.id in amendments:
+            builds.append(workspace.id)
+        return build(db, workspace, *args, **kwargs)
+
+    monkeypatch.setattr(snapshots, '_domain_snapshot', counted)
+    home, _ = measure(pg, 'home_cold_stale_amendments', lambda: pg.get('coordinator', '/api/home'))
+    print(f'Amendment snapshot builds: {len(builds)}')
+    assert not builds
+    items = {item['rota_id']: item for item in home['attention'] if item['key'] == 'unchecked'}
+    assert amendments <= items.keys()
+    assert all(items[wid]['checked'] is False for wid in amendments)

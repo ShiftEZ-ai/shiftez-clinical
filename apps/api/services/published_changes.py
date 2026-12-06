@@ -806,12 +806,13 @@ def command(db, actor, command, settings):
               'availability_ids': [], 'absences': absences}
     change['after'] = [r for r in change['after'] if r['id'] in ids]
     row.changes = [*row.changes, change]
-    result = planning.changed(db, actor, workspace, before, value.reason)
     states = {sh['id']: sh for sh in project_series_shifts(db, workspace, workspace_shifts(db, workspace.id))}
     change['after'] = [states[sh['id']] for sh in change['after']]
     row.changes = [*row.changes[:-1], change]
     row.revision += 1
+    # Record the final change-list revision before the check captures catalogue currency.
     history(db, actor, 'publication_change_lists', row, value.reason)
+    result = planning.changed(db, actor, workspace, before, value.reason)
     return {**result, 'change': public_changes(SimpleNamespace(changes=[change]), result['validation'], db=db, actor=actor)[0],
             'changes': public_changes(row, result['validation'], db=db, actor=actor),
             'urgent_route': urgent_route(db, workspace), **review_payload(db, workspace, actor)}

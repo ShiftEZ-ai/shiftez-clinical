@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 9
+_HOME_PROJECTION_VERSION = 10
 
 
 def _home_stamp(db, actor, now):
@@ -177,11 +177,12 @@ def _home_uncached(db, actor, *, max_days, now=None):
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces, summary_check
+        from .rota_summary import checking_workspaces
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        # Home reads saved currency. Unknown submitted rotas get no review offer.
+        # Drafts with stale checks stay unchecked until a current check is saved.
+        # Unknown submitted rotas get no review offer.
         current_inputs = cheap_fingerprints(db, live, checks=checks, confirm_catalogue_changes=True)
         if can("coordinator", "approver", "programme_lead"):
             unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
@@ -193,21 +194,10 @@ def _home_uncached(db, actor, *, max_days, now=None):
             not current_inputs.get(w.id) or w.submitted_fingerprint != current_inputs[w.id])}
         fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
-        summaries = {}
-
         def health(w):
-            stored = checks[w.id]
-            if w.base_publication_id and w.id not in fresh:
-                from .planning import health as checked_health
-                current, validation, _, checked_at = summary_check(db, w, include_shifts=False)
-                stored = checks[w.id] = {**stored, 'health': checked_health(w, validation=validation),
-                                         'evaluated_at': checked_at}
-                if validation.get('fingerprint') == current:
-                    fresh.add(w.id)
-            summary = stored.get('health', {}).get('summary')
+            summary = checks[w.id].get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
-            summaries[w.id] = summary
             check_job = checking.get(w.id)
             summary['fix_list']['summary'].update(
                 checking=bool(check_job and check_job['checking']),
@@ -221,7 +211,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
                 return {}
             row = rows[0]
             stored = checks[row.id]
-            summary = summaries.get(row.id) or stored.get('health', {}).get('summary')
+            summary = stored.get('health', {}).get('summary')
             current = row.id in fresh
             return {"rota_id": rows[0].id, "rota_name": names[rows[0].id], "rotas": len(rows),
                     **({'checked': current} if row.status == 'draft' else {}),
