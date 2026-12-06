@@ -22,6 +22,7 @@ from playwright.sync_api import sync_playwright
 
 from packages.domain.time import pin_clock
 from scripts.dev import BIND_HOST, api_origin, development_processes
+from scripts.system_command import LEGACY_PREFIX
 from tests.conftest import CHROMIUM_ARGS, Harness, TEST_PASSWORD, disposable_postgres_url, postgres_template
 from tests.governance_support import identity
 from tests.test_browser import Clocked, _wait_for_live_server
@@ -103,10 +104,11 @@ def disposable_target():
             sock.bind((BIND_HOST, 0))
             port = sock.getsockname()[1]
         origin = api_origin(port)
+        legacy_env = LEGACY_PREFIX.upper()
         env = {**os.environ}
         env.update(ROTA_ENV="test", ROTA_DEPLOYMENT="test", ROTA_ALLOW_TEST_ROLES="yes", DATABASE_URL=database_url,
-                   PUBLIC_ORIGIN=origin, ROTA_GENERATION_ENGINE="cp_sat", FMUC_DATA_KEY=secrets.token_hex(32),
-                   FMUC_STATUS_DIRECTORY=temp, WEB_CONCURRENCY="1")
+                   PUBLIC_ORIGIN=origin, ROTA_GENERATION_ENGINE="cp_sat", WEB_CONCURRENCY="1",
+                   **{f"{legacy_env}_DATA_KEY": secrets.token_hex(32), f"{legacy_env}_STATUS_DIRECTORY": temp})
         processes = stack.enter_context(development_processes(port, env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _wait_for_live_server(origin, lambda: all(child.poll() is None for child in processes), Path(temp) / "startup.log")
         harness = HttpHarness(origin, {role: (role, TEST_PASSWORD) for role in ACCOUNTS}, stack, seed)
