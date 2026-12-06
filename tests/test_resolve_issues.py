@@ -21,11 +21,11 @@ def leave_rota(h, days=('04', '05'), *, seed_restricted=False):
     alex = h.seed['people'][0]
     w = h.workspace('Resolve issues')
     for day in ('04', '05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                     people=[alex], seed_restricted=seed_restricted)['workspace']
     # Recorded after the draft exists: leave binds an existing draft live (no baseline refresh).
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': f'2026-10-{days[0]}T00:00:00+03:00', 'end': f'2026-10-{int(days[-1]) + 1:02d}T00:00:00+03:00', 'private_reason': 'Conference'})
+        'start': f'2026-10-{days[0]}T00:00:00+02:00', 'end': f'2026-10-{int(days[-1]) + 1:02d}T00:00:00+02:00', 'private_reason': 'Conference'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w
 
@@ -189,7 +189,7 @@ def test_bulk_session_selection_keeps_scope_and_preconditions(h, action, invalid
         other = h.shift(h.workspace('Other owned synthetic rota'))['workspace']
         bad = h.detail(other)['shifts'][0]['id']
     elif invalid == 'locked':
-        workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
         bad = next(row['id'] for row in h.detail(workspace)['shifts'] if row['id'] != first)
         workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
             'shift_ids': [bad], 'action': 'lock', 'reason': 'Protect the second session'}, revision=workspace['revision'])['workspace']
@@ -206,8 +206,8 @@ def test_chunked_batch_helpers_keep_unselected_people_and_other_workspaces(h, mo
     from apps.api.services import planning
     workspace = h.workspace()
     for day in ('04', '05', '06'):
-        workspace = h.shift(workspace, start=f'2026-10-{day}T08:00:00+03:00',
-            end=f'2026-10-{day}T12:00:00+03:00', people=h.seed['people'][:2])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day}T08:00:00+02:00',
+            end=f'2026-10-{day}T12:00:00+02:00', people=h.seed['people'][:2])['workspace']
     ids = {row['id'] for row in h.detail(workspace)['shifts']}
     other = h.shift(h.workspace('Untouched batch helper control'))['workspace']
     original = planning.chunks
@@ -236,7 +236,7 @@ def test_replace_says_who_stays_open_and_refuses_a_changed_plan(request, backend
     assert first['plan'][0]['replacement_id'] == jordan
     # The first choice's leave is recorded after the preview: same rota revision, different plan.
     h.command('coordinator', 'availability.record', {'person_id': jordan, 'kind': 'recorded_leave', 'private_reason': 'Away',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     before = h.detail(w)
     assert resolve(h, w, 'replace', keys, first['plan_hash'], status=409)['error']['code'] == 'PLAN_CHANGED'
     assert h.detail(w) == before, 'a changed replacement plan never changes the draft or stored check'
@@ -245,7 +245,7 @@ def test_replace_says_who_stays_open_and_refuses_a_changed_plan(request, backend
     assert resolve(h, w, 'replace', keys, first['plan_hash'], status=409)['error']['code'] == 'PLAN_CHANGED'
     assert h.detail(w) == before
     h.command('coordinator', 'availability.record', {'person_id': taylor, 'kind': 'recorded_leave', 'private_reason': 'Away',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     again = preview(h, w, keys)
     assert again['open'] == 1 and again['plan'][0]['replacement_id'] is None and again['plan'][0]['why']
@@ -262,7 +262,7 @@ def test_resolving_requires_a_current_check_after_external_inputs_change(h, acti
     plan_hash = preview(h, w, keys)['plan_hash'] if action == 'replace' else None
     if change == 'record':
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-            'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'New absence'})
+            'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'New absence'})
     else:
         leave = h.get('coordinator', '/api/availability')['availability'][0]
         h.command('coordinator', 'availability.retract', {'reason': 'Leave cancelled'}, leave['id'], leave['revision'])
@@ -296,7 +296,7 @@ def test_resolving_rechecks_and_proceeds_after_unrelated_availability_changes(h,
     # Far-future leave stays outside the scoped inputs. In-window leave on another day changes the fingerprint
     # but not these findings or the replacement plan, so an automatic recheck can still proceed.
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][person], 'kind': 'recorded_leave',
-        'start': day + 'T08:00:00+03:00', 'end': day + 'T12:00:00+03:00', 'private_reason': 'Unrelated absence'})
+        'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00', 'private_reason': 'Unrelated absence'})
     before = h.detail(w)
     assert before['workspace']['revision'] == w['revision']
     assert before['workspace']['validation']['fingerprint'] == w['validation']['fingerprint']
@@ -500,7 +500,7 @@ def test_every_draft_edit_says_what_changed_like_a_batch_and_its_undo(h):
     changed or removed and the issues that came and went, so the Schedule patches them in place."""
     w = leave_rota(h)
     leave = {issue_key(f) for f in issues(h, w, 'UNAVAILABLE')}
-    created = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00')
+    created = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00')
     assert [s['start'][:10] for s in created['shifts']] == ['2026-10-07'] and created['removed_shift_ids'] == []
     assert created['health']['checked'] and not created['issues']['removed']
     w = created['workspace']
@@ -522,11 +522,11 @@ def test_replacement_apply_reports_resolved_keys_for_the_seven_issue_browser_fix
     workspace = h.workspace('Replacement lifecycle count')
     for day in (4, 5, 6):
         for start, end in (('08', '12'), ('13', '17')):
-            workspace = h.shift(workspace, f'2026-10-{day:02}T{start}:00:00+03:00',
-                                f'2026-10-{day:02}T{end}:00:00+03:00', people=[person])['workspace']
+            workspace = h.shift(workspace, f'2026-10-{day:02}T{start}:00:00+02:00',
+                                f'2026-10-{day:02}T{end}:00:00+02:00', people=[person])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-05T00:00:00+03:00',
-        'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Synthetic absence'})
+        'leave_type': 'Annual leave', 'start': '2026-10-05T00:00:00+02:00',
+        'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic absence'})
     workspace = h.lifecycle(h.detail(workspace)['workspace'], 'validate')['workspace']
     before = {issue_key(f) for f in issues(h, workspace)}
     keys = [issue_key(f) for f in issues(h, workspace, 'UNAVAILABLE')]

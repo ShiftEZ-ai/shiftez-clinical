@@ -25,7 +25,7 @@ def paired(h):
     typ = h.configure('assignment_types', {'name': 'Paired teaching clinic', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': False}}})['record']
-    at = lambda day: (f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00')  # noqa: E731
+    at = lambda day: (f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00')  # noqa: E731
     s, e = at(4)
     w = h.shift(h.workspace('Teaching rota'), s, e, typ=typ['id'], people=[
         {'person_id': trainee, 'start': s, 'end': e, 'participation': 'trainee', 'supervisor_person_id': supervisor},
@@ -90,7 +90,7 @@ def test_timeline_sort_orders_people_within_a_group(browser, live_server, h):
     """Sort applies to Timeline rows: people within a group by name (default), hours (most first) or short code."""
     a, b, c = h.seed['people'][:3]
     w = h.shift(h.workspace('Timeline sort rota'), people=[a, b, c])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T16:00:00+03:00', people=[c])['workspace']  # Taylor: 12 h
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T16:00:00+02:00', people=[c])['workspace']  # Taylor: 12 h
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
@@ -111,7 +111,7 @@ def test_timeline_sort_orders_people_within_a_group(browser, live_server, h):
 
 def test_card_properties_change_what_each_card_shows(browser, live_server, h):
     w = h.shift(h.workspace('Card rota'), people=[])['workspace']  # an open place
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     h.lifecycle(w, 'validate')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

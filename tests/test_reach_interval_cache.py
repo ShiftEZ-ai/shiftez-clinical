@@ -39,7 +39,7 @@ def counted_people(found, policy):
 def test_reach_reuses_clock_builds_without_merging_people_or_duties(h, monkeypatch):
     _, data = base(h)
     first, second = h.seed['people'][:2]
-    start, end = '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00'
+    start, end = '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00'
     duties(data, [('shared-duty', start, end, [first, second]), ('distinct-duty', start, end, [first])])
     policy = catalogue(data, [first, second], weekdays=[2], start_time='08:00', end_time='12:00')
     a, b = aware(start), aware(end)
@@ -71,7 +71,7 @@ def test_reach_reuses_clock_builds_without_merging_people_or_duties(h, monkeypat
 def test_reach_cache_is_fresh_after_membership_edits_and_does_not_use_callers_cache(h):
     _, data = base(h)
     first, second = h.seed['people'][:2]
-    start, end = '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00'
+    start, end = '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00'
     duties(data, [('programme-duty', start, end, [first, second])])
     programme = U('reach-clock-programme')
     data['programmes'][programme] = {'id': programme, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
@@ -98,7 +98,7 @@ def test_reach_cache_is_fresh_after_membership_edits_and_does_not_use_callers_ca
 def test_reach_clock_sharing_keeps_unclassified_external_work_unknown(h):
     _, data = base(h)
     person = h.seed['people'][0]
-    start, end = '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00'
+    start, end = '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00'
     duties(data, [])
     data['availability'] = [{'id': U('unclassified-external-duty'), 'person_id': person,
                              'kind': 'external_commitment', 'start': start, 'end': end}]
@@ -112,12 +112,12 @@ def test_reach_clock_sharing_keeps_unclassified_external_work_unknown(h):
 
 
 @pytest.mark.parametrize('zone,days,query,clocks,effective,rows,expected', [
-    ('Asia/Riyadh', ('2026-10-14', '2026-10-16'),
-     ('2026-10-14T22:00:00+03:00', '2026-10-15T03:00:00+03:00'), ('22:00', '02:00'), '2026-10-15', [
-         ('before', '2026-10-14T22:00:00+03:00', '2026-10-14T23:00:00+03:00', 0),
-         ('crossing', '2026-10-14T23:00:00+03:00', '2026-10-15T01:00:00+03:00', 0),
-         ('inside', '2026-10-15T01:00:00+03:00', '2026-10-15T02:00:00+03:00', 1),
-         ('after', '2026-10-15T02:00:00+03:00', '2026-10-15T03:00:00+03:00', 1)], [2, 1]),
+    ('Etc/GMT-2', ('2026-10-14', '2026-10-16'),
+     ('2026-10-14T22:00:00+02:00', '2026-10-15T03:00:00+02:00'), ('22:00', '02:00'), '2026-10-15', [
+         ('before', '2026-10-14T22:00:00+02:00', '2026-10-14T23:00:00+02:00', 0),
+         ('crossing', '2026-10-14T23:00:00+02:00', '2026-10-15T01:00:00+02:00', 0),
+         ('inside', '2026-10-15T01:00:00+02:00', '2026-10-15T02:00:00+02:00', 1),
+         ('after', '2026-10-15T02:00:00+02:00', '2026-10-15T03:00:00+02:00', 1)], [2, 1]),
     ('America/New_York', ('2026-10-31', '2026-11-03'),
      ('2026-11-01T00:00:00-04:00', '2026-11-01T03:00:00-05:00'), ('00:00', '03:00'), '2026-11-01', [
          ('first-fold', '2026-11-01T01:15:00-04:00', '2026-11-01T01:45:00-04:00', 0),

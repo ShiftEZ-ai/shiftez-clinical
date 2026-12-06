@@ -120,3 +120,25 @@ def test_admin_overview_zero_active_setup_is_honest_and_links_to_configuration(b
         expect(row('Services without opening hours')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_phone_selected_system_tab_scrolls_into_view(browser, live_server, h):
+    """On a 390 px phone, opening the last System tab brings the selected tab fully inside .page-tabs."""
+    from .governance_support import developer
+
+    context, page = sign_in(browser, live_server, developer(h), viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, 'system/feedback')
+        strip = page.locator('.page-tabs').first
+        tab = page.locator('#page-tab-feedback')
+        expect(tab).to_have_attribute('aria-selected', 'true')
+        box = page.evaluate("""() => {
+            const s = document.querySelector('.page-tabs').getBoundingClientRect();
+            const t = document.querySelector('#page-tab-feedback').getBoundingClientRect();
+            return {stripLeft: s.left, stripRight: s.right, tabLeft: t.left, tabRight: t.right, scrollY: window.scrollY};
+        }""")
+        assert box['tabLeft'] >= box['stripLeft'] - 1, box
+        assert box['tabRight'] <= box['stripRight'] + 1, box
+        assert box['scrollY'] == 0, box
+    finally:
+        context.close()

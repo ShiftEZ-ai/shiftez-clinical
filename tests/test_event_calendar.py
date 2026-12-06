@@ -16,7 +16,7 @@ def event_row(h, *, settings=None, **changes):
     """Canonical occurrence fixture; event editing itself is covered by the event API suites."""
     typ = s.EventTypeInput(name="Synthetic event type", starts_on="2020-01-01", **(settings or {}))
     value = s.EventInput.model_validate({"event_type_id": "00000000-0000-0000-0000-000000000001", "heading": "Clinical discussion", "place": "Teaching room",
-        "start": "2026-10-04T09:00:00+03:00", "end": "2026-10-04T10:00:00+03:00",
+        "start": "2026-10-04T09:00:00+02:00", "end": "2026-10-04T10:00:00+02:00",
         "audience": {"everyone": True}, **changes})
     with transaction(h.app.state.engine, write=True) as db:
         event_type = m.EventType(department_id=h.seed["department_id"], **typ.model_dump())
@@ -252,7 +252,7 @@ def test_feed_event_window_uses_local_days_half_open_overlap_and_configured_hori
         "organisation_name": org["name"], "timezone": org["timezone"], "week_start": org["week_start"],
         "event_horizon_days": 7, "reason": "Configure calendar event horizon"}
     saved = h.command("admin", "department.settings", settings, dept["id"], org["revision"])
-    today = aware("2026-10-04T00:00:00+03:00")
+    today = aware("2026-10-04T00:00:00+02:00")
     lower, upper = today - timedelta(days=60), today + timedelta(days=7)
     typ = event_type(h, notify_inbox=False)
     for heading, start, end in (

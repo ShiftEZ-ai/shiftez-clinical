@@ -25,7 +25,7 @@ from .test_series_reconciliation import template, materialise, amend_template, r
 
 
 def at(clock, day='2026-10-04'):
-    return f'{day}T{clock}:00+03:00'
+    return f'{day}T{clock}:00+02:00'
 
 
 def person(pid, day='2026-10-04', **extra):
@@ -129,10 +129,10 @@ def test_presence_exports_overtime_and_personal_projection_agree(h):
     parsed=list(csv.DictReader(io.StringIO(assignments_csv(snapshot,pub['publication_id'],1,h.seed['people'][0]))))
     assert len(parsed)==2 and {r['presence_segment'] for r in parsed}=={'1','2'}
     assert len({r['participation_id'] for r in parsed})==1
-    assert all(r['reserved_start']==at('08:00').replace('08:00:00+03:00','05:00:00+00:00') for r in parsed)
+    assert all(r['reserved_start']==at('08:00').replace('08:00:00+02:00','06:00:00+00:00') for r in parsed)
     ics=calendar(snapshot,pub['publication_id'],1,h.seed['people'][0]).replace('\r\n ', '')
     assert ics.count('BEGIN:VEVENT')==2 and len({line for line in ics.splitlines() if line.startswith('UID:')})==2
-    assert 'DTEND:20261004T070000Z' in ics and 'DTSTART:20261004T073000Z' in ics
+    assert 'DTEND:20261004T080000Z' in ics and 'DTSTART:20261004T083000Z' in ics
 
 
 def test_v1_contiguous_snapshot_keeps_old_rows_columns_and_uid(h):

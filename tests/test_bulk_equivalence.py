@@ -116,8 +116,8 @@ def case(h, kind):
             payload = run("coordinator", "rotation.remove", payload, key="undo")["payload"]
         return "coordinator", command(kind, payload)
     if kind.startswith("availability."):
-        payload = {"person_id": person, "kind": "recorded_leave", "start": "2026-11-01T00:00:00+03:00",
-                   "end": "2026-11-02T00:00:00+03:00", "private_reason": "Synthetic confidential reason"}
+        payload = {"person_id": person, "kind": "recorded_leave", "start": "2026-11-01T00:00:00+02:00",
+                   "end": "2026-11-02T00:00:00+02:00", "private_reason": "Synthetic confidential reason"}
         if kind == "availability.record":
             return "coordinator", command(kind, payload)
         created = h.command("coordinator", "availability.record", command("availability.record", payload).payload)
@@ -131,8 +131,8 @@ def case(h, kind):
             row = run("coordinator", "availability.retract", row=row)
         return "coordinator", command(kind, {"kind": "off_duty"} if kind.endswith("update") else {}, row)
     if kind.startswith("request."):
-        row = run("staff", "request.create", {"person_id": person, "kind": "leave", "start": "2026-11-01T00:00:00+03:00",
-                                              "end": "2026-11-02T00:00:00+03:00", "private_reason": "Synthetic confidential request"})
+        row = run("staff", "request.create", {"person_id": person, "kind": "leave", "start": "2026-11-01T00:00:00+02:00",
+                                              "end": "2026-11-02T00:00:00+02:00", "private_reason": "Synthetic confidential request"})
         if kind == "request.undo":
             row = run("approver", "request.decide", {"decision": "approve"}, row)
         payload = {"decision": "approve"}
@@ -226,8 +226,8 @@ def case(h, kind):
             h.policy({"kind": "max_duties", "maximum": 0, "window": "day"}, {"person_id": person}, severity="advisory")
         w = h.workspace()
         payload = {"workspace_id": w["id"], "assignment_type_id": h.seed["type"], "location_id": h.seed["locations"][0],
-                   "service_ids": [h.seed["services"][0]], "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00",
-                   "participants": [{"person_id": person, "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00"}]}
+                   "service_ids": [h.seed["services"][0]], "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00",
+                   "participants": [{"person_id": person, "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00"}]}
         if kind == "shift.create":
             return "coordinator", command(kind, payload, w)
         result = h.command("coordinator", "shift.create", payload, revision=w["revision"])

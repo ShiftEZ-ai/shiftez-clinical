@@ -1301,7 +1301,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
         or p['definition']['rule']['kind'] == 'allocation_preference' and (
             has_supervisor_preference(p['definition']['rule'])
-            or generating and p['definition']['rule'].get('first_trainee_places')
+            or generating and (p['definition']['rule'].get('first_trainee_places')
+                               or p['definition']['rule'].get('trainee_place'))
             or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
         or supervised_goal(p)
         for p in data['policies'])
@@ -1445,7 +1446,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
             or p['definition']['rule']['kind'] == 'allocation_preference' and (
                 has_supervisor_preference(p['definition']['rule'])
-                or generating and p['definition']['rule'].get('first_trainee_places')
+                or generating and (p['definition']['rule'].get('first_trainee_places')
+                                   or p['definition']['rule'].get('trainee_place'))
                 or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
             and any(policy_applies(data, p, pid, shift, a, b)
                     for pid in by_shift[sid] for a, b in duty_intervals)
@@ -1820,10 +1822,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
-    from .fill_priority import trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
+    from .fill_priority import trainee_place_ordinal, trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
     place_shifts = {}
     place_rows = []
-    if not feasibility_only and any(p['definition']['rule'].get('first_trainee_places') for p in order_rules):
+    if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
         place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
         place_rows = trainee_place_rows(data, place_shifts,

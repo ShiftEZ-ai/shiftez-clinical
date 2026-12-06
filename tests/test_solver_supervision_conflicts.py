@@ -27,7 +27,7 @@ def supervision_snapshot(h, pairing="counted"):
     other_type = h.configure("assignment_types", {
         "name": "Synthetic competing reservation", "starts_on": "2020-01-01",
         "definition": {"requirements": [{"minimum": 0, "maximum": 1}]}})["record"]["id"]
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     workspace = h.shift(h.workspace(), typ=typ, people=[{
         "person_id": supervisor, "start": start, "end": end,
         "participation": "supervisor", "fixed": True}])["workspace"]
@@ -55,16 +55,16 @@ def test_validator_excludes_supervisor_with_conflicting_reserved_work(h, case, b
     data, training, other, trainee, supervisor = supervision_snapshot(h)
     add_trainee(training, trainee, supervisor)
     if case in {"partial-overlap", "reservation-break"}:
-        other["start"], other["end"] = "2026-10-04T09:00:00+03:00", "2026-10-04T11:00:00+03:00"
+        other["start"], other["end"] = "2026-10-04T09:00:00+02:00", "2026-10-04T11:00:00+02:00"
         other["participants"][0].update(start=other["start"], end=other["end"])
     if case == "reservation-break":
         other["participants"][0]["segments"] = [
-            {"start": other["start"], "end": "2026-10-04T09:30:00+03:00"},
-            {"start": "2026-10-04T10:30:00+03:00", "end": other["end"]}]
+            {"start": other["start"], "end": "2026-10-04T09:30:00+02:00"},
+            {"start": "2026-10-04T10:30:00+02:00", "end": other["end"]}]
     if case == "outside-focus":
         data["focus_ids"] = [training["id"]]
     if case == "touching":
-        other["start"], other["end"] = training["end"], "2026-10-04T16:00:00+03:00"
+        other["start"], other["end"] = training["end"], "2026-10-04T16:00:00+02:00"
         other["participants"][0].update(start=other["start"], end=other["end"])
     if case == "cancelled":
         other["cancelled"] = True
@@ -77,8 +77,8 @@ def test_validator_excludes_supervisor_with_conflicting_reserved_work(h, case, b
     assert any(f["code"] == "TIME_OVERLAP" for f in findings) is blocked
     if case == "reservation-break":
         assert any(f["code"] == "SUPERVISION_PAIRING"
-                   and aware(f["start"]) <= aware("2026-10-04T09:30:00+03:00")
-                   and aware(f["end"]) >= aware("2026-10-04T10:30:00+03:00") for f in supervision)
+                   and aware(f["start"]) <= aware("2026-10-04T09:30:00+02:00")
+                   and aware(f["end"]) >= aware("2026-10-04T10:30:00+02:00") for f in supervision)
 
 
 @pytest.mark.parametrize("pairing", ["counted", "exact", "aggregate"])
@@ -133,8 +133,8 @@ def test_named_supervisor_must_be_present_for_every_trainee_segment(h):
     other["participants"] = []
     add_trainee(training, trainee, supervisor)
     training["participants"][0]["segments"] = [
-        {"start": training["start"], "end": "2026-10-04T09:00:00+03:00"},
-        {"start": "2026-10-04T11:00:00+03:00", "end": training["end"]}]
+        {"start": training["start"], "end": "2026-10-04T09:00:00+02:00"},
+        {"start": "2026-10-04T11:00:00+02:00", "end": training["end"]}]
     assert any(f["code"] == "SUPERVISION_PAIRING" and f["person_id"] == trainee
                for f in finding_observations(evaluate(data)))
 
@@ -143,14 +143,14 @@ def test_named_supervisor_must_be_present_for_every_trainee_segment(h):
 def test_trainee_presence_outside_another_reservation_can_still_be_supervised(h, trainee_presence):
     data, training, other, trainee, supervisor = supervision_snapshot(h)
     add_trainee(training, trainee, supervisor)
-    other["start"], other["end"] = "2026-10-04T09:00:00+03:00", "2026-10-04T11:00:00+03:00"
+    other["start"], other["end"] = "2026-10-04T09:00:00+02:00", "2026-10-04T11:00:00+02:00"
     other["participants"][0].update(start=other["start"], end=other["end"])
     trainee_row = training["participants"][-1]
     trainee_row["segments"] = [
         {"start": training["start"], "end": other["start"]},
         {"start": other["end"], "end": training["end"]}]
     if trainee_presence == "during-conflict":
-        trainee_row["segments"][0]["end"] = "2026-10-04T10:00:00+03:00"
+        trainee_row["segments"][0]["end"] = "2026-10-04T10:00:00+02:00"
     findings = list(finding_observations(evaluate(data)))
     pairing_errors = [f for f in findings if f["code"] == "SUPERVISION_PAIRING"
                       and f["person_id"] == trainee]
@@ -183,7 +183,7 @@ def test_generation_does_not_worsen_an_existing_supervision_gap(h, engine, pairi
 def test_unchanged_supervision_gap_outside_selected_sessions_does_not_block_safe_work(h, diagnostic):
     data, original, _, trainee, supervisor = supervision_snapshot(h)
     workspace = h.shift(data["workspace"], typ=original["assignment_type_id"], people=[],
-                        start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")["workspace"]
+                        start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")["workspace"]
     refreshed = h.snapshot(workspace)
     data["workspace"] = refreshed["workspace"]
     selected = next(s for s in refreshed["shifts"] if s["start"].startswith("2026-10-05"))

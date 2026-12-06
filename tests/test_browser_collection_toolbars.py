@@ -431,7 +431,7 @@ def test_schedule_filter_is_the_shared_condition_builder(browser, live_server, h
     other = h.configure('assignment_types', {'name': 'FM other clinic', 'starts_on': '2020-01-01',
                         'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     w = h.shift(h.workspace('Filter builder rota'))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', typ=other)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=other)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme)
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
