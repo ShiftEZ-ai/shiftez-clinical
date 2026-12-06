@@ -195,7 +195,8 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
 
         new_placement = {**proposal, 'additions': [
             {**addition, 'participant': {**addition['participant'], 'person_id': newcomer}}]}
-        rejected = reconcile(current, current, new_placement, [0], [0])
+        rejected = reconcile(current, current, new_placement, [0], [0],
+                             subset_search_percent=h.settings.proposal_subset_search_percent)
         assert rejected['addition_indexes'] == rejected['removal_indexes'] == []
         assert [row['code'] for row in rejected['conflicting_placements']] == [case['refusal_code']]
 
@@ -203,7 +204,8 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
         partial_lead = {**proposal, 'additions': [{**addition, 'participant': {**addition['participant'],
             'segments': [{'start': duty['start'], 'end': gap_start}, {'start': gap_end, 'end': duty['end']}],
         }}]}
-        unsafe = reconcile(current, current, partial_lead, [0], [0])
+        unsafe = reconcile(current, current, partial_lead, [0], [0],
+                           subset_search_percent=h.settings.proposal_subset_search_percent)
         assert unsafe['addition_indexes'] == unsafe['removal_indexes'] == []
         assert spec['expect']['continuity']['whole_duty_code'] in {
             finding['code'] for row in unsafe['conflicting_placements'] for finding in row['findings']}

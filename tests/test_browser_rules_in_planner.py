@@ -922,3 +922,23 @@ def test_mouse_selections_open_the_matching_day_person_and_session(browser, live
             press_escape(page)
     finally:
         context.close()
+
+
+def test_session_panel_escape_ignores_grid_hover_card(browser, live_server, h):
+    """A rule-map hover card open on the week grid beside a focused session panel must not swallow the Escape that
+    closes the session panel."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        page.locator('.pchip[data-assignment]').first.click()
+        session = page.locator('.wk-panel')
+        expect(session).to_be_visible()
+        page.locator('.wk-day[data-rk]').first.hover()
+        card = page.locator('.hovercard')
+        expect(card).to_contain_text('rules apply')
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        expect(session).to_have_count(0)
+    finally:
+        context.close()

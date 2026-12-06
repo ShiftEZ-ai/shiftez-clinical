@@ -46,8 +46,12 @@ def generation_search_receipt(snapshot, result, spent_seconds):
     previous = search_seconds(link.get('previous_search_seconds', link.get('total_search_seconds')))
     saved = result.get('continuation')
     if isinstance(saved, dict) and saved.get('from_job_id') == predecessor:
-        current = max(current, search_seconds(saved.get('search_seconds')),
-                      search_seconds(saved.get('total_search_seconds')) - previous)
+        saved_current = search_seconds(saved.get('search_seconds'))
+        saved_total = search_seconds(saved.get('total_search_seconds'))
+        current = max(current, saved_current)
+        # Subtracting a rounded sum can increase an already exact current time.
+        if saved_total > previous + saved_current:
+            current = max(current, saved_total - previous)
     return current, {'from_job_id': predecessor, 'previous_search_seconds': previous,
                      'search_seconds': current, 'total_search_seconds': previous + current}
 

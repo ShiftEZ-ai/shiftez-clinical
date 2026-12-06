@@ -41,7 +41,8 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
 /** `phone`: the tab opens on a phone (phone scope, maintenance); a tabbed page fits a phone through its phone tabs only. */
 export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];phone?:boolean}[]>=withoutPrototype({
   insights:[
-    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD]},
+    // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights stays desktop.
+    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:true},
     {key:'workload',label:'Workload',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
     {key:'exports',label:'Exports',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
   ],
