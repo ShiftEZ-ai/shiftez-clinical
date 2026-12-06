@@ -490,7 +490,7 @@ def _proposal_has_unexpected_errors(data, observations, kept_finding, locked_sup
     safety_codes = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION',
                     'RESTRICTION', 'SCOPED_PARTICIPANT_LIMIT', 'MAXIMUM_PARTICIPANTS',
                     'SUPERVISION_GAP', 'SUPERVISION_PAIRING', 'SUPERVISION_RANK', 'SUPERVISOR_CAPACITY',
-                    'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP'}
+                    'SUPERVISOR_SCOPED_CAPACITY', 'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}
 
     def safety_finding(finding):
         code = finding['code']

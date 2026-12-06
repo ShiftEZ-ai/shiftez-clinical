@@ -14,7 +14,7 @@ from apps.api.snapshots import context_draft_hint, domain_snapshot, snapshot_has
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
-from packages.domain.conditions import counting_key, counting_views, policy_rule_ids
+from packages.domain.conditions import counting_key, counting_views, policy_rule_ids, reported_rule_id
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from .common import scoped, expected
@@ -918,7 +918,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return {'code': 'UNAVAILABLE'}
         restriction = next(blocking_restrictions(index['fast'], pid, shift, start, end), None)
         if restriction is not None:
-            return {'code': 'RESTRICTION', 'rule_id': restriction['id']}
+            return {'code': 'RESTRICTION', 'rule_id': reported_rule_id(restriction)}
         if any(a < end and start < b for _, _, a, b in mine):
             return {'code': 'TIME_OVERLAP'}
         candidate = {**slot, 'person_id': pid, 'fixed': False, 'id': 'candidate-' + pid, 'shift_id': shift['id']}
@@ -936,7 +936,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                     if gap['actual_hours'] < gap['required_hours']:
                         previous, current = gap['previous'], gap['current']
                         return {'code': 'MIN_REST' if rule['kind'] == 'min_rest' else 'TRAVEL_BUFFER',
-                                'rule_id': policy['id'], 'start': gap['start'].isoformat(),
+                                'rule_id': reported_rule_id(policy), 'start': gap['start'].isoformat(),
                                 'end': gap['end'].isoformat(),
                                 'detail': {'required_hours': gap['required_hours'],
                                            'actual_hours': gap['actual_hours'],
@@ -957,7 +957,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                             (other['id'], shift['id'], other_start, end)
                             if shift['assignment_type_id'] in to_ids
                             else (shift['id'], other['id'], start, other_end))
-                        return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': policy['id'],
+                        return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
                                 'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
                                 'detail': {'from_shift_id': from_id, 'to_shift_id': to_id}}
         for policy in weekend_policies:
@@ -977,7 +977,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                     if not exception_for(index['fast'], policy, pid, window[0], window[1])}
             if any(window not in known[key] and not exception_for(index['fast'], policy, pid, window[0], window[1])
                    for window in proposed):
-                return {'code': 'CONSECUTIVE_WEEKENDS', 'rule_id': policy['id']}
+                return {'code': 'CONSECUTIVE_WEEKENDS', 'rule_id': reported_rule_id(policy)}
         return None
 
     def pairing_blocker(candidate):
@@ -1007,12 +1007,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                     continue
                 existing = {f.get('rule_id') for f in finding_observations(safety_baseline())
                             if f['code'] == 'SUPERVISION_PAIRING' and f.get('person_id') == trainee['person_id']}
-                new_obligations = [(message, policy) for message, policy in obligations
-                                   if (policy['id'] if policy else None) not in existing]
-                if not new_obligations:
+                citations = ((message, reported_rule_id(policy) if policy else None) for message, policy in obligations)
+                new_obligation = next(((message, rule_id) for message, rule_id in citations if rule_id not in existing), None)
+                if new_obligation is None:
                     continue  # Existing or interval-sensitive obligations retain the full covered comparison.
-                message, limit = new_obligations[0]
-                return {'code': 'SUPERVISION_PAIRING', 'severity': 'error', 'rule_id': limit['id'] if limit else None,
+                message, rule_id = new_obligation
+                return {'code': 'SUPERVISION_PAIRING', 'severity': 'error', 'rule_id': rule_id,
                         'message': message,
                         'person_id': trainee['person_id'], 'shift_id': shift['id'],
                         'start': lo.isoformat(), 'end': hi.isoformat()}
