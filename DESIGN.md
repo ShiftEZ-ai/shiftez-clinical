@@ -1165,7 +1165,7 @@ cleared at sign-out.
   A schema refusal from the server shows the server's field messages, never "the highlighted fields" when none are.
 - Required and optional fields are marked in words, the fewer kind only (`markFields`, `fieldCue` in dom.ts; WCAG
   3.3.2): when most fields are required, the optional ones say "(optional)"; otherwise the required ones say
-  "(required)". No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
+  "(required)" (when every field is required or every field is optional, nothing is stamped on the labels). No asterisk. The words stay out of the field's name (W3C Understanding 2.5.3, text in parentheses): the
   required state is the field's own `required`, "(optional)" is its description. Switches, read-only fields and choice
   groups that always hold a value are neither. A label that already says "(optional)" by hand counts and stays.
 - Names are isolated: a shown name or label sits in a `<bdi>` (`bidi` in dom.ts; each " · " part of a label
