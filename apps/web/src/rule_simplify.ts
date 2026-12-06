@@ -172,7 +172,7 @@ function blockers(ctx:Context,blocked:Row[]):HTMLElement{
 function proposalHistory(ctx:Context,records:Row[],refresh:()=>Promise<void>):HTMLElement|null{
   if(!records.length)return null;
   return el('details',{class:'rs-map'},el('summary',{},'Proposal history'),dataTable<Row>({id:'simplify-rule-history',noun:['proposal','proposals'],
-    rows:records,rowId:r=>r.id,pageSize:25,searchLabel:'Search proposals',searchPlaceholder:'Status or proposal reason',
+    rows:records,rowId:r=>r.id,pageSize:25,searchLabel:'Search proposals',searchPlaceholder:'Status or reason',
     onOpen:r=>simplifyPanel(ctx,refresh,r.id),columns:[
       {key:'created',label:'Proposed',text:r=>day(r.created_at),cell:r=>day(r.created_at)},
       {key:'status',label:'Status',text:r=>r.status==='retired'?'Undone':r.status,cell:r=>statusBadge(r.status,r.status==='retired'?'Undone':undefined)},
@@ -188,7 +188,7 @@ function wasNow(plan:Row):HTMLElement{
     return [...[...rules].map(([n,c])=>`${n} · ${plural(c,'line')}`),...[...people].map(([k,c])=>plural(c,...(FACT_WORDS[k]||['person record','person records'])))].join(' · ')||'—';};
   const rows=(plan.report||[]) as Row[];
   return el('section',{class:'rs-map'},el('h3',{},'What each rule becomes'),dataTable<Row>({id:'simplify-rules',noun:['rule','rules'],rows,rowId:r=>r.rule_id,pageSize:25,
-    searchLabel:'Search rules',searchPlaceholder:'Rule or what it becomes',empty:['No rules in force','There is nothing to move.'],
+    searchLabel:'Search rules',searchPlaceholder:'Search rules',empty:['No rules in force','There is nothing to move.'],
     columns:[{key:'was',label:'Rule now',text:r=>`${r.name} ${entryName(r.catalogue_id)}`,cell:r=>el('span',{class:'ph-what'},String(r.name),el('small',{class:'muted'},entryName(r.catalogue_id)))},
       {key:'now',label:'Becomes',text:now,cell:now},
       // A clear order: by family (the catalogue's order), then the rule it becomes, then its own name.

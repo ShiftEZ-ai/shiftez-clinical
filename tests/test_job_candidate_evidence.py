@@ -1,16 +1,24 @@
 """Retained generation evidence reads across both storage formats."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import timedelta
+import re
+from threading import Event, Lock, local
+from time import perf_counter
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import event, func, insert, inspect, select
+from sqlalchemy import event, func, insert, inspect, select, text
 from sqlalchemy.orm import Session
 
-from apps.api import models as m
+from apps.api import db as database, models as m
 from apps.api.db import make_engine, retry_write, transaction
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
 from apps.api.services.generation_resume import requeue_conflicted_generation
+from apps.worker import main as worker
 from apps.worker.generation_preparation import candidate_evidence_for_followup
 from apps.worker.main import claim_job, finish_job
 from migrations import safety
@@ -18,7 +26,7 @@ from packages.domain.input_manifest import digest
 from scripts import manage
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
-from .test_autoschedule_budget_worker import generation_job
+from .test_autoschedule_budget_worker import expire, generation_job
 
 
 @pytest.fixture(params=['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)])
@@ -238,13 +246,17 @@ def test_worker_replacing_clash_evidence_preserves_other_runs(request, backend):
     replacement = [{'shift_id': 'clinic', 'person_id': 'replacement', 'exclusions': []}]
     result = {'status': 'candidate_with_gaps', 'input_fingerprint': claim['input_fingerprint'],
               'diagnostic_proposal': True, 'additions': [], 'removals': [], 'candidate_evidence': replacement}
-    assert retry_write(engine, lambda db: finish_job(db, claim, result, None))
-
+    prepared = worker.prepare_generation_finish(engine, claim, result, None, progress=None, error_detail=None)
+    assert prepared is not None
     evidence = m.JobCandidateEvidence
+    stored = select(evidence.ordinal, evidence.shift_id, evidence.payload)
+    with transaction(engine) as db:
+        assert db.execute(stored.where(evidence.job_id == job_id)).all() == [(0, 'clinic', clash_rows[0])]
+    assert retry_write(engine, lambda db: finish_job(db, {**claim, '_generation_finish': prepared}, result, None))
+
     with transaction(engine) as db:
         assert db.get(m.Job, job_id).status == 'succeeded'
         assert db.get(m.Job, other_id).result[CANDIDATE_EVIDENCE_REF] == other_reference
-        stored = select(evidence.ordinal, evidence.shift_id, evidence.payload)
         assert db.execute(stored.where(evidence.job_id == other_id)).all() == [(0, 'clinic', other_rows[0])]
         assert db.execute(stored.where(evidence.job_id == job_id)).all() == [(0, 'clinic', replacement[0])]
 
@@ -260,6 +272,8 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
         {'shift_id': None, 'person_id': 'second', 'exclusions': [{'code': 'UNAVAILABLE',
                                                                'detail': 'line\n\t\\ "\u2603"'}]},
         {'person_id': 'third', 'exclusions': [], 'eligible': False},
+        {'shift_id': '', 'person_id': 'fourth', 'exclusions': []},
+        {'shift_id': 'line\rbreak', 'person_id': 'fifth', 'exclusions': []},
     ]
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
                 'additions': [], 'removals': [], 'candidate_evidence': rows}
@@ -324,3 +338,394 @@ def test_job_list_reports_stored_candidate_evidence_count(h):
         stored_count = db.scalar(select(func.count()).select_from(evidence).where(evidence.job_id == job_id))
     listed = next(job for job in h.get('coordinator', '/api/jobs')['jobs'] if job['id'] == job_id)
     assert listed['result']['candidate_evidence_count'] == stored_count == len(rows)
+
+
+@pytest.fixture
+def department_generation_finish(scale_harness, monkeypatch):
+    from apps.api import serialization, snapshots
+    from apps.worker import generation_evidence
+    from packages.domain import cp_sat
+    from tests.test_backend_scale import scale_department
+
+    pg = scale_harness('pg')
+    workspace, data, _, _ = scale_department(pg, assigned=False)
+    other = pg.workspace('Independent draft', start='2026-12-06', end='2026-12-13')
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        for job in db.scalars(select(m.Job).where(m.Job.status == 'queued')):
+            job.status = 'cancelled'
+    selected = min(data['focus_ids'])
+    job_id = pg.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+                        'session_ids': [selected]},
+                        revision=workspace['revision'])['job']['id']
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat'}
+    rows = [{'shift_id': sid, 'person_id': pid, 'exclusions': [{'code': 'UNAVAILABLE'}]}
+            for sid in sorted(data['focus_ids'])[:512] for pid in sorted(data['people'])[:150]]
+    assert len(rows) == 512 * 150
+
+    preparing_candidate, resume_candidate, saved_callback = Event(), Event(), Event()
+    callback_writing, save_waiting = Event(), Event()
+    preparing_finish, resume_finish, held = Event(), Event(), local()
+    writer_work, finish_reads, timings, saves = [], [], [], []
+
+    @contextmanager
+    def tracked(engine, write=False, **options):
+        previous = getattr(held, 'phase', None)
+        phase = options.get('context', {}).get('job_phase') if write else None
+        try:
+            with transaction(engine, write, **options) as db:
+                started = perf_counter()
+                held.phase = phase
+                yield db
+                callback = db.info.get('saved_native_callback')
+            if phase:
+                timings.append((phase, options.get('serialize', True), perf_counter() - started))
+            if callback:
+                saved_callback.set()
+        finally:
+            held.phase = previous
+
+    def count_work(target, name):
+        original = getattr(target, name)
+
+        def counted(*args, **kwargs):
+            if getattr(held, 'phase', None):
+                writer_work.append((held.phase, name))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(target, name, counted)
+
+    manifest = generation_evidence.generation_manifest
+
+    def pause_manifest(*args, **kwargs):
+        preparing_finish.set()
+        assert resume_finish.wait(30)
+        return manifest(*args, **kwargs)
+
+    def reads(connection, _cursor, statement, _parameters, _context, _many):
+        if getattr(held, 'phase', None) == 'finish' and statement.lstrip().startswith('SELECT'):
+            finish_reads.append(statement)
+        if callback_writing.is_set() and statement.startswith('SELECT pg_advisory_xact_lock('):
+            if connection.info.get('rota_write', {}).get('context', {}).get('command_kind') == 'shift.create':
+                save_waiting.set()
+
+    prepare_candidate, checkpoint_job = worker.prepare_candidate_write, worker.checkpoint_job
+    search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
+
+    def pause_candidate(dialect, result):
+        if len(result.get('candidate_evidence', [])) == len(rows) and not preparing_candidate.is_set():
+            preparing_candidate.set()
+            assert resume_candidate.wait(30)
+        return prepare_candidate(dialect, result)
+
+    def checkpoint_receipt(db, claim, state, **kwargs):
+        full_candidate = len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows)
+        if full_candidate:
+            assert getattr(held, 'phase', None) == 'heartbeat'
+            callback_writing.set()
+            assert save_waiting.wait(10), 'The concurrent save did not reach the held writer'
+        alive = checkpoint_job(db, claim, state, **kwargs)
+        if full_candidate and alive:
+            db.info['saved_native_callback'] = True
+        return alive
+
+    def search_with_evidence(*args, **kwargs):
+        result = search(*args, **kwargs)
+        result['candidate_evidence'] = rows
+        return result
+
+    def native(snapshot, *args, checkpoint=None, **kwargs):
+        if checkpoint is None:
+            return generate(snapshot, *args, **kwargs)
+
+        def receive(state):
+            checkpoint(state)
+            if len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows):
+                assert saved_callback.wait(30), 'The native callback did not commit through the heartbeat'
+                with transaction(engine) as db:
+                    job = db.get(m.Job, job_id)
+                    assert job.status == 'running' and job.result['candidate_evidence'] == rows
+                    assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
+
+        return generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
+
+    def inspect_json(value, *args, **kwargs):
+        if getattr(held, 'phase', None) and isinstance(value, dict) and (
+                {'additions', 'validation'} <= value.keys() or 'candidate_evidence' in value
+                or 'hint' in value or 'shifts' in value or value.get('encoding') == 'gzip'):
+            writer_work.append((held.phase, 'json.dumps'))
+        return dumps(value, *args, **kwargs)
+
+    def save(start, end, *, writer_free=True):
+        nonlocal other
+        if writer_free:
+            with engine.begin() as db:
+                assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
+        started = perf_counter()
+        other = pg.shift(other, start=start, end=end, people=[])['workspace']
+        saves.append(perf_counter() - started)
+
+    monkeypatch.setattr(database, 'transaction', tracked)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
+    monkeypatch.setattr(worker, 'prepare_candidate_write', pause_candidate)
+    monkeypatch.setattr(worker, 'checkpoint_job', checkpoint_receipt)
+    monkeypatch.setattr(worker.json, 'dumps', inspect_json)
+    monkeypatch.setattr(cp_sat, '_search', search_with_evidence)
+    monkeypatch.setattr(cp_sat, 'generate', native)
+    monkeypatch.setattr(generation_evidence, 'generation_manifest', pause_manifest)
+    count_work(worker, 'prepare_candidate_write')
+    count_work(worker, 'encoded_job_json')
+    count_work(worker, 'generation_preparation_key')
+    count_work(generation_evidence, 'generation_manifest')
+    count_work(snapshots, 'domain_snapshot')
+    count_work(worker, 'evaluate')
+    count_work(generation_evidence, 'job_result_projection')
+    count_work(serialization, 'refresh_job_result_projection')
+    event.listen(engine, 'before_cursor_execute', reads)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
+            try:
+                assert preparing_candidate.wait(30)
+                save('2026-12-06T08:00:00+03:00', '2026-12-06T12:00:00+03:00')
+                resume_candidate.set()
+                assert callback_writing.wait(30)
+                save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00', writer_free=False)
+                assert preparing_finish.wait(30)
+                save('2026-12-07T08:00:00+03:00', '2026-12-07T12:00:00+03:00')
+            finally:
+                resume_candidate.set()
+                save_waiting.set()
+                resume_finish.set()
+            assert run.result(timeout=60)
+    finally:
+        event.remove(engine, 'before_cursor_execute', reads)
+
+    print('Generation writer seconds by phase:', {phase: max(seconds for name, _, seconds in timings if name == phase)
+          for phase, _, _ in timings}, 'concurrent save seconds:', saves)
+    return engine, job_id, len(rows), writer_work, finish_reads, timings, saves
+
+
+@pytest.mark.postgres
+def test_department_generation_finish_prepares_before_the_writer(department_generation_finish):
+    engine, job_id, evidence_count, writer_work, finish_reads, timings, saves = department_generation_finish
+    assert writer_work == []
+    assert len(saves) == 3
+    # The lease heartbeat can commit the last checkpoint before the explicit flush.
+    assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
+        ('heartbeat', True), ('stage_candidate', False), ('finish', True)}
+    assert 0 < len(finish_reads) <= 12
+    assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
+                                    for sql in finish_reads)
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and worker.validated_proposal(job.result, job.input_fingerprint)
+        assert job.result[CANDIDATE_EVIDENCE_REF]['count'] == evidence_count
+        assert db.scalar(select(func.count()).select_from(m.JobCandidateEvidence).where(
+            m.JobCandidateEvidence.job_id == job_id)) == evidence_count
+
+
+@pytest.mark.postgres
+@pytest.mark.wall_benchmark
+def test_department_generation_writer_and_concurrent_save_budgets(department_generation_finish):
+    *_, timings, saves = department_generation_finish
+    assert max(saves) < 5
+    assert max(seconds for _, shared, seconds in timings if shared) < 5
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recovery(request, backend, monkeypatch):
+    from packages.domain import cp_sat, generation
+    from .test_greedy_required_cover import minimum_repair_world
+
+    h = request.getfixturevalue(backend)
+    data, short, _, _ = minimum_repair_world(h)
+    workspace = h.detail(data['workspace']['id'])['workspace']
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        for queued in db.scalars(select(m.Job).where(m.Job.status == 'queued')):
+            queued.status = 'cancelled'
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+                       'generation_options': {'diagnostic_seconds': 5}}, revision=workspace['revision'])['job']['id']
+    previous = {'from_job_id': 'previous-run', 'previous_search_seconds': 12}
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'continuation': previous}
+
+    original_generate, original_search, write = cp_sat.generate, cp_sat._search, worker.retry_write
+    callbacks, staged = [], []
+    before_repair = None
+
+    def interrupted_search(snapshot, budget, workers, control, *args, **kwargs):
+        nonlocal before_repair
+        if '_minimum_repair_people' in snapshot:
+            return original_search(snapshot, budget, workers, control, *args, **kwargs)
+        control.search_spent = 2
+        control.mark_stop('time_limit')
+        checked = worker.evaluate(snapshot)
+        before_repair = {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
+                         'validation': checked, 'additions': [], 'removals': [],
+                         'unmet_requirements': generation.unmet_requirements(checked)}
+        return dict(before_repair)
+
+    def native(snapshot, *args, checkpoint=None, **kwargs):
+        if checkpoint is None:
+            return original_generate(snapshot, *args, **kwargs)
+
+        def receive(state):
+            if state.get('result'):
+                # The solver now emits the repaired result. Replay the older, validated candidate instead.
+                candidate = {key: value for key, value in state['result'].items() if key != 'minimum_repair'}
+                candidate.update(before_repair)
+                state = {**state, 'result': candidate}
+                callbacks.append(candidate)
+            checkpoint(state)
+
+        return original_generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
+
+    def interrupt_after_checkpoint(engine, operation, **kwargs):
+        stored = write(engine, operation, **kwargs)
+        phase = kwargs.get('context', {}).get('job_phase')
+        if phase == 'stage_candidate':
+            with transaction(engine) as db:
+                staged.append(db.get(m.Job, job_id).result)
+        if phase == 'checkpoint' and staged:
+            assert stored
+            raise InterruptedError('Worker stopped after the pending checkpoint committed')
+        return stored
+
+    # Keep the callback pending until the completion path drains it. The PostgreSQL scale
+    # test separately exercises a live monitor consuming the full callback.
+    inactive_monitor = SimpleNamespace(start=lambda: None, join=lambda: None)
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
+    monkeypatch.setattr(cp_sat, '_search', interrupted_search)
+    monkeypatch.setattr(cp_sat, 'generate', native)
+    monkeypatch.setattr(worker, 'retry_write', interrupt_after_checkpoint)
+
+    with pytest.raises(InterruptedError, match='pending checkpoint committed'):
+        worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
+
+    before, = callbacks
+    newest, = staged
+    assert before['additions'] == [] and 'continuation' not in before
+    assert {value['participant']['person_id'] for value in newest['additions']} == {short}
+    assert newest['minimum_repair']['added'] == 1 and newest['validation'] != before['validation']
+    assert newest['continuation'] == {**previous, 'search_seconds': 2, 'total_search_seconds': 14}
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'running' and job.result == newest and job.resume_checkpoint
+        assert job.search_control['spent_seconds'] == 2
+
+    retry_write(engine, lambda db: expire(db, job_id))
+    assert retry_write(engine, worker.claim_job) is None
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.attempts == 1 and job.result == newest
+        assert job.search_control['spent_seconds'] == 2
+        assert job.resume_state is None and job.resume_checkpoint is None
+
+
+@pytest.mark.parametrize('change', ['cancel', 'revoke', 'archive', 'input', 'role_binding'])
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_generation_finish_rechecks_lease_and_authority(request, monkeypatch, change, backend):
+    from apps.api.snapshots import generation_role_bindings
+
+    h = request.getfixturevalue(backend)
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    prepare = worker.prepare_generation_finish
+    preparations = []
+    def change_after_prepare(*args, **kwargs):
+        if change == 'role_binding' and not preparations:
+            with transaction(engine, write=True) as db:
+                job = db.get(m.Job, job_id)
+                bindings = generation_role_bindings(db, db.get(m.Workspace, job.workspace_id))
+                assert bindings
+                job.input_snapshot = {**job.input_snapshot, 'generation_role_bindings': bindings}
+        plan = prepare(*args, **kwargs)
+        preparations.append(plan[2][0]['error_code'])
+        if len(preparations) == 1:
+            with transaction(engine, write=True) as db:
+                job = db.get(m.Job, job_id)
+                if change == 'cancel':
+                    job.status = 'cancelled'
+                elif change == 'revoke':
+                    db.get(m.Identity, job.requested_by).disabled = True
+                elif change == 'archive':
+                    db.get(m.Workspace, job.workspace_id).archived_at = m.now()
+                elif change == 'role_binding':
+                    binding = db.scalar(select(m.RoleBinding).where(
+                        m.RoleBinding.department_id == job.department_id, m.RoleBinding.role == 'staff',
+                        m.RoleBinding.identity_id == h.seed['identities']['staff']))
+                    binding.revoked = True
+                else:
+                    job.input_fingerprint = 'different'
+        return plan
+
+    monkeypatch.setattr(worker, 'prepare_generation_finish', change_after_prepare)
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'),
+                              scheduler=lambda *_a, **_kw: {'status': 'requirements_conflict',
+                                  'candidate_evidence': [{'shift_id': 'duty', 'exclusions': []}]})
+    expected = {'cancel': None, 'revoke': 'ACCESS_REVOKED'}.get(change, 'STALE_INPUTS')
+    assert preparations == ([None] if change == 'cancel' else [None, expected])
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == ('cancelled' if change == 'cancel' else 'failed')
+        assert job.error_code == expected
+        assert job.result is None
+        assert not db.scalars(select(m.JobCandidateEvidence).where(m.JobCandidateEvidence.job_id == job_id)).all()
+
+
+def test_generation_finish_does_not_promote_a_bare_checkpoint(h, monkeypatch):
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    evaluated = []
+    original_evaluate = worker.evaluate
+
+    def evaluate(data):
+        evaluated.append(data)
+        return original_evaluate(data)
+
+    def solve(snapshot, **_):
+        # A legacy incumbent lacks both validation and a binding to a saved model.
+        with transaction(engine, write=True) as db:
+            job = db.get(m.Job, job_id)
+            job.result = {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
+                          'checkpointed': True, 'additions': [], 'removals': []}
+        return {'status': 'unknown_time_limit'}
+
+    monkeypatch.setattr(worker, 'evaluate', evaluate)
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'), scheduler=solve)
+    assert evaluated == []
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.result['status'] == 'unknown_time_limit'
+        assert not {'validation', 'additions', 'removals', 'checkpointed'} & job.result.keys()
+
+
+def test_prepared_generation_finish_logs_a_baseline_refusal(h, monkeypatch, caplog):
+    from apps.api import workspace_baselines
+    from apps.api.errors import Problem
+
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    private_detail = 'synthetic detail excluded from worker logs'
+
+    def solve(*_args, **_kwargs):
+        def reject_baseline(*_args):
+            raise Problem(409, 'BASELINE_INVALID', private_detail)
+
+        monkeypatch.setattr(workspace_baselines, 'verify_generation_snapshot', reject_baseline)
+        return {'status': 'requirements_conflict'}
+
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'),
+                              scheduler=solve)
+    receipt, = [row for row in caplog.records if row.message == 'job_finished' and row.job_id == job_id]
+    assert (receipt.status, receipt.error_code, receipt.exception_type) == ('failed', 'BASELINE_INVALID', 'Problem')
+    assert any(frame['function'] == 'prepare_generation_result' for frame in receipt.error_frames)
+    assert private_detail not in str(receipt.__dict__)
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert (job.status, job.error_code, job.result) == ('failed', 'BASELINE_INVALID', None)
