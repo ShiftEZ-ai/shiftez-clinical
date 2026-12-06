@@ -195,7 +195,7 @@ def test_unlinked_admin_exports_shows_personal_calendar_subscription_guidance(br
     try:
         navigate(page, 'insights/exports')
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()
-        sub = page.locator('#main .panel.subscription')
+        sub = page.locator('#main .panel.subscription-unlinked')
         expect(sub.get_by_role('heading', name='Personal calendar subscription', exact=True)).to_be_visible()
         link_btn = sub.get_by_role('button', name='Open Access & approvals', exact=True)
         expect(link_btn).to_be_visible()

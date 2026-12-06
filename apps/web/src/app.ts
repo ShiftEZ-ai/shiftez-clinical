@@ -7461,7 +7461,7 @@ async function exportsPage(target:HTMLElement){
   if(subscription&&full)target.append(subscription);
   else if(!me?.person_id){
     const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
-    target.append(el('section',{class:'panel subscription'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
+    target.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
       el('p',{class:'muted'},'Your account is not linked to a person record yet. Link it to subscribe to your own duties in a calendar app.'),
       ...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
   }

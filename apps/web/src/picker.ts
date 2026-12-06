@@ -269,8 +269,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
         const name = sectionOf(it);
         if (name !== group) { group = name; startGroup(name, shown.filter(s => sectionOf(s) === name)); }
       }
-      // SW3-D-11: a row names its group only when the drawn list mixes groups (one group said under every row is noise).
-      const row = rowFor(it, words, mixedGroups && (!grouped || onRow(it))); rows.push(row); section.append(row);
+      // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
+      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups); rows.push(row); section.append(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {
