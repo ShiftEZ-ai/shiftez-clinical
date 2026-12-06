@@ -153,7 +153,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
                 deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation,
-                _candidate_evidence, recovering_checkpoint=_recovering_checkpoint)
+                _candidate_evidence, _recovering_checkpoint)
         if (not feasibility_only and '_minimum_repair_people' not in snapshot
                 and '_group_witness_population' not in snapshot and snapshot.get('lookahead') != 'coupled'
                 and result['status'] == 'candidate_with_gaps' and control.stop_reason in {'slice_limit', 'time_limit'}):
@@ -2185,7 +2185,7 @@ def valid_decision_prefix(model, hint, size, *, check=None):
 
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
               deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None,
-              _diagnostic_continuation=False, _candidate_evidence=None, *, recovering_checkpoint=False):
+              _diagnostic_continuation=False, _candidate_evidence=None, recovering_checkpoint=False):
     from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
