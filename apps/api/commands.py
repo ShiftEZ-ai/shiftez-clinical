@@ -55,7 +55,8 @@ COMMAND_PERMISSIONS = {
         "workspace.resolve_overlap", "workspace.context", "series.reconcile", "series.expand", "workspace.validate",
         "workspace.submit", "request.link_rota", "import.preview", "import.reference_preview",
         "import.refresh", "import.apply", "job.create", "job.attach", "job.release", "job.dismiss",
-        "job.add_time", "job.stop_keep_best", "job.continue", "generation.apply"), "planning.draft"),
+        "job.add_time", "job.stop_keep_best", "job.continue", "generation.apply",
+        "generation.sequence.start"), "planning.draft"),
     **{kind: kind for kind in ('email.settings', 'event_types.import_defaults', 'email.microsoft.connect', 'email.microsoft.disconnect', 'event.occurrence.update', 'department_content.remind', 'event.rsvp', 'department_content.seen', 'notification.acknowledge', 'rotation.plan', 'rotation.copy', 'rotation.undo_plan', 'rotation.remove', 'rotation.request_change', 'trainee_note.create', 'trainee_note.update', 'trainee_note.delete', 'trainee_note.restore')},
     "feedback.update": "feedback.triage",
     "feedback.undo": "feedback.triage",
@@ -571,6 +572,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return jobs.continue_generation(db, actor, command, settings)
     if kind == "generation.apply":
         return jobs.apply_generation(db, actor, command)
+    if kind == "generation.sequence.start":
+        from .services import generation_sequence
+        return generation_sequence.start(db, actor, command, settings)
     if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge"}:
         from .services import notifications
         return notifications.command(db, actor, command)
@@ -826,7 +830,8 @@ def idempotency_hash_input(command):
     return canonical
 
 
-def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, assignment_reply=False, invite_guard=None):
+def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
+             assignment_reply=False, invite_guard=None, generation_step=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -899,7 +904,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     generation_plan = None
     feasibility_preparation = None
     feasibility = command.kind == 'job.create' and command.payload.get('kind') == 'feasibility'
-    if command.kind == 'generation.apply' or feasibility:
+    if generation_step is not None:
+        generation_plan = generation_step.plan
+    elif command.kind == 'generation.apply' or feasibility:
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
         with transaction(reader) as db:
@@ -1118,7 +1125,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.info['_activation_preparation'] = activation_preparation
             db.info['_activation_timing'] = True
             db.info['_activation_phase_timings'] = dict(activation_preparation.get('phase_timings') or {})
-        actor = authenticate(db, token, csrf, write=True, settings=settings)
+        actor = (generation_step.authorize(db) if generation_step is not None
+                 else authenticate(db, token, csrf, write=True, settings=settings))
         if github_export is not None:
             require((actor.identity_id, actor.department_id) == (github_export.identity_id, github_export.department_id),
                     "INTEGRATION_CONTEXT_CHANGED", "The signed-in department changed; export again", 409)
@@ -1179,12 +1187,21 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
         changes = (None if conditional_cancel_missed else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
+        # The job wake is scoped to authorised readers. The workspace delta goes to the department.
+        if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())
+                and changes):
+            changes = [change for change in changes if change['scope'] != 'workspace']
         # Unknown command kinds are deliberately silent: the periodic pulse remains the last-resort
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
+        if generation_step is not None:
+            result.update(sequence_id=generation_step.binding['id'],
+                          sequence_step_index=generation_step.binding['step_index'],
+                          sequence_job_id=command.payload['job_id'])
+            generation_step.advance(db, actor, settings, result)
         result["activity"] = live.activity(db, actor.department_id)  # the pulse value this change leads to
         if activation_command:
             timings = dict(policies.activation_phase_timings(db))
@@ -1333,6 +1350,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                         'Scheduling inputs are changing; start auto-schedule again', 409, {'recoverable': True})
                 generation_admission = prepare_generation_admission()
             except generation_reconciliation.GenerationInputsChanged:
+                if generation_step is not None:
+                    raise Problem(409, 'STALE_INPUTS', 'The proposal changed during the sequence check') from None
                 with transaction(reader) as db:
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
@@ -1367,6 +1386,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     workspace_check = (workspace_check[0], checked, current_data, workspace_check[3],
                                        planning.read_stamp(db, workspace, current_data, since))
     except IntegrityError:
+        if generation_step is not None:
+            raise
         # Two identical requests can both pass the pre-write receipt read.  The
         # unique (actor, key) constraint makes the loser roll back; recover the
         # winner's committed reply instead of surfacing a false save failure.
