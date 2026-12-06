@@ -244,8 +244,11 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
+    session_header = "X-Session-Id"
+
     def actor_for(request, db, write=False):
-        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write, settings=settings)
+        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
+                             settings=settings, expected_session_id=request.headers.get(session_header))
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -647,12 +650,22 @@ def create_app(settings: Settings | None = None, engine=None):
             auth_configuration.prepare_test(db, actor_for(request, db, write=True), data, settings)
         return result
 
+    @app.head("/auth/session", status_code=204, response_class=Response)
+    def check_session(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)  # checks the current cookie pair without mutating the session
+            return Response(status_code=204, headers={session_header: actor.session_id})
+
     @app.post("/auth/refresh", response_model=s.LoginResponse)
     def refresh_auth(request: Request):
         request.state.database.write_intent = True
-        values = liveness_write(engine, lambda db: rotate_session(db, actor_for(request, db, write=True), settings),
-                                context={"route": "auth.refresh"})
-        response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
+
+        def rotate(db):
+            actor = actor_for(request, db, write=True)
+            return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
+        values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
+        login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
+        response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
         install_cookies(response, values)
         return response
 
@@ -889,10 +902,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return response
 
     @app.get("/api/me")
-    def me(request: Request):
+    def me(request: Request, response: Response):
         from .services import bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
@@ -2771,30 +2785,32 @@ def create_app(settings: Settings | None = None, engine=None):
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            if view == 'compact':
-                from .services.conditional_reads import conditional_json, conditional_response, revision_etag
-                from .services.workspace_reads import fast_etag
-                workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                    defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-                tag = revision_etag("workspace-compact", fast_etag(db, actor, workspace, include_job_state=True))
-                cached = conditional_response(request, tag)
-                if isinstance(cached, Response):
-                    return cached
-                response.headers.update(cached)
-                return conditional_json(request, s.WorkspaceCompactDetail.model_validate(workspace_detail.compact(db, actor, workspace)), actor,
-                                        tag=tag)
-            from .services.conditional_reads import conditional_response, revision_etag
+            from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
+            from .snapshots import fingerprints as read_fingerprints
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            fast_tag = fast_etag(db, actor, workspace, include_job_state=True)
-            tag = revision_etag("workspace-schedule", fast_tag) if view == "schedule" else fast_tag
+            tag = fast_etag(db, actor, workspace, include_job_state=True)
+            current_fingerprint = review_progress = None
+            if workspace.status == 'submitted':
+                # Delegation, escalation and dated grants can change authority without a workspace write.
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
+                    db, [workspace], reload=False)[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                tag = revision_etag("workspace-review", tag, review_progress)
+            if view != 'full':
+                tag = revision_etag("workspace-" + view, tag)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            # The validator above reads only scalar metadata. Hydrate the large JSON
-            # columns only for a 200 response that will actually project them.
-            db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
+            if view == 'compact':
+                detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
+                                                  review_progress=review_progress)
+                return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
+            # Hydrate the saved validation only for a response that will project it.
+            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
+            db.refresh(workspace, attribute_names=columns)
             # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
             department = db.get(m.Department, actor.department_id)
             org = db.get(m.Organisation, actor.organisation_id)
@@ -2803,9 +2819,13 @@ def create_app(settings: Settings | None = None, engine=None):
             historical = db.scalar(select(m.AuditEvent.id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
-            from .snapshots import fingerprints as read_fingerprints
-            review_inputs, outdated = reviews.read_input_status(db, [workspace])
-            current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
+            if review_progress is None:
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                if current_fingerprint is None:
+                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+            elif current_fingerprint is None:
+                current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
@@ -2820,7 +2840,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
                     "current_fingerprint": current_fingerprint,
-                    "review_progress": reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated),
+                    "review_progress": review_progress,
                     # The viewer is a contributor (any edit, swap party or alias): approving would be self-approval.
                     "reviewer_involved": reviews.contributed(db, workspace, actor.identity_id),
                     # SW3-A-10: on the period's integrated rota only its Rota Coordinator adds or removes a fixed assignment.
