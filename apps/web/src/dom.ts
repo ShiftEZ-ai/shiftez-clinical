@@ -1291,30 +1291,34 @@ export function refocusItem(box:HTMLElement,at:string|null){
  *  `[data-row="…"] .dt-more`). When a redraw replaces the button, the menu stays open on the one now matching, with
  *  the items its host gives for the record as it is now (menuSource) and the focus on the same item; it closes when
  *  nothing matches or the record has no actions left. */
+let menuSeq=0;
 export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|(()=>MenuEntry[]),o:{placement?:Placement;key?:string;head?:Child;keep?:string}={}):()=>void{
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
+  const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
   let box:HTMLElement|null=null,shut=()=>{};
   const keep=o.keep?()=>{
     const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;let source:((anchor:HTMLElement)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=next&&source?source(next):[];if(!box||!entries.length)return null;
-    const at=box.contains(document.activeElement)?document.activeElement!.textContent:null,was=box.querySelector<HTMLElement>('.armed')?.dataset.armedFrom;
-    items=entries;box.replaceChildren(...list(shut));refocusItem(box,at);
-    // An armed confirm stays armed in the redrawn menu: its second press still confirms (not a fresh first press).
-    const again=was?[...box.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()===was):undefined;
-    if(again){again.click();again.focus();}
+    const entries=next&&source?source(next):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return null;}
+    const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
+    const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
+    // Detach old items before building replacements so armed() sees the armed item gone and draws its replacement armed.
+    items=entries;box.replaceChildren();box.append(...list(shut));
+    disarmKey(armPrefix,box);
+    const armedItem=wasArmed?box.querySelector<HTMLElement>('[role^=menuitem].armed'):null;
+    if(armedItem)armedItem.focus();else refocusItem(box,at);
     return next;
   }:undefined;
-  const item=(x:MenuItem,close:()=>void)=>{
+  const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
       if(keep&&handOver(m))return;
       close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
-    return x.armed?armed(m):m;};
+    return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items():items).map(x=>
     x==='separator'?el('hr',{class:'menu-sep'}):x instanceof HTMLElement?x
-    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close)))
+    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close,x.group)))
     :item(x,close));
   const last=(box:HTMLElement)=>{const all=[...box.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)')];all[all.length-1]?.focus();};
   if(childMenu?.anchor===anchor){childMenu.close(true);return ()=>undefined;}
@@ -2006,7 +2010,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   const disarm = () => {
     if (!saved) return;
     if (armedNow?.b === b) armedNow = null;
-    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width'); delete b.dataset.armedFrom;
+    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width');
     if (name === null) b.removeAttribute('aria-label'); else b.setAttribute('aria-label', name);
     if (tip !== undefined) b.dataset.tip = tip;
   };
@@ -2020,6 +2024,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
   }, {capture: true});
   function arm(width: string) {
+    if (key && armedNow && armedNow.b !== b) armedNow.disarm();
     name = b.getAttribute('aria-label'); tip = b.dataset.tip;
     const plain = (name || b.textContent || '').trim();
     b.style.setProperty('min-width', width);
@@ -2027,10 +2032,10 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     b.replaceChildren(icon('alert'), el('span', {class: 'armed-label'}, confirmLabel));
     // "Confirm retract?" already names the action: its name is not "Confirm retract? Retract".
     const said = confirmLabel.toLowerCase().includes(plain.toLowerCase()) ? confirmLabel : `${confirmLabel} ${plain}`;
-    b.classList.add('armed'); b.setAttribute('aria-label', said); b.dataset.armedFrom = plain;
+    b.classList.add('armed'); b.setAttribute('aria-label', said);
     if (tip !== undefined) b.dataset.tip = said;
     document.addEventListener('pointerdown', elsewhere, true);
-    if (key) armedNow = {key, b, width, at: () => at};
+    if (key) armedNow = {key, b, width, at: () => at, disarm};
     return plain;
   }
   // Leaving means changing one's mind. Touch has no hover: a finger lifting is not the pointer leaving. A leave at the
@@ -2044,12 +2049,16 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   b.addEventListener('focusout', e => { if (!b.contains(e.relatedTarget as Node | null)) queueMicrotask(() => { if (b.isConnected) disarm(); }); });
   b.addEventListener('keydown', e => { if (e.key === 'Escape' && saved) { e.preventDefault(); e.stopPropagation(); disarm(); } });
   // Drawn after a redraw removed the armed button with this key: armed too, at its width and pointer position.
-  const was = key && armedNow?.key === key && !armedNow.b.isConnected ? armedNow : null;
-  if (was) { const pointer = was.at(); arm(was.width); at = pointer; }
+  const was = key && armedNow?.key === key && !armedNow.b.isConnected && (!when || when()) ? armedNow : null;
+  if (was) { const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; }
   return b;
 }
 /** The armed confirm that has a key (one at a time: a press anywhere else disarms it). */
-let armedNow: {key: string; b: HTMLElement; width: string; at: () => string} | null = null;
+let armedNow: {key: string; b: HTMLElement; width: string; at: () => string; disarm: () => void} | null = null;
+/** Disarms the keyed armed confirm when it carries `prefix` (except one now inside `keep`, if given). */
+export function disarmKey(prefix: string, keep?: Node | null) {
+  if (armedNow && armedNow.key.startsWith(prefix) && (!keep || !keep.contains(armedNow.b))) armedNow.disarm();
+}
 /** The field's own minlength (one number, the input's), counted without outer spaces; the words are problemWords'. */
 export const reasonProblem=(value:string,min:number)=>value&&value.trim().length<min?`At least ${min} characters`:'';
 /** RUL-E04: one person's reason to be assigned against a rule, then the same-button armed confirm: the fill panel's
