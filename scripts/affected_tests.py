@@ -74,6 +74,7 @@ CORE = ("migrations/", "requirements/", "pyproject.toml", "alembic.ini", "packag
         "scripts/generate_contracts.py", "scripts/preflight.py", "scripts/preload_web.py")
 SMOKE = {"unit": ["tests/test_api_lifecycle.py", "tests/test_security.py", "tests/test_domain.py",
                   "tests/test_timing_guard.py", "tests/test_cpu_budget.py", "tests/test_clock_guard.py",
+                  "tests/test_legacy_prefix_guard.py",
                   "tests/test_postgres_markers.py",
                   "tests/test_quarantine_validity.py",
                   "tests/test_governance_guards.py", "tests/test_migration_ids.py", "tests/test_side_panel_kinds.py",
@@ -187,8 +188,9 @@ def suite(path):
     return "browser" if Path(path).name.startswith("test_browser") else "unit"
 
 
-def test_files():
-    return sorted(p.relative_to(ROOT).as_posix() for p in TESTS.rglob("test_*.py"))
+def test_files(root=None):
+    root, tests = (ROOT, TESTS) if root is None else (root, root / "tests")
+    return sorted(p.relative_to(root).as_posix() for p in tests.rglob("test_*.py"))
 
 
 @lru_cache(maxsize=2048)
@@ -236,18 +238,20 @@ def ts_imports(text):
     return result
 
 
-def graph(root):
+def graph(root, *, test_readers_only=False):
     paths = sorted(p for top in ("apps", "packages", "scripts", "tests", "migrations", ".github/scripts")
                    for p in (root / top).rglob("*.py") if "__pycache__" not in p.parts)
     signature = tuple((p.relative_to(root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
-    return _graph(root, signature)
+    return _graph(root, signature, test_readers_only)
 
 
 @lru_cache(maxsize=2)
-def _graph(root, signature):
+def _graph(root, signature, test_readers_only):
     # Repeated replay queries share parsing; edits, additions and deletions invalidate it.
-    texts = {path: (root / path).read_text(encoding="utf-8") for path, _, _ in signature}
-    modules = {path[:-3].replace("/", ".").removesuffix(".__init__"): path for path in texts}
+    paths = {path for path, _, _ in signature}
+    texts = {path: (root / path).read_text(encoding="utf-8") for path, _, _ in signature
+             if not test_readers_only or path.startswith("tests/")}
+    modules = {path[:-3].replace("/", ".").removesuffix(".__init__"): path for path, _, _ in signature}
     namespaces = {name.rsplit(".", i)[0] for name in modules for i in range(name.count(".") + 1)}
     reverse, opaque = {}, set()
 
@@ -311,7 +315,7 @@ def _graph(root, signature):
         # pytest loads every ancestor conftest, including plugins, without an explicit import.
         for parent in Path(source).parents:
             initializer = (parent / "__init__.py").as_posix()
-            if initializer != source and initializer in texts:
+            if initializer != source and initializer in paths:
                 reverse.setdefault(initializer, set()).add(source)
         if source.startswith("tests/"):
             for parent in Path(source).parents:
@@ -369,16 +373,56 @@ SHARED_WEB_SOURCES = frozenset(f"apps/web/src/{name}" for name in (
 BROWSER_DRIVEN_API = ("apps/api/services/", "apps/api/commands.py", "apps/api/snapshots.py")
 
 
-def direct_test_owners(changed, candidate_tests):
+def declares_fixture(text):
+    for node in ast.walk(parsed(text)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if ((isinstance(target, ast.Attribute) and target.attr == "fixture")
+                        or (isinstance(target, ast.Name) and target.id == "fixture")):
+                    return True
+    return False
+
+
+def fixture_suites(path, reverse, texts, files):
+    readers = {name for name, text in texts.items() if mentions(path, name, text, names=False)}
+    reached = closure(reverse, {path} | readers)
+    fixtures = {name for name in reached & texts.keys()
+                if Path(name).name == "conftest.py" or declares_fixture(texts[name])}
+    if not fixtures:
+        return set()
+    return {suite(test) for test in closure(reverse, fixtures) & files.keys()} or {"unit", "browser"}
+
+
+def direct_test_owners(changed, candidate_tests, *, direct_only=False, optional_unowned=(), root=None):
     """Resolve paths through protected imports, file reads and shared API fixtures."""
-    reverse, texts, _ = graph(ROOT)
-    files = {test: texts[test] for test in test_files()}
+    reverse, texts, _ = graph(ROOT if root is None else root, test_readers_only=direct_only)
+    files = {test: texts[test] for test in test_files(root)}
     # Unit tests that read a compiled module (app.js) never name the TypeScript sources behind it.
-    selected = compiled_web_tests(changed) & files.keys()
+    selected = set() if direct_only else compiled_web_tests(changed, root=root) & files.keys()
     for path in changed:
         owners = reverse.get(path, set()) & files.keys()
         owners |= doc_tests([path], files)
         owners |= {test for test, text in files.items() if mentions(path, test, text, names=False)}
+        if direct_only and path.startswith("apps/web/") and path.endswith(".ts"):
+            compiled = Path(path).with_suffix(".js").name
+            owners |= {test for test, text in files.items() if f'"{compiled}"' in text or f"'{compiled}'" in text}
+        if direct_only:
+            if Path("tests", "scenarios", "golden") in Path(path).parents:
+                owners.add("tests/test_golden_scenarios.py")
+            if path.startswith("tests/") and path.endswith(".py") and path not in candidate_tests:
+                suites = fixture_suites(path, reverse, texts, files)
+                if suites:
+                    print(f"PR test selection: FULL {', '.join(sorted(suites))} (shared test fixture)")
+                    if suites == {"unit", "browser"}:
+                        return None
+                    owners |= {test for test in candidate_tests if suite(test) in suites}
+            if path in candidate_tests:
+                owners.add(path)
+            if not owners and path not in optional_unowned:
+                return None
+            selected.update(owners)
+            continue
         if path.startswith(BROWSER_DRIVEN_API):
             # HTTP tests reach services through the app and its fixtures without importing them.
             owners |= closure(reverse, [path]) & files.keys()
@@ -392,15 +436,16 @@ def direct_test_owners(changed, candidate_tests):
             readers = {source for source, text in texts.items()
                        if mentions(path, source, text, names=False) or literal.search(text)}
             owners |= (closure(reverse, {path} | readers) & files.keys()) | {path}
-        if not owners:
+        if not owners and path not in optional_unowned:
             return None
         selected.update(owners)
     return selected
 
 
-def web_graph():
+def web_graph(root=None):
     """The source dependency graph shared by browser and compiled-client readers."""
-    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "apps/web/src").rglob("*.ts")}
+    root = ROOT if root is None else root
+    web = {p.resolve(): p.read_text(encoding="utf-8", errors="replace") for p in (root / "apps/web/src").rglob("*.ts")}
     importers = {p: set() for p in web}
     for source, text in web.items():
         try:
@@ -419,14 +464,15 @@ def web_graph():
     return web, importers
 
 
-def compiled_web_tests(changed):
+def compiled_web_tests(changed, *, root=None):
     """Literal compiled-module readers remain owners when their compiler fixture moves."""
     sources = [path for path in changed if path.startswith("apps/web/src/") and path.endswith(".ts")]
     if not sources:
         return set()
-    _, importers = web_graph()
-    modules = {path.with_suffix(".js").name for path in closure(importers, [(ROOT / p).resolve() for p in sources])}
-    reverse, texts, _ = graph(ROOT)
+    root = ROOT if root is None else root
+    _, importers = web_graph(root)
+    modules = {path.with_suffix(".js").name for path in closure(importers, [(root / p).resolve() for p in sources])}
+    reverse, texts, _ = graph(root)
     readers = {path for path, text in texts.items() if not path.endswith("/conftest.py") and any(
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         and node.func.attr in {"as_uri", "read_text", "read_bytes"}
@@ -1033,6 +1079,10 @@ def include_failures(picked, reports):
     import importlib.util
     import xml.etree.ElementTree as ET
     if reports:
+        from scripts.system_command import LEGACY_PREFIX
+
+        budget_names = ("rota_budget", f"{LEGACY_PREFIX}_budget")
+        no_retry_names = ("rota_no_retry", f"{LEGACY_PREFIX}_no_retry")
         spec = importlib.util.spec_from_file_location("pytest_ci", ROOT / ".github/scripts/pytest_ci.py")
         pytest_ci = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pytest_ci)
@@ -1045,8 +1095,8 @@ def include_failures(picked, reports):
             budget_nodes = {pytest_ci.case_node(case)
                             for case in ET.parse(report).getroot().iter("testcase")
                             for prop in case.findall("properties/property")
-                            if (prop.get("name") == "fmuc_budget" and prop.get("value"))
-                            or (prop.get("name") == "fmuc_no_retry"
+                            if (prop.get("name") in budget_names and prop.get("value"))
+                            or (prop.get("name") in no_retry_names
                                 and prop.get("value") in ("cpu_budget", "wall_benchmark"))}
         except (OSError, ValueError, ET.ParseError) as exc:
             raise ValueError("Unreadable or malformed failure report") from exc

@@ -6,7 +6,8 @@ from fractions import Fraction
 
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS
 
-from .quotas import evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_window_amount
+from .quotas import (evaluate_quotas, membership_overlaps, period_bounds, quota_contribution, quota_loss_terms,
+                     quota_window_amount)
 from .fairness import quota_target_key
 from .time import aware, overlaps
 from .validation import ancestor_ids, category_scope_ids, exception_for
@@ -67,7 +68,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         context_hours = []
         check_shortfall = (structural_shortfalls is not None and row['comparison'] == 'minimum'
                            and row['severity'] == 'mandatory'
-                           and rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS
+                           and (rule.get('proration_weekdays')
+                                or rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS) != DEFAULT_QUOTA_PRORATION_BASIS)
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
         potential_by_session = {}
         potential_hours = Fraction(0)
@@ -222,11 +224,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
             desired, bound = int(target * scale) // divisor, max(maximum, int(target * scale)) // divisor
             deviation = model.new_int_var(0, bound, 'quota_score_deviation')
-            if row['comparison'] == 'target':
-                model.add_abs_equality(deviation, quantity - desired)
+            differences = quota_loss_terms(row['comparison'], quantity - desired)
+            if len(differences) == 2:
+                model.add_abs_equality(deviation, differences[1])
             else:
-                difference = desired - quantity if row['comparison'] == 'minimum' else quantity - desired
-                model.add_max_equality(deviation, [0, difference])
+                model.add_max_equality(deviation, [0, *differences])
             denominator //= divisor
             clipped = scoring.minimum([deviation, denominator], denominator)
             loss = scoring.ratio(clipped, denominator)

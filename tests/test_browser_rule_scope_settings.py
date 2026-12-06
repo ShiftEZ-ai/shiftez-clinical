@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate  # noqa: F401
+from .test_browser import add_filter, browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, reason, themed, v2_rule
+from .test_browser_rule_filter_builder import pick
 
 pytestmark = pytest.mark.browser
 VIEWS = [(1440, 'light'), (390, 'dark')]
@@ -44,6 +45,39 @@ def propose_and_approve(page, h, entry, text, *, version=1):
     proposed = next(e['proposed'] for e in catalogue['entries'] if e['id'] == entry)
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, proposed['id'], proposed['revision'])
     return proposed['definition']['rule']
+
+
+@pytest.mark.parametrize('width,theme', VIEWS)
+def test_preferred_supervisors_save_rank_filter(browser, live_server, h, width, theme):
+    flag(h, legacy=False)
+    rank_id = h.seed['category']
+    rank = next(c['name'] for c in h.get('admin', '/api/catalogues')['categories'] if c['id'] == rank_id)
+    preference = line({'priority': {'value': 10, 'level': 'medium'}})
+    v2_rule(h, 'preferences', [preference])
+    context, page = themed(browser, live_server, 'coordinator', width, theme)
+    try:
+        route = f"rules/preferences/{preference['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        pop.get_by_role('radiogroup', name='Preferred supervisors', exact=True).get_by_role('radio', name='Own value').click()
+        selector = pop.get_by_role('group', name='Preferred supervisors', exact=True)
+        add_filter(selector)
+        pick(page, selector.locator('.cond-line'), 'Rank', [rank])
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(pop).to_have_count(0)
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, 'preferences', 'Prefer the selected supervisor rank', version=2)
+        [saved] = rule['lines']
+        [condition] = saved['settings']['allocation_preference']['supervisor_conditions']['conditions']
+        assert condition['field'] == 'category_ids' and condition['values'] == [rank_id]
+        page.reload()
+        navigate(page, route)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text(rank)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,theme', VIEWS)
@@ -123,6 +157,34 @@ def test_one_team_lead_across_concurrent_duties_saves_reloads_and_edits(browser,
         panel.get_by_role('button', name='Close panel', exact=True).click()
         expect(page.locator('.topbar').get_by_role('button', name='Propose 1 change', exact=True)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
+def test_fair_share_line_saves_the_least_used_lead_aim(browser, live_server, h):
+    flag(h, legacy=False)
+    row = line({'apply': {'value': None, 'level': 'medium'}},
+               settings={'balance_goal': {'metric': 'lead_turns', 'period': 'rota'}})
+    v2_rule(h, 'fair_share', [row])
+    context, page = themed(browser, live_server, 'coordinator', 390, 'dark')
+    try:
+        route = f"rules/fair_share/{row['id']}"
+        navigate(page, route)
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='Edit…', exact=True).click()
+        pop = page.locator('.rc-settings')
+        label = 'Prefer the lead with fewer turns'
+        own_choice(pop, 'Aim', label)
+        expect(pop.get_by_role('combobox', name='Aim', exact=True)).to_have_value('least_used_lead')
+        pop.get_by_role('button', name='Keep', exact=True).click()
+        expect(pop).to_have_count(0)
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        rule = propose_and_approve(page, h, 'fair_share', 'Prefer the less-used qualified lead', version=2)
+        assert rule['lines'][0]['settings']['balance_goal']['aim'] == 'least_used_lead'
+        page.reload()
+        navigate(page, route)
+        expect(panel.locator('.rc-lp-settings')).to_contain_text(label)
     finally:
         context.close()
 

@@ -308,23 +308,16 @@ def test_saved_view_keeps_this_month_and_moves_with_the_day(browser, live_server
         expect_loaded(page, 'requests')
         assert catalogue, 'the saved-view catalogue was held after reload'
         assert any(v['id'] == view['id'] for v in h.get('coordinator', '/api/table-views?table=requests')['views'])
-        menu = toolbar(page, 'Saved views')
-        item = menu.get_by_role('menuitemradio', name=re.compile('^Starting this month'))
-        expect(item).to_have_count(0)
-        menu.get_by_role('menuitemradio', name=re.compile('^All requests')).press('End')
-        # 176a12f82: while the catalogue loads, the view shown is named by its id, so both defaults are offered (Set as
-        # department default is last). The personal view removes the department action when loaded; keep focus on the
-        # surviving personal action.
-        department_default = menu.get_by_role('menuitem', name='Set as department default', exact=True)
-        expect(department_default).to_be_focused()
-        department_default.press('ArrowUp')
-        my_default = menu.get_by_role('menuitem', name='Set as my default', exact=True)
-        expect(my_default).to_be_focused()
+        # A list opening on a remembered view waits for the views (issue 2414, DESIGN.md Loading): its toolbar is drawn
+        # but disabled, so its menu opens once they are in. (A menu refreshed while open keeps focus: the first half of
+        # this test, and the rules list in test_browser_collection_filters.py.)
+        expect(page.locator('#main button.dt-saved')).to_be_disabled()
         for route in catalogue:
             route.continue_()
+        menu = toolbar(page, 'Saved views')
+        item = menu.get_by_role('menuitemradio', name=re.compile('^Starting this month'))
         expect(item).to_contain_text(range_words(NEXT, (NEXT + timedelta(days=32)).replace(day=1) - timedelta(days=1), DAY2))
-        expect(department_default).to_have_count(0)  # a personal view is never the department default
-        expect(my_default).to_be_focused()  # New choices/actions must not move keyboard ownership to another menu item.
+        expect(menu.get_by_role('menuitem', name='Set as department default', exact=True)).to_have_count(0)  # a personal view is never the department default
         item.click()
         expect(rows(page)).to_have_count(1)
         expect(rows(page).first).to_contain_text('Staff 02')
@@ -877,9 +870,12 @@ def test_selection_by_matches_waits_while_a_relative_value_is_resolving(browser,
     all shown or matching, a group's box, Invert and Ctrl A wait, and the bar offers no action; a hand pick stays.
     Once the answer arrives, Select all matching takes only the matches: a person outside the viewer's clinics is never
     selected, nor sent to Show their…."""
+    from .governance_support import add_current_rank
+
     viewer = h.seed['people'][1]
     link_credentialer(h, viewer)
     outside = h.configure('people', {'display_name': 'Outside Clinics', 'short_code': 'OUT'})['record']
+    add_current_rank(h, outside['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     held = []
     sent = []
@@ -937,10 +933,13 @@ def test_selection_by_matches_waits_while_a_relative_value_is_resolving(browser,
 def test_my_clinics_follow_a_permission_change_without_a_reload(browser, live_server, h):
     """Review (#470) #7: Clinical eligibility, Clinics I can work at is resolved once; the viewer then gains a clinic (changed by
     someone else): the list asks again when the change arrives, and a person at that clinic now matches."""
+    from .governance_support import add_current_rank
+
     viewer = h.seed['people'][1]
     link_credentialer(h, viewer)
     clinic = h.configure('services', {'name': 'Newly permitted clinic', 'starts_on': '2020-01-01'})['record']
     other = h.configure('people', {'display_name': 'Only New Clinic', 'short_code': 'ONC'})['record']
+    add_current_rank(h, other['id'])
     h.command('admin', 'eligibility.create', {'person_id': other['id'], 'service_id': clinic['id'], 'starts_on': '2026-01-01'})
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:

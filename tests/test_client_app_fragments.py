@@ -37,15 +37,17 @@ def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(clien
     queued count and the delay it chooses) and both confirm handlers are the compiled app's own; time never passes."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     count = cut(source, r"\n\s*(queuedPolls = running\?\.status === 'queued' \? queuedPolls \+ 1 : 0;)")
-    delay = cut(source, r"\n\s*(const watched = \(!target\.hidden \|\| searching\) && !document\.hidden, delay = .*?;)\n")
+    poll = cut(source, r"\n\s*(rearmPoll = \(\) => \{.*?\n\s*\};\n\s*rearmPoll\(\);)\n")
     stop = cut(source, r"(async \(reason\) => \{ await command\('job\.stop_keep_best'.*?await load\(\); \})")
     add = cut(source, r"(async \(reason\) => \{ await command\('job\.add_time'.*?await load\(\); \})")
     got = node(r"""
-let queuedPolls=0;const target={hidden:false},document={hidden:false},searching=false,streamSeen=0,more={value:()=>15};
-const running={id:'run-1',status:'queued'},sent=[],delays=[];
+let queuedPolls=0,timer,rearmPoll;
+const target={hidden:false},document={hidden:false},editable=true,searching=false,streamSeen=0,more={value:()=>15};
+const running={id:'run-1',kind:'generation',status:'queued'},response={jobs:[running]},sent=[],delays=[];
+const window={clearTimeout:()=>{},setTimeout:(_,delay)=>delays.push(delay)};
 const command=async kind=>{sent.push(kind);};
 // One poll of the open panel, as schedulingPanel's load: count the queued reads, then choose when to read next.
-async function load(){""" + count + delay + r"""delays.push(delay);}
+async function load(){""" + count + poll + r"""}
 const stop=""" + stop + ",addTime=" + add + r""";
 await load();await load();await load();       // queued for three reads: backed off to 30 s
 await stop('Fictional reason');              // your own Stop and keep best
@@ -70,7 +72,8 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,ownSaves={activity:NaN,n:0},plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+const ownChange=()=>false;  // someone else's change
 const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
   autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={people:{live:['people']},home:{live:[]},schedule:{live:['workspace']}};
@@ -93,6 +96,57 @@ saving=false;liveTick();await settle();                          // the command 
 console.log(JSON.stringify({during,kept,stillSaving,after:refreshes,left:deferredPulse}));""")
     assert (got['during'], got['kept'], got['stillSaving']) == (0, True, 0), got  # no redraw under the command
     assert got['after'] == [['people']] and got['left'] is None, got             # the owed redraw ran, once
+
+
+def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(client_modules):
+    """Issue 2435: each live change names the write behind it (LiveChange.command). Your acknowledge and its Undo, both
+    pushed while the write was still on its way and merged into one kept update, redraw nothing when the tick replays
+    it; someone else's change merged with yours still redraws. onPulse, mergePulse, deferPulse, readerBusy and the tick
+    are the compiled app's own; ownChange is api.ts's own match on the keys this page sent."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    tick = cut(source, r'\n(window\.setInterval\(\(\) => \{\n\s*if \(!me \|\| document\.visibilityState.*?\}, 10_000\);)\n')
+    api = (client_modules / 'api.js').read_text(encoding='utf-8')
+    own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
+    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const view='rules',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={rules:{live:['rules']},home:{live:[]},schedule:{live:['workspace']}};
+let saving=false;const savingNow=()=>saving,editingNow=()=>false;
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async(_,scopes)=>{refreshes.push([...scopes]);};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
+  applyDriftInputs=nothing;
+let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
+const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + own + merge + defer + busy + on_pulse + tick + r"""
+const pulse=changes=>({activity:5,input_revision:1,availability_revision:1,roles:['coordinator'],changes});
+const ack={scope:'rules',id:null,command:'k-ack'},undo={scope:'rules',id:null,command:'k-undo'},
+  other={scope:'rules',id:null},unconfirmed={scope:'rules',id:null,command:'k-unconfirmed'};
+saving=true;await onPulse(pulse([ack]));                 // the pulse arrives before the reply
+const ackHeld=!!deferredPulse;
+ownKeys.add('k-ack');ownKeys.add('k-undo');saving=false;  // the replies arrived (api.ts command)
+await onPulse(mergePulse(pulse([ack]),pulse([undo])));  // your acknowledge and Undo in one burst
+liveTick();await settle();                               // the tick that replays a kept update
+const own={ackHeld,refreshes:refreshes.slice(),left:deferredPulse};
+await onPulse(mergePulse(pulse([other]),pulse([undo]))); // someone else's change, then yours, in one burst
+const mixed=refreshes.splice(0);
+saving=true;await onPulse(pulse([unconfirmed]));
+const failedHeld=!!deferredPulse,during=refreshes.length;
+saving=false;liveTick();await settle();                  // the write ended without a reply: apply its held pulse
+console.log(JSON.stringify({own,mixed,failed:{failedHeld,during,refreshes,left:deferredPulse}}));""")
+    assert got['own'] == {'ackHeld': True, 'refreshes': [], 'left': None}, got
+    assert got['mixed'] == [['rules']], got
+    assert got['failed'] == {'failedHeld': True, 'during': 0, 'refreshes': [['rules']], 'left': None}, got
 
 
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
@@ -214,3 +268,67 @@ console.log(JSON.stringify(runs));""")
         [[], {'name': 'People', 'message': 'Connection lost.', 'retry': 'function'}, True],
         [[['start-up screen', True]], None, False],
     ]
+
+
+def test_requests_badge_requires_a_person_link_for_staff_only(client_modules):
+    """Unlinked staff accounts have no personal requests or swaps, so loadNavBadges must not query
+    /api/requests/all for them; linked staff and unlinked coordinators/approvers still fetch the badge."""
+    from apps.api.auth import effective_roles
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    permits_fn = cut(source, r'\n(const permits = .*?;)\n')
+    badge_sources = cut(source, r'\n(const ROTA_KINDS = .*?;\s*const BADGE_SOURCES = \{.*?\};)\n')
+    load_badges = cut(source, r'\n(async function loadNavBadges\(force.*?\n\})\n')
+    cases = [
+        ('unlinked_staff', ['staff'], None, False),
+        ('linked_staff', ['staff'], 'person-1', True),
+        ('unlinked_coordinator', ['coordinator'], None, True),
+        ('unlinked_approver', ['approver'], None, True),
+        ('unlinked_staff_coordinator', ['staff', 'coordinator'], None, True),
+        ('unlinked_staff_approver', ['staff', 'approver'], None, True),
+        ('unlinked_staff_credentialer', ['staff', 'credentialer'], None, False),
+        ('unlinked_admin', sorted(effective_roles({'admin'})), None, True),
+        ('linked_programme_lead', ['programme_lead'], 'person-1', False),
+        ('linked_auditor', ['auditor'], 'person-1', False),
+        ('linked_credentialer', ['credentialer'], 'person-1', False),
+    ]
+    got = node(
+        f"const {{CAPABILITY,hasAccess}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
+        f"const cases={json.dumps([[name, roles, pid] for name, roles, pid, _ in cases])};\n"
+        + r"""
+let me=null,navBadges={},badgesLoaded=0,badgesRun=0,badgesLoading=false,badgesOwed=null,rotaTotal=0,applied=0;
+const view='people',seenUnread=null,urls=[];
+const scheduleBadge=()=>undefined,setScheduleReviews=()=>{},reviewAttention=()=>null,
+  unreadCount=n=>({text:String(n),label:`${n} unread`}),
+  setupCounts=async()=>null,ctx=()=>({}),requiredSteps=()=>[],stepDone=()=>true,
+  applyNavBadges=()=>{applied+=1;};
+const background=async path=>{
+  urls.push(path);
+  if(path.startsWith('/api/requests/all'))return {counts:{to_decide:2}};
+  if(path.startsWith('/api/notifications'))return {unread_total:1};
+  if(path.startsWith('/api/workspaces'))return {total:0,workspaces:[]};
+  return {};
+};
+""" + permits_fn + "\n" + badge_sources + "\n" + load_badges + r"""
+const results={};
+for(const [name,roles,person_id] of cases){
+  me={roles,person_id};navBadges={};badgesLoaded=0;badgesLoading=false;badgesOwed=null;applied=0;urls.length=0;
+  await loadNavBadges(true);
+  const full=urls.slice(),fullBadge=navBadges.requests??null;
+  urls.length=0;
+  await loadNavBadges(true,[],new Set(['requests']));
+  results[name]={full,scoped:urls.slice(),badge:fullBadge,applied};
+}
+console.log(JSON.stringify(results));""")
+    for name, _, _, wants_requests in cases:
+        entry = got[name]
+        assert '/api/notifications?limit=1' in entry['full'], (name, entry)
+        assert entry['applied'] == 2, (name, entry)
+        fetched_full = '/api/requests/all?status=waiting&limit=1' in entry['full']
+        fetched_scoped = '/api/requests/all?status=waiting&limit=1' in entry['scoped']
+        assert fetched_full is wants_requests, (name, entry)
+        assert fetched_scoped is wants_requests, (name, entry)
+        if wants_requests:
+            assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
+        else:
+            assert entry['badge'] is None, (name, entry)

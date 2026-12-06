@@ -40,9 +40,13 @@ def draft(db, actor, workspace_id, revision):
     from .workspace_access import require_edit
     require_edit(db, actor, workspace)
     expected(workspace, revision)
+    require_open_draft(workspace)
+    return workspace
+
+
+def require_open_draft(workspace):
     require(workspace.status == "draft", "WORKFLOW_STATE", "Only a draft can be edited; reopen review or create an amendment", 409)
     require(workspace.archived_at is None, "WORKFLOW_STATE", "This draft was discarded; restore it before editing", 409)
-    return workspace
 
 
 def _archive_state(workspace, access):
@@ -367,7 +371,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result['base_effective_until'] = base_until.isoformat() if base_until else None
         if report := result.get("quota_report"):
             report.update(scope="published_changes", context_complete=report["complete"], complete=False,
-                          basis="Changed duties and affected people, with retained issued evidence; not a complete department recheck. " + report["basis"])
+                          basis="This amendment check covers changed duties, duties where assigned people can no longer count toward cover, and affected people. It carries forward issued checks elsewhere. " + report["basis"])
     if workspace.status in SETTLED:
         result["wishes"] = data["wishes"]
     if receipt is not None:
@@ -643,7 +647,7 @@ def assignment_validation_scope(data, before, previous):
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
-            staffed_creation=False, generation_apply=False, edit_action=None):
+            staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None):
     """Every draft edit: one ChangeSet (one Undo) and a synchronous check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -804,7 +808,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                        current_fingerprint=current_fingerprint,
                        current_input_revision=current_organisation.get('input_revision'),
                        current_availability_revision=current_organisation.get('availability_revision'),
-                       bounded=not generation_apply)
+                       bounded=not (generation_apply or allow_large_reply_delta))
     target = change if undoable else undo_target(db, workspace)
     # A command receipt must not retain a colleague's identity. The detail read projects it for the viewer.
     workspace_record = {**record(workspace, exclude=("validation",)), 'can_undo': target is not None,
@@ -918,7 +922,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     coverage = [row for row in coverage_rows(validation or {})
                 if row.get('shift_id') in touched_shifts]
     limits = s.EDIT_DELTA_LIMITS
-    # Apply already returns the changed sessions. Include their check data even for a large run.
+    # Apply and its Undo already return the changed sessions, so include their check data.
     # Live changes validate against DraftEditDelta and fall back to a read above those limits.
     if bounded and (len(shifts) > limits['shifts'] or len(removed) > limits['shifts']
             or len(touched_shifts) > limits['coverage'] or len(touched_people) > limits['coverage']
@@ -2383,8 +2387,9 @@ def undo(db, actor, command):
     # Record which original edit was undone. Undo follows that edit's
     # pre-state; Redo follows the arrangement this Undo replaced.
     current = {**current, '_undo_of': change.id, '_unapplied_job_ids': unapplied}
+    reverses_apply = bool(unapplied) and change.before_snapshot.get('_edit_action') == 'generation.apply'
     return changed(db, actor, workspace, current, value.reason, content_changed=content_changed, undoable=False,
-                   defer_assignments=bool(db.info.get('_assignment_reply')))
+                   allow_large_reply_delta=reverses_apply, defer_assignments=bool(db.info.get('_assignment_reply')))
 
 
 def edit_availability(db, actor, workspace):
@@ -3092,6 +3097,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from .published_changes import review_payload
     return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
+            **({'approval_base_revision': command.expected_revision,
+                'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=fp)}
+               if action == 'approve' else {}),
             'fix_list': acknowledged_gaps.projection(workspace),
             'review_items': acknowledged_gaps.review_items(workspace),
             'review_item_decisions': (workspace.validation or {}).get('review_item_decisions', []),

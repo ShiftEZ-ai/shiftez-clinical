@@ -108,10 +108,25 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
         del values[required], values[available]
         return True
 
-    if semantic.get('code') in {'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'} and {'amount', 'actual'} <= detail.keys():
-        direction = 1 if semantic['code'] == 'QUOTA_BELOW_MINIMUM' else -1
+    from .quotas import quota_deviation_direction
+    code = semantic.get('code')
+    direction = quota_deviation_direction(semantic)
+    if direction is not None and {'amount', 'actual'} <= detail.keys():
         if add_measure(detail, 'amount', 'actual', direction):
             detail.pop('difference', None)
+    if code == 'BALANCE_GOAL' and detail.get('status') in {'below', 'above'}:
+        from .fairness import parse_quota_goal_id
+        below = detail['status'] == 'below'
+        quota = bool(detail.get('quota_bounds')) or parse_quota_goal_id(detail.get('goal_id')) is not None
+        bound = 'expected' if quota else 'low' if below else 'high'
+        if {bound, 'actual'} <= detail.keys() and add_measure(detail, bound, 'actual', 1 if below else -1):
+            for field in ('planned', 'expected', 'low', 'high'):
+                detail.pop(field, None)
+            if not quota:
+                # The attainable band can move as other people's counts change. Compare distance to that band.
+                limit, actual = measures[0]
+                measures[0] = (0, min(0, actual - limit))
+                detail.pop('prior', None)
     for values in (semantic, detail):
         for required, available, direction in (('required', 'available', 1), ('required', 'available_upper_bound', 1),
                                               ('required_hours', 'actual_hours', 1), ('maximum', 'scheduled', -1),
@@ -120,6 +135,16 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             if required in values and available in values:
                 add_measure(values, required, available, direction)
                 break
+    if code == 'BALANCE_PAIR' and 'partners' in detail:
+        partners = detail.pop('partners')
+        deficits = {}
+        for partner in partners:
+            if not add_measure(dict(partner), 'expected', 'actual', 1):
+                missing_measure = True
+                break
+            limit, actual = measures.pop()
+            deficits[partner['partner_id']] = max(0, limit - actual)
+        measures = deficits
     if aggregate and not missing_measure:
         # A scoped generation may move an already-authorised unfilled place to a
         # different session. Compare that bounded deficit as one rule budget;
@@ -141,6 +166,16 @@ def _comparison_parts(row, *, aggregate_coverage=False, citation_sensitive=False
             semantic.pop('end')
     key = citation_finding_key(semantic) if citation_sensitive else json.dumps(semantic, sort_keys=True)
     return key, measures, interval, missing_measure
+
+
+def _no_worse(measures, old):
+    if isinstance(measures, dict) or isinstance(old, dict):
+        # A cleared partner can disappear from the grouped warning while another becomes worse.
+        return isinstance(measures, dict) and isinstance(old, dict) and all(
+            deficit <= old.get(partner, 0) for partner, deficit in measures.items())
+    return len(old) == len(measures) and all(
+        required <= old_required and actual >= old_actual
+        for (required, actual), (old_required, old_actual) in zip(measures, old))
 
 
 def compare_findings(baseline, proposed, *, severities=('error',), aggregate_coverage=False,
@@ -196,8 +231,10 @@ def compare_findings(baseline, proposed, *, severities=('error',), aggregate_cov
                 if previous:
                     matches.append(measures)
                     continue
-                match = next((i for i, old in enumerate(matches) if len(old) == len(measures)
-                              and all(r <= old_r and a >= old_a for (r, a), (old_r, old_a) in zip(measures, old))), None)
+                if len(matches) > 1 and len(measures) == 1 and (finding.get('detail') or {}).get('quota_bound'):
+                    # Equivalent counting scopes share the attendance measure; use the nearest sufficient bound.
+                    matches.sort()
+                match = next((i for i, old in enumerate(matches) if _no_worse(measures, old)), None)
                 if match is not None:
                     matches.pop(match)
                 else:
@@ -244,6 +281,58 @@ def unchanged_input_issues(checks):
         return False
     return sorted(json.dumps(i, sort_keys=True) for i in baseline['issues']) == sorted(
         json.dumps(i, sort_keys=True) for i in proposed['issues'])
+
+
+INFEASIBLE_BASELINE_REPAIR = 'infeasible_baseline_repair'
+
+
+def repair_evidence_required(checks):
+    baseline, proposed = (checks.get(phase, {}).get('status') for phase in ('baseline', 'proposed'))
+    # Two timeouts follow the ordinary incomplete-comparison rules.
+    return ((baseline == 'requirements_conflict' and proposed != 'requirements_conflict')
+            or (baseline == 'unknown_time_limit' and proposed not in {'unknown_time_limit', 'requirements_conflict'}))
+
+
+def _repair_baseline(check):
+    # An unresolved explanation does not undo the separate strict-model proof. Keep it in the
+    # receipt, but compare substantive observations rather than the attempt to name the cause.
+    return {**check, 'diagnostics': [d for d in check.get('diagnostics', []) if not (
+        d.get('code') == 'CONFLICT_EXPLANATION_UNRESOLVED' and d.get('strict_status') == 'INFEASIBLE'
+        and d.get('proven') is False and not d.get('implementation_error'))]}
+
+
+def _repair_evidence(snapshot, baseline, proposed, comparison):
+    from .conditions import active_rules
+    from .rule_lines import weakens_safety_rules
+
+    validation = proposed.get('validation') or {}
+    if (baseline.get('status') != 'requirements_conflict' or baseline.get('solver_status') != 'INFEASIBLE'
+            or proposed.get('status') != 'candidate_feasible' or proposed.get('solver_status') not in {'FEASIBLE', 'OPTIMAL'}
+            or not comparison['no_new_problems'] or validation.get('valid') is not True
+            or validation.get('error_count') != 0 or not isinstance(validation.get('findings'), list)
+            or ('quota_report' in validation and (validation['quota_report'] or {}).get('complete') is not True)
+            or proposed.get('conflict') or proposed.get('diagnostics') or proposed.get('fixed_breaches')
+            or any('fact_id' in binding for binding in snapshot['bindings'])
+            or snapshot['baseline'].get('scheduling_facts') != snapshot['proposed'].get('scheduling_facts')):
+        return None
+    # The saved-rota comparison has already checked diagnostics and candidate pools.
+    saved, candidate = ({'status': check['status'], 'findings': findings, 'diagnostics': [], 'candidate_evidence': []}
+                        for check, findings in ((baseline, baseline['findings']), (proposed, validation['findings'])))
+    if (any(f.get('severity') == 'error' for f in finding_observations(validation)) or not compare_findings(
+            saved, candidate, severities=('error', 'warning'), protect_intervals=False)['no_new_problems']):
+        return None
+    before, after = (active_rules(snapshot[phase]) for phase in ('baseline', 'proposed'))
+    groups = []
+    for rules in (before, after):
+        by_id = defaultdict(list)
+        for rule in rules:
+            by_id[rule['id']].append(rule)
+        groups.append(by_id)
+    changed = [rule for ident, rules in groups[0].items() if rules != groups[1].get(ident) for rule in rules]
+    if changed and weakens_safety_rules(changed, after):
+        return None
+    return {'kind': INFEASIBLE_BASELINE_REPAIR, 'baseline_solver_status': baseline['solver_status'],
+            'proposed_solver_status': proposed['solver_status'], 'safety': 'preserved'}
 
 
 def check(snapshot, *, progress=None, cancelled=None):
@@ -294,8 +383,14 @@ def check(snapshot, *, progress=None, cancelled=None):
     baseline, proposed = (results[p]['status'] for p in ('baseline', 'proposed'))
     comparison = RuleCheckComparison(new_or_worse_findings=[], unchanged_existing_count=0,
                                     comparison_complete=False, no_new_problems=False).model_dump()
+    repair = None
     if compare_problems:
-        comparison = compare_findings(results['baseline'], results['proposed'], protect_intervals=False)
+        repair_required = repair_evidence_required(results)
+        baseline_check = results['baseline']
+        if repair_required and baseline_check.get('solver_status') == 'INFEASIBLE':
+            baseline_check = _repair_baseline(baseline_check)
+        comparison = compare_findings(baseline_check, results['proposed'], protect_intervals=False,
+                                      severities=('error', 'warning') if repair_required else ('error',))
         for phase, result in results.items():
             data = snapshot[phase]
             expected = {(shift['id'], pid) for shift in data.get('shifts', [])
@@ -311,6 +406,10 @@ def check(snapshot, *, progress=None, cancelled=None):
             'policies', 'scheduling_facts', 'quota_context', 'fingerprint', 'input_manifest', 'fairness_history'}}
         if not evaluations_complete or non_rules(snapshot['baseline']) != non_rules(snapshot['proposed']):
             comparison.update(comparison_complete=False, no_new_problems=False)
+        if repair_required:
+            repair = _repair_evidence(snapshot, baseline_check, results['proposed'], comparison)
+            if repair is None:
+                comparison.update(comparison_complete=False, no_new_problems=False)
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []
@@ -338,6 +437,7 @@ def check(snapshot, *, progress=None, cancelled=None):
     return {'status': outcome,
         'effect': effect,
         **comparison,
+        **({'repair_evidence': repair} if repair else {}),
         'checks': results, 'bindings': snapshot['bindings'],
         'input_fingerprint': snapshot['fingerprint'], 'compiler_version': COMPILER_VERSION,
         'checked_at': clock_now().isoformat(),

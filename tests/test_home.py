@@ -114,10 +114,16 @@ def test_home_cache_is_scoped_to_the_actor(h):
 
 
 def test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft(h):
+    from tests.test_be18_command_latency import edit, worker_up
+
     w = h.shift(h.workspace('Stale Home draft'), people=[])['workspace']
     before = next(row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == w['id'])
+    assert before['checked'] is True
     before_checked_at = before['fix_list']['summary']['checked_at']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    shift = h.detail(w)['shifts'][0]
+    worker_up(h)
+    saved = edit(h, w, shift, [{'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}])
+    assert saved['validation']['scope'] == 'command_changes'
 
     rows = [row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == w['id']]
     assert len(rows) == 1
@@ -126,8 +132,32 @@ def test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft(h):
     assert row['fix_list']['summary']['checked_at'] == before_checked_at
 
 
+def test_home_keeps_a_checked_draft_current_after_role_grant_and_revoke(h):
+    workspace = h.shift(h.workspace())['workspace']
+    h.lifecycle(workspace, 'validate')
+    path = f"/api/home/rotas?start={workspace['starts_on']}&end={workspace['ends_on']}"
+
+    def checked_fingerprint():
+        attention = [row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == workspace['id']]
+        timeline = h.get('coordinator', path)['workspaces']
+        detail = h.detail(workspace)
+        assert detail['workspace']['validation_current'] is True
+        assert [(row['key'], row['checked']) for row in attention] == [('ready_to_submit', True)]
+        assert [(row['id'], row['health']['fresh']) for row in timeline] == [(workspace['id'], True)]
+        return detail['current_fingerprint']
+
+    before = checked_fingerprint()
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'coordinator',
+        'starts_on': '2020-01-01', 'reason': 'Synthetic temporary access'})['record']
+    assert checked_fingerprint() == before
+    h.command('admin', 'role.revoke', {'reason': 'End synthetic temporary access'}, binding['id'], binding['revision'])
+    assert checked_fingerprint() == before
+
+
 def test_home_lists_each_unchecked_draft_as_its_own_attention_row(h):
     drafts = [h.workspace(f'Unchecked draft {index}') for index in range(3)]
+    # New drafts are checked on creation. A live safety-rule change makes those checks stale.
+    h.policy({'kind': 'min_rest', 'hours': 11})
     rows = [row for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'unchecked']
 
     assert {row['rota_id'] for row in rows} == {draft['id'] for draft in drafts}
@@ -328,14 +358,14 @@ def test_empty_department(h):
 def test_home_reuses_revision_keyed_result_and_invalidates_after_write(h, monkeypatch):
     from apps.api.services import home as home_service
     calls = 0
-    original = home_service.fingerprints
+    original = home_service._home_uncached
 
     def counted(*args, **kwargs):
         nonlocal calls
         calls += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(home_service, 'fingerprints', counted)
+    monkeypatch.setattr(home_service, '_home_uncached', counted)
     first = h.get('coordinator', '/api/home')
     second = h.get('coordinator', '/api/home')
     assert second == first and calls == 1
@@ -491,16 +521,19 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
                                created_by=coordinator, last_edited_by=coordinator,
                                validation={'valid': False, 'error_count': len(findings), 'warning_count': 0,
                                            'coverage': coverage_rows, 'findings': findings}))
-        db.flush()
-        from apps.api.snapshots import fingerprint
-        from sqlalchemy import select
-        for workspace in db.scalars(select(m.Workspace).where(m.Workspace.department_id == s['department_id'], m.Workspace.status == 'draft')):
-            workspace.validation = {**workspace.validation, 'fingerprint': fingerprint(db, workspace)}
         db.execute(insert(m.RequestRecord), [{'department_id': s['department_id'], 'person_id': ids[n % people], 'kind': 'leave',
             'start': datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=n % 300), 'end': datetime(2026, 1, 2, tzinfo=timezone.utc) + timedelta(days=n % 300),
             'private_reason': 'Synthetic', 'status': 'submitted' if n % 50 == 0 else 'approved', 'created_by': coordinator} for n in range(3000)])
         db.execute(insert(m.AuditEvent), [{'department_id': s['department_id'], 'actor_id': coordinator, 'action': 'shift.updated',
             'reason': 'Synthetic', 'detail': {}, 'correlation_id': str(n)} for n in range(5000)])
+    # Approved leave advances availability currency. Stamp the saved checks after seeding it.
+    from apps.api.snapshots import domain_snapshot
+    from sqlalchemy import select
+    with transaction(h.app.state.engine, write=True) as db:
+        for workspace in db.scalars(select(m.Workspace).where(m.Workspace.department_id == s['department_id'], m.Workspace.status == 'draft')):
+            data = domain_snapshot(db, workspace)
+            workspace.validation = {**workspace.validation, 'fingerprint': data['fingerprint'],
+                                    'input_manifest': data['input_manifest']}
     return ids
 
 
@@ -542,13 +575,15 @@ def assert_department_home(result):
     h, coordinator, _, _ = result
     attention = {i['key']: i for i in coordinator['attention']}
     gaps = [i for i in coordinator['attention'] if i['key'] == 'blocking']
-    assert len(gaps) == 3 and all(i['fix_list']['summary']['places_open'] == 78 and i['rotas'] == 1 for i in gaps)
+    assert len(gaps) == 3, [(i['key'], i.get('checked')) for i in coordinator['attention']]
+    assert all(i['fix_list']['summary']['places_open'] == 78 and i['rotas'] == 1 for i in gaps)
     assert len({i['rota_id'] for i in gaps}) == 3
     assert sorted(i['count'] for i in gaps) == [1, 2, 2]
     assert not any(i['key'] == 'open_places' for i in coordinator['attention'])
     assert attention['no_rank']['count'] == 5
     assert counts(h.get('approver', '/api/home'))['requests'] == 60
-    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 7
+    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 2
+    assert counts(h.get('admin', '/api/home'))['no_eligibility'] == 7
     assert len(h.get('auditor', '/api/home')['recent_changes']) <= 40
 
 

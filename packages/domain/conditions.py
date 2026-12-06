@@ -1129,6 +1129,25 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
 
 
+def supervisor_condition(rule):
+    """Read stored names and authored supervisor conditions as the same person selector."""
+    tree = rule.get('supervisor_conditions')
+    if tree is not None:
+        return tree
+    names = rule.get('supervisor_ids')
+    return {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': names}]} if names else None
+
+
+def eligible_supervisors(data, rule, shift, supervisors):
+    """Select eligible members of the supplied supervisor pool throughout the duty."""
+    tree = supervisor_condition(rule)
+    if tree is None:
+        return set(supervisors)
+    scope = {'conditions': tree}
+    a, b = aware(shift['start']), aware(shift['end'])
+    return {pid for pid in supervisors if scope_matches_throughout(data, scope, pid, shift, a, b)}
+
+
 def scope_applies(data, scope, person_id, shift, a, b):
     """An obligation applies if its complete scope holds at any moment (None shift: person-side reach)."""
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
@@ -1329,6 +1348,10 @@ class ScopeContextLimit(ValueError):
     """A bounded subject projection could not establish complete scope reach."""
 
 
+class SubjectContextBudgetExhausted(ScopeContextLimit):
+    """The shared budget for subject contexts has been used up."""
+
+
 def _date_predicate_points(lines, a, b, zone):
     from types import SimpleNamespace
     context, points = SimpleNamespace(timezone=zone), set()
@@ -1429,8 +1452,10 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
     points = sorted(points)
     if not clinic_context:
         for n, (lo, hi) in enumerate(zip(points, points[1:] + [b])):
-            if n >= limit or budget is not None and budget[0] <= 0:
-                raise ScopeContextLimit('These date-scoped quota conditions need a narrower scope or separate reconciliation')
+            spent = budget is not None and budget[0] <= 0
+            if n >= limit or spent:
+                error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+                raise error('These date-scoped quota conditions need a narrower scope or separate reconciliation')
             if budget is not None:
                 budget[0] -= 1
             yield lo, hi, {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
@@ -1480,8 +1505,10 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                 for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
                     for clinics in combinations(available_services, size):
                         examined += 1
-                        if examined > limit or budget is not None and budget[0] <= 0:
-                            raise ScopeContextLimit('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+                        spent = budget is not None and budget[0] <= 0
+                        if examined > limit or spent:
+                            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+                            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
                         if budget is not None:
                             budget[0] -= 1
                         # A future quota duty has no frozen usual providers yet.
@@ -1517,6 +1544,11 @@ def resolved_rule_context(data):
 def effective_severity(kind, severity, *, advisory_slot=False):
     """Hard safety obligations bind regardless of the stored severity or strength."""
     return 'mandatory' if kind in ALWAYS_MANDATORY_KINDS and not advisory_slot else severity
+
+
+def trainee_place_placement(policy, allocation_order):
+    severity = effective_severity('allocation_preference', policy['definition']['severity'])
+    return 'tier' if allocation_order == 'tiered' or severity == 'mandatory' else 'weighted'
 
 
 def active_rules(policies, overrides=True, context=None, *, read_quality=None):
@@ -1648,10 +1680,14 @@ def _copies(p, replaced_by, line_field, line_rule):
     return out
 
 
+def flat_scope_values(scope, many, single):
+    return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+
+
 def _requirements(scope):
     """A scope as lines that must all hold: the older flat fields as lines, then its own conditions."""
     def one(many, single):
-        return scope.get(many) or ([scope[single]] if scope.get(single) else [])
+        return flat_scope_values(scope, many, single)
     lines = [{'field': f, 'op': 'any', 'values': v} for f, v in (
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
         ('service_ids', one('service_ids', 'service_id')), ('programme_ids', one('', 'programme_id')),

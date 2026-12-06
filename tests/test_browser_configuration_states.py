@@ -89,10 +89,31 @@ def test_an_inline_edit_is_one_command_and_switching_off_recounts_the_nav(browse
         expect(page.locator('.toast').filter(has_text='saved')).to_be_visible()
         assert [s for s in sent if s[1] != 'notifications'] == [('POST', 'commands')], sent  # no /api/me, catalogues or leave types
         sent.clear()
-        with page.expect_response(lambda r: '/api/commands' in r.url):
-            page.locator('.config-pane .dt-body tbody tr').filter(has_text='Fictional inline room 2').locator('td[data-col=status]').click()
+        status = row.locator('td[data-col=status]')
+        original_status = status.inner_text()
+        dialog = page.get_by_role('dialog', name='Switch off', exact=True)
+        status.click()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(status).to_have_text(original_status)
+        expect(nav(page, 'locations').locator('.nav-count-muted')).to_have_text(str(before))
+        assert ('POST', 'commands') not in sent, sent
+        sent.clear()
+        # Switching off asks its reason and shows its duty impact first; the reviewed command is the one write.
+        status.click()
+        dialog.get_by_label('Reason', exact=True).fill('Fictional room closed')
+        expect(dialog.locator('.configuration-impact-output')).to_contain_text('No duties need cover.')
+        assert ('POST', 'catalogue/preview') in sent and ('POST', 'commands') not in sent, sent
+        sent.clear()
+        with page.expect_response(lambda r: '/api/commands' in r.url) as switched:
+            dialog.get_by_role('button', name='Switch off', exact=True).click()
+        expect(dialog).to_have_count(0)
         expect(nav(page, 'locations').locator('.nav-count-muted')).to_have_text(str(before - 1))
         assert [s for s in sent if s[1] != 'notifications'] == [('POST', 'commands')], sent
+        written = switched.value.request.post_data_json
+        assert written['kind'] == 'catalogue.bulk_update' and written['expected_fingerprint'], written
+        assert written['payload']['set'] == {'active': False} and written['payload']['reason'] == 'Fictional room closed', written
+        assert [i['id'] for i in written['payload']['items']] == [place['id']], written
         assert h.get('admin', '/api/catalogues')['locations'] and place['id']
     finally:
         context.close()

@@ -44,18 +44,18 @@ export interface EditDelta {
 
 export interface CompleteCheckDelta {
   kind:'complete_check';workspace_id:string;revision:number;stale?:boolean;partial?:boolean;
-  current_fingerprint?:string;validation:Row;
+  current_fingerprint?:string;validation:Row;health?:WorkspaceData['health']|null;
 }
 
 /** Applies a terminal complete-check envelope to the held full rota. A partial,
  * stale or missing envelope must use the authoritative workspace read. */
 export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
   const d=reply?.delta as CompleteCheckDelta|undefined;
-  if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale||d.partial||!d.validation
+  if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale!==false||d.partial||!d.validation||!d.health?.summary
     ||String(d.workspace_id)!==String(held.workspace.id)||Number(d.revision)!==Number(held.workspace.revision)
     ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation},
+  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health,
     current_fingerprint:d.current_fingerprint||d.validation.fingerprint||held.current_fingerprint};
 }
 
@@ -83,15 +83,47 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // The server's order (snapshots.workspace_shifts): start, then id.
   const shifts=[...byId.values()].sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
   const old=held.workspace.validation||{};
-  const inScope=(scope:{shift_ids?:string[];person_ids?:string[]}|undefined)=>{const s=new Set(scope?.shift_ids||[]),p=new Set(scope?.person_ids||[]);
-    return (r:Row)=>s.has(String(r.shift_id))||!!r.person_id&&p.has(String(r.person_id));};
-  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined)=>{
-    if(!part)return held;const hit=inScope(part);return [...(held||[]).filter(r=>!hit(r)),...part.items];};
-  const findings=replaced(old.findings,d.findings),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
+  const replaced=(held:Row[]|undefined,part:{shift_ids?:string[];person_ids?:string[];items:Row[]}|undefined,findings=false)=>{
+    if(!part)return held;
+    const shifts=new Set(part.shift_ids||[]),people=new Set(part.person_ids||[]);
+    const inScope=(row:Row)=>shifts.has(String(row.shift_id))||!!row.person_id&&people.has(String(row.person_id))
+      ||findings&&Array.isArray(row.detail?.affected_shift_ids)&&row.detail.affected_shift_ids.some((id:unknown)=>shifts.has(String(id)));
+    return [...(held||[]).filter(row=>!inScope(row)),...part.items];
+  };
+  const findings=replaced(old.findings,d.findings,true),coverage=replaced(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
   // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   const summary=(w.validation||reply!.validation||{}) as Row;
   const validation={...old,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
-  return {...held,workspace:{...held.workspace,...w,validation},shifts,current_fingerprint:d.current_fingerprint,
+  return {...held,workspace:{...held.workspace,...w,validation},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
+}
+
+/** A decision advances only the copies at its base revision. Missing detail or a missed edit needs a fresh read. */
+export function applyDecision(held:WorkspaceData|undefined,row:Row|undefined,window:WorkspaceData|undefined,reply:Row,known=0){
+  const w=reply.workspace, detail=reply.approval_detail, progress=reply.review_progress;
+  const revision=w.revision, base=reply.approval_base_revision;
+  const latest=Math.max(known,held?.workspace.revision??0,row?.revision??0,window?.workspace.revision??0);
+  if(latest>revision)return {
+    draft:held?.workspace.revision===latest?held:undefined,
+    row:row?.revision===latest?row:undefined,
+    window:window?.workspace.revision===latest?window:undefined,
+  };
+  if(reply.publication_id||!['submitted','approved'].includes(w.status))return null;
+  const follows=(prior:Row)=>prior.id===w.id&&prior.revision===base&&revision===base+1&&prior.content_revision===w.content_revision;
+  const fields=detail?.workspace;
+  let draft=held;
+  if(held&&held.workspace.revision<revision){
+    draft=undefined;
+    if(!held.partial&&follows(held.workspace)&&fields&&progress&&held.current_fingerprint===detail.current_fingerprint){
+      const {validation,validation_current,review_items,approvals,current_fingerprint,current_input_revision,
+        current_availability_revision}=detail;
+      draft={...held,workspace:{...held.workspace,...fields,review_snapshot:detail.review_snapshot,validation,validation_current},review_progress:progress,
+        approvals,review_items,current_fingerprint,current_input_revision,current_availability_revision,
+        ...(detail.planning_context?{planning_context:detail.planning_context,linked_summary:detail.linked_summary}:{})};
+    }
+  }
+  const nextRow=!row||row.revision>=revision?row:follows(row)&&fields
+    ?{...row,...fields,health:detail.health}:undefined;
+  return {draft,row:nextRow,window:window&&window.workspace.revision>=revision?window:undefined};
 }

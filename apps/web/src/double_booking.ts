@@ -1,4 +1,4 @@
-import {el,icon,button,check,note,notify,popover,showDialog,formatDay,formatTime,departmentTimeZone,plural} from './dom.js';
+import {probeValidity,el,icon,button,check,note,notify,popover,showDialog,formatDay,formatTime,departmentTimeZone,plural} from './dom.js';
 import {command,request,ApiError,knownRevision} from './api.js';
 import type {SeriesOverlapConflict as Clash,OverlapCancelAction,SeriesOverlapPreview} from './generated.js';
 import type {Row} from './types.js';
@@ -119,7 +119,7 @@ export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unkno
   async function run(){
     window.clearTimeout(timer);timer=0;
     // An incomplete form: a check still on its way must not show the clashes of the values before.
-    if(!form.checkValidity()){turn++;captured='';conflicts=[];token='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(el('p',{class:'muted'},'Checked for double bookings once the form is complete.'));return;}
+    if(!probeValidity(form)){turn++;captured='';conflicts=[];token='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(el('p',{class:'muted'},'Checked for double bookings once the form is complete.'));return;}
     const body=JSON.stringify(read());if(body===captured)return;
     const mine=++turn;
     try{const r=await request<SeriesOverlapPreview>('/api/series/preview',{method:'POST',body});

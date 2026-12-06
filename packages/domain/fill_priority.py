@@ -5,6 +5,7 @@ from math import gcd
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+from .conditions import trainee_place_placement
 from .time import aware
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
@@ -47,14 +48,14 @@ def allocation_order_rules(policies):
 
 def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
     """A matching place contributes its position once. The first matching place wins."""
-    from .generation import allocation_policy_matches, allocation_supervisor_present, preferred_supervisors
+    from .generation import allocation_policy_matches, allocation_supervisor_present, has_supervisor_preference, preferred_supervisors
     ranks = []
     present = None
     for policy in allocation_order_rules(data['policies']) if rules is None else rules:
         if not allocation_policy_matches(data, policy, shift, person_id):
             continue
         rule = policy['definition']['rule']
-        if rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor':
+        if has_supervisor_preference(rule):
             if present is None:
                 a, b = aware(shift['start']), aware(shift['end'])
                 present = {p['person_id'] for p in shift['participants']
@@ -66,53 +67,209 @@ def allocation_tier(data, shift, person_id, supervisor_id=None, *, rules=None):
     return max(ranks, default=0)
 
 
-def first_trainee_place_rank(data, shift, person_id, supervisor_ids, rules):
-    """A first place is part of the highest session rank that applies to this pairing."""
-    from .generation import allocation_policy_matches, preferred_supervisors
+def trainee_place_policy(data, shift, person_id, supervisor_ids, rules):
+    """Resolve the first-place line belonging to the highest rank that applies to this pair."""
+    from .generation import allocation_policy_matches, has_supervisor_preference, preferred_supervisors
 
     rank = None
-    first = False
+    first = None
     for policy in rules:
         rule = policy['definition']['rule']
         value = rule['session_priority']
         if (rank is not None and value < rank) or not allocation_policy_matches(data, policy, shift, person_id):
             continue
-        names_supervisor = rule.get('supervisor_ids') or rule.get('supervisor_relationship') == 'mentor'
-        if names_supervisor and not preferred_supervisors(data, rule, shift, person_id, supervisor_ids):
+        if has_supervisor_preference(rule) and not preferred_supervisors(data, rule, shift, person_id, supervisor_ids):
             continue
-        first = bool(rule.get('first_trainee_places')) or value == rank and first
+        if value != rank:
+            first = None
+        if rule.get('first_trainee_places') and (
+                first is None or trainee_place_placement(policy, 'weighted') == 'tier'
+                and trainee_place_placement(first, 'weighted') == 'weighted'):
+            first = policy
         rank = value
-    return rank if first else None
+    return first
 
 
-def first_trainee_place_objectives(model, data, shifts, choices, pairings, editable, rules, check):
+def trainee_place_credit(ranked, model=None):
+    """A supervisor earns a credit when at least one pair has this rank."""
+    if model is None:
+        return int(bool(ranked))
+    credit = model.new_bool_var('first_trainee_place')
+    model.add_max_equality(credit, ranked)
+    return credit
+
+
+def recorded_trainee_pairs(data, shift):
+    from .participation import presence_intervals
+    from .validation import qualified_supervisor, supervision_commitments, trainee_intervals
+
+    if '_supervision_commitments' not in data:
+        data = {**data, '_supervision_commitments': supervision_commitments(data)}
+    present = {p['person_id']: p for p in shift['participants']}
+    for pid, trainee in present.items():
+        supervisor = trainee.get('supervisor_person_id')
+        if supervisor not in present or pid == supervisor:
+            continue
+        intervals = trainee_intervals(data, shift, trainee)
+        staff = present[supervisor]
+        staff_presence = presence_intervals(staff)
+        if intervals and all(any(lo <= a and b <= hi for lo, hi in staff_presence)
+                             and qualified_supervisor(data, shift, staff, a, b) for a, b in intervals):
+            yield pid, supervisor
+
+
+def trainee_place_source(policy):
+    return policy['id'], (policy.get('template_line') or {}).get('id')
+
+
+def trainee_place_rows(data, shifts, pairings, rules, model=None):
     if not any(p['definition']['rule'].get('first_trainee_places') for p in rules):
         return []
-    loads = defaultdict(list)
-    ranked_loads = defaultdict(list)
-    ranked_people = defaultdict(set)
+    check = data.get('_check_budget', lambda: None)
+    sources = {}
     for (sid, pid, supervisor), pair in pairings.items():
         check()
-        if sid not in editable:
-            continue
-        loads[sid, supervisor].append(pair)
-        rank = first_trainee_place_rank(data, shifts[sid], pid, {supervisor}, rules)
-        if rank is not None:
-            ranked_loads[rank, sid, supervisor].append(pair)
-            ranked_people[rank].add((sid, pid))
-    credits = defaultdict(list)
-    for (rank, sid, supervisor), pairs in ranked_loads.items():
+        policy = trainee_place_policy(data, shifts[sid], pid, {supervisor}, rules)
+        if policy is not None:
+            rank = policy['definition']['rule']['session_priority']
+            key = rank, sid, supervisor, trainee_place_source(policy)
+            sources.setdefault(key, (policy, []))[1].append(pair)
+    rows = []
+    for (rank, sid, supervisor, _), (policy, pairs) in sources.items():
         check()
-        first = model.new_bool_var('first_trainee_place')
-        load = sum(pairs)
-        model.add(load >= 1).only_enforce_if(first)
-        if len(loads[sid, supervisor]) != len(pairs):
-            model.add(sum(loads[sid, supervisor]) == load).only_enforce_if(first)
-        credits[rank].append(first)
-    # Extra pairings cannot improve the objective once every first place is used.
-    return [(f'fill:trainee_places:{rank}',
-             [sum(choices[key] for key in sorted(ranked_people[rank])) - sum(credits[rank])], 0)
+        rows.append((rank, sid, supervisor, policy, trainee_place_credit(pairs, model)))
+    return rows
+
+
+def first_trainee_place_objectives(rows, allocation_order, model, editable):
+    by_cell = defaultdict(list)
+    for rank, sid, supervisor, policy, credit in rows:
+        if sid in editable and trainee_place_placement(policy, allocation_order) == 'tier':
+            by_cell[rank, sid, supervisor].append(credit)
+    credits = defaultdict(list)
+    for (rank, _, _), terms in by_cell.items():
+        if len(terms) == 1:
+            credits[rank].append(terms[0])
+        else:
+            any_credit = model.new_bool_var('ranked_trainee_place')
+            model.add_max_equality(any_credit, terms)
+            credits[rank].append(any_credit)
+    return [(f'fill:trainee_places:{rank}', [-sum(credits[rank])], 0)
             for rank in sorted(credits, reverse=True)]
+
+
+def trainee_place_pairs(data, shifts, pairings=None, editable=()):
+    from .validation import supervision_commitments
+
+    if '_supervision_commitments' not in data:
+        data = {**data, '_supervision_commitments': supervision_commitments(data)}
+    pairs = {} if pairings is None else dict(pairings)
+    for sid, shift in shifts.items():
+        if sid not in editable:
+            pairs.update({(sid, pid, supervisor): 1 for pid, supervisor in recorded_trainee_pairs(data, shift)})
+    return pairs
+
+
+def trainee_place_opportunities(data, shifts, rules, lines, choices=None, participants=None, *, roster_only=False):
+    """Supervisor-duty cells with an eligible trainee for the resolved line."""
+    from .candidate_evidence import candidate_eligible
+    from .generation import allocation_policy_matches
+    from .generation_scope import population_allows
+    from .participation import presence_intervals
+    from .validation import (effective_type_definition, participation_for, qualified_supervisor,
+                             session_matches, supervision_commitments, trainee_intervals)
+
+    if not lines:
+        return
+    if '_supervision_commitments' not in data:
+        data = {**data, '_supervision_commitments': supervision_commitments(data)}
+    if participants is None:
+        participants = {(sid, p['person_id']): p for sid, shift in shifts.items() for p in shift['participants']}
+    if choices is None:
+        choices = dict.fromkeys(participants, 1)
+    check = data.get('_check_budget', lambda: None)
+    by_duty = defaultdict(list)
+    for sid, pid in choices:
+        if sid in shifts:
+            by_duty[sid].append(pid)
+    for sid, people in by_duty.items():
+        check()
+        shift = shifts[sid]
+        if not effective_type_definition(data, shift).get('supervision'):
+            continue
+        scoped = [line for line in lines if session_matches(data, line['definition']['scope'], shift)]
+        if not scoped:
+            continue
+        line_ids = {id(line) for line in scoped}
+        roster = {p['person_id']: p for p in shift['participants']}
+        spans = {}
+        a, b = aware(shift['start']), aware(shift['end'])
+        candidates = roster if roster_only or shift['locked'] else sorted(roster.keys() | data['people'].keys())
+        for pid in candidates:
+            check()
+            if not any(allocation_policy_matches(data, line, shift, pid) for line in scoped):
+                continue
+            trainee = roster.get(pid) or {
+                'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                'participation': participation_for(data, pid, shift, a, b),
+            }
+            intervals = trainee_intervals(data, shift, trainee)
+            if intervals and (pid in roster or population_allows(data, shift, pid) and candidate_eligible(data, pid, shift)):
+                spans[pid] = intervals
+        for supervisor in people:
+            staff = participants[sid, supervisor]
+            presence = presence_intervals(staff)
+            matches = {}
+            for pid, intervals in spans.items():
+                check()
+                if pid == supervisor or not all(any(lo <= a and b <= hi for lo, hi in presence)
+                        and qualified_supervisor(data, shift, staff, a, b) for a, b in intervals):
+                    continue
+                policy = trainee_place_policy(data, shift, pid, {supervisor}, rules)
+                if id(policy) in line_ids:
+                    matches.setdefault(trainee_place_source(policy), (policy, []))[1].append(pid)
+            for policy, members in matches.values():
+                yield policy, sid, supervisor, choices[sid, supervisor], members
+
+
+def weighted_trainee_place_rows(data, shifts, rules, rows, allocation_order, choices=None, participants=None):
+    if not shifts:
+        return []
+    weighted = [policy for policy in rules if policy['definition']['rule'].get('first_trainee_places')
+                and trainee_place_placement(policy, allocation_order) == 'weighted']
+    credits = defaultdict(list)
+    for _, _, _, policy, credit in rows:
+        credits[trainee_place_source(policy)].append(credit)
+    counts = defaultdict(list)
+    for policy, _, _, choice, _ in trainee_place_opportunities(data, shifts, rules, weighted, choices, participants):
+        counts[trainee_place_source(policy)].append(choice)
+    return [(policy, sum(counts[key]), sum(credits[key]))
+            for policy in weighted for key in (trainee_place_source(policy),)]
+
+
+def trainee_place_report(data, shifts, add):
+    rules = allocation_order_rules(data['policies'])
+    first = [policy for policy in rules if policy['definition']['rule'].get('first_trainee_places')]
+    if not first:
+        return []
+    options = data.get('generation_options') or data.get('generation_defaults') or {}
+    allocation_order = options.get('allocation_order', 'weighted')
+    pairs = trainee_place_pairs(data, shifts)
+    rows = trainee_place_rows(data, shifts, pairs, rules)
+    credits = {(sid, supervisor, trainee_place_source(policy)): filled for _, sid, supervisor, policy, filled in rows}
+    counts = Counter()
+    for _, _, _, policy, filled in rows:
+        counts[trainee_place_source(policy)] += filled
+    for policy, sid, supervisor, _, members in trainee_place_opportunities(data, shifts, rules, first, roster_only=True):
+        source = trainee_place_source(policy)
+        if credits.get((sid, supervisor, source)):
+            continue
+        if any((sid, pid, supervisor) not in pairs for pid in members):
+            add('OPEN_TRAINEE_PLACE', 'A ranked trainee can use an open first supervision place.', sid,
+                severity='warning', rule=policy, extra={'rank': policy['definition']['rule']['session_priority']})
+    return [{'rule_id': source[0], 'line_id': source[1], 'rank': policy['definition']['rule']['session_priority'],
+             'filled': counts[source], 'placement': trainee_place_placement(policy, allocation_order)}
+            for policy in first if (source := trainee_place_source(policy))]
 
 
 class OrderedPlaces(NamedTuple):
@@ -315,6 +472,16 @@ class FillPriority:
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
         if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
+
+        def fixed_presence(choice):
+            return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
+
+        # Fixed work already fills this target. Later objectives can request
+        # additional assignments without altering its credit or excess.
+        if sum(quantity for quantity, chosen, _ in terms if fixed_presence(chosen)) >= amount:
+            terms = [(quantity, fixed_presence(chosen), [(key, fixed_presence(source)) for key, source in sources])
+                     for quantity, chosen, sources in terms]
+
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]

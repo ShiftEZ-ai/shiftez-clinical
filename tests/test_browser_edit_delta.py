@@ -20,7 +20,8 @@ APPLY_CHECK = """async ([held, reply]) => (await window.importBundle('edit_delta
 def held(**workspace):
     return {'workspace': {'id': 'w', 'revision': 4, 'validation': {'fingerprint': 'old', 'error_count': 2,
             'findings': [{'shift_id': 'a', 'person_id': 'p1', 'code': 'REST'}, {'shift_id': 'z', 'person_id': 'p2', 'code': 'HOURS'},
-                         {'shift_id': 'y', 'person_id': 'p3', 'code': 'KEEP'}],
+                         {'shift_id': 'y', 'person_id': 'p3', 'code': 'KEEP'},
+                         {'code': 'POOLED', 'detail': {'affected_shift_ids': ['a']}}],
             'coverage': [{'shift_id': 'a', 'required': 1}, {'shift_id': 'b', 'required': 1}]}, **workspace},
             'shifts': [{'id': 'b', 'start': '2026-10-05T08:00:00+00:00', 'participants': [{'id': 'pb', 'person_id': 'p2'}]},
                        {'id': 'a', 'start': '2026-10-04T08:00:00+00:00', 'participants': [{'id': 'pa', 'person_id': 'p1'}]}],
@@ -36,16 +37,22 @@ def reply(**delta):
 def check_reply(*, stale=False, partial=False):
     return {'delta': {'kind': 'complete_check', 'workspace_id': 'w', 'revision': 4,
                       'current_fingerprint': 'checked', 'stale': stale, 'partial': partial,
+                      'health': {'summary': {'fix_list': {'summary': {'must': 2}}}},
                       'validation': {'fingerprint': 'checked', 'findings': [{'code': 'NEW'}], 'coverage': []}}}
 
 
 def test_complete_check_delta_patches_the_held_validation_and_falls_back_on_uncertain_input(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        checked = page.evaluate(APPLY_CHECK, [held(), check_reply()])
+        previous = {**held(validation_current=False), 'health': {'summary': {'fix_list': {'summary': {'must': 1}}}}}
+        checked = page.evaluate(APPLY_CHECK, [previous, check_reply()])
         assert checked['workspace']['validation']['findings'] == [{'code': 'NEW'}]
+        assert checked['workspace']['validation_current'] is True
         assert checked['current_fingerprint'] == 'checked'
-        for case in ([held(), {'delta': None}], [held(), check_reply(stale=True)],
+        assert checked['health']['summary']['fix_list']['summary']['must'] == 2
+        legacy = check_reply()
+        del legacy['delta']['health']
+        for case in ([held(), {'delta': None}], [held(), legacy], [held(), check_reply(stale=True)], [held(), check_reply(stale=None)],
                      [held(), check_reply(partial=True)], [{**held(), 'partial': True}, check_reply()],
                      [held(revision=3), check_reply()], [None, check_reply()]):
             assert page.evaluate(APPLY_CHECK, case) is None
@@ -69,6 +76,7 @@ def test_a_delta_patches_the_held_draft_and_anything_else_reads_it_whole(browser
         assert sorted(f['code'] for f in new['workspace']['validation']['findings']) == ['KEEP', 'NEW']
         assert new['workspace']['validation']['coverage'] == [{'shift_id': 'a', 'required': 1, 'scheduled': 1}]
         assert new['workspace']['revision'] == 5 and new['workspace']['validation']['error_count'] == 0
+        assert new['health'] == reply()['health']
         assert new['current_fingerprint'] == 'new' == new['workspace']['validation']['fingerprint']
         # A session sent whole wins over assignment patches for it: its people stay in the row's own order.
         whole = page.evaluate(APPLY, [held(), reply(
@@ -77,7 +85,7 @@ def test_a_delta_patches_the_held_draft_and_anything_else_reads_it_whole(browser
         assert [p['id'] for p in next(s for s in whole['shifts'] if s['id'] == 'a')['participants']] == ['pz', 'pa'], whole
         # Without findings or coverage in the delta, the held ones stay.
         same = page.evaluate(APPLY, [held(), reply()])
-        assert len(same['workspace']['validation']['findings']) == 3 and len(same['shifts']) == 2
+        assert len(same['workspace']['validation']['findings']) == 4 and len(same['shifts']) == 2
         # Each of these reads the rota whole instead.
         for case in ([held(), {**reply(), 'delta': None}],
                      [held(), reply(stale=True)],

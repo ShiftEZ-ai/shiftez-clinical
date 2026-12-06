@@ -472,10 +472,16 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
             expect(row).to_be_checked(checked=not bool(index % 2))
             expect(neighbour).not_to_be_checked()
             expect(page.locator('.dock-panel:visible')).to_have_count(0)
+        # A tap keeps its label pressed (:active, which a label lends its box) for up to 150 ms after the click. Chromium
+        # clicks a checkbox on Space's keyup only while it is pressed, so a Space whose keyup lands as that press ends
+        # does nothing, as for any native control. No person types that fast after a tap: the keys start after it ends.
+        expect(page.locator('#main .dt-check-hit:active')).to_have_count(0)
         row.focus()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).to_be_checked()
         expect(neighbour).not_to_be_checked()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).not_to_be_checked()
 
@@ -826,5 +832,44 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
         footer = page.locator('.app-footer')
         for status in (footer.locator('#connection'), footer.locator('#save-state'), footer.locator('.env-badge')):
             expect(status).to_have_js_property('tabIndex', -1)
+    finally:
+        context.close()
+
+
+MORE_ICON_CONTRAST = r"""() => {
+  const rgb = c => c.match(/[\d.]+/g).map(Number).slice(0, 3);
+  const lum = c => { const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+                     return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
+  const under = n => { for (let e = n; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+                       if (!/rgba\(.*,\s*0\)$/.test(c) && c !== 'transparent') return c; } return getComputedStyle(document.body).backgroundColor; };
+  const out = [];
+  for (const svg of document.querySelectorAll('button.icon-button svg[data-icon=dots]')) {
+    const btn = svg.closest('button');
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(btn).visibility === 'hidden') continue;
+    const style = getComputedStyle(svg);
+    out.push({
+      label: btn.getAttribute('aria-label') || btn.className,
+      ratio: ratio(style.stroke === 'none' ? getComputedStyle(btn).color : style.stroke, under(btn)),
+      strokeWidth: parseFloat(style.strokeWidth),
+    });
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_server, h, scheme):
+    """S-13 (WCAG 2.2 SC 1.4.11): visible More (⋯) icon buttons meet >= 3:1 contrast and render solid dots in both themes."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
+        navigate(page, 'people')
+        expect(page.locator('button.dt-more').first).to_be_visible()
+        measured = page.evaluate(MORE_ICON_CONTRAST)
+        assert measured, 'expected at least one visible More icon button'
+        low = [m for m in measured if m['ratio'] < 3.0 or m['strokeWidth'] < 3.0]
+        assert not low, f'{scheme}: {low}'
     finally:
         context.close()

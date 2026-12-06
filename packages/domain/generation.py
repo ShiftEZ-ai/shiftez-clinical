@@ -5,6 +5,7 @@ checked against the canonical validator and the final candidate is checked again
 """
 import copy
 import json
+from bisect import bisect_left, insort
 from collections import Counter, defaultdict
 from fractions import Fraction
 from datetime import date, timedelta
@@ -17,14 +18,15 @@ from . import leadership
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
+from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
-from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, first_trainee_place_rank,
-                            mandatory_order_groups, stage_progress)
+from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
+                            recorded_trainee_pairs, stage_progress, trainee_place_policy)
 from .rule_lines import protected_transition_conflicts, protected_transition_sides
 
 # 43: reject proposals that introduce or worsen missing supervision.
@@ -185,10 +187,12 @@ def _allocation_policy_matches(data, policy, shift, pid):
     return union_hours(windows) >= duration_hours(a, b) - 1e-9
 
 
+def has_supervisor_preference(rule):
+    return supervisor_condition(rule) is not None or rule.get('supervisor_relationship') == 'mentor'
+
+
 def preferred_supervisors(data, rule, shift, pid, supervisors):
-    eligible = set(supervisors)
-    if rule.get('supervisor_ids'):
-        eligible &= set(rule['supervisor_ids'])
+    eligible = eligible_supervisors(data, rule, shift, supervisors)
     if rule.get('supervisor_relationship') == 'mentor':
         eligible &= set(attached_to(data, pid, shift, aware(shift['start']), aware(shift['end'])))
     return eligible
@@ -219,8 +223,10 @@ def preference_load(data, policy, shift, pid, supervisors, history=None):
             continue
         if not scope_intervals(data, policy['definition']['scope'], pid, a, b):
             continue
-        if rule['balance_by'] == 'supervisor_group' and participant.get('supervisor_person_id') not in rule['supervisor_ids']:
-            continue
+        if rule['balance_by'] == 'supervisor_group':
+            supervisor = participant.get('supervisor_person_id')
+            if not supervisor or not eligible_supervisors(data, rule, old, {supervisor}):
+                continue
         key = participant.get('supervisor_person_id') if rule['balance_by'] == 'supervisor' else None
         if key in counts:
             counts[key].add(old['id'])
@@ -258,9 +264,57 @@ def lead_priority_weight(policy, strengths):
     return allocation_weight(policy, strengths) * policy['definition']['rule']['lead_priority']
 
 
-def lead_priority(data, rules, shift, person_id):
-    return sum(lead_priority_weight(policy, data['_allocation_strengths'])
+def lead_priority(data, rules, shift, person_id, *, strengths=None):
+    strengths = data['_allocation_strengths'] if strengths is None else strengths
+    return sum(lead_priority_weight(policy, strengths)
                for policy in rules if allocation_policy_matches(data, policy, shift, person_id))
+
+
+def least_used_lead_goals(data):
+    """Use the same resolved source goals and history keys as the publication ledger."""
+    from .fairness import goal_groups, goal_identity
+
+    def enabled(policy):
+        return policy['definition']['rule'].get('aim') == 'least_used_lead'
+
+    if not any(map(enabled, data['policies'])):
+        return []
+    history = data.get('fairness_history') or {}
+    goals = {goal_identity(p): p for group in goal_groups(data) for p in group if enabled(p)}
+    return [(p, history.get(key, {}).get('people', {})) for key, p in goals.items()]
+
+
+def least_used_lead_groups(data, shift, candidates, goals, rules, strengths, earlier_turns):
+    """Index qualified candidates by goal and equal Lead priority."""
+    from .fairness import goal_applies
+    check = data.get('_check_budget', lambda: None)
+    priorities, groups = {}, []
+    for policy, history in goals:
+        counts = defaultdict(dict)
+        for pid, participant in candidates.items():
+            check()
+            a, b = aware(participant['start']), aware(participant['end'])
+            # shortcut: rota-end rolling windows leave earlier duties unranked, upgrade ledger and ranking together for per-duty windows.
+            if (within_dates(policy, a, b, data['organisation']['timezone'])
+                    and goal_applies(data, policy, pid, shift, a, b)):
+                if pid not in priorities:
+                    priorities[pid] = lead_priority(data, rules, shift, pid, strengths=strengths)
+                prior = int(history.get(pid, {}).get('value', 0))
+                counts[priorities[pid]][pid] = prior + earlier_turns(policy, pid)
+        groups.extend((policy, group) for group in counts.values())
+    if groups:
+        for pid in candidates.keys() - priorities.keys():
+            priorities[pid] = lead_priority(data, rules, shift, pid, strengths=strengths)
+    return priorities, groups
+
+
+def lead_history_costs(groups):
+    costs = defaultdict(int)
+    for _, counts in groups:
+        least = min(counts.values())
+        for pid, turns in counts.items():
+            costs[pid] += turns - least
+    return costs
 
 
 def overtime_cap_ids(data):
@@ -425,10 +479,9 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
         if not allocation_policy_matches(data, policy, shift, pid):
             continue
         if rule['kind'] == 'allocation_preference':
-            selected = set(rule.get('supervisor_ids', []))
             present = {p['person_id'] for p in shift['participants'] if allocation_supervisor_present(data, shift, p, a, b)}
             eligible = preferred_supervisors(data, rule, shift, pid, present & {supervisor_id} if supervisor_id else present)
-            if (selected or rule.get('supervisor_relationship') == 'mentor') and not eligible:
+            if has_supervisor_preference(rule) and not eligible:
                 continue
             weight = allocation_weight(policy, strengths)
             if priority_field != 'session_priority':
@@ -766,11 +819,13 @@ class Recheck:
     guide trial decisions. Resource and session setup checks depend only on fixed inputs. The candidate is still
     checked whole at the end. tests/test_generation_recheck.py compares every trial with a whole check."""
 
-    def __init__(self, data):
+    def __init__(self, data, *, on_scoped_cover_gap=None):
         from .quotas import applicable_policies
 
         self.data = data
         self.prepared = prepare_assignment_trials(data)
+        if on_scoped_cover_gap is not None:
+            self.prepared['_on_scoped_cover_gap'] = on_scoped_cover_gap
         self.prepared['_trial_boundary_inputs'] = coverage_boundary_inputs(self.prepared)
         self.prepared['_quota_policies'] = applicable_policies(self.prepared)
         self.setup_cache = {}
@@ -926,9 +981,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['policies'] = active_rules(raw_policies, context=data)
     data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     leadership.prepare(data)
-    unsupported = [p["kind"] for p in data['policies'] if p["kind"] not in MANIFEST["supported_rule_kinds"]]
+    rule_kinds = {p['definition']['rule']['kind'] for p in data['policies']}
+    unsupported = rule_kinds.difference(MANIFEST['supported_rule_kinds'])
     if unsupported:
-        return {"status": "unsupported_rules", "unsupported": sorted(set(unsupported)), "algorithm_version": ALGORITHM_VERSION}
+        return {"status": "unsupported_rules", "unsupported": sorted(unsupported), "algorithm_version": ALGORITHM_VERSION}
     count_conflicts, _ = leadership.count_conflicts(data, shifts)
     if count_conflicts:
         return {'algorithm_version': ALGORITHM_VERSION, **safety_count_conflict(data, count_conflicts)}
@@ -958,19 +1014,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             if s['id'] not in focus & selected or s['locked'] or period.get('base_publication_id')
             or keep_assignment(data, s, p)}
     policies_by_id = {p['id']: p for p in data['policies']}
-    counted_cover = {(p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'),
-        p['definition']['severity'], p['definition'].get('strength', 'medium'), counting_key(p)): p
-        for p in counting_views(data, [p for p in data['policies'] if p['definition']['rule']['kind'] == 'minimum_cover'])
-        if 'count_bucket' in p or p['definition']['rule'].get('when_conditions')}
-    def cover_policy(f):
-        detail = f.get('detail') or {}
-        return counted_cover.get((f['rule_id'], detail.get('line'), detail.get('slot'), detail.get('rule_severity'),
-                                  detail.get('rule_strength', 'medium'), counting_key(detail))) or policies_by_id[f['rule_id']]
 
     def can_fill_cover(finding, shift, pid):
         if finding['code'] != 'SCOPED_COVERAGE_GAP':
             return True
-        policy = cover_policy(finding)
+        policy = finding['_scoped_cover_policy']
         rule = policy['definition']['rule']
         return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
             scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))
@@ -994,8 +1042,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # Quotas cannot select a person-level repair. Recheck them together after
     # repairs instead of recalculating every block after each removed duty.
     repairing = not period.get('base_publication_id')
-    repair_data = {**data, 'policies': [p for p in data['policies'] if p['kind'] != 'block_quota']} if (
-        repairing and any(p['kind'] == 'block_quota' for p in data['policies'])) else data
+    repair_data = {**data, 'policies': [p for p in data['policies'] if p['definition']['rule']['kind'] != 'block_quota']} if (
+        repairing and any(p['definition']['rule']['kind'] == 'block_quota' for p in data['policies'])) else data
     initial = evaluate(repair_data)
     # Repair only explicit person-level violations, never missing configuration or
     # resource conflicts. Every removal is reviewable and limited to editable duties.
@@ -1107,8 +1155,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         changed = wish_outcomes(trial, {pid: after})
         return sum(w['weight'] * (changed[w['id']][0] - before[w['id']][0])
                    for w in wishes if w['id'] in before)
-    trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')]
+    options = data['generation_options']
+    prefer_places = options['scoring']['weights']['preferences'] > 0
+    trainee_order_rules = [p for p in order_rules if p['definition']['rule'].get('first_trainee_places')
+                           and (prefer_places or trainee_place_placement(p, options['allocation_order']) == 'tier')]
+    supervision_bookings = data['_supervision_commitments'] = supervision_commitments(data)
     first_place_ranks = {p['definition']['rule']['session_priority'] for p in trainee_order_rules}
+    place_tiers = any(trainee_place_placement(p, options['allocation_order']) == 'tier'
+                      for p in trainee_order_rules)
     if first_place_ranks:
         first_place_ranks.add(0)  # A supervisor added during the run can make a previously unranked pair eligible.
     session_priorities = {}
@@ -1133,7 +1187,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     stages = sorted({stage for stage, _ in stage_people}, reverse=True) or [None]
     overflow_rules = {p['id']: p for p in data['policies'] if p['status'] == 'active' and p['definition']['rule'].get('overflow_maximum', 0)}
     passes = [False, True] if overflow_rules else [False]
-    recheck = Recheck(data)
+    def retain_cover_policy(finding, policy, _):
+        finding['_scoped_cover_policy'] = policy
+
+    recheck = Recheck(data, on_scoped_cover_gap=retain_cover_policy)
     baseline = recheck.result()
     from .fairness_distribution import greedy_goals, marginal_priority
     data['_distribution_goals'] = greedy_goals(data)
@@ -1141,45 +1198,150 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_distribution_revision'] = 0
     lead_goals = [p for p in data['_distribution_goals'] if p['definition']['rule']['metric'] == 'lead_turns']
     lead_preferences = lead_preference_rules(data)
+    historical_lead_goals = least_used_lead_goals(data)
     lead_turns = leadership.lead_turn_pairs(data)
-    lead_turn_counts = defaultdict(int)
-    for pid in (pid for _, pid in lead_turns):
-        lead_turn_counts[pid] += 1
+    lead_turn_counts = Counter(pid for _, pid in lead_turns)
 
-    def lead_rank(shift, pid):
+    focus_ids = set(data['focus_ids'])
+    lead_times = defaultdict(list)
+
+    def index_turn(shift, participant, *, remove=False):
+        from .fairness import goal_applies
+        if shift['id'] not in focus_ids or inactive(shift):
+            return
+        pid, a, b = participant['person_id'], aware(participant['start']), aware(participant['end'])
+        for policy, _ in historical_lead_goals:
+            if goal_applies(data, policy, pid, shift, a, b):
+                times, start = lead_times[id(policy), pid], aware(shift['start'])
+                if remove:
+                    times.remove(start)
+                else:
+                    insort(times, start)
+
+    def rebuild_lead_times():
+        lead_times.clear()
+        if not historical_lead_goals:
+            return
+        for shift in data['shifts']:
+            for participant in shift['participants']:
+                if (shift['id'], participant['person_id']) in lead_turns:
+                    index_turn(shift, participant)
+
+    def recount_lead_turns():
+        nonlocal lead_turns
+        lead_turns = leadership.lead_turn_pairs(data)
+        lead_turn_counts.clear()
+        lead_turn_counts.update(pid for _, pid in lead_turns)
+        rebuild_lead_times()
+
+    rebuild_lead_times()
+
+    def record_new_lead(shift, participant):
+        pid = participant['person_id']
+        # Adding a flag can displace credit only inside the shared groups it joins.
+        duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(data, shift)
+                      for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
+        for sid, (duty, row) in duplicates.items():
+            if (sid, pid) in lead_turns:
+                lead_turns.remove((sid, pid))
+                lead_turn_counts[pid] -= 1
+                index_turn(duty, row, remove=True)
+        if shift['id'] not in duplicates:
+            lead_turns.add((shift['id'], pid))
+            lead_turn_counts[pid] += 1
+            index_turn(shift, participant)
+
+    def lead_order(shift, candidates):
+        start = aware(shift['start'])
+        priorities, groups = least_used_lead_groups(
+            data, shift, candidates, historical_lead_goals, lead_preferences, data['_allocation_strengths'],
+            lambda policy, pid: bisect_left(lead_times.get((id(policy), pid), ()), start))
+        return priorities, lead_history_costs(groups)
+
+    def lead_rank(shift, pid, priorities, historical_costs):
         turns = lead_turn_counts[pid]
         participant = next((p for p in shift['participants'] if p['person_id'] == pid),
                            {'person_id': pid, 'start': shift['start'], 'end': shift['end']})
         priority = marginal_priority(data, shift, {**participant, 'team_lead': True}, goals=lead_goals)
-        return (-lead_priority(data, lead_preferences, shift, pid), -priority, turns, pid)
+        lead = priorities[pid] if pid in priorities else lead_priority(data, lead_preferences, shift, pid)
+        if pid in historical_costs:
+            return (-lead, historical_costs[pid], -priority, 0, pid)
+        return (-lead, 0, -priority, turns, pid)
 
     def needs_leads(shift):
         return any(f['code'] == 'LEAD_GAP' and f['shift_id'] == shift['id'] and 'required' in f['detail']
                    for f in finding_observations(baseline))
 
+    def may_promote(shift, participant):
+        fixed = (assignment_fixed(shift, participant) if historical_lead_goals else
+                 participant.get('fixed', bool(shift.get('series_id'))))
+        return not period.get('base_publication_id') and (can_promote_usual_assignee(data, shift, participant)
+            or not fixed and not protects_existing(data, shift, participant))
+
+    def outside_lead_group(shift, lead):
+        if not lead or not any(r.get('selection_order') for r in lead['_requirements']):
+            return set()
+        return leadership.outside_selected_group(recheck.prepared, shift,
+            boundary_inputs=recheck.prepared['_trial_boundary_inputs'])
+
+    def lead_edit(shift, p, named):
+        updated = {**p, 'team_lead': named}
+        if not any(r['participant'] is p for r in added) and not can_promote_usual_assignee(data, shift, p):
+            updated.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL,
+                data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')), fixed=False)
+        return updated
+
+    def record_lead_edit(shift, p, updated):
+        pid = p['person_id']
+        history[pid] = [(s, updated if prior is p else prior) for s, prior in history[pid]]
+        suggestion = next((r for r in added if r['participant'] is p), None)
+        if suggestion:
+            suggestion['participant'] = updated
+            return
+        removals.append({'shift_id': shift['id'], 'assignment_id': p['id'], 'person_id': pid,
+                         'start': p['start'], 'end': p['end'],
+                         'reason': 'Named team lead' if updated['team_lead'] else 'Changed team lead'})
+        added.append({'shift_id': shift['id'], 'participant': updated, **duty_labels(data, shift)})
+
+    def disallowed_lead_edits(shift, outside):
+        return [(i, p, lead_edit(shift, p, False)) for i, p in enumerate(shift['participants'])
+                if p.get('team_lead') and p['person_id'] in outside
+                and (any(r['participant'] is p for r in added) or not period.get('base_publication_id')
+                     and not keep_assignment(data, shift, p))]
+
     def name_leads():
         """Name a team lead among people already on a session that lacks one (fewest lead turns first)."""
         nonlocal baseline
-        mine = {id(r['participant']): r for r in added}
         for shift in ordered_shifts:
             lead = leadership.summary(data, shift)
-            if shift['locked'] or not lead or not needs_leads(shift):
+            if shift['locked'] or not lead:
                 continue
+            outside = outside_lead_group(shift, lead)
+            if not outside and not needs_leads(shift):
+                continue
+            lead_edits = disallowed_lead_edits(shift, outside) if outside else []
+            if lead_edits:
+                for index, _, updated in lead_edits:
+                    shift['participants'][index] = updated
+                baseline = recheck.trial([shift], [p['person_id'] for _, p, _ in lead_edits])
+                recheck.accept(baseline)
+                data['_distribution_revision'] += 1
+                for _, p, updated in lead_edits:
+                    record_lead_edit(shift, p, updated)
+                recount_lead_turns()
+            mine = {id(r['participant']) for r in added}
             a, b = aware(shift['start']), aware(shift['end'])
-            options = sorted((p for p in shift['participants'] if not p.get('team_lead')
-                              and (id(p) in mine or not period.get('base_publication_id')
-                                   and (can_promote_usual_assignee(data, shift, p)
-                                        or not p.get('fixed', bool(shift.get('series_id')))
-                                        and not protects_existing(data, shift, p)))
-                              and lead_qualified(data, p['person_id'], shift, lead, a, b)),
-                             key=lambda p: lead_rank(shift, p['person_id']))
+            candidates = {p['person_id']: p for p in shift['participants'] if not p.get('team_lead')
+                          and p['person_id'] not in outside
+                          and (id(p) in mine or may_promote(shift, p))
+                          and (leadership.fills_lead_place(data, shift, p) if historical_lead_goals else
+                               lead_qualified(data, p['person_id'], shift, lead, a, b))}
+            priorities, costs = lead_order(shift, candidates)
+            options = sorted(candidates.values(), key=lambda p: lead_rank(shift, p['person_id'], priorities, costs))
             for p in options:
                 if interrupted() or not needs_leads(shift):
                     break
-                promoted = {**p, 'team_lead': True}
-                if id(p) not in mine and not can_promote_usual_assignee(data, shift, p):
-                    promoted.update(id=str(uuid.uuid5(uuid.NAMESPACE_URL,
-                        data['fingerprint'] + shift['id'] + p['person_id'] + ':lead')), fixed=False)
+                promoted = lead_edit(shift, p, True)
                 index = shift['participants'].index(p)
                 shift['participants'][index] = promoted
                 result = recheck.trial([shift], [p['person_id']])
@@ -1192,17 +1354,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 baseline = result
                 recheck.accept(result)
                 data['_distribution_revision'] += 1
-                lead_turns = leadership.lead_turn_pairs(data)
-                lead_turn_counts.clear()
-                for _, lead_pid in lead_turns:
-                    lead_turn_counts[lead_pid] += 1
-                history[p['person_id']] = [(s, promoted if q is p else q) for s, q in history[p['person_id']]]
-                if id(p) in mine:
-                    mine[id(p)]['participant'] = promoted
+                if historical_lead_goals:
+                    record_new_lead(shift, promoted)
                 else:
-                    removals.append({'shift_id': shift['id'], 'assignment_id': p['id'], 'person_id': p['person_id'],
-                                     'start': p['start'], 'end': p['end'], 'reason': 'Named team lead'})
-                    added.append({'shift_id': shift['id'], 'participant': promoted, **duty_labels(data, shift)})
+                    recount_lead_turns()
+                record_lead_edit(shift, p, promoted)
 
     name_leads()
     draft_safety = data.get('_draft_type_safety', {})
@@ -1241,7 +1397,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 timed_out = True
                 break
             before_score = deficit_score(baseline)
-            if not any(before_score):
+            open_first_places = (place_tiers and first_place_only and not strict_first
+                                 and bool(definition.get('supervision')))
+            if not any(before_score) and not open_first_places:
                 break
             chosen = None
             quota_need = {}
@@ -1261,7 +1419,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             coverage_needed = [f for f in coverage_findings(baseline)
                 if f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', [])]
             companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
-            if not quota_need and not coverage_needed:
+            if not quota_need and not coverage_needed and not open_first_places:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
             settings = {}
@@ -1288,7 +1446,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             lead_candidates = set()
             if lead and needs_leads(shift):
                 lead_candidates = {pid for pid in ordered if lead_qualified(data, pid, shift, lead, a, b)}
-                ordered.sort(key=lambda pid: (0, pid in skill_misses, lead_rank(shift, pid))
+                comparison = {pid: {'start': shift['start'], 'end': shift['end']}
+                              for pid in lead_candidates if pid not in current_ids}
+                if historical_lead_goals:
+                    comparison.update({p['person_id']: p for p in shift['participants']
+                                       if (p.get('team_lead') or may_promote(shift, p))
+                                       and leadership.fills_lead_place(data, shift, p)})
+                priorities, costs = lead_order(shift, comparison)
+                ordered.sort(key=lambda pid: (0, pid in skill_misses, lead_rank(shift, pid, priorities, costs))
                              if pid in lead_candidates else (1,))
             overtime_priorities = {}
             if data['_distribution_goals']:
@@ -1303,13 +1468,20 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 -settings[pid][2] - overtime_priorities.get(pid, 0)))
             candidates = ([] if extra_cover
                           else [(pid, False) for pid in ordered]) + [(pid, True) for pid in overtime_order if settings[pid][1]]
+            filled_places = set()
+            if trainee_order_rules and definition.get('supervision'):
+                for trainee, supervisor in recorded_trainee_pairs(data, shift):
+                    policy = trainee_place_policy(data, shift, trainee, {supervisor}, order_rules)
+                    if policy is not None:
+                        filled_places.add((policy['definition']['rule']['session_priority'], supervisor))
             for pid, overtime in candidates:
-                if pid in current_ids or (not coverage_needed and pid not in quota_need):
+                if pid in current_ids:
                     continue
                 # A resident/intern shortfall cannot be filled by another rank.
                 # Reuse the exact scoped-cover selector; retain broader trials
                 # for other cover kinds and for matching personal quotas.
-                if pid not in quota_need and not any(can_fill_cover(f, shift, pid) for f in coverage_needed):
+                fills_demand = pid in quota_need or any(can_fill_cover(f, shift, pid) for f in coverage_needed)
+                if not fills_demand and not open_first_places:
                     continue
                 if interrupted():
                     timed_out = True
@@ -1325,20 +1497,18 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                "person_id": pid, "shift_id": shift["id"], "start": shift["start"], "end": shift["end"],
                                "participation": participation, "overtime": overtime, "revision": 1}
                 lead = leadership.summary(data, shift)
-                if (lead and needs_leads(shift)
-                        and lead_qualified(data, pid, shift, lead, a, b)):
-                    participant['team_lead'] = True
                 pairings = [None]
+                open_pairs = set()
+                tier_pairs = set()
                 intervals = trainee_intervals(data, shift, participant)
                 attached = attached_to(data, pid, shift, a, b) if intervals else {}
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
                 needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
-                        p['status'] == 'active' and (p['kind'] in {'supervision_limit', 'spread_evenly'} or
-                            p['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
-                            p['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
-                                or p['definition']['rule'].get('supervisor_relationship') == 'mentor'
-                                or p['definition']['rule'].get('supervisor_ids')))
+                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
+                            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
+                            p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
+                                or has_supervisor_preference(p['definition']['rule'])))
                         for p in data['policies']))
                 if needs_pair or order_trainee:
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(
@@ -1350,24 +1520,42 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         for lo, hi in intervals)
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
                     balanced = levelled_order(pairings, loads) if level else list(pairings)
-                    counts = Counter(loads) if order_trainee else {}
-                    ordered_pairs = {s for s in pairings if order_trainee
-                        and first_trainee_place_rank(data, shift, pid, {s}, order_rules) is not None}
+                    ordered_pairs = {s: policy for s in pairings if order_trainee
+                        and (policy := trainee_place_policy(data, shift, pid, {s}, order_rules)) is not None
+                        and (prefer_places or trainee_place_placement(policy, options['allocation_order']) == 'tier')}
+                    # A pair adds credit only when this supervisor has no pair at its rank.
+                    open_pairs = {s for s, policy in ordered_pairs.items()
+                                  if (policy['definition']['rule']['session_priority'], s) not in filled_places}
+                    tier_pairs = {s for s in open_pairs
+                                  if trainee_place_placement(ordered_pairs[s], options['allocation_order']) == 'tier'}
                     pairings.sort(key=lambda supervisor_id: (attached.get(supervisor_id) != 'required',
-                        (2 if counts[supervisor_id] else 0) if supervisor_id in ordered_pairs else 1,
+                        (0 if supervisor_id in open_pairs else 2) if supervisor_id in ordered_pairs else 1,
                         supervisor_id not in attached,
                         balanced.index(supervisor_id) if level else 0,
                         -allocation_settings(data, shift, pid, supervisor_id, history=history[pid],
                                              candidate_overtime=overtime)[0], supervisor_id))
                     if first_place_only:
-                        pairings = [s for s in pairings if s not in ordered_pairs or not counts[s]
+                        pairings = [s for s in pairings if s not in ordered_pairs or s in open_pairs
                                     or attached.get(s) == 'required']
                     elif not needs_pair:
                         pairings.append(None)
+                if not fills_demand:
+                    required = {s for s, strength in attached.items() if strength == 'required' and s in current_ids}
+                    pairings = [s for s in pairings if s in tier_pairs and not displaced and (not required or s in required)]
+                    if not pairings:
+                        continue
                 for other, prior in displaced:
                     other['participants'].remove(prior)
                 if own_duty_blocked(recheck.prepared, shift, participant, [s for s, _ in history[pid]], own_errors):
                     pairings = []  # the whole-rota check below would refuse every pairing
+                shift['participants'].append(participant)
+                outside = outside_lead_group(shift, lead)
+                lead_edits = disallowed_lead_edits(shift, outside) if outside else []
+                if (lead and pid not in outside and (lead_edits or needs_leads(shift))
+                        and lead_qualified(data, pid, shift, lead, a, b)):
+                    participant['team_lead'] = True
+                for index, _, updated in lead_edits:
+                    shift['participants'][index] = updated
                 for supervisor_id in pairings:
                     if interrupted():
                         timed_out = True
@@ -1376,8 +1564,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         participant['supervisor_person_id'] = supervisor_id
                     else:
                         participant.pop('supervisor_person_id', None)
-                    shift['participants'].append(participant)
-                    result = recheck.trial([shift, *(other for other, _ in displaced)], [pid])
+                    result = recheck.trial([shift, *(other for other, _ in displaced)],
+                                           [pid, *(p['person_id'] for _, p, _ in lead_edits)])
                     # A consultant joining a session whose attached trainee is paired elsewhere is re-paired below.
                     blockers = [f for f in finding_observations(result) if f['severity'] == 'error'
                                 and (f['code'] not in COVERAGE_CODES | {'QUOTA_BELOW_MINIMUM', 'ATTACHMENT_PAIRING'}
@@ -1390,10 +1578,14 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                 categories_for(data, pid, aware(f['start']), aware(f['end']))) for f in overflow)):
                         blockers.extend(overflow)
                     score = deficit_score(result)
-                    shift['participants'].pop()
-                    if not blockers and stage_progress(before_score, score, strict_first):
-                        chosen = (pid, participant, result, displaced)
+                    improves_place = open_first_places and supervisor_id in tier_pairs and not displaced
+                    if not blockers and (stage_progress(before_score, score, strict_first)
+                            or improves_place and all(new <= old for new, old in zip(score, before_score))):
+                        chosen = (pid, participant, result, displaced, lead_edits)
                         break
+                shift['participants'].pop()
+                for index, p, _ in lead_edits:
+                    shift['participants'][index] = p
                 for other, prior in displaced:
                     other['participants'].append(prior)
                 if chosen:
@@ -1402,11 +1594,15 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 break
             # The accepted result already validates this exact candidate. Reuse
             # it until the next addition; rejected trials leave it unchanged.
-            pid, participant, baseline, displaced = chosen
+            pid, participant, baseline, displaced, lead_edits = chosen
             recheck.accept(baseline)
             data['_distribution_revision'] += 1
+            for index, p, updated in lead_edits:
+                shift['participants'][index] = updated
+                record_lead_edit(shift, p, updated)
             for other, prior in displaced:
                 other['participants'].remove(prior)
+                supervision_bookings[pid].remove((other['id'], aware(prior['start']), aware(prior['end'])))
                 history[pid].remove((other, prior))
                 hours[pid] -= duration_hours(aware(prior['start']), aware(prior['end']))
                 suggestion = next((r for r in added if r['participant']['id'] == prior['id']), None)
@@ -1417,8 +1613,13 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         'person_id': pid, 'start': prior['start'], 'end': prior['end'],
                         'reason': 'Moved to reduce uncovered duties'})
             shift["participants"].append(participant)
+            supervision_bookings[pid].append((shift['id'], aware(participant['start']), aware(participant['end'])))
             single_seat = False
             history[pid].append((shift, participant))
+            if lead_edits:
+                recount_lead_turns()
+            elif historical_lead_goals and participant.get('team_lead'):
+                record_new_lead(shift, participant)
             own_errors.pop(pid, None)
             added.append({"shift_id": shift["id"], "participant": participant, **duty_labels(data, shift)})
             hours[pid] += duration_hours(aware(participant["start"]), aware(participant["end"]))
