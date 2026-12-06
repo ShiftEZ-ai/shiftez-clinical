@@ -381,9 +381,9 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   }
   function events(t:HTMLTableElement){
     const at=(e:Event)=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[role=gridcell]');return td?{r:+td.dataset.r!,c:+td.dataset.c!}:null;};
-    let drag:''|'range'|'fill'='',from:ReturnType<typeof range>|null=null,picking=false,touch=false;
+    let drag:''|'range'|'fill'='',from:ReturnType<typeof range>|null=null,down:{x:number;y:number}|null=null,picking=false,touch=false;
     const stop=(commit:boolean)=>{window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cancel);
-      if(commit&&drag==='fill'&&from){const to=range();if(to.r1>from.r1)fillDown(from.r1-from.r0+1,to);}drag='';from=null;};
+      if(commit&&drag==='fill'&&from){const to=range();if(to.r1>from.r1)fillDown(from.r1-from.r0+1,to);}drag='';from=null;down=null;};
     const up=()=>stop(true),cancel=()=>stop(false);
     // Bound for one drag at a time: a redrawn grid leaves no listener behind on the window.
     const bindDrag=()=>{window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cancel);};
@@ -391,14 +391,17 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       touch=e.pointerType==='touch';picking=!!(fillPick||rangePick);
       // Touch pointers stay free to pan/scroll the grid; single-pointer taps act on click (never on a scroll).
       if(picking||touch)return;
-      if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();e.preventDefault();bindDrag();return;}
-      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';bindDrag();});
+      if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();down={x:e.clientX,y:e.clientY};e.preventDefault();bindDrag();return;}
+      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
     t.addEventListener('pointercancel',()=>{touch=false;});
     t.addEventListener('click',e=>{const wasTouch=touch;touch=false;const p=at(e);if(!p)return;
       if(rangePick){editing?.(true);if(!editing)pickRange(p);return;}
       if(fillPick){editing?.(true);if(!editing)pick(p);return;}
       if(wasTouch){editing?.(true);if(!editing)move(p.r,p.c,e.shiftKey);}});
     t.addEventListener('pointerover',e=>{const p=at(e);if(!drag||!p)return;
+      // A layout shift after pointerdown (for example, the cell bar wrapping) can slide another row under a stationary
+      // pointer: only extend a drag when the pointer actually moved (synthetic test events have isTrusted=false).
+      if(e.isTrusted&&down&&e.clientX===down.x&&e.clientY===down.y)return;
       if(drag==='range')move(p.r,p.c,true);else if(from){anchor={r:from.r0,c:from.c0};cur={r:Math.max(p.r,from.r1),c:from.c1};paint(false);}});
     t.addEventListener('dblclick',e=>{if(at(e)&&!picking)edit();});
     // Focus put on a cell (Tab back into the grid, a click, a test) makes it the cursor.
