@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate, pick_view, toolbar, close_popover, planner_filter, filter_pick, show_names, view_settings  # noqa: F401
-from .legend_guard import legend_entries
+from .legend_guard import assert_legend_matches, legend_entries
 from .test_governed_leadership import activate, proposal, line
 from .test_browser_fairness_dashboard import published_month, october, section
 
@@ -251,5 +251,24 @@ def test_score_trend_never_draws_a_score_in_the_running_blue(browser, live_serve
         for p in colours['points']:
             assert p['tone'] != 'info' and p['fill'] != colours['blue'], p
             assert p['fill'] == p['dot'], p  # the key shows the same colour as the point
+    finally:
+        context.close()
+
+
+def test_schedule_key_day_numbers_sample_reads_as_example(browser, live_server, h):
+    """S-36: the Week key's day-numbers sample is visibly marked as an example (never bare '3/4' next to a live
+    service name) and passes the shared legend guard."""
+    two_duties(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner')
+        assert_legend_matches(page, '#schedule-view')
+        with legend_entries(page, LEGEND) as entries:
+            day_entry = entries.filter(has_text='Day numbers')
+            expect(day_entry).to_have_count(1)
+            expect(day_entry).to_contain_text('(example)')
+            sample = day_entry.locator('.lg-sample')
+            expect(sample).to_have_count(1)
+            expect(sample).to_have_text(re.compile(r'^e\.g\. '))
     finally:
         context.close()
