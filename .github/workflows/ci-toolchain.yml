@@ -21,7 +21,7 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Build and exercise the locked tools offline
+    - name: Build, exercise and scan the locked tools
       run: bash .github/scripts/ci_toolchain.sh
   publish:
     name: Publish the locked CI toolchain digest
@@ -44,7 +44,7 @@ jobs:
         persist-credentials: false
         submodules: false
         lfs: false
-    - name: Build and exercise the locked tools offline
+    - name: Build, exercise and scan the locked tools
       id: build
       run: bash .github/scripts/ci_toolchain.sh
     - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
@@ -56,16 +56,18 @@ jobs:
       id: publish
       env:
         LOCK_DIGEST: ${{ steps.build.outputs.lock_digest }}
+        IMAGE_ID: ${{ steps.build.outputs.image_id }}
       run: |
         set -euo pipefail
         [[ "$LOCK_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+        [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
         image="ghcr.io/${GITHUB_REPOSITORY,,}-public"
         tag="ci-${LOCK_DIGEST:0:16}-${GITHUB_SHA:0:12}"
-        docker tag ci-toolchain:verified "$image:$tag"
+        docker tag "$IMAGE_ID" "$image:$tag"
         pushed=$(docker push "$image:$tag" | awk -v tag="$tag:" '$1 == tag && $2 == "digest:" { print $3 }')
         [[ "$pushed" =~ ^sha256:[a-f0-9]{64}$ ]]
         config=$(docker buildx imagetools inspect --raw "$image@$pushed" | jq -er '.config.digest')
-        test "$config" = "$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)"
+        test "$config" = "$IMAGE_ID"
         printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
         printf 'CI toolchain `%s@%s` with lock digest `%s`\n' "$image" "$pushed" "$LOCK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
     - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
@@ -76,7 +78,14 @@ jobs:
         create-storage-record: false
 'on':
   pull_request:
-    paths: &toolchain-locks
+    paths: &toolchain-inputs
+    - .github/ci-toolchain-trivy-ignore.yaml
+    - .github/scripts/ci_toolchain.sh
+    - .github/scripts/ci_toolchain_inputs.py
+    - .github/scripts/hosted_ci.py
+    - .github/workflows/ci-toolchain.yml
+    - infra/ci-toolchain.Dockerfile
+    - package.json
     - requirements/ci-toolchain.lock.json
     - requirements/ci-runtimes.json
     - requirements/build.lock
@@ -88,4 +97,4 @@ jobs:
     - package-lock.json
   push:
     branches: [main]
-    paths: *toolchain-locks
+    paths: *toolchain-inputs

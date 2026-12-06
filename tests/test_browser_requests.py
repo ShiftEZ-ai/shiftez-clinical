@@ -16,7 +16,7 @@ from packages.contracts import schemas as s
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
-from .test_browser import whole_list, reconnect
+from .test_browser import whole_list, reconnect, wait_until
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -84,6 +84,60 @@ def test_staff_withdraw_and_undo_a_waiting_request(browser, live_server, h):
         expect(page.locator('#toast-tray').get_by_text('Undone.', exact=False)).to_be_visible()
         assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'waiting'
     finally:
+        context.close()
+
+
+def test_withdraw_redraws_the_open_panel_from_the_list_row_on_a_phone(browser, live_server, h):
+    """After Withdraw the open panel draws the request as the list read after the save has it, at once: its history
+    follows from the detail read, which never holds the panel on a skeleton (a slow detail read left a phone on
+    "Loading" for about ten seconds). Drawn twice on one open, it reads the leave balances once."""
+    request = leave(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    held, balances, answered, holding_detail = [], [], [], [True]
+
+    def hold_detail(route):
+        if holding_detail and 'id' in parse_qs(urlparse(route.request.url).query):
+            held.append(route)
+        else:
+            route.continue_()
+
+    def release():
+        # Release each held read once before unrouting: unroute itself resumes held routes in Playwright,
+        # so calling continue_() after unroute raises "Route is already handled!".
+        holding_detail.clear()
+        while held:
+            held.pop(0).continue_()
+    # Counted as each read starts (a second one still on its way counts too); `answered` as each finishes.
+    page.on('request', lambda req: balances.append(req.url) if req.url.endswith('/leave-balances') else None)
+    page.on('requestfinished', lambda req: answered.append(req.url) if req.url.endswith('/leave-balances') else None)
+    try:
+        page.route('**/api/requests/all?*', hold_detail)
+        navigate(page, 'requests?open=' + request['id'])
+        panel = page.locator('.request-panel')
+        # Drawn from the list row; its balances answer before the detail read is let go, so the detail's redraw would
+        # have to read them again rather than share the read on its way.
+        wait_held(page, held)
+        wait_until(page, lambda: len(answered) >= 1, 'the leave balances were never read')
+        while held:
+            held.pop(0).continue_()
+        expect(panel.locator('.request-history')).to_be_visible()
+        assert len(balances) == 1, balances
+        panel.get_by_role('button', name='Withdraw request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Withdraw request', exact=True)
+        dialog.get_by_role('button', name='Withdraw request', exact=True).click()
+        expect(dialog).to_have_count(0)
+        wait_held(page, held)
+        # The detail read is still held: the panel already says Withdrawn and offers no Withdraw.
+        expect(panel.locator('.request-status')).to_contain_text('Withdrawn')
+        expect(panel.get_by_role('button', name='Withdraw request', exact=True)).to_have_count(0)
+        # Let go: a later redraw's detail read is not held again.
+        release()
+        page.unroute('**/api/requests/all?*', hold_detail)
+        expect(panel.locator('.request-history')).to_contain_text('Withdrawn')
+        assert h.get('staff', '/api/requests/all?id=' + request['id'])['item']['stage'] == 'withdrawn'
+    finally:
+        release()
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
