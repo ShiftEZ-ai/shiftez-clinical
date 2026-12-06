@@ -150,3 +150,58 @@ def test_add_session_missing_duty_type_or_clinic_focuses_and_shows_clear_error(b
         expect(clinics.locator('.field-error:visible')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_changing_session_start_date_keeps_duty_duration_intact(browser, live_server, h):
+    """Moving Session start to another day shifts Session end by the same delta, preserving
+    same-day, custom, and overnight duty durations without triggering end-before-start errors."""
+    overnight = configured_type(h, '20:00', '04:00')
+    h.workspace()
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        open_planner(page)
+        page.locator('#main').get_by_role('button', name='Add session', exact=True).click()
+        form = page.locator('.dock-panel')
+        start = form.get_by_label('Session start', exact=True)
+        end = form.get_by_label('Session end', exact=True)
+
+        # Default 4h session (08:00-12:00): moving start forward and back keeps the 4h duration.
+        expect_when(form, 'Session start', '2026-10-04T08:00')
+        expect_when(form, 'Session end', '2026-10-04T12:00')
+        start.fill('2026-10-05')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-05T08:00')
+        expect_when(form, 'Session end', '2026-10-05T12:00')
+        assert end.evaluate('i => i.checkValidity()')
+        start.fill('2026-10-04')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-04T08:00')
+        expect_when(form, 'Session end', '2026-10-04T12:00')
+
+        # Custom edited duration (12h) is preserved when moving Session start to a later day.
+        end.fill('2026-10-04T20:00')
+        start.fill('2026-10-06')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-06T08:00')
+        expect_when(form, 'Session end', '2026-10-06T20:00')
+
+        # Overnight duty (20:00-04:00, 8h): moving forward and backward preserves the overnight span.
+        form.get_by_label('Duty type', exact=True).select_option(overnight['id'])
+        form.get_by_role('button', name='Use default timing', exact=True).click()
+        expect_when(form, 'Session start', '2026-10-06T20:00')
+        expect_when(form, 'Session end', '2026-10-07T04:00')
+        start.fill('2026-10-07')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-07T20:00')
+        expect_when(form, 'Session end', '2026-10-08T04:00')
+        start.fill('2026-10-05')
+        start.blur()
+        expect_when(form, 'Session start', '2026-10-05T20:00')
+        expect_when(form, 'Session end', '2026-10-06T04:00')
+        expect(form.get_by_text('Whole session for everyone · 5 Oct 2026, 20:00 – 6 Oct 2026, 04:00', exact=True)).to_be_visible()
+        assert end.evaluate('i => i.checkValidity()')
+        assert not errors
+    finally:
+        context.close()
