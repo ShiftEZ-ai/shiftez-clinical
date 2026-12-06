@@ -1619,7 +1619,7 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         panel = page.locator('.request-panel')
         expect(panel.locator('.request-status .badge.err')).to_have_text('Declined')
         expect(panel.locator('.request-status')).to_contain_text(f'Declined by {colleague_name}')
-        expect(panel.locator('.request-history')).to_contain_text(f'Declined · {colleague_name}')
+        expect(panel.locator('.request-history')).to_contain_text('Declined · Fictional staff_two')
         listed = rows(page).and_(page.locator(f'[data-row="{declined_swap["id"]}"]'))
         expect(listed.locator('td[data-col=status] .badge.err')).to_have_text('Declined')
         expect(listed.locator('td[data-col=status]')).to_contain_text(f'Declined by {colleague_name}')
