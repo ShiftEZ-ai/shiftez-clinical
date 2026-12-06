@@ -7,11 +7,14 @@ from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from packages.contracts.schemas import BlockQuota, PolicyDefinition
+from packages.domain import quotas
 from packages.domain.cp_sat_quotas import add_quotas
-from packages.domain.fairness import quota_goal_reports
+from packages.domain.fairness import evaluate_goals, quota_goal_reports
 from packages.domain.score import schedule_score
 from packages.domain.validation import evaluate
+from .test_finding_causes import cause_data, cause_snapshot, quota, type_definition
 from .test_quota_targets import rule
+from .test_quota_working_day_proration import add_quota
 
 
 @pytest.mark.parametrize('metric', ['duties', 'lead_turns'])
@@ -186,16 +189,63 @@ def test_fractional_prorated_target_override_round_trips_and_undo_restores_calcu
     assert next(row for row in undone['validation']['quota_report']['rows'] if row['policy_id'] == target['id'])['amount'] == 4
 
 
-def test_quota_report_keeps_retained_policy_rows_renderable():
-    """Published quota evidence may outlive the active policy row."""
-    from .test_schedule_score import data, shift
+@pytest.mark.parametrize('has_policy, label', [(False, 'Retired target'), (True, 'Current policy name')])
+def test_quota_report_and_finding_keep_the_policy_label(has_policy, label):
+    from .test_engine_fairness_review import A, duty, world
 
-    source = data([shift('s1', 1, ['a'])])
-    row = {'policy_id': 'retired-policy', 'policy_name': 'Retired target', 'person_id': 'a',
+    source = world([duty(1, 1, [A])])
+    target = add_quota(source, A, comparison='target', amount=1)
+    target['name'] = 'Current policy name'
+    if not has_policy:
+        source['policies'].clear()
+    row = {'policy_id': target['id'], 'policy_name': 'Retired target', 'person_id': A,
            'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
-           'comparison': 'target', 'status': 'below', 'actual': 0, 'amount': 1,
+           'comparison': 'target', 'status': 'below_target', 'actual': 0, 'amount': 1,
            'strength': 'medium', 'balance_between_people': True}
-    result = quota_goal_reports(source, {'rows': [row]})
+    report = {'rows': [row]}
+    before = deepcopy((source, report))
+    findings = []
+    [goal] = evaluate_goals(source, lambda code, message, **detail: findings.append((code, message, detail)), report)
 
-    assert result[0]['policy_id'] == 'retired-policy'
-    assert result[0]['audience_label'] == 'Configured group'
+    assert [goal] == quota_goal_reports(source, report)
+    assert goal['policy_id'] == row['policy_id']
+    assert goal['audience_label'] == ('Selected people' if has_policy else 'Configured group')
+    [(code, message, detail)] = findings
+    assert (code, message) == ('BALANCE_GOAL', f"{label}: {source['people'][A]['display_name']} has 0 duties, aim about 1")
+    assert (detail['severity'], detail['rule'], detail['person']) == ('warning', row['policy_id'], A)
+    assert detail['extra']['goal_id'] == goal['goal_id']
+    assert (source, report) == before
+
+
+def test_retained_quota_target_keeps_mandatory_validation_and_score(cause_data, monkeypatch):
+    source, pid = cause_data
+    type_definition(source, requirements=[{'minimum': 1}])
+    target = add_quota(source, pid, starts_on='2026-10-04', ends_on='2026-10-11',
+                       window_alignment='rolling', comparison='target', amount=1)
+    [retained] = evaluate(source, quota_only=True)['quota_report']['rows']
+    source['policies'].remove(target)
+    minimum = quota(source, pid)
+    before = deepcopy((source, retained))
+    baseline = evaluate(source)
+    baseline_score = schedule_score(source, baseline)
+    evaluate_quotas = quotas.evaluate_quotas
+
+    def with_retained_target(*args, **kwargs):
+        report = evaluate_quotas(*args, **kwargs)
+        return {**report, 'rows': [*report['rows'], retained]}
+
+    monkeypatch.setattr(quotas, 'evaluate_quotas', with_retained_target)
+    checked = evaluate(source)
+    scored = schedule_score(source, checked)
+
+    [goal] = [goal for goal in checked['goals'] if goal['policy_id'] == target['id']]
+    [warning] = [finding for finding in checked['findings'] if finding['rule_id'] == target['id']]
+    assert (warning['code'], warning['severity'], warning['person_id']) == ('BALANCE_GOAL', 'warning', pid)
+    assert warning['message'].startswith(retained['policy_name'] + ': ')
+    assert warning['detail']['goal_id'] == goal['goal_id']
+    assert [row for row in checked['findings'] if row is not warning] == baseline['findings']
+    assert {('COVERAGE_GAP', None), ('QUOTA_BELOW_MINIMUM', minimum['id'])} <= {
+        (row['code'], row['rule_id']) for row in checked['findings'] if row['severity'] == 'error'}
+    assert not checked['valid'] and not scored['publishable']
+    assert scored == baseline_score
+    assert (source, retained) == before
