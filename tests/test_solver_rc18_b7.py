@@ -163,13 +163,28 @@ def test_september_job_payload_explains_the_rule_and_keeps_apply_guard(b7_api, d
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     result = detail['result']
     assert detail['status'] == 'succeeded'
+    if not diagnostic:
+        assert detail['outcome'] == 'infeasible'
+        assert result['status'] == 'requirements_conflict'
+        assert result['resume_available']
+        assert not result['additions'] and not result['removals']
+        assert any(r.get('rule_id') == quota['id'] for d in result['diagnostics']
+                   for r in d.get('requirements', [])), result
+        continued = h.command('coordinator', 'job.continue',
+                              {'reason': 'Fill everything else around the unreachable quota'}, job['id'])['job']
+        assert continued['id'] == job['id'] and continued['diagnostic_proposal']
+        assert process_one(h.app.state.engine)
+        detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+        result = detail['result']
+        assert detail['status'] == 'succeeded'
+        assert result.get('preparation_reused')
     assert detail['outcome'] == 'partial'
     assert result['status'] == 'candidate_with_gaps'
     assert result['diagnostic_proposal'] and not result['validation']['valid']
     row, = result['allocation_diagnostics']
     assert (row['rule_id'], row['actual'], row['required']) == (quota['id'], 0, 1)
     assert row['message'] in result['warnings'] and not row['proven']
-    assert bool(result.get('diagnostic_continued')) is (not diagnostic)
+    assert not result.get('diagnostic_continued')
     rejected = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'],
         'job_id': job['id'], 'reason': 'Synthetic no-change guard'}, revision=workspace['revision'], status=422)
     assert rejected['error']['code'] == 'NO_ADDITIONS'

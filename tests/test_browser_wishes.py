@@ -308,6 +308,35 @@ def test_withdraw_has_undo_settled_wishes_are_read_only_and_approvers_only_read(
         context.close()
 
 
+def test_settled_days_read_closed_on_the_wish_calendar_instead_of_offering_a_wish(browser, live_server, h):
+    """A day of a submitted rota takes no wish: its calendar day says so (closed, with a lock) and the calendar names the
+    rota and offers leave or a swap, instead of an "add a wish" that opens a dialog which can only refuse."""
+    first = next_month()
+    day = lambda n: (first + timedelta(days=n)).isoformat()  # noqa: E731
+    w = h.workspace('Settled rota', start=day(3), end=day(10))
+    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+03:00', end=day(4) + 'T12:00:00+03:00')['workspace'], 'submit')
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page,'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        panel = page.get_by_role('region', name='Wishes')
+        panel.get_by_role('button', name='Next month').click()
+        expect(page.locator('.wish-month')).to_have_text(first.strftime('%B %Y'))
+        days = panel.locator('.wish-day:not(.other-month)')
+        # Inside the settled rota (its last day is the day before its end): closed and not openable.
+        for n in (3, 6, 9):
+            expect(days.nth(n)).to_have_attribute('aria-label', re.compile(r' · settled, wishes closed$'))
+            expect(days.nth(n)).to_be_disabled()
+            expect(days.nth(n).locator('svg[data-icon=lock]')).to_have_count(1)
+        # Outside it a day still offers a wish.
+        for n in (2, 10):
+            expect(days.nth(n)).to_have_attribute('aria-label', re.compile(r' · add a wish$'))
+            expect(days.nth(n)).to_be_enabled()
+        expect(panel.get_by_role('note').filter(has_text='(Settled rota) is already settled')).to_contain_text('Ask for leave or swap a duty instead.')
+    finally:
+        context.close()
+
+
 def test_coordinator_adds_a_wish_for_someone_from_everyone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

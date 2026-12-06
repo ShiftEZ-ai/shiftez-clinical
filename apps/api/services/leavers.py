@@ -3,7 +3,7 @@
 Scrubs what identifies or describes the person: the Directory fields (name, title, work email, phones, staff number, section,
 short code, tags, colour), copied email delivery addresses, private reasons and notes on their leave, requests, patterns
 and wishes, their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in service entry removed,
-sessions ended).
+sessions and agent grants ended).
 Kept on purpose: the person record itself (rotas, fairness and history still point at it, now as "Former staff member
 <id>"), and immutable evidence by design: publications, the audit log and definition history keep what they recorded
 at the time, except accidentally retained private leave reasons are removed from availability history. Unapplied
@@ -18,8 +18,9 @@ from apps.api.auth import person_access, require_role, revoke_session, session_a
 from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
-from .accounts import written
+from .accounts import lock_link_account, written
 from .access import keep_developer, keep_installation_admin
+from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
 from . import tags
 
@@ -72,11 +73,16 @@ def anonymise(db, actor, command, settings):
     person = person_access(db, actor, command.target_id)
     expected(person, command.expected_revision)
     require(not person.active, "PERSON_ACTIVE", "Mark the person as left (inactive) first, then remove their details", 409)
-    identities = _person_rows(db, m.Identity, person.id)
+    identities = sorted(_person_rows(db, m.Identity, person.id), key=lambda identity: identity.id)
+    identity_ids = {identity.id for identity in identities}
     if identities:
-        retiring = {identity.id for identity in identities}
-        keep_developer(db, retiring)
-        keep_installation_admin(db, actor, identity_ids=retiring)
+        keep_developer(db, identity_ids)
+        keep_installation_admin(db, actor, identity_ids=identity_ids)
+    # Account and identity locks precede person and session writes, as in credential edits and consent.
+    for identity in identities:
+        lock_link_account(db, identity.id)
+    for identity in identities:
+        lock_agent_identity(db, identity.id)
     affected = 1
     name = f"Former staff member {person.id[:8]}"
     person.display_name, person.tags, person.rota_aliases = name, [], []
@@ -114,7 +120,6 @@ def anonymise(db, actor, command, settings):
         row.revoked = True
     scrubbed["calendar_feeds"] = len(feeds)
     affected += len(feeds)
-    identity_ids = {identity.id for identity in identities}
     deliveries = _current_rows(db, m.EmailDelivery, select(m.EmailDelivery).where(
         (m.EmailDelivery.person_id == person.id) | m.EmailDelivery.identity_id.in_(identity_ids)),
         lambda row: bool(row.address) and (row.person_id == person.id or row.identity_id in identity_ids))
@@ -125,13 +130,12 @@ def anonymise(db, actor, command, settings):
     affected += len(deliveries)
     users = store_for(settings)
     # Stage all sign-in removals before touching the file so rollback can preserve the final recovery admin.
-    from .accounts import lock_link_account
     for identity in identities:
-        lock_link_account(db, identity.id)
         identity.disabled = True
     from .auth_configuration import protect_break_glass, remove_identity_bindings
     protect_break_glass(db, settings)
     remove_identity_bindings(db, actor, identity_ids, command.payload["reason"])
+    usernames = []
     for identity in identities:
         materialise_defaults(identity)
         identity.display_name, identity.disabled, identity.revision = name, True, identity.revision + 1
@@ -150,9 +154,15 @@ def anonymise(db, actor, command, settings):
         affected += 1 + len(sessions) + len(accounts)
         for account in accounts:
             materialise_defaults(account)
-            old = account.username
+            usernames.append(account.username)
             account.username, account.email, account.revision = f"former-{identity.id[:8]}", "", account.revision + 1
-            if users is not None:
-                written(lambda: users.remove(old))
+    G = m.AgentGrant
+    scrubbed["agent_grants"] = revoke_grants(db, G.organisation_id == actor.organisation_id,
+        (G.person_id == person.id) | G.identity_id.in_(identity_ids), acted_by=actor.identity_id,
+        reason="Former staff member: details removed")
+    affected += scrubbed["agent_grants"]
+    if users is not None:
+        for username in usernames:
+            written(lambda: users.remove(username))
     bump_inputs(db, actor)
     return {"record": record(person), "scrubbed": scrubbed, "affected_count": affected}
