@@ -755,7 +755,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     defaults:{group:'clinic',sort:['specific','asc'],hidden:['no'],...(data.catalogue_version===2?{filters:{valid_group:[CURRENT]}}:{})},columns,empty:['No lines yet',editable?'Add a line: who, where and its numbers.':''],
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
       if(!proposedIds.has(r.line.id)&&(saved.every(l=>l.id!==r.line.id)||JSON.stringify(saved.find(l=>l.id===r.line.id))!==JSON.stringify(r.line)))node.classList.add('rc-changed');},
-    onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
+    panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const add:HTMLButtonElement|null=editable?button('+ New line',()=>newLinePicker(ctx,e,add!,draft,changed,id=>panel.open(id)),'',{class:'rc-new-line','aria-label':'New line: a person, rank, clinic or #tag'}):null;
@@ -1757,8 +1757,9 @@ export function lineChanges(before:RuleLine[],after:RuleLine[]):Change[]{
   return [...after.flatMap((l):Change[]=>!old.has(l.id)?[{kind:'added',line:l}]:lineJSON(l)!==lineJSON(old.get(l.id)!)?[{kind:'changed',line:l,was:old.get(l.id)}]:[]),
     ...before.filter(l=>!now.has(l.id)).map((l):Change=>({kind:'removed',line:l}))];
 }
+const lineScopeWords=(l:RuleLine,names:Namer,max:number)=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)}`;
 /** "Everyone at #VIP_Clinics · Sun–Sat · 2 – 5! → 4 · 1 Sep → 30 Nov": one line in a sentence. */
-export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={})=>`${treeText(l.who,names,'Everyone',max)} ${placeWord(l.where)} ${treeText(l.where,names,'all clinics',max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule))||'no number'} · ${validText(l)}`;
+export const lineWords=(e:RuleCatalogueEntry,l:RuleLine,names:Namer,max=4,rule:Settings={})=>`${lineScopeWords(l,names,max)} · ${daysText(l)} · ${numbersText(l,undefined,appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,rule))||'no number'} · ${validText(l)}`;
 /** A long list's first items and "Show N more", which shows the rest in place (a move into the catalogue can list
  *  hundreds of lines or rules). */
 function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]{
@@ -1766,11 +1767,12 @@ function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]
   const rest=items.slice(limit),more:HTMLElement=el('li',{},button(`Show ${rest.length} more ${rest.length===1?noun[0]:noun[1]}`,()=>more.replaceWith(...rest),'',{class:'link-button'}));
   return [...items.slice(0,limit),more];
 }
+const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.line.who)||lineJSON(c.was.where)!==lineJSON(c.line.where));
 const applyLimitWords=(line:RuleLine)=>line.apply_max_deficit==null?'No Apply deficit limit':`Apply deficit limit ${line.apply_max_deficit}`;
 /** A change in words, [was, now]. A changed who or where reads in full on both sides, so a change past the shortened
  *  lists (the fifth person E → F) shows even when a number changed too. */
 export function changeWords(e:RuleCatalogueEntry,c:Change,names:Namer,rule:Settings={}):[string|undefined,string]{
-  const max=c.was&&(lineJSON(c.was.who)!==lineJSON(c.line.who)||lineJSON(c.was.where)!==lineJSON(c.line.where))?Infinity:4;
+  const max=lineScopeChanged(c)?Infinity:4;
   const showLimit=c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null;
   const words=(line:RuleLine)=>lineWords(e,line,names,max,rule)+(showLimit?' · '+applyLimitWords(line):'');
   return [c.was&&words(c.was),words(c.line)];
@@ -1785,7 +1787,10 @@ const delta=(was:string,now:string,sides?:[string,string])=>{const a=was.split('
 export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string]):HTMLElement{
   const list=lineChanges(before,after);
   return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule);
-    return el('li',{class:'rc-diff-'+c.kind},el('b',{},c.kind==='added'?'+ ':c.kind==='removed'?'− ':'~ '),was&&was!==now?delta(was,now,sides):now+(c.kind==='changed'?' (note or settings)':''));}),['change','changes']):
+    const equivalentLabels=c.was&&lineScopeChanged(c)&&lineScopeWords(c.was,names,Infinity)===lineScopeWords(c.line,names,Infinity);
+    const detail=was&&was!==now?delta(was,now,sides):now;
+    const suffix=equivalentLabels?' (scope changed)':was===now?' (note or settings)':'';
+    return el('li',{class:'rc-diff-'+c.kind},el('b',{},c.kind==='added'?'+ ':c.kind==='removed'?'− ':'~ '),detail+suffix);}),['change','changes']):
     [el('li',{class:'muted'},'No line changed')]));
 }
 /** A waiting proposal in brief reviewed: what it changes in one

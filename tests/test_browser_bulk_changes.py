@@ -685,7 +685,10 @@ def test_preview_failure_keeps_the_form_with_try_again(browser, live_server, h):
 
 
 def test_child_list_empty_and_filtered_empty(browser, live_server, h):
+    from .governance_support import add_current_rank
+
     newcomer = h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})['record']
+    add_current_rank(h, newcomer['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:
         navigate(page, 'people')
@@ -2700,8 +2703,11 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
 def test_pasting_a_shared_name_in_a_child_list_selects_the_chosen_persons_records(browser, live_server, h):
     """Pre-review 3 #7: two people named Twin, each with a clinic permission; Paste names "Twin" in their permissions and
     choose the second Twin: that Twin's permission is selected (the choice is a person, read as their records)."""
+    from .governance_support import add_current_rank
+
     service = h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})['record']
     twins = [h.configure('people', {'display_name': 'Twin', 'short_code': code})['record'] for code in ('TW1', 'TW2')]
+    add_current_rank(h, *(person['id'] for person in twins))
     permits = [h.command('credentialer', 'eligibility.create', {'person_id': t['id'], 'service_id': service['id'],
                          'starts_on': '2026-10-01', 'ends_on': '2026-12-01'})['record'] for t in twins]
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)

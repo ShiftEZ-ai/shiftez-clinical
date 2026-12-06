@@ -13,14 +13,17 @@ from playwright.sync_api import expect
 
 from packages.contracts import schemas as s
 from packages.domain.time import now as clock_now
+from .governance_support import identity
 from .test_browser import browser, live_server, navigate, sign_in, save_dialog, pick  # noqa: F401
 from .test_browser_people_merged import row
 from .test_browser_w3_setup_today import no_page_overflow
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
+DESKTOP = {'width': 1440, 'height': 900}
 TRAINEE = 'Fictional Card Trainee'
 MOBILE, PAGER, EMAIL = '+1 555 0177', '4417', 'fictional.card.trainee@example.test'
+OWN_AUTOCOMPLETE = {'work_email': 'email', 'work_phone': 'tel', 'work_extension': 'tel-extension', 'pager': 'off'}
 VERBS = {'call': ('Call', 'tel:'), 'email': ('Email', 'mailto:')}  # the card's words for each CONTACT_KIND_ACTIONS action
 
 
@@ -284,5 +287,106 @@ def test_admin_edits_a_contact_from_the_card_and_undoes_it(browser, live_server,
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
         expect(contact_row(panel, pager['name'])).to_contain_text(PAGER)
         expect(contacts(panel)).not_to_contain_text('4418')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [PHONE, DESKTOP], ids=['phone', 'desktop'])
+def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h, viewport):
+    """WCAG 2.2 SC 1.3.5 (H98): a person's own contact fields declare their HTML autofill purpose (updating when the
+    type changes and preserved on edit), while another person's contact fields stay autocomplete='off'."""
+    types = {t['legacy_field']: retype(h, t, edited_by='person_and_admins')
+             for t in h.get('admin', '/api/contact-types')['contact_types']}
+    self_id = h.get('staff', '/api/me')['person_id']
+    self_name = h.get('staff', f'/api/people/{self_id}/card')['person']['display_name']
+    other_id = h.configure('people', {'display_name': TRAINEE})['record']['id']
+    assert other_id != self_id
+    admin_person_id = h.seed['people'][1]
+    assert admin_person_id not in {self_id, other_id}
+    identity(h, 'linked-admin', ['admin'], person=admin_person_id)
+    admin_person_name = h.get('admin', f'/api/people/{admin_person_id}/card')['person']['display_name']
+    samples = (('work_email', EMAIL), ('work_phone', MOBILE), ('work_extension', '4102'))
+
+    # Own person card: Add contact switches autocomplete per kind; saving & editing preserves each kind's token.
+    context, page = sign_in(browser, live_server, 'staff', viewport)
+    try:
+        panel = open_card(page, self_name)
+        panel.get_by_role('button', name='Add contact', exact=True).click()
+        form = page.get_by_role('dialog', name='Add contact')
+        kind = form.get_by_label('Type', exact=True)
+        for legacy, token in OWN_AUTOCOMPLETE.items():
+            typ = types[legacy]
+            kind.select_option(typ['id'])
+            expect(form.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', token)
+        for index, (legacy, val) in enumerate(samples):
+            typ = types[legacy]
+            if index:
+                panel.get_by_role('button', name='Add contact', exact=True).click()
+                form = page.get_by_role('dialog', name='Add contact')
+                kind = form.get_by_label('Type', exact=True)
+            kind.select_option(typ['id'])
+            value = form.get_by_label(typ['name'], exact=True)
+            expect(value).to_have_attribute('autocomplete', OWN_AUTOCOMPLETE[legacy])
+            value.fill(val)
+            form.get_by_role('button', name='Add', exact=True).click()
+            expect(form).to_have_count(0)
+            contacts(panel).get_by_role('button', name='Edit ' + typ['name'], exact=True).click()
+            edit = page.get_by_role('dialog', name='Edit ' + typ['name'])
+            expect(edit.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', OWN_AUTOCOMPLETE[legacy])
+            edit.get_by_role('button', name='Cancel', exact=True).click()
+            expect(edit).to_have_count(0)
+        # Only Pager remains empty (single choice, no Type select): stays autocomplete='off'.
+        panel.get_by_role('button', name='Add contact', exact=True).click()
+        pager_form = page.get_by_role('dialog', name='Add contact')
+        expect(pager_form.get_by_label(types['pager']['name'], exact=True)).to_have_attribute('autocomplete', 'off')
+        pager_form.get_by_role('button', name='Cancel', exact=True).click()
+        expect(pager_form).to_have_count(0)
+    finally:
+        context.close()
+
+    # Another person's card and Edit person dialog stay 'off'; an admin's own Edit person dialog marks tel / tel-extension.
+    context, page = sign_in(browser, live_server, 'linked-admin', viewport)
+    try:
+        panel = open_card(page, TRAINEE)
+        panel.get_by_role('button', name='Add contact', exact=True).click()
+        form = page.get_by_role('dialog', name='Add contact')
+        kind = form.get_by_label('Type', exact=True)
+        for legacy in OWN_AUTOCOMPLETE:
+            typ = types[legacy]
+            kind.select_option(typ['id'])
+            expect(form.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', 'off')
+        for index, (legacy, val) in enumerate(samples):
+            typ = types[legacy]
+            if index:
+                panel.get_by_role('button', name='Add contact', exact=True).click()
+                form = page.get_by_role('dialog', name='Add contact')
+                kind = form.get_by_label('Type', exact=True)
+            kind.select_option(typ['id'])
+            value = form.get_by_label(typ['name'], exact=True)
+            expect(value).to_have_attribute('autocomplete', 'off')
+            value.fill(val)
+            form.get_by_role('button', name='Add', exact=True).click()
+            expect(form).to_have_count(0)
+            contacts(panel).get_by_role('button', name='Edit ' + typ['name'], exact=True).click()
+            edit = page.get_by_role('dialog', name='Edit ' + typ['name'])
+            expect(edit.get_by_label(typ['name'], exact=True)).to_have_attribute('autocomplete', 'off')
+            edit.get_by_role('button', name='Cancel', exact=True).click()
+            expect(edit).to_have_count(0)
+        panel.get_by_role('button', name=f'Edit {TRAINEE}', exact=True).click()
+        other_form = page.get_by_role('dialog', name='Edit person', exact=True)
+        for label in ('Work phone', 'Office extension', 'Pager number'):
+            expect(other_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', 'off')
+        other_form.get_by_role('button', name='Cancel', exact=True).click()
+        expect(other_form).to_have_count(0)
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+
+        own_panel = open_card(page, admin_person_name)
+        own_panel.get_by_role('button', name=f'Edit {admin_person_name}', exact=True).click()
+        own_form = page.get_by_role('dialog', name='Edit person', exact=True)
+        for label, token in (('Work phone', 'tel'), ('Office extension', 'tel-extension'), ('Pager number', 'off')):
+            expect(own_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', token)
+        own_form.get_by_role('button', name='Cancel', exact=True).click()
+        expect(own_form).to_have_count(0)
     finally:
         context.close()
