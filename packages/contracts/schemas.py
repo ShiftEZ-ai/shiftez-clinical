@@ -7904,7 +7904,8 @@ class LeadContextSegment(InstantInterval):
 
 
 class LeadContextFailure(InstantInterval):
-    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED']
+    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
+    message: str
     sources: list[LeadSource]
 
 

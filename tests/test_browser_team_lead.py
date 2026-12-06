@@ -32,7 +32,7 @@ def test_duty_type_lead_settings_radio_choice_and_badge(browser, live_server, h)
         expect(form.get_by_role('radio', name='No team lead')).to_be_checked()
         leads = form.get_by_role('radio', name=re.compile('^Team lead'))
         expect(leads).to_have_count(2)
-        expect(form.get_by_text('Cannot lead · does not meet who may lead this duty', exact=True)).to_be_visible()
+        expect(form.get_by_text('This team lead does not meet who may lead this duty', exact=True)).to_be_visible()
         enabled = [i for i in range(2) if leads.nth(i).is_enabled()]
         assert len(enabled) == 1  # Alex is not a learner, so may not lead
         leads.nth(enabled[0]).check()
@@ -183,7 +183,7 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
         expect(candidate.get_by_role('button', name='Make team lead')).to_be_enabled()
         fallback = picker.locator('.wk-cand').filter(has_text='Staff 01(test)')
         expect(fallback.get_by_role('button', name='Make team lead')).to_have_count(0)
-        expect(picker).to_contain_text(re.compile('does not meet who may lead', re.I))
+        expect(fallback).to_contain_text('This team lead is outside the first eligible group on this duty')
         candidate.get_by_role('button', name='Make team lead').click()
         expect(page.locator('.wk-panel')).to_contain_text('leads this session')
         saved = h.detail(w)

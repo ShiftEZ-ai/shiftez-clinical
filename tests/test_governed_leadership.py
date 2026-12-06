@@ -14,6 +14,7 @@ from apps.api.serialization import record
 from packages.contracts import schemas as s
 from packages.domain import leadership
 from packages.domain.conditions import active_rules
+from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from packages.domain.cp_sat import generate
 from packages.domain.generation import generate as greedy
@@ -352,6 +353,82 @@ def test_planner_lead_context_and_fill_options_use_proposed_attendance(h):
         assert response.status_code == 200, response.text
         [candidate] = [r for r in response.json()['candidates'] if r['person_id'] == fallback]
         assert candidate['can_lead'] is eligible
+
+
+@pytest.mark.parametrize('blocker', ['UNAVAILABLE', 'NOT_ELIGIBLE'])
+def test_lead_picker_reports_actual_attendance_blocker(h, blocker):
+    first, fallback, _ = h.seed['people']
+    typ, workspace = prepared(h, [first, fallback])
+    activate(h, proposal(h, [ordered_line(typ['id'], [first], [fallback])]))
+    h.snapshot(workspace)
+    if blocker == 'UNAVAILABLE':
+        h.command('coordinator', 'availability.record', {
+            'person_id': first, 'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+            'kind': 'actual_absence', 'private_reason': 'Synthetic private absence'})
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            for membership in db.scalars(select(m.Membership).where(
+                    m.Membership.department_id == typ['department_id'], m.Membership.person_id == first)):
+                db.delete(membership)
+            db.scalar(select(m.Organisation)).input_revision += 1
+    data = current_snapshot(h, workspace)
+    [shift] = data['shifts']
+    proposed = {k: shift[k] for k in s.ShiftInput.model_fields if k in shift}
+    proposed['participants'] = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p}
+                                for p in shift['participants']]
+    path = f"/api/workspaces/{workspace['id']}/lead-context"
+    body = {'shift_id': shift['id'], 'person_ids': [first, fallback], 'shift': proposed}
+    response = h.client('coordinator').post(path, json=body)
+    assert response.status_code == 200, response.text
+    people = {row['person_id']: row for row in response.json()['people']}
+    assert people[fallback]['can_lead']
+    assert not people[first]['can_lead']
+    [failure] = people[first]['failures']
+    next(p for p in shift['participants'] if p['person_id'] == first)['team_lead'] = True
+    [finding] = [f for f in evaluate(data)['findings'] if f['person_id'] == first and f['code'] == blocker]
+    assert (failure['code'], failure['message'], failure['sources']) == (finding['code'], finding['message'], [])
+    assert (aware(failure['start']), aware(failure['end'])) == (aware(finding['start']), aware(finding['end']))
+    assert 'Synthetic private absence' not in response.text
+
+    if blocker == 'NOT_ELIGIBLE':
+        # A missing membership is tolerated only for someone already recorded on this duty.
+        unknown = h.client('coordinator').post(path, json={**body, 'shift_id': None})
+        assert unknown.status_code == 404
+    else:
+        candidate_workspace = h.shift(h.workspace(), typ=typ['id'], people=[fallback])['workspace']
+        [candidate_shift] = h.snapshot(candidate_workspace)['shifts']
+        for endpoint in ('fill-options', 'staffing-suggestions'):
+            options = h.client('coordinator').post(f'/api/planner/{endpoint}', json={
+                'workspace_id': candidate_workspace['id'], 'shift_id': candidate_shift['id'],
+                'expected_revision': candidate_workspace['revision']})
+            assert options.status_code == 200, options.text
+            candidate = next(row for row in options.json()['candidates'] if row['person_id'] == first)
+            assert not candidate['can_lead']
+            [lead_failure] = candidate['lead_failures']
+            for key in ('code', 'message', 'sources'):
+                assert lead_failure[key] == failure[key]
+
+
+def test_ordered_nomination_keeps_candidate_presence_boundaries(h):
+    first, fallback, outside = h.seed['people']
+    typ, workspace = prepared(h)
+    activate(h, proposal(h, [ordered_line(typ['id'], [first], [fallback], continuity='continuous', minimum=0)]))
+    data = h.snapshot(workspace)
+    [shift] = data['shifts']
+    segments = [{'start': START, 'end': '2026-10-04T09:00:00+03:00'},
+                {'start': '2026-10-04T10:00:00+03:00', 'end': END}]
+    participant = {'id': str(uuid.uuid4()), 'person_id': outside, 'start': START, 'end': END,
+                   'participation': 'staff', 'segments': segments, 'team_lead': True, 'overtime': False}
+    before = copy.deepcopy(data)
+    failures = leadership.nomination_failures(data, shift, participant,
+        boundaries=leadership.lead_order_boundaries(data, shift))
+    assert data == before
+    trial = {**data, 'shifts': [{**shift, 'participants': [participant]}]}
+    findings = [f for f in evaluate(trial)['findings'] if f['code'] == 'LEAD_NOT_QUALIFIED']
+    expected = [(aware(segment['start']), aware(segment['end'])) for segment in segments]
+    assert [(aware(f['start']), aware(f['end'])) for f in failures] == expected
+    assert [(aware(f['start']), aware(f['end'])) for f in findings] == expected
+    assert [f['message'] for f in failures] == [f['message'] for f in findings]
 
 
 def test_optional_and_null_only_leadership_and_conflicting_safety_lines(h):

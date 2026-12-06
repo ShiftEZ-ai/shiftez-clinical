@@ -118,6 +118,54 @@ def test_fill_options_department_scale_wall_budget(monkeypatch):
     assert state['elapsed'] < 3, state['elapsed']
 
 
+def test_ordered_fill_options_share_duty_boundaries(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.services import published_changes
+    from packages.domain import validation
+    from tests.test_schedule_score_scale import department
+
+    data = department()
+    shift = data['shifts'][0]
+    shift['locked'] = False
+    data['fingerprint'] = 'f' * 64
+    retained = {p['person_id'] for p in shift['participants']}
+    others = [pid for pid in data['people'] if pid not in retained]
+    preferred = others[-1]
+    data['policies'].append({
+        'id': str(uuid.uuid4()), 'name': 'Fictional lead order', 'department_id': data['department']['id'],
+        'revision': 1, 'status': 'active', 'active': True, 'starts_on': '2020-01-01',
+        'definition': s.PolicyDefinition.model_validate({'severity': 'mandatory', 'scope': {}, 'rule': {
+            'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1,
+            'selection_order': [{'conditions': [{'field': 'person_ids', 'values': [preferred]}]},
+                                {'conditions': [{'field': 'person_ids', 'values': sorted(retained)}]}],
+        }}).model_dump(mode='json'),
+    })
+    workspace = SimpleNamespace(**data['workspace'], status='draft', revision=1)
+    actor = SimpleNamespace(department_id=workspace.department_id, permits=lambda *roles: True)
+    db = SimpleNamespace(scalar=lambda *args: None)
+    monkeypatch.setattr(staffing, 'scoped', lambda *args: workspace)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: data)
+    monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64)
+    monkeypatch.setattr(published_changes, 'validation_scope', lambda *args, **kwargs: None)
+    calls = []
+    coverage_boundaries = validation.coverage_boundaries
+
+    def counted(snapshot, duty, *args, **kwargs):
+        if duty['id'] == shift['id'] and kwargs.get('presence') is None:
+            calls.append(len(duty['participants']))
+        return coverage_boundaries(snapshot, duty, *args, **kwargs)
+
+    monkeypatch.setattr(validation, 'coverage_boundaries', counted)
+    started = time.perf_counter()
+    result = staffing.fill_options(db, actor, s.FillOptionsInput(
+        workspace_id=workspace.id, expected_revision=workspace.revision, shift_id=shift['id']))
+    elapsed = time.perf_counter() - started
+    assert len(result['candidates']) == 148
+    assert row_for(result, preferred)['can_lead']
+    print(f'Ordered fill options, 150 people / 450 sessions: {elapsed:.3f}s, duty boundary builds: {len(calls)}')
+    assert calls == [len(retained)]
+
+
 @pytest.mark.parametrize('replace', [False, True])
 def test_fill_options_reports_first_page_and_stops_before_remaining_candidates(monkeypatch, replace):
     """Async workers must expose a recoverable page while the remaining people are still being checked."""

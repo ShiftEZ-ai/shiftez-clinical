@@ -2961,7 +2961,8 @@ export type LeadContext = {
 export type LeadContextFailure = {
   "start": string;
   "end": string;
-  "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED";
+  "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
+  "message": string;
   "sources": Array<LeadSource>;
 };
 

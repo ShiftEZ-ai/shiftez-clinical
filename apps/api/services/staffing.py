@@ -280,10 +280,14 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     baseline = evaluate(source, session_cache=session_cache)
     rows = []
     index = people_index(source)
+    base = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
+    lead_duty = {**shift, 'participants': base}
+    lead_data = dict(index['fast'])
+    leadership.prepare(lead_data)
+    lead_boundaries = leadership.lead_order_boundaries(lead_data, lead_duty)
     for candidate in matches[value.offset:value.offset + value.limit]:
         person_id = candidate['id']
         participant = s.ParticipantInput(person_id=person_id, **slot.model_dump())
-        base = [row for row in shift['participants'] if not replaced or row['id'] != replaced['id']]
         planned = supervision_plan(index, shift, base, {**participant.model_dump(mode='json'),
             'id': 'candidate-' + person_id, 'shift_id': shift['id']}, {}, retain=bool(participant.supervisor_person_id))
         plan = planned['supervision'] if planned else None
@@ -293,8 +297,10 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
                         for row in base] + [participant.model_dump()]
         s.ShiftInput.model_validate({**{key: shift[key] for key in input_keys}, 'participants': participants})
         # No speculative SQL writes, jobs, receipts, history or notification intent.
-        target = {**shift, 'participants': base + [{**participant.model_dump(mode='json'),
-            'id': str(uuid.uuid5(uuid.NAMESPACE_URL, source['fingerprint'] + shift['id'] + person_id)), 'shift_id': shift['id']}]}
+        candidate_row = {**participant.model_dump(mode='json'),
+            'id': str(uuid.uuid5(uuid.NAMESPACE_URL, source['fingerprint'] + shift['id'] + person_id)), 'shift_id': shift['id']}
+        lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate_row, boundaries=lead_boundaries)
+        target = {**shift, 'participants': base + [candidate_row]}
         trial = {**source, 'shifts': [target if row['id'] == shift['id'] else row for row in source['shifts']]}
         validation_scope(db, workspace, trial, evidence=evidence,
                          own=[r for r in trial['shifts'] if r.get('workspace_id') == workspace.id])
@@ -303,6 +309,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
                     if finding['person_id'] == person_id or finding['shift_id'] == shift['id']]
         rows.append({'person_id': person_id, 'display_name': candidate['display_name'],
             **({'supervision': plan} if plan else {}),
+            'can_lead': not lead_failures, 'lead_failures': lead_failures,
             'whole_candidate_valid': result['valid'] and not (plan and plan['proposal'] is None), 'mandatory_findings_remaining': result['error_count'],
             'advisory_findings_remaining': result['warning_count'],
             'person_blockers': sum(f['severity'] == 'error' and f['person_id'] == person_id for f in result['findings']),
@@ -731,7 +738,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.validation import (qualification_failures, categories_for, PERSON_ROWS, index_person_rows,
         policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         workload_selected, workload_gaps, workload_weekend_violations, participation_start_day, exception_for,
-        effective_type_definition, NOT_PERSON_RULES, coverage_boundary_inputs)
+        effective_type_definition, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
     index = index or people_index(source)
@@ -741,8 +748,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])
     leadership.prepare(lead_data)
-    ordered_lead = any(r.get('selection_order') for r in leadership.requirements(lead_data, shift, start, end))
-    lead_boundaries = coverage_boundary_inputs(lead_data) if ordered_lead else None
+    lead_duty = {**shift, 'participants': kept}
+    lead_boundaries = leadership.lead_order_boundaries(lead_data, lead_duty)
     # Shared cover and capacity only involve sessions overlapping this one; the candidate's own rules use their own duties.
     near = {row['id'] for row in live if times[row['id']][0] < end and start < times[row['id']][1]}
     zone = ZoneInfo(source['organisation']['timezone'])
@@ -1023,7 +1030,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         def explained(row, report=None):
             if not include_reason_short:
                 return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
-            return {**row, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
+            return {**row, 'lead_failures': lead_failures, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
                 timezone=source['organisation']['timezone'], types=source.get('types'))}
         def reason(finding):
             row = {'code': finding['code'], 'kind': REASON_KIND.get(finding['code'], 'RULE'),
@@ -1042,16 +1049,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(replaced.get('team_lead')) if retain_assignment and replaced else False,
                      'id': 'candidate-' + pid, 'shift_id': shift['id']}
-        can_lead = (leadership.qualified(lead_data, pid, shift, aware(candidate['start']), aware(candidate['end']))
-                    and leadership.covers_required(lead_data, candidate, shift))
+        lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
         candidate_participants = kept + [candidate]
-        if can_lead and ordered_lead:
-            proposed = {**shift, 'participants': candidate_participants}
-            can_lead = pid not in leadership.proposed_order_failures(lead_data, proposed, boundary_inputs=lead_boundaries)
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),
                 'rest_before_hours': round((start - max(prev)).total_seconds() / 3600, 1) if prev else None,
                 'rest_after_hours': round((min(nxt) - end).total_seconds() / 3600, 1) if nxt else None,
-                'can_lead': can_lead}
+                'can_lead': not lead_failures}
         if finding is not None:
             info['resolves'] = None
         failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
