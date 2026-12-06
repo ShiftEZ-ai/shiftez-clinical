@@ -89,7 +89,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   const w=data.workspace,zone=ctx.me.organisation.timezone,people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const mode=state.mode||'session',root=el('div',{class:'why'});
   // The one panel search (Esc clears first, then the dock) and the one segmented choice (UX › controls S6, S9).
-  const search=panelSearch(mode==='person'?'Search sessions':'Search people',mode==='person'?'Find a session':'Find a person or code',undefined,'wk-search');search.value=state.q||'';
+  const search=panelSearch(mode==='person'?'Search sessions':'Search people',mode==='person'?'Find a session':'Person or code',undefined,'wk-search');search.value=state.q||'';
   const switcher=segmented<'session'|'person'>('Look at',[['session','This session'],['person','A person']],mode,k=>{state.mode=k;state.group='';state.q='';
     if(k==='person'&&!state.person)state.person=shift.participants[0]?.person_id||'';hooks.redraw();},{cls:'why-mode'});
   root.append(el('div',{class:'why-tools'},search,switcher));

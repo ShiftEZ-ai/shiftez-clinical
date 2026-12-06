@@ -1502,7 +1502,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const showProg=()=>on()&&shown.has('programme'),showDates=()=>!goal&&(!on()||shown.has('dates'));
   const changed=()=>wrap.dispatchEvent(new Event('change',{bubbles:true}));
   const body=el('div',{class:'pp-rows'}),head=el('div',{class:'pp-head','aria-hidden':'true'}),pager=el('div',{class:'pp-pager'});
-  const search=panelSearch('Find a line','Find a person or programme',undefined,'pp-search');
+  const search=panelSearch('Find a line','Person or programme',undefined,'pp-search');
   const summary=el('span',{class:'muted'});
   const whoText=(r:PersonAmount)=>[nameOf(people,r.person_id),nameOf(programmes,r.programme_id)].filter(Boolean).join(' ');
   function rowNode(r:PersonAmount){

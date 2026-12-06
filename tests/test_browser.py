@@ -158,7 +158,8 @@ def live_server(h,monkeypatch,tmp_path,request):
                 else:
                     await app(scope, receive, send)
             return serve
-        app.add_middleware(without_job_worker)
+        if not getattr(h, "live_worker", False):
+            app.add_middleware(without_job_worker)
         if forked:
             from apps.api import auth
             diagnostic_log = logging.getLogger("rota.test_server")
@@ -539,16 +540,21 @@ def no_opening_hours(h):
         db.query(m.OperatingCalendar).filter_by(name='Demo departmental working days').delete()
 
 
-def sign_in(browser,origin,role,viewport=None,**options):
+def sign_in(browser,origin,role,viewport=None,*,credentials=None,**options):
     """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
     the app. The form itself is exercised by sign_in_with_form and the account and session tests."""
     context=new_context(browser,viewport,**options)
     from tests.browser_seed import authenticated
-    cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-    if not authenticated(context,origin,cookies):
-        reply=context.request.post(origin+"/auth/login",data={"username":role,"password":TEST_PASSWORD},headers={"origin":origin})
-        assert reply.ok,reply.text()
-    return _signed_in(context,open_app(context,origin))
+    try:
+        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
+        if credentials is not None or not authenticated(context,origin,cookies):
+            username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
+            reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
+            assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
+        return _signed_in(context,open_app(context,origin))
+    except BaseException:
+        context.close()
+        raise
 
 
 def sign_in_with_form(browser,origin,role,viewport=None):

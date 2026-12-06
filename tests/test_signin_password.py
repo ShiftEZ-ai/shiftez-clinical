@@ -442,6 +442,7 @@ def test_refresh_requires_csrf_rotates_both_secrets_and_keeps_original_deadline(
         with transaction(h.app.state.engine) as db:
             session = db.scalar(select(m.Session).where(m.Session.token_hash == auth.digest(token)))
             before = (session.id, session.created_at, session.expires_at)
+            original_actor = auth.authenticate(db, token, csrf, write=True, settings=h.settings)
         assert client.post("/auth/refresh").status_code == 403
         refreshed = client.post("/auth/refresh", headers={"x-csrf-token": csrf})
         assert refreshed.status_code == 200
@@ -457,6 +458,31 @@ def test_refresh_requires_csrf_rotates_both_secrets_and_keeps_original_deadline(
                 auth.authenticate(db, rotated, csrf, write=True, settings=h.settings)
             assert old_csrf.value.code == "CSRF_FAILED"
             assert auth.authenticate(db, rotated, rotated_csrf, write=True, settings=h.settings).identity_id == session.identity_id
+            # A second refresh can already have authenticated before the first finishes rotating.
+            with pytest.raises(Problem) as superseded:
+                auth.rotate_session(db, original_actor, h.settings, presented_token=token)
+            assert superseded.value.code == "SESSION_EXPIRED"
+
+
+def test_session_renewal_can_only_be_confirmed_for_the_original_session(h):
+    with client_for(h, h.settings) as client, client_for(h, h.settings) as other:
+        for browser in (client, other):
+            assert browser.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD}).status_code == 200
+        binding = client.get("/api/me").headers["x-session-id"]
+        assert other.get("/api/me").headers["x-session-id"] != binding
+        expected = {"x-session-id": binding, "x-csrf-token": client.cookies["rota_csrf"]}
+        renewed = client.post("/auth/refresh", headers=expected)
+        assert renewed.status_code == 200 and renewed.headers["x-session-id"] == binding
+        assert client.head("/auth/session", headers=expected).status_code == 403
+        proof = client.head("/auth/session", headers={**expected, "x-csrf-token": client.cookies["rota_csrf"]})
+        assert proof.status_code == 204 and proof.headers["x-session-id"] == binding
+        assert "set-cookie" not in proof.headers
+        assert client.get("/api/me", headers=expected).status_code == 200
+        wrong_session = {**expected, "x-csrf-token": other.cookies["rota_csrf"]}
+        assert other.head("/auth/session", headers=wrong_session).status_code == 401
+        assert other.get("/api/me", headers=wrong_session).status_code == 401
+        denied = other.post("/auth/refresh", headers=wrong_session)
+        assert denied.status_code == 401 and "set-cookie" not in denied.headers
 
 
 def test_inflight_api_response_does_not_clear_concurrently_refreshed_cookies(h, monkeypatch):

@@ -734,8 +734,10 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
     const moved=(e:FocusEvent)=>{if(e.target!==b&&e.target!==document.body)restore=false;};
     const pointed=(e:PointerEvent)=>{if(!b.contains(e.target as Node))restore=false;};
     if(hadFocus){document.addEventListener('focusin',moved,true);document.addEventListener('pointerdown',pointed,true);}
+    const ownBusy=buildOpener(b);if(ownBusy)busyOpener=ownBusy;
     b.disabled=true;const done=busy(b);
     try {await r;} catch(e) {reportError(e);} finally {
+      if(busyOpener===ownBusy)busyOpener=null;
       await done();if(hadFocus){document.removeEventListener('focusin',moved,true);document.removeEventListener('pointerdown',pointed,true);}
       if(b.isConnected){b.disabled=false;if(restore&&document.activeElement===document.body)b.focus({preventScroll:true});}}});
   return b;
@@ -804,12 +806,13 @@ export function untether(panel:HTMLElement){const t=tethers.get(panel);if(!t)ret
  *  `mark` rings the anchor and draws the arrow (tether), null for neither. */
 export type PlaceOptions={placement?:Placement;gap?:number;width?:{min:number};room?:[number,number];enough?:number;mark?:string|null};
 /** The right edge of what is visible of `n` across: the nearest ancestor that scrolls sideways clips it at the right of
- *  its content box (its own vertical scrollbar excluded). Infinity when nothing does. */
+ *  its content box (its own vertical scrollbar excluded). Infinity when nothing does. Hidden overflow clips its own
+ *  contents (e.g. the collapsed left rail) rather than scrolling, so it never drags floating layers away from their trigger. */
 function scrollerRight(n:Element):number{
   for(let p=n.parentElement;p&&p!==document.body;p=p.parentElement){
     if(p.scrollWidth<=p.clientWidth)continue;
     const x=getComputedStyle(p).overflowX;
-    if(x==='auto'||x==='scroll'||x==='hidden'){const r=p.getBoundingClientRect();return r.left+p.clientLeft+p.clientWidth;}
+    if(x==='auto'||x==='scroll'){const r=p.getBoundingClientRect();return r.left+p.clientLeft+p.clientWidth;}
   }
   return Infinity;
 }
@@ -824,9 +827,12 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   let at='',dirty=false,follow=0,done=false;
   const box=(a:DOMRect)=>`${a.left},${a.top},${a.right},${a.bottom}`;
   const place=()=>{
-    // The visible width: innerWidth includes a classic vertical scrollbar, which a panel must not slide under. An anchor
-    // inside a horizontal scroller (a wide table) also keeps the panel within that scroller's visible right edge.
-    const anchor=target(),a=anchor.getBoundingClientRect(),vw=document.documentElement.clientWidth,right=Math.min(vw,scrollerRight(anchor))-pad;
+    // The visible width: innerWidth includes a classic vertical scrollbar, which a panel must not slide under.
+    // Top-layer tooltips escape ancestor clipping and stay within the viewport; popovers inside a horizontal scroller
+    // keep within that scroller's visible right edge.
+    const anchor=target(),a=anchor.getBoundingClientRect(),vw=document.documentElement.clientWidth;
+    const tooltip=panel.getAttribute('role')==='tooltip';
+    const right=(tooltip?vw:Math.min(vw,scrollerRight(anchor)))-pad;
     // A button off screen (its screen is redrawing; adoptPopover hands the panel to the new one) has no position:
     // measuring it put the panel in the top-left corner. The panel stays where it is until it has a button again.
     if(!anchor.isConnected||(!a.width&&!a.height))return;
@@ -837,6 +843,10 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     // The panel's layout size, not its painted box: its opening animation starts scaled down, which under-measured
     // tall panels by a few pixels and let them overlap what they open above.
     const w=panel.offsetWidth,natural=panel.offsetHeight,[floor,cap]=o.room||[120,Infinity],h=Math.min(natural,cap);
+    // Keep floating layers anchored inside the workspace clear of the fixed left rail / pinned sidebar.
+    const ws=!anchor.closest('dialog')?anchor.closest('.workspace-shell'):null;
+    const leftEdge=(ws?Math.max(0,ws.getBoundingClientRect().left):0)+pad;
+    const minLeft=right-leftEdge>=w?leftEdge:pad;
     // An anchor inside the footer (rota health) may open over it; everything else stays above the footer. Opened upwards
     // from the footer, it ends above the footer's top edge, not just above its button (whose inset in the footer follows
     // font metrics: by ~1.5px on some machines it let the panel cover the footer).
@@ -844,11 +854,30 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     const ceiling=foot?Math.min(a.top-gap,foot.getBoundingClientRect().top):a.top-gap;
     const below=edge-pad-a.bottom-gap,above=ceiling-pad;
     let left:number,top:number,side:string;
-    const besideLeft=o.placement==='beside'?a.right+gap+w<=right?a.right+gap:a.left-gap-w>=pad?a.left-gap-w:null:null;
+    // Tall narrow controls (e.g. a full-height side-panel resize grip), vertically squeezed tips, and collapsed rail icons
+    // sit beside their trigger instead of clipping in a thin strip above/below or overlapping the panel header / rail.
+    const rail=tooltip&&o.placement==='center'?anchor.closest<HTMLElement>('.sidebar:not(.peek):not(.navigation-open)'):null;
+    const railRect=rail?rail.getBoundingClientRect():null;
+    const onRail=!!railRect&&railRect.width>0&&railRect.width<=80;
+    const tallVertical=o.placement==='center'&&a.height>120&&a.height>a.width*3;
+    const squeezed=o.placement==='center'&&above<h&&below<h;
+    let besideLeft:number|null=null;
+    if(o.placement==='beside'){
+      besideLeft=a.right+gap+w<=right?a.right+gap:a.left-gap-w>=minLeft?a.left-gap-w:null;
+    }else if(onRail){
+      const railRight=Math.max(a.right,railRect!.right);
+      besideLeft=railRight+gap+w<=right?railRight+gap:null;
+    }else if(tallVertical||squeezed){
+      const rightOk=a.right+gap+w<=right,leftOk=a.left-gap-w>=minLeft;
+      if(rightOk&&leftOk)besideLeft=right-a.right>=a.left-minLeft?a.right+gap:a.left-gap-w;
+      else besideLeft=leftOk?a.left-gap-w:rightOk?a.right+gap:null;
+    }
     if(besideLeft!=null){
-      // Beside its anchor, top-aligned and kept on screen; scrolls inside when taller than the room.
-      const room=Math.max(1,edge-pad*2);panel.style.setProperty('max-height',room+'px');
-      left=besideLeft;top=Math.max(pad,Math.min(a.top,edge-Math.min(h,room)-pad));side=besideLeft>a.left?'right':'left';
+      // Beside its anchor: rich 'beside' cards top-align; centred/tall/rail tooltips centre on the trigger's visible span.
+      const room=Math.max(1,edge-pad*2),height=Math.min(h,room);panel.style.setProperty('max-height',room+'px');
+      const visTop=Math.max(pad,a.top),visBottom=Math.min(edge-pad,a.bottom);
+      const preferredTop=o.placement==='beside'?a.top:(visTop+visBottom)/2-height/2;
+      left=besideLeft;top=Math.max(pad,Math.min(preferredTop,edge-height-pad));side=besideLeft>a.left?'right':'left';
     }else{
       // Below its button, or above when there is more room there (e.g. from the status footer); never over the button:
       // a panel taller than the room scrolls inside, always capped (maintenance) so content that grows before the next frame
@@ -857,9 +886,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
       const room=Math.min(cap,Math.max(floor,up?above:below)),height=Math.min(h,room);
       panel.style.setProperty('max-height',room+'px');
       left=o.placement==='below-end'?a.right-w:o.placement==='center'||o.placement==='beside'?a.left+(a.width-w)/2:a.left;
-      top=Math.max(pad,up?ceiling-height:a.bottom+gap);side=up?'above':'below';
+      top=Math.max(pad,Math.min(up?ceiling-height:a.bottom+gap,edge-height-pad));side=up?'above':'below';
     }
-    left=Math.max(pad,Math.min(left,right-w));
+    left=Math.max(minLeft,Math.min(left,right-w));
     panel.style.setProperty('left',left+'px');panel.style.setProperty('top',top+'px');
     // Its opening animation moves away from the button, so an upward panel is never painted lower than it is placed.
     panel.dataset.side=side;
@@ -2368,6 +2397,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
+  dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
   const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
@@ -2425,48 +2455,116 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
-/** Who opened a dialog, noted when it opens: the control, its row key, the record row it sits in and its name. */
-type Opener={el:HTMLElement,key:string|null,row:string|null,name:string,tag:string};
+/** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
+ *  its row key, the record row it sits in and its name. */
+export type Opener={el:WeakRef<HTMLElement>,key:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
 const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
-function openerOf(previous:HTMLElement|null):Opener|null{
-  if(!previous||previous===document.body)return null;
-  return {el:previous,key:previous.getAttribute('data-rk'),row:previous.closest('[data-row]')?.getAttribute('data-row')??null,name:nameOf(previous),tag:previous.tagName};
+const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
+const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
+let busyOpener:Opener|null=null;
+let recentTrigger:{opener:Opener;at:number}|null=null;
+/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. */
+function resolveTrigger(node:HTMLElement|null):HTMLElement|null{
+  let cur=node;
+  while(cur){
+    if(childMenu?.node.contains(cur)){cur=childMenu.anchor;continue;}
+    if(openPopover?.node.contains(cur)){cur=openPopover.anchor;continue;}
+    break;
+  }
+  return cur;
 }
-/** Focus back on the control that opened a dialog. A redraw may have replaced it meanwhile (a polled panel, a saved
+function buildOpener(previous:HTMLElement|null):Opener|null{
+  const resolved=resolveTrigger(previous);
+  if(!resolved||resolved===document.body)return null;
+  if(resolved.id==='main')return {el:new WeakRef(resolved),key:null,row:null,name:'',tag:resolved.tagName,fallback:null};
+  const hostDialog=resolved.closest<HTMLDialogElement>('dialog[open]');
+  return {el:new WeakRef(resolved),key:resolved.getAttribute('data-rk'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
+    name:nameOf(resolved),tag:resolved.tagName,fallback:hostDialog?dialogOpeners.get(hostDialog)??null:null};
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  const rememberTrigger=(target:EventTarget|null)=>{
+    const hit=target instanceof Element?target.closest<HTMLElement>(INTERACTIVE_TRIGGER):null;
+    if(!hit||hit.id==='main')return;
+    const o=buildOpener(hit);if(o&&o.el.deref()?.id!=='main')recentTrigger={opener:o,at:Date.now()};
+  };
+  document.addEventListener('click',e=>rememberTrigger(e.target),true);
+  document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')rememberTrigger(document.activeElement);},true);
+  if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('hashchange',()=>{recentTrigger=null;});
+}
+export function openerOf(previous:HTMLElement|null):Opener|null{
+  const direct=buildOpener(previous);
+  if(direct&&direct.el.deref()?.id!=='main')return direct;
+  if(busyOpener)return busyOpener;
+  if(recentTrigger){
+    if(Date.now()-recentTrigger.at<2000){
+      if(!direct||recentTrigger.opener.el.deref()?.isConnected)return recentTrigger.opener;
+    }else recentTrigger=null;
+  }
+  return direct;
+}
+/** Focus back on the control that opened a dialog or sheet. A redraw may have replaced it meanwhile (a polled panel, a saved
  *  list): then its replacement takes the focus, found by the same row key, else by its name inside the same record
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')});}
-/** On the page, laid out and not inert: somewhere focus may rest. */
-const restable=(n:Element)=>n.isConnected&&n.getClientRects().length>0&&!n.closest('[inert]');
+function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+/** On the page, laid out, enabled and not inert: somewhere focus may rest. */
+const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
 const focusLost=()=>{const a=document.activeElement;return !a||a===document.body||!restable(a);};
 /** maintenance (WCAG 2.4.3): an opener that is gone or hidden hands the focus to its nearest shown focusable region (a
  *  [tabindex] ancestor), else the page's main region: never the body, never a hidden element. */
-function focusRegion(from:Element):HTMLElement|null{
-  for(let n=from.parentElement;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
+function focusRegion(from:Element|null):HTMLElement|null{
+  for(let n=from?.parentElement||null;n;n=n.parentElement)if(n.hasAttribute('tabindex')&&restable(n))return n;
   return document.querySelector<HTMLElement>('#main');
 }
-function returnFocus(o:Opener|null){
-  if(!o)return;
-  const previous=o.el;
-  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==previous&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
+export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
+  if(!o){
+    if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
+    if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
+    return;
+  }
+  const fb=fallbackEl?new WeakRef(fallbackEl):null;
+  const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==o.el.deref()&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
   const twin=():HTMLElement|undefined=>{
     if(o.key){const k=document.querySelector<HTMLElement>(`[data-rk="${CSS.escape(o.key)}"]`);if(k)return k;}
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
-  let region:HTMLElement|null=null;
-  const lost=()=>focusLost()||document.activeElement===region;
-  const t0=[previous.isConnected?previous:null,twin()].find(n=>n&&restable(n));
+  const pick=()=>{const prev=o.el.deref()??null,f=fb?.deref()??null;return [prev?.isConnected?prev:null,twin(),f].find(n=>n&&restable(n));};
+  let region:WeakRef<HTMLElement>|null=null;
+  const lost=()=>focusLost()||(!!region&&document.activeElement===region.deref());
+  const t0=pick();
   if(t0)focusBack(t0);
-  if(!t0||document.activeElement!==t0){region=focusRegion(previous);if(region){region.focus({preventScroll:true});if(document.activeElement!==region)region=null;}}
-  // The opener may be redrawn a moment later (a polled panel, a list refreshed after a save): follow it to its
-  // replacement, as long as the person has not moved the focus meanwhile.
-  const watch=new MutationObserver(()=>{if(restable(previous)||!lost())return;const t=twin();if(!t)return;watch.disconnect();focusBack(t);});
-  watch.observe(document.body,{childList:true,subtree:true});window.setTimeout(()=>watch.disconnect(),15000);
+  if(o.el.deref()?.id==='main'&&document.activeElement===t0)return;
+  if(!t0||document.activeElement!==t0){
+    if(o.fallback){returnFocus(o.fallback,fallbackEl);return;}
+    const previous=o.el.deref()??null,r=focusRegion(previous);if(r){r.focus({preventScroll:true});if(document.activeElement===r)region=new WeakRef(r);}
+  }
+  // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
+  // follow it to its replacement, as long as the person has not moved the focus meanwhile.
+  const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
+  watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});window.setTimeout(()=>watch.disconnect(),15000);
   document.addEventListener('focusin',()=>watch.disconnect(),{once:true});
+}
+/** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
+ *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
+export function rovingList(items:readonly HTMLElement[]){
+  if(!items.length)return;
+  const activate=(target:HTMLElement)=>{for(const item of items)item.tabIndex=item===target?0:-1;};
+  activate(items[0]);
+  items.forEach((item,index)=>{
+    item.addEventListener('focus',()=>activate(item));
+    item.addEventListener('keydown',e=>{
+      if(e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
+      const next=e.key==='ArrowDown'?items[Math.min(index+1,items.length-1)]
+        :e.key==='ArrowUp'?items[Math.max(index-1,0)]
+        :e.key==='Home'?items[0]
+        :e.key==='End'?items[items.length-1]:null;
+      if(!next||next===item)return;
+      e.preventDefault();activate(next);next.focus();next.scrollIntoView({block:'nearest'});
+    });
+  });
 }
 /** One version of a row-versioned setting, as the shared history shows it. `by`: a name the caller already has; else
  *  `actor_id` is named from Access (or "—" for someone who may not read it). `restore`: the setting's own restore. */
@@ -2499,11 +2597,13 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
   const said=(e as {code?:string}).code==='SCHEMA_INVALID'&&Array.isArray(d)?[...new Set(d.map(x=>detailWords(x as {field?:unknown;message?:unknown},label).trim()).filter(Boolean))]:[];
   return said.length?said.slice(0,3).join(' · '):(e as Error).message;
 }
-/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind. When most
- *  fields are required, the optional ones say "(optional)"; otherwise the required ones say "(required)". A switch or a
- *  choice group that always holds a value is neither; a read-only field is not counted. Pure, for Node tests. */
+/** Which fields of a form are marked, in words (WCAG 3.3.2): the fewer kind (the exception, not the rule). When most
+ *  fields are required, the optional ones say "(optional)"; when most are optional (or tied), the required ones say
+ *  "(required)". When every field is required or every field is optional, nothing is stamped on the labels (native
+ *  `required` still carries the required state). A switch or a choice group that always holds a value is neither; a
+ *  read-only field is not counted. Pure, for Node tests. */
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
-  return !required?null:optional&&required>optional?'optional':'required';
+  return !required||!optional?null:required>optional?'optional':'required';
 }
 const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.

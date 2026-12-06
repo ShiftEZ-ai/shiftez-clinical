@@ -57,3 +57,34 @@ console.log(JSON.stringify({
     assert got['nullPrototype'] is True
     assert got['unknown'] == [key for key in ['constructor', '__proto__', 'hasOwnProperty', 'toString'] for _ in range(3)]
     assert got['known'] == ['Home', 'Home', 'People', 'Schedule', 'System › Audit log', 'Insights › Fairness']
+
+
+def test_route_refusal_is_consistent_for_restricted_tabs_and_unavailable_features(client_modules):
+    got = node(f"const {{routeRefusal}}=await import({json.dumps((client_modules / 'routes.js').as_uri())});" + r"""
+console.log(JSON.stringify({
+  wholePage:routeRefusal({page:'configuration',part:'',pageAllowed:false,planningBlocked:false,allowedTabs:[]}),
+  coordinatorSystemAudit:routeRefusal({page:'system',part:'audit',pageAllowed:true,planningBlocked:false,allowedTabs:['imports','bulk']}),
+  approverSystemAudit:routeRefusal({page:'system',part:'audit',pageAllowed:true,planningBlocked:false,allowedTabs:['bulk']}),
+  approverSystemBulk:routeRefusal({page:'system',part:'bulk',pageAllowed:true,planningBlocked:false,allowedTabs:['bulk']}),
+  unknownSystemTab:routeRefusal({page:'system',part:'no-such-tab',pageAllowed:true,planningBlocked:false,allowedTabs:['imports','bulk']}),
+  coordinatorConfigDept:routeRefusal({page:'configuration',part:'department',pageAllowed:true,planningBlocked:false,allowedTabs:[],
+    configSection:{known:true,allowed:false}}),
+  adminAiOff:routeRefusal({page:'configuration',part:'ai-provider',pageAllowed:true,planningBlocked:false,allowedTabs:[],
+    configSection:{known:true,allowed:true,unavailableReason:'Score checking is off for this department.'}}),
+  nonDevAiOff:routeRefusal({page:'configuration',part:'ai-provider',pageAllowed:true,planningBlocked:false,allowedTabs:[],
+    configSection:{known:true,allowed:false,unavailableReason:'Score checking is off for this department.'}}),
+  adminAiOn:routeRefusal({page:'configuration',part:'ai-provider',pageAllowed:true,planningBlocked:false,allowedTabs:[],
+    configSection:{known:true,allowed:true}}),
+  unknownConfigSection:routeRefusal({page:'configuration',part:'no-such-section',pageAllowed:true,planningBlocked:false,allowedTabs:[],
+    configSection:{known:false,allowed:false}}),
+}));""")
+    assert got['wholePage'] == {'kind': 'restricted'}
+    assert got['coordinatorSystemAudit'] == {'kind': 'restricted'}
+    assert got['approverSystemAudit'] == {'kind': 'restricted'}
+    assert got['approverSystemBulk'] is None
+    assert got['unknownSystemTab'] is None
+    assert got['coordinatorConfigDept'] == {'kind': 'restricted'}
+    assert got['adminAiOff'] == {'kind': 'unavailable', 'reason': 'Score checking is off for this department.'}
+    assert got['nonDevAiOff'] == {'kind': 'restricted'}
+    assert got['adminAiOn'] is None
+    assert got['unknownConfigSection'] is None
