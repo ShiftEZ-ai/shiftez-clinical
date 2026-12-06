@@ -42,8 +42,8 @@ def test_interleaved_overtime_clinics_match_fixed_schedule_validation(h, kind):
              ('2026-10-05', '16:00', '17:00', 1)]
     for day, start, end, location in slots:
         for _ in range(2):
-            workspace = h.shift(workspace, typ=typ, start=f'{day}T{start}:00+03:00',
-                end=f'{day}T{end}:00+03:00', location=location, people=[])['workspace']
+            workspace = h.shift(workspace, typ=typ, start=f'{day}T{start}:00+02:00',
+                end=f'{day}T{end}:00+02:00', location=location, people=[])['workspace']
     data = h.snapshot(workspace)
     data['people'] = {person: data['people'][person]}
     captured = []
@@ -115,7 +115,7 @@ def _fixed_overlap(h, kind='min_rest', severity='advisory'):
     else:
         pair_policy = h.policy(rule, severity=severity)
     overtime_policy = h.policy({'kind': 'allocation_overtime'}, severity='advisory')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T10:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00'
     fixed = {'person_id': person, 'start': start, 'end': end, 'fixed': True,
              'overtime': kind == 'forbidden_transition'}
     workspace = h.workspace()
@@ -123,8 +123,8 @@ def _fixed_overlap(h, kind='min_rest', severity='advisory'):
     workspace = h.shift(workspace, start=start, end=end, typ=optional, people=[],
                         location=1)['workspace']
     workspace = h.shift(workspace, start=start, end=end, typ=optional, people=[fixed])['workspace']
-    later = '2026-10-05T08:00:00+03:00' if kind == 'forbidden_transition' else '2026-10-04T10:30:00+03:00'
-    last = '2026-10-05T12:00:00+03:00' if kind == 'forbidden_transition' else '2026-10-04T12:00:00+03:00'
+    later = '2026-10-05T08:00:00+02:00' if kind == 'forbidden_transition' else '2026-10-04T10:30:00+02:00'
+    last = '2026-10-05T12:00:00+02:00' if kind == 'forbidden_transition' else '2026-10-04T12:00:00+02:00'
     workspace = h.shift(workspace, start=later, end=last, people=[], location=1)['workspace']
     data = h.snapshot(workspace)
     # The database may return rows in any order; make the relevant A/B/C order explicit.

@@ -138,7 +138,7 @@ def test_refused_restore_rolls_back_original_preference_and_inputs(database, req
         configure(h, wish_budget_points=0)
     else:
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-            'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00',
+            'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
             'private_reason': 'Synthetic leave after withdrawal'})
     before = stored_state(h, saved['id'])
     assert restore(h, withdrawn, status=409)['error']['code'] == code

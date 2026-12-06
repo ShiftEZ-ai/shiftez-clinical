@@ -90,7 +90,7 @@ def test_requests_batch_closure_without_reading_scheduling_policies(backend):
             row.series_snapshot = {'definition': {'close_when_all_usual_unavailable': True,
                 'default_person_ids': [h.seed['people'][0]]}}
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00',
+        'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic window'})
     policies = []
     def counted(conn, cursor, statement, parameters, context, many):

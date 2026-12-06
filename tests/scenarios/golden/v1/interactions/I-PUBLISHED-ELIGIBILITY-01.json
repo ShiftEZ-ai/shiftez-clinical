@@ -37,7 +37,7 @@
   ],
   "expect": {
     "binding_rules": ["cover"],
-    "publication": {"filled_places": 1, "starts_at": "2027-03-02T08:00:00+03:00", "ends_at": "2027-03-02T12:00:00+03:00",
+    "publication": {"filled_places": 1, "starts_at": "2027-03-02T08:00:00+02:00", "ends_at": "2027-03-02T12:00:00+02:00",
       "qualification_starts_on": "2027-03-02"},
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1}
   },

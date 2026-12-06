@@ -37,9 +37,9 @@ def test_publication_and_replacement_keep_external_official_wish_work(
         db.add(m.Publication(department_id=department.id, workspace_id=workspace.id, sequence=1,
             starts_on=workspace.starts_on, ends_on=workspace.ends_on,
             published_by=h.seed['identities']['coordinator'], fingerprint='0' * 64,
-            snapshot={'workspace': record(workspace), 'shifts': source_shifts, 'timezone': 'Asia/Riyadh'},
+            snapshot={'workspace': record(workspace), 'shifts': source_shifts, 'timezone': 'Etc/GMT-2'},
             validation=source_validation))
-    start, end = f'2026-10-{own_day:02}T08:00:00+03:00', f'2026-10-{own_day:02}T12:00:00+03:00'
+    start, end = f'2026-10-{own_day:02}T08:00:00+02:00', f'2026-10-{own_day:02}T12:00:00+02:00'
     candidate = h.shift(h.workspace('Checked official context'), start=start, end=end, people=[person])['workspace']
     assert wish_outcomes(h.snapshot(candidate))[saved['id']] == (before_points[0] / 2, 2)
     publication_id = h.publish(candidate)['publication_id']

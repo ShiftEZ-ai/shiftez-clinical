@@ -267,7 +267,7 @@ def test_live_zero_scope_requires_reason_and_keeps_the_blocking_finding(request,
             {'field': 'tags', 'op': 'any', 'values': [tag['id']]}]}}
     draft = h.shift(h.workspace('Synthetic scoped prohibition'), people=[])['workspace']
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, scope)
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     payload = {'workspace_id': draft['id'], 'assignment_type_id': h.seed['type'],
                'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
                'start': start, 'end': end, 'attributes': {},
@@ -286,8 +286,8 @@ def overtime_draft(h):
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     draft = h.shift(h.workspace('Synthetic overtime cap'), typ=duty_type['id'], people=[])['workspace']
-    draft = h.shift(draft, typ=duty_type['id'], people=[], start='2026-10-05T08:00:00+03:00',
-                    end='2026-10-05T12:00:00+03:00')['workspace']
+    draft = h.shift(draft, typ=duty_type['id'], people=[], start='2026-10-05T08:00:00+02:00',
+                    end='2026-10-05T12:00:00+02:00')['workspace']
     return draft, person
 
 
@@ -405,7 +405,7 @@ def test_late_zero_quota_is_one_obligation_in_check_generation_and_apply(h, styl
 def test_late_positive_overtime_quota_binds_a_draft_at_two(h):
     draft, person = overtime_draft(h)
     draft = h.shift(draft, typ=h.detail(draft)['shifts'][0]['assignment_type_id'], people=[],
-                    start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+                    start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     cap = h.policy({'kind': 'block_quota', 'starts_on': draft['starts_on'], 'ends_on': draft['ends_on'],
                     'metric': 'duties', 'comparison': 'maximum', 'amount': 2, 'overtime': 'only'},
                    {'person_id': person})
@@ -446,7 +446,7 @@ def test_more_specific_nonzero_live_line_cannot_loosen_zero(request, backend):
         assert [row['participant']['person_id'] for row in result['additions']] == [allowed]
     from .test_assignment_override_reason import payload
     draft = h.detail(draft)['workspace']
-    value = payload(h, draft, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    value = payload(h, draft, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     refused = h.command('coordinator', 'shift.create', {**value, 'participants': [
         {**value['participants'][0], 'person_id': capped}]}, revision=draft['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
@@ -588,7 +588,7 @@ def test_scoped_rota_adjustment_reaches_live_zero_only_for_its_person_and_dates(
         for pid in h.seed['people'][:2]:
             trial = deepcopy(data)
             shift = trial['shifts'][0]
-            start, end = f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00'
+            start, end = f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00'
             shift.update(start=start, end=end, participants=[{'id': 'synthetic-assignment', 'person_id': pid,
                 'shift_id': shift['id'], 'start': start, 'end': end, 'participation': 'staff', 'overtime': False}])
             allowed = day == '05' and pid == h.seed['people'][0]
@@ -680,7 +680,7 @@ def test_live_zero_dates_and_synchronous_edit_refusal_use_the_shared_reader(h, k
     tighten(h, source, rule, starts_on=date(2026, 10, 5), ends_on=date(2026, 10, 6))
     # The synchronous gate must refuse before any deferred full validation can run.
     worker_up(h)
-    value = payload(h, draft, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    value = payload(h, draft, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     before = h.detail(draft)
     refused = h.command('coordinator', 'shift.create', value, revision=draft['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
@@ -693,7 +693,7 @@ def test_live_zero_dates_and_synchronous_edit_refusal_use_the_shared_reader(h, k
     shift = data['shifts'][0]
     for day, blocked in [('04', False), ('05', True), ('06', False)]:
         trial = deepcopy(data)
-        start, end = f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00'
+        start, end = f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00'
         trial['shifts'] = [{**shift, 'start': start, 'end': end, 'participants': [
             {'id': 'synthetic-assignment', 'person_id': pid, 'shift_id': shift['id'],
              'start': start, 'end': end, 'participation': 'staff', 'overtime': False}]}]
@@ -744,10 +744,10 @@ def test_apply_checks_both_the_positive_and_zero_limits_in_a_live_revision(reque
     general = line(numbers={'max': {'value': 5}})
     source = approve(h, propose(h, 'duties_per_week', [general])['record'])
     draft = h.shift(h.workspace('Synthetic mixed duty limits'), people=[positive_person])['workspace']
-    draft = h.shift(draft, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00',
+    draft = h.shift(draft, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
                     people=[positive_person])['workspace']
-    positive_slot = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])
-    zero_slot = h.shift(positive_slot['workspace'], '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[])
+    positive_slot = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])
+    zero_slot = h.shift(positive_slot['workspace'], '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     draft = zero_slot['workspace']
     zero_proposal = run(h, draft, sessions=[zero_slot['shift_id']], population=group(zero_person))
     # #797 ruling 19 Nov: every late mandatory rule, positive included, binds drafts
@@ -780,13 +780,13 @@ def test_live_person_zero_preserves_captured_caps_at_check_and_apply(request, ba
         h.configure('programme_memberships', {'person_id': pid, 'programme_id': programme['id'],
                     'starts_on': '2020-01-01', 'ends_on': '2030-01-01'}, role='coordinator')
     captured = h.policy({'kind': 'max_hours', 'hours': 48})
-    slot = h.shift(h.workspace('Synthetic captured hours cap'), '2026-10-10T08:00:00+03:00',
-                   '2026-10-10T16:00:00+03:00', people=[])
+    slot = h.shift(h.workspace('Synthetic captured hours cap'), '2026-10-10T08:00:00+02:00',
+                   '2026-10-10T16:00:00+02:00', people=[])
     draft = slot['workspace']
     capped_job = run(h, draft, sessions=[slot['shift_id']], population=group(capped_person))
     zero_job = run(h, draft, sessions=[slot['shift_id']], population=group(zero_person))
     for day in range(4, 10):
-        draft = h.shift(draft, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T16:00:00+03:00',
+        draft = h.shift(draft, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T16:00:00+02:00',
                         people=[capped_person])['workspace']
 
     live = h.policy({'kind': 'max_hours', 'hours': 40}, {'programme_id': programme['id']})
@@ -826,7 +826,7 @@ def test_only_the_live_zero_quota_clamps_counts_to_policy_validity(request, back
     tighten(h, source, rule, starts_on=date(2026, 10, 5), ends_on=date(2026, 10, 6))
     draft = h.shift(h.workspace('Synthetic dated block quota'), people=[pid])['workspace']
     for day in ('05', '06'):
-        draft = h.shift(draft, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00',
+        draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00',
                         people=[pid])['workspace']
     tighten(h, source, {**rule, 'amount': 0})
     validation = evaluate(h.snapshot(draft))

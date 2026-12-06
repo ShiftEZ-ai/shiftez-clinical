@@ -28,8 +28,8 @@ def test_legacy_optional_snapshot_survives_validation_scheduling_and_cancellatio
             occurrence.data = {**occurrence.data, 'type': legacy}
     workspaces = []
     for day, end in [('2026-10-04', '2026-10-05'), ('2026-10-18', '2026-10-19')]:
-        workspace = h.shift(h.workspace(start=day, end=end), start=day+'T08:00:00+03:00',
-            end=day+'T12:00:00+03:00', people=[blocked], seed_restricted=True)['workspace']
+        workspace = h.shift(h.workspace(start=day, end=end), start=day+'T08:00:00+02:00',
+            end=day+'T12:00:00+02:00', people=[blocked], seed_restricted=True)['workspace']
         assert any(f['code'] == 'RESTRICTION' and f['person_id'] == blocked for f in workspace['validation']['findings'])
         snapshot = h.snapshot(workspace)
         assert any(f['code'] == 'RESTRICTION' and f['person_id'] == blocked for f in evaluate(snapshot)['findings'])

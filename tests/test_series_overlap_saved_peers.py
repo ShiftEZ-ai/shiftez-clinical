@@ -36,9 +36,9 @@ def test_combined_preview_and_save_retain_saved_peer_duties(series_harness, peer
         workspace = edit(h, workspace, first, participants=[{'person_id': h.seed['people'][2],
             'start': first['start'], 'end': first['end']}])
     elif peer_state == 'moved':
-        workspace = edit(h, workspace, first, start='2026-10-06T08:00:00+03:00',
-            end='2026-10-06T12:00:00+03:00', participants=[{'person_id': h.seed['people'][1],
-                'start': '2026-10-06T08:00:00+03:00', 'end': '2026-10-06T12:00:00+03:00'}])
+        workspace = edit(h, workspace, first, start='2026-10-06T08:00:00+02:00',
+            end='2026-10-06T12:00:00+02:00', participants=[{'person_id': h.seed['people'][1],
+                'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00'}])
     elif peer_state == 'cancelled':
         workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
             'shift_ids': [first['id']], 'action': 'cancel', 'reason': REASON},
@@ -90,9 +90,9 @@ def test_preview_does_not_resurrect_saved_peer_moved_outside_window(series_harne
     rows = pair(h)
     workspace = materialise(h, rows[1], h.workspace(start='2026-10-01', end='2026-11-01'))
     first = next(row for row in h.detail(workspace)['shifts'] if row['occurrence_on'] == '2026-10-05')
-    workspace = edit(h, workspace, first, start='2026-10-08T08:00:00+03:00',
-        end='2026-10-08T12:00:00+03:00', participants=[{'person_id': h.seed['people'][1],
-            'start': '2026-10-08T08:00:00+03:00', 'end': '2026-10-08T12:00:00+03:00'}])
+    workspace = edit(h, workspace, first, start='2026-10-08T08:00:00+02:00',
+        end='2026-10-08T12:00:00+02:00', participants=[{'person_id': h.seed['people'][1],
+            'start': '2026-10-08T08:00:00+02:00', 'end': '2026-10-08T12:00:00+02:00'}])
     if cancelled:
         h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
             'shift_ids': [first['id']], 'action': 'cancel', 'reason': REASON},
@@ -114,9 +114,9 @@ def test_moved_published_lineage_uses_actual_start_effective_boundary(series_har
     rows = pair(h)
     workspace = materialise(h, rows[1], h.workspace(start='2026-10-01', end='2026-11-01'))
     first = next(row for row in h.detail(workspace)['shifts'] if row['occurrence_on'] == '2026-10-05')
-    workspace = edit(h, workspace, first, start='2026-10-08T08:00:00+03:00',
-        end='2026-10-08T12:00:00+03:00', participants=[{'person_id': h.seed['people'][1],
-            'start': '2026-10-08T08:00:00+03:00', 'end': '2026-10-08T12:00:00+03:00'}])
+    workspace = edit(h, workspace, first, start='2026-10-08T08:00:00+02:00',
+        end='2026-10-08T12:00:00+02:00', participants=[{'person_id': h.seed['people'][1],
+            'start': '2026-10-08T08:00:00+02:00', 'end': '2026-10-08T12:00:00+02:00'}])
     publication = imported_publication(h, workspace)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Publication, publication).effective_until = date.fromisoformat(effective_until)
