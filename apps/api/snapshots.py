@@ -443,8 +443,9 @@ def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
     edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
+    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
     data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
-                           edit_sources=edit_sources, complete_own_shifts=for_series_expansion)
+                           edit_sources=edit_sources, **snapshot_options)
     db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
                                          'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
                                          'edit_sources': edit_sources, 'context': (workspace, department, organisation)}
