@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, new_draft, save_dialog, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, new_draft, open_rota, route_fetch, save_dialog, sign_in  # noqa: F401
 from .test_publish_revised_mandatory import revise
 
 pytestmark = pytest.mark.browser
@@ -114,4 +114,85 @@ def test_earlier_draft_for_checks_can_be_saved_and_cleared(browser, live_server,
         save_dialog(edit, 'Save')
         assert h.detail(later)['workspace']['context_draft_id'] is None
     finally:
+        context.close()
+
+
+def test_failed_baseline_drift_check_stays_visible_and_retry_sends_a_fresh_read(browser, live_server, h):
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'})
+    draft = h.shift(h.workspace('Drift retry draft'))['workspace']
+    h.lifecycle(draft, 'validate')
+    revise(h, policy, 1, field='maximum')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    attempts = []
+
+    def drift_route(route):
+        attempts.append(route.request.url)
+        if len(attempts) == 1:
+            return route.fulfill(status=500, json={'error': {'code': 'TEMPORARY_FAILURE', 'message': 'Temporary drift read failure'}})
+        response = route_fetch(route)
+        return route.fulfill(response=response)
+
+    try:
+        page.route(re.compile(r".*/api/workspaces/" + re.escape(draft['id']) + r"/baseline/refresh-preview$"), drift_route)
+        open_rota(page, draft['id'])
+        bar = page.locator('.planner-bar')
+        failure = bar.locator('.baseline-drift.read-failed')
+        expect(failure).to_be_visible()
+        expect(failure).to_have_attribute('role', 'alert')
+        expect(failure).to_contain_text('Couldn’t check department changes.')
+        drift_button = bar.get_by_role('button', name=re.compile(r'^\d+ department changes? since this draft was created$'))
+        expect(drift_button).to_have_count(0)
+        assert len(attempts) == 1
+
+        # Redrawing the schedule keeps the explicit failure instead of treating it as no changes.
+        page.get_by_role('button', name='Next week', exact=True).click()
+        expect(failure).to_be_visible()
+        expect(drift_button).to_have_count(0)
+        assert len(attempts) == 1
+
+        retry = failure.get_by_role('button', name='Retry checking department changes', exact=True)
+        expect(retry).to_be_visible()
+        with page.expect_request(re.compile(r".*/api/workspaces/" + re.escape(draft['id']) + r"/baseline/refresh-preview$")):
+            retry.click()
+
+        expect(failure).to_have_count(0)
+        expect(bar.get_by_role('button', name=re.compile(r'^1 department change since this draft was created$'))).to_be_visible()
+        assert len(attempts) == 2
+
+        drift_button.click()
+        expect(page.get_by_role('dialog', name='Refresh draft baseline', exact=True)).to_be_visible()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_failed_baseline_drift_retry_clears_error_when_no_department_changes_exist(browser, live_server, h):
+    draft = h.shift(h.workspace('Clean drift retry draft'))['workspace']
+    h.lifecycle(draft, 'validate')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    attempts = []
+
+    def drift_route(route):
+        attempts.append(route.request.url)
+        if len(attempts) == 1:
+            return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Drift service busy'}})
+        response = route_fetch(route)
+        return route.fulfill(response=response)
+
+    try:
+        page.route(re.compile(r".*/api/workspaces/" + re.escape(draft['id']) + r"/baseline/refresh-preview$"), drift_route)
+        open_rota(page, draft['id'])
+        bar = page.locator('.planner-bar')
+        failure = bar.locator('.baseline-drift.read-failed')
+        expect(failure).to_be_visible()
+        assert len(attempts) == 1
+
+        with page.expect_request(re.compile(r".*/api/workspaces/" + re.escape(draft['id']) + r"/baseline/refresh-preview$")):
+            failure.get_by_role('button', name='Retry checking department changes', exact=True).click()
+
+        expect(failure).to_have_count(0)
+        expect(bar.get_by_role('button', name=re.compile(r'department change'))).to_have_count(0)
+        assert len(attempts) == 2
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
