@@ -2049,6 +2049,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     from packages.domain.cp_sat import generate as scheduler
                     from .generation_preparation import candidate_evidence_for_followup
                     candidate_evidence = candidate_evidence_for_followup(engine, claim)
+                    prior_attempts = (claim.get('search_control') or {}).get('attempts_before_requeue', 0)
+                    recovering_checkpoint = claim['attempt'] - prior_attempts > 1
                     if claim.get('resume_state') is not None:
                         claim['resume_state'] = {**claim['resume_state'], 'checkpoint': claim.get('resume_checkpoint') or {}}
                 run_options = claim["input"].get('generation_options') or {}
@@ -2062,7 +2064,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'checkpoint': checkpoint, 'search_control': search_control,
                                         'close_search': close_search,
                                         '_diagnostic_continuation': diagnostic_continuation,
-                                        '_candidate_evidence': candidate_evidence} if native_cp_sat else {}), **diagnostic)
+                                        '_candidate_evidence': candidate_evidence,
+                                        '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
                 result = review_allocation_quality(claim['input'], result)

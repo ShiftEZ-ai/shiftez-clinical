@@ -102,7 +102,7 @@ def _required_coverage_deficit(validation):
 def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, cancelled=None, feasibility_only=False, diagnostic_proposal=False,
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
-             _diagnostic_continuation=False, _candidate_evidence=None, _control=None):
+             _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -153,7 +153,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             result, final_checkpoint = _generate(
                 snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
                 deterministic, _on_model, _on_objectives, resume_state, checkpoint, _diagnostic_continuation,
-                _candidate_evidence)
+                _candidate_evidence, recovering_checkpoint=_recovering_checkpoint)
         if (not feasibility_only and '_minimum_repair_people' not in snapshot
                 and '_group_witness_population' not in snapshot and snapshot.get('lookahead') != 'coupled'
                 and result['status'] == 'candidate_with_gaps' and control.stop_reason in {'slice_limit', 'time_limit'}):
@@ -2184,7 +2184,8 @@ def valid_decision_prefix(model, hint, size, *, check=None):
 
 
 def _generate(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal,
-              deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None, _diagnostic_continuation=False, _candidate_evidence=None):
+              deterministic=False, _on_model=None, _on_objectives=None, resume_state=None, checkpoint=None,
+              _diagnostic_continuation=False, _candidate_evidence=None, *, recovering_checkpoint=False):
     from .solver_resume import checkpoint_strict_conflict, resume_key, prepared_state, restore, decompress_state
     def check_resume():
         # Stop must restore an incumbent for score completion; cancellation must avoid decoding it.
@@ -2280,10 +2281,13 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
     has_solution = state.get('has_solution', bool(hint))
     saved_pairs = saved_assignment_pairs() if not has_solution else set()
     saved_staffing = saved_pairs if not (feasibility_only or diagnostic_proposal) else set()
-    # Keep the fixed-only completion path when the repair has no movable saved staffing or shortfalls to correct.
-    needs_repair = (not saved_staffing.isdisjoint(prepared['decisions'])
-                    or bool(prepared['repair_shortfalls']) and not saved_staffing.isdisjoint(prepared['choices']))
-    repair_fixations = saved_assignment_choices(saved_pairs) if saved_pairs and not needs_repair else None
+    needs_repair = bool(saved_staffing) and (
+        not saved_staffing.isdisjoint(prepared['decisions'])
+        or bool(prepared['repair_shortfalls']) and not saved_staffing.isdisjoint(prepared['choices'])
+    )
+    # A lease retry first tries to complete the exact saved placement, even if a previous attempt rebuilt its model.
+    checkpoint_fixations = (saved_assignment_choices(saved_pairs)
+                            if saved_pairs and (recovering_checkpoint or not needs_repair) else None)
     if needs_repair:
         hint_saved_assignments(saved_staffing)
 
@@ -2336,7 +2340,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         control.flush_checkpoint_solution = flush_incumbent
     result = _search(snapshot, time_budget_seconds, workers, control, options, feasibility_only,
                      diagnostic_proposal, deterministic, hint=hint, has_solution=has_solution,
-                     repair_fixations=repair_fixations,
+                     checkpoint_fixations=checkpoint_fixations,
                      hint_verified=state.get('provisional') is False,
                      confirmed_hint=(confirmed or {}).get('hint'),
                      saved_staffing=saved_staffing,
@@ -2384,7 +2388,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, record_strict_attempts=False, score_program=None,
-            hint_verified=False, confirmed_hint=None, repair_fixations=None, saved_staffing=()):
+            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
     from .score import publication_baseline, schedule_score
     if not deterministic:
@@ -2500,12 +2504,20 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 f"Skipped later stages after {stage_label(names[coverage_tier])}: "
                 f"{', '.join(skipped)} were not run because coverage was not proven.")
 
-    def complete_score(fixations):
+    def constrain_shortfalls(candidate_model):
+        # The seed must carry the actual shortfall even if the next optimization times out.
+        for index, gaps in repair_shortfalls.items():
+            control.check()
+            candidate_model.add_max_equality(candidate_model.get_int_var_from_proto_index(index), [0, *gaps])
+
+    def complete_score(fixations, *, measure_shortfalls=False):
         """Evaluate derived score variables at fixed coverage decisions, keeping a valid full-model hint."""
         control.check()
         completed = model.clone()
         completed.clear_objective()
         completed.clear_hints()
+        if measure_shortfalls:
+            constrain_shortfalls(completed)
         for offset, (index, value) in enumerate(fixations):
             if offset % 1000 == 0:
                 control.check()
@@ -2549,14 +2561,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         return found
 
     compiled_score_complete = True
-    if has_solution or (repair_fixations is not None and not control.stopped):
+    if has_solution or (checkpoint_fixations is not None and not control.stopped):
         if has_solution and (not isinstance(hint, (list, tuple)) or len(hint) != score_variable_start):
             return {**result, 'status': 'translation_error', 'weighted_status': 'UNKNOWN',
                     'message': 'The saved solution no longer satisfies its prepared model.'}
         if available_search() <= 0:
             control.stage('scoring')
         evaluator, completion_status = complete_score(
-            enumerate(hint) if has_solution else sorted(repair_fixations.items()))
+            enumerate(hint) if has_solution else sorted(checkpoint_fixations.items()),
+            measure_shortfalls=not has_solution and bool(saved_staffing))
         if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             solver = evaluator
             values, pairs, overtime_values, lead_values = keep_incumbent()
@@ -2568,7 +2581,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if has_solution:
                 return {**result, 'status': 'translation_error', 'weighted_status': 'UNKNOWN',
                         'message': 'The saved solution no longer satisfies its prepared model.'}
-            # Assignment pairs from a rebuilt model are advisory. Search without their fixations.
+            # Rebuilt assignment pairs can still seed repair or broader search after their fixations are released.
         else:
             return {**result, 'status': 'model_invalid' if completion_status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'weighted_status': 'UNKNOWN',
@@ -2579,10 +2592,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         repair = model.clone()
         repair.clear_objective()
         repair.clear_hints()
-        # The seed must carry the actual shortfall even if the next optimization times out.
-        for index, gaps in repair_shortfalls.items():
-            control.check()
-            repair.add_max_equality(repair.get_int_var_from_proto_index(index), [0, *gaps])
+        constrain_shortfalls(repair)
         variables = repair.proto.variables
         saved_duties = {sid for sid, _ in saved_staffing}
         for shift in shifts:

@@ -109,7 +109,9 @@ def test_allocation_tries_another_supervisor_when_first_has_a_scoped_limit(h):
 
 
 @pytest.mark.parametrize('stop_after_repair', [False, True])
-def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, monkeypatch, stop_after_repair):
+@pytest.mark.parametrize('recovering_checkpoint', [False, True], ids=['repair', 'lease-retry'])
+def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(
+        h, monkeypatch, stop_after_repair, recovering_checkpoint):
     first, supervisor, next_trainee = h.seed['people']
     rank = h.seed['trainee_category']
     for trainee in (first, next_trainee):
@@ -133,7 +135,7 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
     before = copy.deepcopy(current)
 
     run = SolverControl.solve
-    probes = []
+    completions, probes = [], []
     controls, checkpoints = {}, []
 
     def observe(control, solver, model, tier):
@@ -148,6 +150,8 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
 
             monkeypatch.setattr(solver, 'solve', solve_and_stop)
         status = run(control, solver, model, tier)
+        if tier is None:
+            completions.append(status)
         if tier == 'repair':
             assert solver.parameters.max_deterministic_time == 2.5
             assert solver.parameters.max_time_in_seconds == 110
@@ -156,7 +160,9 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(h, m
 
     monkeypatch.setattr(SolverControl, 'solve', observe)
     result = solve(current, 5, deterministic=True, resume_state=saved,
-                   search_control=lambda: controls, checkpoint=lambda state: checkpoints.append(copy.deepcopy(state)))
+                   search_control=lambda: controls, checkpoint=lambda state: checkpoints.append(copy.deepcopy(state)),
+                   _recovering_checkpoint=recovering_checkpoint)
+    assert completions == ([cp_model.INFEASIBLE] if recovering_checkpoint else [])
     assert len(probes) == 1 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     if stop_after_repair:
         assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE', result

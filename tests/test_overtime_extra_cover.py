@@ -52,17 +52,19 @@ def test_contract_defaults_and_supported_unfilled_choices():
         TypeDefinition(extra_cover_unfilled='ignore')
 
 
-def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch):
+@pytest.mark.parametrize('recovering_checkpoint', [False, True], ids=['repair', 'lease-retry'])
+def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch, recovering_checkpoint):
     typ = extra_type(h, requirements=[{'minimum': 1, 'target': 2, 'maximum': 2}])['id']
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person, 'assignment_type_id': typ}, severity='advisory')
     data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[])['workspace'])
     [shift] = data['shifts']
     saved = {'checkpoint_assignments': [[shift['id'], person]]}
-    run, timed_out = SolverControl.solve, []
+    run, seed_tiers, timed_out = SolverControl.solve, [], []
 
     def solve(control, solver, model, tier):
-        if tier == 'repair':
+        if tier in ('repair', None):
+            seed_tiers.append(tier)
             pressure = model.clone()
             counters = [pressure.get_int_var_from_proto_index(index)
                         for index, variable in enumerate(pressure.proto.variables)
@@ -76,7 +78,9 @@ def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h,
         return cp_model.UNKNOWN
 
     monkeypatch.setattr(SolverControl, 'solve', solve)
-    result = cp_sat_generate(data, 5, deterministic=True, resume_state=saved)
+    result = cp_sat_generate(data, 5, deterministic=True, resume_state=saved,
+                             _recovering_checkpoint=recovering_checkpoint)
+    assert seed_tiers == [None if recovering_checkpoint else 'repair']
     assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
     assert [row['participant']['person_id'] for row in result['additions']] == [person]
     rows = {row['name']: row for row in result['objectives']}
