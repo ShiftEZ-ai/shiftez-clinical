@@ -189,6 +189,21 @@ def test_fractional_prorated_target_override_round_trips_and_undo_restores_calcu
     assert next(row for row in undone['validation']['quota_report']['rows'] if row['policy_id'] == target['id'])['amount'] == 4
 
 
+def test_quota_report_keeps_retained_policy_rows_renderable():
+    """Published quota evidence may outlive the active policy row."""
+    from .test_schedule_score import data, shift
+
+    source = data([shift('s1', 1, ['a'])])
+    row = {'policy_id': 'retired-policy', 'policy_name': 'Retired target', 'person_id': 'a',
+           'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+           'comparison': 'target', 'status': 'below', 'actual': 0, 'amount': 1,
+           'strength': 'medium', 'balance_between_people': True}
+    result = quota_goal_reports(source, {'rows': [row]})
+
+    assert result[0]['policy_id'] == 'retired-policy'
+    assert result[0]['audience_label'] == 'Configured group'
+
+
 @pytest.mark.parametrize('has_policy, label', [(False, 'Retired target'), (True, 'Current policy name')])
 def test_quota_report_and_finding_keep_the_policy_label(has_policy, label):
     from .test_engine_fairness_review import A, duty, world
