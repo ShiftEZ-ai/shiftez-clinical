@@ -398,7 +398,7 @@ def test_rule_line_numbers_carry_contract_unit_and_days_stay_one_line(browser, l
     (Sun–Sat) stay on one line without wrapping mid-range."""
     flag(h, legacy=False)
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}}, weekdays=list(range(7)))])
-    v2_rule(h, 'days_off_together', [line({'min': {'value': 20, 'level': 'medium'}}, weekdays=list(range(7)))])
+    v2_rule(h, 'days_off_together', [line({'min': {'value': 2, 'level': 'medium'}}, weekdays=list(range(7)))])
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         for rule_id, unit in (('duty_spacing', 'hours'), ('days_off_together', 'days')):

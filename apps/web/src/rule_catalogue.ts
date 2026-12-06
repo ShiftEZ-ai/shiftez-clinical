@@ -1767,9 +1767,11 @@ export function columnUnit(e:Pick<RuleCatalogueEntry,'unit'|'measures'|'numbers'
   const fields=[...new Set((e.numbers[k]||[]).map(s=>s.field).filter((f):f is string=>!!f&&f in ONE))];
   return fields.length===1?fields[0]:'';
 }
-/** Keep short weekday ranges ("Sun–Sat", "Mon–Fri") unbroken on one line, while letting a trailing condition wrap. */
-const whenCell=(text:string)=>{const at=text.indexOf(' · ');
-  return at<0?el('span',{class:'rc-days-nowrap',title:text},text):el('span',{title:text},el('span',{class:'rc-days-nowrap'},text.slice(0,at)),text.slice(at));};
+/** Keep short weekday ranges ("Sun–Sat", "Mon–Fri") unbroken on one line, while letting comma-separated day lists
+ *  and trailing conditions wrap when the Days column is wrapped. */
+const whenCell=(text:string)=>{const at=text.indexOf(' · '),head=at<0?text:text.slice(0,at),tail=at<0?'':text.slice(at);
+  if(!head.includes(','))return tail?el('span',{title:text},el('span',{class:'rc-days-nowrap'},head),tail):el('span',{class:'rc-days-nowrap',title:text},head);
+  return el('span',{title:text},text);};
 export const NUMBER_LABELS:Record<string,string>={min:'Min',max:'Max',target:'Target',priority:'Priority',session_priority:'Session priority',lead_priority:'Lead priority',apply:'Applies'};
 /** One number of a line: its own ("3!"), "None", inherited ("2↰") or "—". */
 /** One number of a line in a table cell: its own ("3"), "None", inherited ("2↰") or "—", with its strength. */
@@ -2117,7 +2119,7 @@ function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],n
       el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l),
         wasText(numberWords(l,applied),was&&numberWords(was,e.applied_strengths?.[was.id])),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):''),
-      el('td',{class:'rc-col-narrow'},el('span',{class:'rc-days-nowrap'},daysText(l)),t(daysText)),
+      el('td',{class:'rc-col-narrow'},whenCell(daysText(l)),t(daysText)),
       el('td',{},validNode(l),t(validText)));};
   // A large proposal (a move into the catalogue) lists its first 20 changes, the rest on request.
   const LIMIT=20,first=changes.slice(0,LIMIT),later=changes.slice(LIMIT);

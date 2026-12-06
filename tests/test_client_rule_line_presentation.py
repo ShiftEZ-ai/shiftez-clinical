@@ -210,7 +210,7 @@ def test_column_unit_and_inherited_unit_words_read_contract_metadata(client_modu
           workload: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit'), 'max'),
           people: m.columnUnit(g.RULE_CATALOGUE_V2.find(e=>e.id==='people_per_session'), 'min'),
           inheritedOne: m.unitWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='days_off_together'), {numbers:{}}, {min:{value:1,from:'l0'}}),
-          inheritedMany: m.unitWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='days_off_together'), {numbers:{}}, {min:{value:20,from:'l0'}}),
+          inheritedMany: m.unitWords(g.RULE_CATALOGUE_V2.find(e=>e.id==='days_off_together'), {numbers:{}}, {min:{value:2,from:'l0'}}),
         })""",
         {},
     )
