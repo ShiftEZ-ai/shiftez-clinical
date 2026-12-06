@@ -111,6 +111,10 @@ def sync_person(db, actor, person, reason, *, created=False):
     for key, name in names.items():
         tag = tags.get(key)
         if tag is None:
+            if db.info.get('bulk') and any(
+                    isinstance(other, m.Tag) and other.department_id == actor.department_id
+                    and other.name.lower() == key for other in db.deleted):
+                db.flush()
             tag = m.Tag(department_id=actor.department_id, name=name, colour="", description="", labels=["people"], active=True)
             db.add(tag)
             history(db, actor, "tags", tag, reason)
@@ -130,6 +134,10 @@ def sync_person(db, actor, person, reason, *, created=False):
 
 
 def add_member(db, actor, tag, kind, member_id, reason, *, created_with_person_id=None, created_with_tag_id=None):
+    if db.info.get('bulk') and any(
+            isinstance(other, m.TagMember) and other.tag_id == tag.id
+            and other.kind == kind and other.member_id == member_id for other in db.deleted):
+        db.flush()
     row = m.TagMember(department_id=actor.department_id, tag_id=tag.id, kind=kind, member_id=member_id)
     db.add(row)
     provenance = {key: value for key, value in (("created_with_person_id", created_with_person_id),

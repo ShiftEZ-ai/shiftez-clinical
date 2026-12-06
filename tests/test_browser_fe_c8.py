@@ -205,6 +205,31 @@ def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(brow
         context.close()
 
 
+def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_server, h):
+    """Issue 1389: the top bar shows the approved rota (Approved, Publish…, no Approve rota) from the approval's own
+    reply, together with the confirmation; it never waits for the rota to be read again (held unanswered here)."""
+    w = h.lifecycle(h.shift(h.workspace('Approval top bar (test)'))['workspace'], 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        navigate(page, 'planner/' + w['id'])
+        bar = page.locator('.planner-bar').first
+        expect(bar.locator('.rota-status').first).to_contain_text('Waiting for approval')
+        bar.get_by_role('button', name='Approve rota', exact=True).click()
+        form = page.get_by_role('dialog', name='Approve rota', exact=True)
+        form.get_by_label('Note', exact=True).fill('Independent review')
+        # From here no read of this rota is answered: what the page shows comes from the approval's reply alone.
+        page.route(lambda url: f"/api/workspaces/{w['id']}?" in url or f"/api/workspaces/{w['id']}/parts" in url, lambda route: None)
+        form.get_by_role('button', name='Approve rota', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
+        expect(form).to_have_count(0)
+        expect(bar.locator('.rota-status').first).to_contain_text('Approved')
+        expect(bar.get_by_role('button', name='Publish…')).to_be_visible()
+        expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live_server, h):
     """SW3-D-16: a person line whose reach count is 0 (counted over its dates) still reads "<name>: at most …", never
     "No one" (which read as a line for nobody)."""
@@ -299,12 +324,12 @@ def test_ending_an_upcoming_rank_starts_from_its_first_day(browser, live_server,
 
 
 def test_withdrawing_an_upcoming_rank_previews_published_and_draft_duties(browser, live_server, h):
-    from .test_browser_person_profile import person, open_person, section
+    from .test_browser_person_profile import open_person, section
     from .test_catalogue_preview import rank_cover_fixture
 
     ident, _, _ = rank_cover_fixture(h)
-    p = person(h)
-    cat = h.get('coordinator', '/api/catalogues')
+    cat = h.get('coordinator', '/api/catalogues?people_scope=department')
+    p = next(p for p in cat['people'] if p['id'] == h.seed['people'][0])
     rank = next(r for r in cat['memberships'] if r['id'] == ident)
     name = next(r['name'] for r in cat['categories'] if r['id'] == rank['category_id'])
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)

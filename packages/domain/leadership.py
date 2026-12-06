@@ -417,19 +417,37 @@ def _duty_lead_order(data, shift, boundary_inputs):
         lead = summary(data, shift, a, b)
         pool, orders = lead_order(data, shift, a, b, rule_coverage_people(data, shift, a, b), lead)
         for requirement, groups in orders:
-            yield a, b, requirement, pool, first_eligible_group(groups)
+            yield a, b, requirement, pool, groups
+
+
+def ordered_group_memberships(data, shift):
+    """First eligible group spans by line and attendee in a cover comparison context."""
+    memberships = {}
+    for start, end, requirement, _, groups in _duty_lead_order(data, shift, data.get('_cover_role_boundaries')):
+        _, policy_id, _, line_id, line_index, slot = requirement_key(requirement)
+        line = (policy_id, line_id if line_id is not None else line_index, slot)
+        for index, group in enumerate(groups):
+            for pid in group:
+                spans = memberships.setdefault((line, pid, index), [])
+                # A boundary where the group stays the same does not change the comparison.
+                if spans and spans[-1][1] >= start:
+                    spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+                else:
+                    spans.append((start, end))
+    return memberships
 
 
 def outside_selected_group(data, shift, *, boundary_inputs):
     """Eligible people whose lead flag would violate an ordered line on at least one interval."""
-    return {pid for _, _, _, pool, selected in _duty_lead_order(data, shift, boundary_inputs)
-            for pid in pool - selected}
+    return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs)
+            for pid in pool - first_eligible_group(groups)}
 
 
 def proposed_order_failures(data, shift, *, boundary_inputs=None):
     """Ordered lines each attendee could not lead under the proposed participation."""
     failures = {}
-    for a, b, requirement, _, selected in _duty_lead_order(data, shift, boundary_inputs):
+    for a, b, requirement, _, groups in _duty_lead_order(data, shift, boundary_inputs):
+        selected = first_eligible_group(groups)
         for participant in shift['participants']:
             pid = participant['person_id']
             if pid not in selected and any(lo <= a and b <= hi for lo, hi in presence_intervals(participant)):

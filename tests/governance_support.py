@@ -41,6 +41,12 @@ def add_department_people(h, db, people):
         reason="Synthetic fixture affiliation") for row in rows)
 
 
+def add_current_rank(h, *person_ids):
+    for person_id in person_ids:
+        h.command("coordinator", "membership.create", {
+            "person_id": person_id, "category_id": h.seed["category"], "starts_on": "2020-01-01"})
+
+
 def retirement_vote(h, row, reason, *, department=None):
     role = "retirement_approver"
     if role not in h.seed["identities"]:
