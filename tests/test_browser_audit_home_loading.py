@@ -14,8 +14,8 @@ pytestmark = pytest.mark.browser
 def test_home_retains_calendar_answer_before_mount(browser, live_server, h, calendar_fails):
     day = local_today() + timedelta(days=1)
     workspace = h.workspace("Home loading audit", day.isoformat(), (day + timedelta(days=7)).isoformat())
-    workspace = h.shift(workspace, start=f"{day.isoformat()}T08:00:00+03:00",
-                        end=f"{day.isoformat()}T12:00:00+03:00")["workspace"]
+    workspace = h.shift(workspace, start=f"{day.isoformat()}T08:00:00+02:00",
+                        end=f"{day.isoformat()}T12:00:00+02:00")["workspace"]
     h.publish(workspace)
     context, page = sign_in(browser, live_server, "staff")
     home, calendar = [], []

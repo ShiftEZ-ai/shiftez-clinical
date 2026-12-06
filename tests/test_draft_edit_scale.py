@@ -51,7 +51,7 @@ def department_draft(h, people_count=150, per_day=16, days=31, person_rules=40, 
         for day in range(days):
             on = first + timedelta(days=day)
             for k in range(per_day):
-                hours = [(5, 9), (10, 14), (17, 20)][k % 3]  # UTC; Riyadh is +3
+                hours = [(6, 10), (11, 15), (18, 21)][k % 3]  # UTC hours for the fixed test zone
                 start = datetime(on.year, on.month, on.day, hours[0], tzinfo=timezone.utc)
                 end = datetime(on.year, on.month, on.day, hours[1], tzinfo=timezone.utc)
                 shift = m.Shift(id=f'{w["id"][:8]}-{day}-{k}', workspace_id=w['id'], assignment_type_id=typ.id, type_revision=typ.revision,
@@ -69,7 +69,7 @@ def department_draft(h, people_count=150, per_day=16, days=31, person_rules=40, 
         for person in people:
             for day in range(days):
                 if rng.random() < leave_rate:
-                    on = datetime.combine(first + timedelta(days=day), datetime.min.time(), timezone.utc) - timedelta(hours=3)
+                    on = datetime.combine(first + timedelta(days=day), datetime.min.time(), timezone.utc) - timedelta(hours=2)
                     db.add(m.Availability(person_id=person, department_id=s['department_id'], kind='recorded_leave', private_reason='Leave',
                                           recorded_by=s['identities']['coordinator'], start=on, end=on + timedelta(days=1)))
     return h.lifecycle(w, 'validate')['workspace'], people
@@ -254,7 +254,7 @@ def test_cancel_actions_are_stable_after_undo_and_use_the_current_workspace_revi
     action = next(action for shift in before for conflict in shift['double_booking_conflicts']
                   for action in conflict['cancel_actions'] if action['side'] == 'this')
     assert action['kind'] == 'shift.action' and not action.get('expected_revision')
-    changed = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    changed = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     restored = h.command('coordinator', 'workspace.undo', {'reason': 'Restore synthetic sessions'},
                          changed['id'], changed['revision'])['workspace']
     assert restored['revision'] > workspace['revision']

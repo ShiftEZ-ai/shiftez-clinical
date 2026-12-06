@@ -231,7 +231,7 @@ def test_capability_shortage_uses_distinct_people_and_dated_grants(h):
     people = h.seed['people'][:2]
     data['people'] = {pid: data['people'][pid] for pid in people}
     shift = data['shifts'][0]
-    shift.update(start='2026-10-04T22:00:00+03:00', end='2026-10-05T02:00:00+03:00')
+    shift.update(start='2026-10-04T22:00:00+02:00', end='2026-10-05T02:00:00+02:00')
     capability = h.seed['capability']
     shift['type_snapshot']['definition']['requirements'][0]['capabilities'] = [{'capability_id': capability, 'minimum': 1}]
     template = next(g for g in data['grants'] if g['capability_id'] == capability)
@@ -242,7 +242,7 @@ def test_capability_shortage_uses_distinct_people_and_dated_grants(h):
     data['grants'][1]['starts_on'] = '2026-10-06'
     proof, = direct_coverage_shortages(data, [], {shift['id']})
     assert proof['code'] == 'INSUFFICIENT_CAPABILITY_CANDIDATES'
-    assert aware(proof['start']) == aware('2026-10-05T00:00:00+03:00')
+    assert aware(proof['start']) == aware('2026-10-05T00:00:00+02:00')
     assert proof['required'] == 1 and proof['available_upper_bound'] == 0
     assert len(proof['candidates']) == 2
     assert proof['capability_id'] == capability

@@ -131,7 +131,7 @@ def test_common_capacity_compares_demand_and_retains_issued_membership(h):
 
 def test_identical_n_drafts_share_every_score_component_and_persist_snapshot(h):
     source = imported(h)
-    source = h.shift(source, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    source = h.shift(source, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                      people=[h.seed['people'][1]])['workspace']
     wish = h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': '2026-10-04',
         'last_day': '2026-10-04', 'kind': 'prefer_off', 'points': 1})['wish']
@@ -233,7 +233,7 @@ def test_common_publication_baseline_maps_clones_without_seeding_its_people(h):
 def test_baseline_reports_partial_or_unavailable_mapping_without_inventing_stability():
     row = {'id': 'one', 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {},
            'location_id': 'place', 'attributes': {}, 'cancelled': False, 'service_ids': [],
-           'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00', 'participants': []}
+           'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'participants': []}
     details = {}
     assert benchmark._mapped_baseline([row, {**row, 'id': 'two'}], [{**row, 'id': 'published'}], details) is None
     assert details == {'state': 'unavailable', 'matched_sessions': 0, 'unmatched_sessions': 0, 'ambiguous_sessions': 1}
@@ -436,7 +436,7 @@ def test_benchmark_keeps_lead_only_gap_blocking_without_counting_an_open_seat(h)
     source = h.workspace('Imported lead benchmark fixture')
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, source['id']).origin = 'import'
-    source = h.shift(source, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    source = h.shift(source, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                     typ=typ, people=h.seed['people'][:2])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         report = benchmark.compare(db, actor(h), command('score_check.benchmark',

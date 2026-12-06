@@ -15,7 +15,7 @@ pytestmark = pytest.mark.browser
 def test_versions_are_named_by_rota_and_dates_and_superseded_is_marked(browser, live_server, h):
     one = h.publish(h.shift(h.workspace('Fictional first rota'))['workspace'])
     amended = h.workspace('Fictional amended rota', base=one['publication_id'])
-    h.publish(h.shift(amended, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace'])
+    h.publish(h.shift(amended, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace'])
     pubs = h.get('coordinator', '/api/publications')['publications']
     old = next(p for p in pubs if not p['current'])
     context, page = sign_in(browser, live_server, 'coordinator')

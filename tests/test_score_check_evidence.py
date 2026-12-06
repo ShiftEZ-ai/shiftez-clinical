@@ -117,10 +117,10 @@ def test_ambiguous_tabular_cell_never_applies_its_original_assignment_without_a_
     saved = change(h, batch, 'save')
     shifts = h.detail(saved['workspace'])['shifts']
     assert len(shifts) == (2 if action == 'resolve' else 1)
-    assert any(shift['start'].startswith('2026-10-05T05:00:00') for shift in shifts)
-    assert not any(shift['start'].startswith('2026-10-04T05:00:00') for shift in shifts)
+    assert any(shift['start'].startswith('2026-10-05T06:00:00') for shift in shifts)
+    assert not any(shift['start'].startswith('2026-10-04T06:00:00') for shift in shifts)
     if action == 'resolve':
-        assert any(shift['start'].startswith('2026-10-04T10:00:00') for shift in shifts)
+        assert any(shift['start'].startswith('2026-10-04T11:00:00') for shift in shifts)
 
 
 def test_editing_period_requires_new_missing_staff_acknowledgements(h):

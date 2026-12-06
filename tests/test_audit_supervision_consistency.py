@@ -62,7 +62,7 @@ def test_current_supervision_after_publication_preserves_issued_evidence(h):
         "definition": {"requirements": [], "supervision": {
             "trainee_category_ids": [h.seed["trainee_category"]], "capability_id": h.seed["supervisor_capability"],
             "trainees_per_supervisor": 1, "require_pairing": True}}})["record"]
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     workspace = h.shift(h.workspace(), typ=typ["id"], people=[
         {"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"},
         {"person_id": trainee, "start": start, "end": end, "participation": "trainee",
@@ -115,9 +115,9 @@ def test_supervision_reach_matches_safe_windows_and_named_counts(h, maximum, com
     data["focus_ids"] = [shift["id"]]
     start, end = aware(shift["start"]), aware(shift["end"])
     if commitment == "before":
-        independent.update(start="2026-10-04T06:00:00+03:00", end=shift["start"])
+        independent.update(start="2026-10-04T06:00:00+02:00", end=shift["start"])
     elif commitment == "after":
-        independent.update(start=shift["end"], end="2026-10-04T14:00:00+03:00")
+        independent.update(start=shift["end"], end="2026-10-04T14:00:00+02:00")
     elif commitment == "full":
         independent.update(start=shift["start"], end=shift["end"])
     elif commitment == "cancelled":

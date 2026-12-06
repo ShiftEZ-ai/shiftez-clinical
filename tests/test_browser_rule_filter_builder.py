@@ -31,7 +31,7 @@ def rota_this_week(h):
     w = h.workspace('Reach fixture', (day - timedelta(days=7)).isoformat(), (day + timedelta(days=14)).isoformat())
     a, b, _ = h.seed['people']
     for (start, end), service in ((('08', '12'), 0), (('13', '17'), 1)):  # today: this week whatever the weekday
-        w = h.shift(w, f'{day}T{start}:00:00+03:00', f'{day}T{end}:00:00+03:00', people=[a, b] if service == 0 else [a], service=service)['workspace']
+        w = h.shift(w, f'{day}T{start}:00:00+02:00', f'{day}T{end}:00:00+02:00', people=[a, b] if service == 0 else [a], service=service)['workspace']
     return w
 
 

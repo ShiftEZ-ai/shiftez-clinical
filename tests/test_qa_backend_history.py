@@ -14,7 +14,7 @@ from packages.domain.rota_summary import normalized_check
 def test_historical_leave_check_agrees_in_detail_health_summary_and_resolution(h, old_fingerprint):
     workspace = h.shift(h.workspace())['workspace']
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Private'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Private'})
     workspace = h.lifecycle(workspace, 'validate')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         stored = db.get(m.Workspace, workspace['id'])
@@ -76,7 +76,7 @@ def test_normalized_check_preserves_compact_counts_and_unknown_coverage():
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('field,value,label', [('fixed', True, 'Fixed assignment'), ('overtime', True, 'Overtime'),
-    ('start', '2026-10-04T09:00:00+03:00', 'Assignment start')])
+    ('start', '2026-10-04T09:00:00+02:00', 'Assignment start')])
 def test_session_history_tracks_assignment_fields_without_private_provenance(request, database, field, value, label):
     from packages.contracts import schemas as s
     from .test_series_reconciliation import edit
@@ -88,7 +88,7 @@ def test_session_history_tracks_assignment_fields_without_private_provenance(req
     updated[field] = value
     changes = {'participants': [updated], 'override_reason': 'Synthetic private assignment explanation'}
     if field == 'start':
-        updated['end'] = '2026-10-04T13:00:00+03:00'
+        updated['end'] = '2026-10-04T13:00:00+02:00'
         changes.update(start=updated['start'], end=updated['end'])
     w = edit(h, w, shift, **changes)
     url = f"/api/workspaces/{w['id']}/shifts/{shift['id']}/history"

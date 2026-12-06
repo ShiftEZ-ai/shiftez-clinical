@@ -364,7 +364,7 @@ def test_a_mandatory_line_blocking_a_draft_opens_resolve_issues(browser, live_se
     b = h.seed['people'][1]
     w = h.workspace(start='2026-10-04', end='2026-10-11')
     for day in ('05', '06'):
-        w = h.shift(w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[b])['workspace']
+        w = h.shift(w, f'2026-10-{day}T08:00:00+02:00', f'2026-10-{day}T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
@@ -394,7 +394,7 @@ def test_an_empty_group_is_kept_one_issue_lists_every_blocked_draft_and_clinics_
         w = h.workspace(name=name, start=start, end=end)
         for day in (1, 2):
             first = (date.fromisoformat(start) + timedelta(days=day)).isoformat()
-            w = h.shift(w, f'{first}T08:00:00+03:00', f'{first}T12:00:00+03:00', people=[b])['workspace']
+            w = h.shift(w, f'{first}T08:00:00+02:00', f'{first}T12:00:00+02:00', people=[b])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))

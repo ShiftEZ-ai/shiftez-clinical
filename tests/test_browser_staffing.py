@@ -75,7 +75,7 @@ def test_segment_editor_preview_and_staffing_option_never_autosave(browser,live_
 
 def test_draft_impact_findings_are_shown_under_labelled_headings(browser,live_server,h):
     w=h.workspace('Draft impact findings shown')
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[])['workspace']  # an open place: a finding elsewhere in the rota
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']  # an open place: a finding elsewhere in the rota
     h.shift(w)
     context,page=sign_in(browser,live_server,'coordinator')
     try:

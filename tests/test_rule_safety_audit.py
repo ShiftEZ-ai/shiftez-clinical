@@ -87,7 +87,7 @@ def test_persisted_approved_safety_exceptions_never_authorize_a_waiver(h, kind):
     policy = safety_policy(h, kind, legacy_exception=True)
     historical_exception(h, policy, 'approved')
     data = h.snapshot(h.workspace())
-    start, end = (datetime.fromisoformat(f'2026-10-05T{clock}:00+03:00') for clock in ('08:00', '12:00'))
+    start, end = (datetime.fromisoformat(f'2026-10-05T{clock}:00+02:00') for clock in ('08:00', '12:00'))
     assert exception_for(data, policy, h.seed['people'][0], start, end) is None
 
 
@@ -96,9 +96,9 @@ def test_persisted_approved_safety_exceptions_never_authorize_a_waiver(h, kind):
 def test_validator_keeps_safety_errors_with_a_persisted_approved_exception(h, kind, code):
     policy = safety_policy(h, kind, legacy_exception=True)
     rota = h.workspace()
-    rota = h.shift(rota, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00',
+    rota = h.shift(rota, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00',
                    seed_restricted=kind == 'restriction')['workspace']
-    rota = h.shift(rota, '2026-10-05T04:00:00+03:00', '2026-10-05T10:00:00+03:00', location=1,
+    rota = h.shift(rota, '2026-10-05T04:00:00+02:00', '2026-10-05T10:00:00+02:00', location=1,
                    seed_restricted=kind == 'restriction')['workspace']
     historical_exception(h, policy, 'approved')
     findings = [f for f in evaluate(h.snapshot(rota))['findings'] if f.get('rule_id') == policy['id']]
@@ -111,8 +111,8 @@ def test_validator_keeps_new_safety_errors_with_a_persisted_approved_exception(h
     policy = safety_policy(h, kind, legacy_exception=True)
     if kind == 'team_lead_requirement':
         rota = h.workspace()
-        rota = h.shift(rota, people=[{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00',
-                                      'end': '2026-10-04T12:00:00+03:00', 'team_lead': False}])['workspace']
+        rota = h.shift(rota, people=[{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+                                      'end': '2026-10-04T12:00:00+02:00', 'team_lead': False}])['workspace']
         expected = 'LEAD_GAP'
     else:
         rota = h.shift(h.workspace(), people=[])['workspace']
@@ -188,8 +188,8 @@ def test_historical_safety_adjustments_retain_the_original_constraint_and_can_be
     from packages.domain.rule_map import rule_map
     policy = safety_policy(h, 'min_rest')
     rota = h.workspace()
-    rota = h.shift(rota, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00')['workspace']
-    rota = h.shift(rota, '2026-10-05T04:00:00+03:00', '2026-10-05T10:00:00+03:00', location=1)['workspace']
+    rota = h.shift(rota, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00')['workspace']
+    rota = h.shift(rota, '2026-10-05T04:00:00+02:00', '2026-10-05T10:00:00+02:00', location=1)['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         stored = db.get(m.Workspace, rota['id'])
         stored.rule_adjustments = [{'policy_id': policy['id'], 'policy_revision': policy['revision'], 'mode': mode,
