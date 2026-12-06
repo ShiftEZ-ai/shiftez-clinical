@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 
+from .test_client_bidi import DOM_GLOBALS
+
 
 def cut(source, pattern):
     found = re.findall(pattern, source, re.S)
@@ -16,6 +18,33 @@ def node(script):
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stdout + out.stderr
     return json.loads(out.stdout)
+
+
+def test_audit_feed_renders_rule_names_and_versions(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    words = cut(source, r'\n(const AUDIT_NOUN = .*?\nfunction auditWords\(.*?\n\})\n')
+    feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
+    setup = f"""
+const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
+const {{el,isolate}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+document.createDocumentFragment=()=>new N('fragment');
+const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
+const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+"""
+    shown = node(DOM_GLOBALS + setup + words + feed + r"""
+const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
+  actor_display_name:'Approver',created_at:'2028-01-03T10:10:00Z',detail:{}};
+const history=auditFeed([event,event,{...event,kind:'rule',action:'rule.propose',actor_display_name:'Administrator'},
+  {...event,target_label:null}]);
+const changes=history.children.filter(child=>child.className==='audit-row').map(row=>row.children[2]);
+console.log(JSON.stringify(changes.map(change=>[change.textContent,change.querySelectorAll('bdi').map(n=>n.textContent)])));
+""")
+    assert shown == [
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Approver activated Workload limit v3', ['Workload limit v3']],
+        ['Administrator proposed Workload limit v3', ['Workload limit v3']],
+        ['Approver activated a rule', []],
+    ]
 
 
 def test_model_proven_stop_hides_continue_search(client_modules):

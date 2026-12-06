@@ -9511,11 +9511,12 @@ function auditWords(action:string,n=1,e?:Row){
   // Records without a name of their own (a rotation, an attachment) read by their kind alone.
   // SW3-D-22: the server's subject (event-time: whose role, which permission) first, else the record by its id.
   const named=known&&n===1&&e?.target_id?find(list,e.target_id):undefined,title=(n===1?e?.target_label:'')||named?.name||named?.display_name;
-  const what=(said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:`${/^[aeiou]/i.test(said[0])?'an':'a'} ${said[0]}`):'a record')+(title?` “${title}”`:'');
+  const what=title&&cat?.noun==='rule'?title:
+    (said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:`${/^[aeiou]/i.test(said[0])?'an':'a'} ${said[0]}`):'a record')+(title?` “${title}”`:'');
   return {noun,head,verb,what,chip:noun?noun[1][0].toUpperCase()+noun[1].slice(1):'Other',colour:noun?.[2]||'slate'};
 }
 const AUDIT_GROUPS:[string,string,string[]][]=[['','All',[]],['rotas','Rotas & sessions',['workspace','shift','publication','scheduling','job','generation','series']],['config','Configuration',['catalogue','department','membership','eligibility','grant','closure','tag']],
-  ['rules','Rules',['policy','exception']],['people','Requests & swaps',['availability','availability_pattern','request','swap']],['access','Access',['role','identity','self_approval']],['self','Self-approved',[]]];
+  ['rules','Rules',['policy','rule','exception']],['people','Requests & swaps',['availability','availability_pattern','request','swap']],['access','Access',['role','identity','self_approval']],['self','Self-approved',[]]];
 let auditFilter='',auditSearch='',auditFrom='',auditTo='',auditPerson='';
 /** Audit search options (search.ts), sent as filter.search_options to the page and its CSV alike. */
 let auditOptions:SearchOptions|undefined;
@@ -9534,7 +9535,7 @@ function auditFeed(events:Row[]):DocumentFragment{
   const runs:{e:Row;n:number;last:Row}[]=[];
   for(const e of events){
     const r=runs.at(-1);
-    if(r&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
+    if(r&&!(e.target_label&&(e.kind==='policy'||e.kind==='rule'))&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
       (e.action!=='role.grant'||r.e.detail?.source===e.detail?.source)&&
       !e.detail?.leave_allowance_changes&&!r.e.detail?.leave_allowance_changes&&
       r.e.detail?.catalogue===e.detail?.catalogue&&(r.e.target_label||'')===(e.target_label||'')&&
@@ -9572,7 +9573,7 @@ function auditFeed(events:Row[]):DocumentFragment{
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
     const days=(value:number|null)=>value===null?'No allowance':plural(value,'calendar day');
     out.append(el('div',{class:'audit-row'},el('span',{class:'audit-time mono'},time),el('span',{class:`role-chip duty-${colour}`,title:chip},el('span',{class:'chip-text'},chip)),
-      el('div',{class:'audit-text'},el('span',{},el('strong',{},who),` ${verb} ${what}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
+      el('div',{class:'audit-text'},el('span',{},el('strong',{},who),` ${verb} ${what===e.target_label?isolate(what):what}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
         allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),copyRef));
   }
   rovingList(refs);

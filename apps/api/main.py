@@ -4447,7 +4447,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
                     for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
-                            {'kind': e.action.split('.', 1)[0], 'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
+                            {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
+                             'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _ in batch])):
                         writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
                                          e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])
