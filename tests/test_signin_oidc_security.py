@@ -1,4 +1,6 @@
 """Public-network OIDC endpoints and issuer-scoped identity links; no live provider traffic."""
+import gzip
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -95,6 +97,22 @@ def test_provider_request_falls_back_only_to_validated_addresses_with_the_same_h
     assert [request.url.host for request in requests] == ["2606:4700:4700::1111", "93.184.216.34"]
     assert all(request.headers["host"] == "idp.test:8443"
                and request.extensions["sni_hostname"] == "idp.test" for request in requests)
+
+
+@pytest.mark.parametrize(("method", "path", "document", "compressed"), [
+    ("get", "/keys", {"keys": [{"x5c": ["a" * 8192]}]}, True),
+    ("post", "/token", {"id_token": "a" * 32768, "access_token": "b" * 8192}, False),
+])
+def test_provider_fetch_accepts_sign_in_documents_larger_than_agent_metadata(provider, monkeypatch,
+                                                                           method, path, document, compressed):
+    payload = json.dumps(document).encode()
+    headers = {"Content-Type": "text/plain"}
+    if compressed:
+        payload = gzip.compress(payload)
+        headers["Content-Encoding"] = "gzip"
+    monkeypatch.setattr(oidc.httpx, "Client", lambda **options: provider.client_factory(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=payload, headers=headers)), **options))
+    assert oidc._request_json(provider.settings, method, "https://idp.test" + path) == document
 
 
 @pytest.mark.parametrize("operation", ["discovery", "token", "keys", "userinfo", "test_connection"])

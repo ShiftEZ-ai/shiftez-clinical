@@ -11,7 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
-import {contactVisibleTo} from './contacts.js';
+import {contactAutocomplete,contactVisibleTo} from './contacts.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -36,7 +36,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
   const load=async()=>{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
-      const own=ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
+      const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
       const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
@@ -120,7 +120,7 @@ let moreSequence=0;
  *  server says this reader may change it; Add for an empty type they may fill. Order and labels are the server's. */
 function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],types:ContactType[]):HTMLElement|null{
   const shown=contacts.filter(c=>c.value),today=toLocal(new Date().toISOString(),ctx.me.organisation.timezone).slice(0,10);
-  const own=ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
+  const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
   const empty=types.filter(t=>activeOn(t as unknown as Row,today)&&(admin||own&&t.edited_by==='person_and_admins')&&contactVisibleTo(t.visibility,ctx.me,p.id)
     &&!shown.some(c=>c.contact_type_id===t.id));
   if(!shown.length&&!empty.length)return null;
@@ -130,23 +130,24 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
     const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${c.name} ${c.value}`,'data-tip':'Copy'},el('small',{},c.name),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],c),{class:'pc-act pc-quiet'}):'',
+      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
       iconButton('Copy '+c.name,'copy',()=>void copy(c),{class:'pc-act'}),
       act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${c.name} ${c.value}`,'data-tip':`${act.verb} ${c.name}`},icon(act.icon)):''));};
   return el('div',{class:'pc-contacts-box'},shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):'',
-    empty.length?button('Add contact',()=>contactForm(p,empty),'',{class:'link-button'}):'');
+    empty.length?button('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):'');
 }
 
 /** One contact value through person.contact.set (revision-checked; the reply's Undo is played as returned). */
-function contactForm(p:Row,choices:ContactType[],current?:VisibleContact){
+function contactForm(p:Row,choices:ContactType[],own:boolean,current?:VisibleContact){
   const first=choices[0];
   formDialog(`${current?'Edit':'Add'} ${current?current.name:'contact'}`,'',form=>{
     const kind=choices.length>1?select('Type',choices.map(t=>({value:t.id,label:t.name})),first.id):null;
     const value=field(current?.name||(choices.length>1?'Value':first.name),'text',current?.value||'',{maxlength:254,autocomplete:'off'});
     const reason=field('Reason','text','',{maxlength:500,placeholder:'Optional note'});
-    // The chosen type's own format: its input kind, required, length and pattern (from its configuration row).
+    // The chosen type's own format: its input kind, autofill purpose (own record only), required, length and pattern.
     const fit=()=>{const t=chosen(),i=value.input;
       i.type=t.kind==='email'?'email':t.kind==='phone'?'tel':'text';i.inputMode=t.kind==='pager'||t.kind==='extension'?'numeric':'';
+      i.autocomplete=contactAutocomplete(t.kind,own);
       i.required=!!t.required;i.maxLength=Math.min(254,t.format?.max_length||254);
       if(t.format?.pattern)i.pattern=t.format.pattern.replace(/^\^/,'').replace(/\$$/,'');else i.removeAttribute('pattern');
       if(kind)value.wrap.querySelector('label')!.textContent=t.name;};

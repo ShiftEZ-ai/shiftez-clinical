@@ -40,3 +40,30 @@ def test_a_rebuilt_insights_page_shares_each_read_until_a_change_can_alter_it(cl
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got == {'inFlight': 2, 'answered': 2, 'draft': 3, 'published': 5, 'unnamed': 6, 'signedOut': 7,
                    'goals': 3, 'dist': 4, 'unscoped': 8, 'unscopedChanged': 9}
+
+
+def test_fairness_month_year_and_unit_pluralization(client_modules):
+    fairness = (client_modules / 'fairness.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        f"const f=await import({json.dumps(fairness)});"
+        "console.log(JSON.stringify({"
+        "jan:f.monthYear('2027-01'),oct:f.monthYear('2026-10'),"
+        "d0:f.countUnit(0,'duties'),d1:f.countUnit(1,'duties'),d2:f.countUnit(2,'duties'),"
+        "ot1:f.countUnit(1,'overtime duties'),ot3:f.countUnit(3,'overtime duties'),"
+        "lt1:f.countUnit(1,'lead turns'),h1:f.countUnit(1,'h'),"
+        "sup1:f.countUnit(1,'trainee sessions supervised'),"
+        "pair1:f.countUnit(1,'sessions together'),"
+        "wish1:f.countUnit(1,'preference points'),"
+        "}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {
+        'jan': 'Jan 2027', 'oct': 'Oct 2026',
+        'd0': '0 duties', 'd1': '1 duty', 'd2': '2 duties',
+        'ot1': '1 overtime duty', 'ot3': '3 overtime duties',
+        'lt1': '1 lead turn', 'h1': '1 h',
+        'sup1': '1 trainee session supervised',
+        'pair1': '1 session together',
+        'wish1': '1 preference point',
+    }

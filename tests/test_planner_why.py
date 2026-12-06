@@ -297,7 +297,7 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
     import uuid
     from apps.api.services import staffing
     from packages.contracts.schemas import PolicyDefinition, WhyInput
-    from packages.domain import validation
+    from packages.domain import score, validation
     from packages.domain.score import schedule_score
     from packages.domain.time import aware
     from tests.test_planning_incremental import canonical
@@ -305,6 +305,8 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
     selected, supervisor, alternative = h.seed['people']
     if case == 'supervision':
         selected, supervisor = supervisor, selected
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 2,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, severity='advisory')
     w = h.shift(h.workspace(), people=[selected])['workspace']
     source = h.snapshot(w)
     target = source['shifts'][0]
@@ -321,9 +323,8 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
         source['shifts'].append(row)
         if name != 'context':
             source['focus_ids'].append(row['id'])
+    assert source['quota_context']['complete']
     rules = [({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, 'advisory'),
-             ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'target', 'amount': 2,
-               'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, 'advisory'),
              ({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}, 'advisory')]
     if case in {'service', 'service_group'}:
         rules.append(({'kind': 'maximum_participants', 'maximum': 1, 'aggregation': case}
@@ -361,29 +362,37 @@ def test_why_score_trials_recheck_only_simultaneous_sessions(h, monkeypatch, cas
         before = len(checked)
         cached = bool(kwargs.get('session_cache'))
         result = original_evaluate(data, **kwargs)
-        if data.get('_partial'):
-            refreshed = set(checked[before:])
-            assert target['id'] in refreshed <= touched
-            if case in {'service', 'service_group', 'supervision'}:
-                assert refreshed == touched
-            elif cached:
-                assert refreshed == {target['id']}
-            partials.append(data['_partial'])
-            raw = {**source, 'shifts': data['shifts']}
-            full = original_evaluate(raw, explain_findings=False)
-            assert canonical(result) == canonical(full)
-            for options in (None, {'scoring': {'weights': {'coverage': 1, 'rules': 2, 'fairness': 3,
-                                                          'preferences': 4, 'stability': 0}}}):
-                assert schedule_score(data, result, options, limit=0) == schedule_score(raw, full, options, limit=0)
+        refreshed = set(checked[before:])
+        assert target['id'] in refreshed <= touched
+        if case in {'service', 'service_group', 'supervision'}:
+            assert refreshed == touched
+        elif cached:
+            assert refreshed == {target['id']}
+        partials.append(data['_partial'])
+        raw = {**source, 'shifts': data['shifts']}
+        full = original_evaluate(raw, explain_findings=False)
+        assert canonical(result) == canonical(full)
+        for options in (None, {'scoring': {'weights': {'coverage': 1, 'rules': 2, 'fairness': 3,
+                                                      'preferences': 4, 'stability': 0}}}):
+            assert schedule_score(data, result, options, limit=0) == schedule_score(raw, full, options, limit=0)
         return result
 
     def indexed(data):
         indexes.append(1)
         return original_index(data)
 
+    def watch_score_trials(run):
+        def watched(*args, **kwargs):
+            # Candidate screening also uses partial validation before scoring starts.
+            with monkeypatch.context() as patch:
+                patch.setattr(validation, 'evaluate', evaluate)
+                patch.setattr(staffing, 'evaluate', evaluate)
+                return run(*args, **kwargs)
+        return watched
+
     monkeypatch.setattr(validation, 'validate_session_setup', setup)
-    monkeypatch.setattr(validation, 'evaluate', evaluate)
-    monkeypatch.setattr(staffing, 'evaluate', evaluate)
+    monkeypatch.setattr(score, 'placement_effects', watch_score_trials(score.placement_effects))
+    monkeypatch.setattr(staffing, 'why_runner_up', watch_score_trials(staffing.why_runner_up))
     monkeypatch.setattr(staffing, 'people_index', indexed)
     for mode in ('session', 'person', 'runner_up'):
         indexes.clear()

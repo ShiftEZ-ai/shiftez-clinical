@@ -213,7 +213,10 @@ def test_home_calendar_discards_a_late_reply_from_a_previous_visit(browser, live
     published(h)
     context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
     try:
-        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
+        main = page.locator('#main')
+        hero = main.locator('.home-hero')
+        add = main.get_by_role('button', name='Add to calendar', exact=True)
+        expect(hero).to_be_visible()
         hold_calendar_reply(page, '/api/calendar-feed', add.click)
         if boundary == 'navigation':
             navigate(page, 'requests')
@@ -222,11 +225,12 @@ def test_home_calendar_discards_a_late_reply_from_a_previous_visit(browser, live
             account = h.seed['identities']['staff']
             link_person(h, account, None)
             reconnect(page)
-            expect(page.locator('#main .home-unlinked')).to_be_visible()
+            expect(main.locator('.home-unlinked')).to_be_visible()
             expect(add).to_have_count(0)
             link_person(h, account, h.seed['people'][0])
             reconnect(page)
-        expect(add).to_be_visible()
+        expect(hero).to_be_visible()
+        expect(add).to_have_count(1)
         page.evaluate("async () => { window.releaseHomeFeed(); await new Promise(requestAnimationFrame); }")
         expect(page.locator('#main .subscription')).to_have_count(0)
         expect(add).to_have_attribute('aria-expanded', 'false')
@@ -471,22 +475,42 @@ def test_home_calendar_ends_the_visit_when_its_own_read_sees_an_unlink(private_f
     published(h)
     context, page = sign_in(private_feed_browser, live_server, 'staff', PHONE, phone_notice=True)
     try:
-        add = page.locator('.home-hero').get_by_role('button', name='Add to calendar', exact=True)
-        panel = page.locator('#main .subscription')
+        main = page.locator('#main')
+        hero = main.locator('.home-hero')
+        add = main.get_by_role('button', name='Add to calendar', exact=True)
+        panel = main.locator('.subscription')
+        expect(hero).to_be_visible()
+        expect(add).to_have_count(1)
         add.click()
         panel.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
         page.wait_for_function("() => !!document.querySelector('#main .subscription input[data-private]')?.value")
-        # Every account read answers with the snapshot from before the unlink: only the calendar read can see it.
+        # Keep the account snapshot linked so the feed read has to discover the unlink itself.
         account = page.evaluate("fetch('/api/me', {cache:'no-store'}).then(r => r.json())")
         page.route('**/api/me', lambda route: route.fulfill(json=account))
-        add.click()
-        staff = h.seed['identities']['staff']
-        link_person(h, staff, None)
+        expect(add).to_have_attribute('aria-expanded', 'true')
         add.click()
         expect(panel).to_have_count(0)
         expect(add).to_have_attribute('aria-expanded', 'false')
-        link_person(h, staff, h.seed['people'][0])
+        staff = h.seed['identities']['staff']
+        link_person(h, staff, None)
+        # The refused duty read leaves the disclosure in Coming up while the account snapshot is still linked.
         foreground_refresh(page, 'home')
+        coming_up = main.get_by_role('region', name='Coming up', exact=True)
+        expect(coming_up.get_by_text('Not available for your role.', exact=True)).to_be_visible()
+        expect(add).to_have_count(1)
+        with page.expect_response(lambda r: r.request.method == 'GET' and r.url.endswith('/api/calendar-feed')) as read:
+            add.click()
+        reply = read.value
+        assert reply.status == 200  # Status reads report the lost binding in the body.
+        state = reply.json()
+        assert state['linked'] is False and state['person_id'] is None
+        expect(panel).to_have_count(0)
+        expect(add).to_have_attribute('aria-expanded', 'false')
+        link_person(h, staff, h.seed['people'][0])
+        page.unroute('**/api/me')
+        foreground_refresh(page, 'home')
+        expect(hero).to_be_visible()
+        expect(add).to_have_count(1)
         absent = "!document.querySelector('#main .subscription input[data-private], #main .subscription-apps a')"
         assert page.evaluate(absent)
         add.click()
