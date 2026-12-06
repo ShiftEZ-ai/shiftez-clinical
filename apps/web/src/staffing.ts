@@ -1,4 +1,5 @@
 import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {fullNameOf} from './person_label.js';
 import {collectionToolbar} from './table_view.js';
 import {dockPanel} from './side_panel.js';
@@ -69,7 +70,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
           search:pageQuery,...(pageOpts?{search_options:pageOpts}:{}),offset:shown.length,limit:PAGE};
         if(mode.input.value==='add'){
           if(!start.input.reportValidity()||!end.input.reportValidity())throw new Error('Enter valid proposed start and end times.');
-          value.slot={start:await instant(start.input.value),end:await instant(end.input.value),participation:role.input.value as 'staff'|'trainee'|'supervisor',overtime:overtime.input.checked,segments:[]};
+          value.slot={start:await instant(dateValue(start.input)),end:await instant(dateValue(end.input)),participation:role.input.value as 'staff'|'trainee'|'supervisor',overtime:overtime.input.checked,segments:[]};
         }else value.replace_assignment_id=mode.input.value;
         const result=await request<Row>('/api/planner/staffing-suggestions',{method:'POST',body:JSON.stringify(value)});
         if(started!==epoch)return;

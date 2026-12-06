@@ -21,7 +21,7 @@ import {teamGroups,teamText} from './planner_teams.js';
 import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
 import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
-import {dateInput,lastIncludedDate} from './date_picker.js';
+import {dateInput,dateValue,lastIncludedDate} from './date_picker.js';
 import {sidePanel} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 
@@ -429,7 +429,7 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
       chosen=!!mine;
       date=el('input',{type:'date',value:mine||x.starts_on,min:x.earliest,max:x.latest,'aria-label':'Takes over from'}) as HTMLInputElement;
       const words=el('span',{}),track=el('span',{});
-      const draw=()=>{const v=date!.value||x.starts_on;words.textContent=`${name} stays in force until ${fmt(lastIncludedDate(v))}; this draft takes over from ${fmt(v)}.`;
+      const draw=()=>{const v=(date?dateValue(date):'')||x.starts_on;words.textContent=`${name} stays in force until ${fmt(lastIncludedDate(v))}; this draft takes over from ${fmt(v)}.`;
         track.replaceChildren(mini(`${name} in force until ${fmt(lastIncludedDate(v))}, replaced from ${fmt(v)}; draft from ${fmt(v)}`,
           [seg('sd-mini-pub',pub.starts_on,v,name),seg('sd-mini-gone',v,pub.effective_until||pub.ends_on,'Replaced')],[seg('sd-mini-draft',v,x.ends_on,'Draft')]));};
       date.addEventListener('input',()=>{chosen=true;input.checked=true;sync();draw();onChange();});draw();
@@ -446,10 +446,10 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const competing=o.drafts.length?note(`Also being planned for these days: ${o.drafts.map(d=>`${d.name} (${d.status==='draft'?'draft':d.status==='submitted'?statusLabel('submitted').toLowerCase():'approved'}, ${fmt(d.overlap.starts_on)} – ${fmt(lastIncludedDate(d.overlap.ends_on))})`).join(', ')}. You can compare them side by side.`,'info'):null;
   const root=el('fieldset',{class:'form-section span-2 sd-fit'},el('legend',{},legendText),...pubs,el('div',{class:'sd-options',role:'radiogroup','aria-label':legendText},...items.map(i=>i.label)),competing||'');
   const value=():OverlapValue|null=>{const i=items.find(i=>i.input.checked);if(!i)return null;
-    return {choice:i.x.choice,starts_on:i.x.choice==='replace_from'&&date?.value?date.value:i.x.starts_on,publication_id:i.x.publication_id};};
+    return {choice:i.x.choice,starts_on:i.x.choice==='replace_from'&&date&&dateValue(date)?dateValue(date):i.x.starts_on,publication_id:i.x.publication_id};};
   /** The primary button repeats the choice ("Create draft from 2 Nov"). */
   const verb=(prefix:string)=>{const v=value();return !v?prefix:v.choice==='amend'?'Change the published rota':`${prefix} from ${new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(v.starts_on+'T12:00:00Z'))}`;};
   /** What a redraw of the group for new dates keeps (its `keep`): the choice, and the takeover date only when chosen. */
-  const kept=():OverlapValue|null=>{const v=value();return v&&{...v,starts_on:v.choice==='replace_from'&&chosen&&date?.value||''};};
+  const kept=():OverlapValue|null=>{const v=value();return v&&{...v,starts_on:v.choice==='replace_from'&&chosen&&date&&dateValue(date)||''};};
   return {root,value,kept,verb,needed:o.publications.some(p=>p.relation==='conflict')};
 }

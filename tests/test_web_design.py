@@ -7,7 +7,8 @@ SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 def test_no_native_date_inputs():
     """FE-01 / SR-23: no browser date picker anywhere (DESIGN.md "Dates"): a raw date input is always handed to the
-    shared date field (date_picker.ts dateInput), which turns it into a text field with the shared calendar."""
+    shared date field (date_picker.ts dateInput), which turns it into a text field with the shared calendar, and never
+    redefines input.value with Object.defineProperty."""
     loose = []
     for path in SRC.glob('*.ts'):
         text = path.read_text(encoding='utf-8')
@@ -15,6 +16,8 @@ def test_no_native_date_inputs():
             if not re.search(rf"dateInput\({m.group(1)}\b", text):
                 loose.append(f'{path.name}: {m.group(1)} ({m.group(2)})')
     assert not loose, loose
+    date_picker = (SRC / 'date_picker.ts').read_text(encoding='utf-8')
+    assert 'Object.defineProperty' not in date_picker, 'date_picker.ts must not override input.value per element'
 
 
 def test_rota_status_takes_its_tone_from_the_one_palette():

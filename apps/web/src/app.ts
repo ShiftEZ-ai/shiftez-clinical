@@ -12,7 +12,7 @@ import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotic
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
-import {dateRange,lastDayIncluded,lastIncludedDate,shiftMonth} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth} from './date_picker.js';
 import {storedSetup,keepSetup,addTimeStep,addTimeRoom,scopeCapability,parseGroup,type RunSetup} from './autoschedule_setup.js';
 import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
 import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
@@ -3906,7 +3906,7 @@ function printSheet(){
     let loadedId='',service:ReturnType<typeof multi>|null=null,person:Field<HTMLSelectElement>|null=null;
     const open=button('Open print sheet',()=>{
       if(loadedId!==pub.input.value||!on.input.reportValidity())return;
-      const params=new URLSearchParams({format:'print',layout:layout.input.value,on:on.input.value});
+      const params=new URLSearchParams({format:'print',layout:layout.input.value,on:dateValue(on.input)});
       for(const id of service?.values()||[])params.append('service_ids',id);if(person?.input.value)params.set('person_id',person.input.value);
       window.open('/api/reports/'+loadedId+'?'+params,'_blank','noopener');
     },'primary',{disabled:true,why:'Choose a publication first.'});
@@ -5222,13 +5222,13 @@ function copySelected(data:WorkspaceData){
     const target=field('First day of the copies','date',shift(first,7),{required:true,min:shift(first,-92),max:shift(first,92)});
     const nextMonth=shiftMonth(first,1);  // clamped: 31 Jan → 28/29 Feb, 31 May → 30 Jun
     const presets=el('div',{class:'actions sched-presets'},...([['+1 week',shift(first,7)],['+2 weeks',shift(first,14)],['Next month',nextMonth]] as [string,string][])
-      .map(([label,day])=>button(label,()=>{target.input.value=day;target.input.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small')));
+      .map(([label,day])=>button(label,()=>{setDateValue(target.input,day);target.input.dispatchEvent(new Event('change',{bubbles:true}));},'secondary small')));
     // The server copies at most 100 sessions in one change: say so beside the day, before Save. inlineCheck re-applies it
     // after the date picker's own check, which clears custom validity on every new day (a preset, typing, the calendar).
     inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`:'');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
-    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,target.input.value),reason:routineReason(reason.input.value)}}));
+    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
     return async()=>{await save();selected.clear();await refresh();};
   },'Copy into draft');
 }
@@ -5273,7 +5273,7 @@ function seriesFollowing(data:WorkspaceData){
     people.wrap.classList.add('span-2');// How dates and people carry over is explanation, not a warning: contextual help on the From field (S-13).
     from.wrap.querySelector('label')?.after(el('button',{type:'button',class:'icon-button bare field-help','aria-label':'How dates carry over','data-help':'','data-tip':'Dates follow the recurring session’s own time zone. People are never cut short to fit a shorter session.'},icon('help')));
     form.append(series.wrap,from.wrap,people.wrap,replace.wrap,reason.wrap);
-    const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:from.input.value,replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
+    const save=draftImpact(form,ctx(),()=>({kind:'series.reconcile',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,series_id:series.input.value,expected_series_revision:find('recurring_series',series.input.value)?.revision,from_on:dateValue(from.input),replace_modified:replace.input.checked,participant_policy:people.input.value,reason:reason.input.value}}));
     return async()=>{const result=await save();notify(`${result.updated_count} updated, ${result.created_count} added, ${result.removed_count} removed; ${result.preserved_count} earlier sessions kept. Draft only.`);await refresh();};
   },'Update sessions');
 }
@@ -6101,10 +6101,11 @@ function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
   let request=0;
   const run=async()=>{
     const current=++request;
-    if(!who.input.value||!day.input.value){out.replaceChildren();return;}
+    const on=dateValue(day.input);
+    if(!who.input.value||!on){out.replaceChildren();return;}
     out.replaceChildren(working('Finding applicable rules…'));
     try{
-      const result=await get<{rules:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(who.input.value)}&day=${day.input.value}`);
+      const result=await get<{rules:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(who.input.value)}&day=${on}`);
       if(current!==request||!out.isConnected)return;
       // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
       const same=new Map<string,{names:string[];r:Row}>();
@@ -6115,7 +6116,7 @@ function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
         el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule)),
           String(r.why||''),copyNumbers(r.rule,String(r.severity)),r.applies?'':badge('Replaced','neutral'))))]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
         // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
-        el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=day.input.value;(out.closest('dialog') as HTMLDialogElement|null)?.close();
+        el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=dateValue(day.input);(out.closest('dialog') as HTMLDialogElement|null)?.close();
           navigate(`schedule/week/${on}?person=${encodeURIComponent(id)}`);},'',{class:'link-button'})));
     }catch(error){if(current===request&&out.isConnected&&!sessionChanged(error)){out.replaceChildren(readFailed('the rules',error,run));}}
   };
@@ -6153,11 +6154,11 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
       let result:Impacts|undefined;
       const save=configurationImpact(form,()=>({kind:kind==='memberships'?'membership.end':kind==='eligibilities'?'eligibility.end':'grant.revoke',
-        payload:{ends_on:day.input.value?addDays(day.input.value,1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
+        payload:{ends_on:dateValue(day.input)?addDays(dateValue(day.input),1):null,reason:reason.input.value.trim()},target_id:r.id,expected_revision:r.revision}),
         undefined,undefined,reply=>{result=reply;});
       // Said before the refresh is awaited: a slow read must not let the shared fallback claim this save's Undo (dom.ts notify).
       return async()=>{await save();
-        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(day.input.value)}.`,result);await refresh();};},verb),
+        impactNotice(`${named(r[key])} ${kind==='grants'?'revoked':'ends '+formatDate(dateValue(day.input))}.`,result);await refresh();};},verb),
       'ghost small',{'aria-label':`${verb} ${named(r[key])}`}):'';
     // DL-071: Extend is folded into Change dates (a later or empty last day), one path for a clinic's dates.
     // SW3-D-06: a rank, clinic or programme that has not started yet (added by mistake) is withdrawn, keeping its history (maintenance).
@@ -6174,13 +6175,13 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     const changeable=(r:Row)=>!!datesCommand&&permits(...(editRoles(kind)||[]))&&!r.revoked;
     const dates=(r:Row)=>formDialog(`Change dates · ${named(r[key])}`,'',form=>{
       const first=field('First day','date',String(r.starts_on),{required:true}),last=field('Last day (included, optional)','date',String(r.ends_on||''));
-      lastDayIncluded(last.input);  // .value stays the stored end
+      lastDayIncluded(last.input);  // dateValue() stays the stored end
       const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
       form.append(dateRange('Dates',first,last),reason.wrap);
       let result:Impacts|undefined;
       const change=()=>({kind:datesCommand,target_id:r.id,expected_revision:r.revision,payload:{
-        ...(first.input.value!==r.starts_on?{starts_on:first.input.value}:{}),
-        ...((last.input.value||null)!==(r.ends_on||null)?{ends_on:last.input.value||null}:{}),reason:reason.input.value.trim()}});
+        ...(dateValue(first.input)!==r.starts_on?{starts_on:dateValue(first.input)}:{}),
+        ...((dateValue(last.input)||null)!==(r.ends_on||null)?{ends_on:dateValue(last.input)||null}:{}),reason:reason.input.value.trim()}});
       const save=configurationImpact(form,change,
         undefined,undefined,reply=>{result=reply;});
       // Shortening asks again unless the current clinic preview found no published cover loss.
@@ -6189,7 +6190,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         const {noPublishedCoverLoss}=(event as CustomEvent<{noPublishedCoverLoss:boolean}>).detail;
         clearPreview=noPublishedCoverLoss?JSON.stringify(change()):'';
       });
-      const shortens=()=>first.input.value>String(r.starts_on)||!!last.input.value&&(!r.ends_on||last.input.value<String(r.ends_on));
+      const shortens=()=>dateValue(first.input)>String(r.starts_on)||!!dateValue(last.input)&&(!r.ends_on||dateValue(last.input)<String(r.ends_on));
       queueMicrotask(()=>{const s=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
         if(s)armed(s,'Confirm?',()=>shortens()&&(kind!=='eligibilities'||clearPreview!==JSON.stringify(change())));});
       return async()=>{if(Object.keys(change().payload).length===1)throw new Error('Nothing changed.');
@@ -6860,9 +6861,9 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
         def.scope={weekdays:def.scope?.weekdays,start_time:def.scope?.start_time,end_time:def.scope?.end_time,conditions:who.read()};
         if(key&&value)def.rule[key]=Number(value.input.value);
         if(limits){Object.assign(def.rule,limits.read());if(def.rule.comparison==='target'){def.severity='advisory';def.exception_allowed=false;}}
-        if(quota){def.rule.starts_on=from.input.value;def.rule.ends_on=until.input.value;}
+        if(quota){def.rule.starts_on=dateValue(from.input);def.rule.ends_on=dateValue(until.input);}
         if(lines){def.per_person=next;def.listed_only='listed' in lines?lines.listed():!!d.listed_only;}
-      },{starts_on:from.input.value,ends_on:until.input.value||null});
+      },{starts_on:dateValue(from.input),ends_on:dateValue(until.input)||null});
     };
   },'Propose change');
   // Opened from an exception: start on the Exceptions step (each earlier step is checked on the way, as Next does).
@@ -7253,7 +7254,7 @@ async function rulesPage(target:HTMLElement){
     });
   };
   const renderRules=()=>{
-    const query=search.input.value.trim().toLocaleLowerCase(),day=effective.input.value,status=state.input.value;
+    const query=search.input.value.trim().toLocaleLowerCase(),day=dateValue(effective.input),status=state.input.value;
     legendKey.clear();
     list.setAttribute('aria-label',TABS.find(([v])=>v===status)![1]);  // the region is named after the status view shown
     rulesView={...rulesView,query:search.input.value,status,date:day};
@@ -8480,7 +8481,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(st().to===from.slice(0,8)+'01'||st().to>last){const m=new Date(from+'T12:00:00Z');m.setUTCMonth(m.getUTCMonth()+1,0);st().to=[m.toISOString().slice(0,10),last].sort()[0];}
   }
   const from=field('From','date',st().from,{required:true,min:first,max:last}),to=field('To','date',st().to,{required:true,min:first,max:last});
-  from.input.addEventListener('change',()=>{st().from=from.input.value;keptSetup(st());syncRun();});to.input.addEventListener('change',()=>{st().to=to.input.value;keptSetup(st());syncRun();});
+  from.input.addEventListener('change',()=>{st().from=dateValue(from.input);keptSetup(st());syncRun();});to.input.addEventListener('change',()=>{st().to=dateValue(to.input);keptSetup(st());syncRun();});
   const services=[...new Set(live.flatMap(s=>s.service_ids as string[]))].map(id=>({value:id,label:name('services',id),tone:'place'})).sort(byLabel);
   const clinics=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'Clinics'),multiPick('Clinics',services,st().clinics=st().clinics.filter(c=>services.some(x=>x.value===c)),v=>{st().clinics=v;keptSetup(st());syncRun();},'All clinics').wrap);
   const scope=select('Assign into',[{value:'period',label:'All sessions in these dates'},{value:'open',label:'Open sessions only'},{value:'selected',label:'Selected sessions only'}],st().scope);
@@ -9258,10 +9259,10 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
   const giveRole=(who:Row)=>formDialog('Give a role to '+who.display_name,'',form=>{
     const held=(r:string)=>access.bindings.filter((b:Row)=>b.identity_id===who.id&&b.role===r);
     const f=roleForm(form,roleChoices(ROLE_NAMES.filter(r=>grantOverlap(held(r),today,null)!=='covered')));
-    return async()=>{const clash=grantOverlap(held(f.role.value),f.from.value,f.until.value||null);
+    return async()=>{const from=dateValue(f.from),until=dateValue(f.until)||null,clash=grantOverlap(held(f.role.value),from,until);
       if(clash)throw new Error(clash==='covered'?`${who.display_name} already has the ${roleLabel(f.role.value)} role for these dates.`
         :`${who.display_name} has a ${roleLabel(f.role.value)} grant overlapping these dates. Check Role history and choose a period that does not overlap.`);
-      await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:f.from.value,ends_on:f.until.value||null,reason:f.reason.value});
+      await command('role.grant',{identity_id:who.id,role:f.role.value,starts_on:from,ends_on:until,reason:f.reason.value});
       notify(`${roleLabel(f.role.value)} role given to ${who.display_name}.`);await refresh();};
   },'Give role');
   // The person a sign-in acts as (own duties, requests, swaps, calendar): linked, changed or removed, with Undo.
@@ -9294,7 +9295,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
     return [
       {label:'Give a role',icon:'plus',run:(i:string[],d:()=>void)=>formDialog(`Give a role to ${plural(i.length,'person','people')}`,'',form=>{
         const {role:roleInput,from:start,until:end,reason}=roleForm(form,roleChoices(ROLE_NAMES.filter(r=>r!==roleForCapability(CAPABILITY.ADMIN)))),role={input:roleInput};
-        return async()=>{const from=start.value,until=end.value||null;
+        return async()=>{const from=dateValue(start),until=dateValue(end)||null;
           if(until&&until<=from)throw new Error('The last included day must be on or after the first day.');
           const targets=others.filter(p=>i.includes(p.id)&&!p.disabled),grant:string[]=[],covered:string[]=[],conflicts:string[]=[];
           if(!targets.length)throw new Error('Select another person with sign-in enabled.');
@@ -9554,7 +9555,7 @@ async function auditPage(target:HTMLElement){
         const kind=select('Kind of change',AUDIT_GROUPS.map(([value,label])=>({value,label})),auditFilter,false),person=select('Person',people,auditPerson,false);
         const from=field('From date','date',auditFrom),to=field('To date','date',auditTo);
         for(const [f,set] of [[kind,(v:string)=>{auditFilter=v;}],[person,(v:string)=>{auditPerson=v;}],[from,(v:string)=>{auditFrom=v;}],[to,(v:string)=>{auditTo=v;}]] as [{input:HTMLInputElement|HTMLSelectElement},(v:string)=>void][])
-          f.input.addEventListener('change',()=>{set(f.input.value);changed();void reload().catch(failed);});
+          f.input.addEventListener('change',()=>{set(f.input instanceof HTMLInputElement?dateValue(f.input):f.input.value);changed();void reload().catch(failed);});
         panel.append(el('div',{class:'dt-pop-fields'},kind.wrap,person.wrap,dateRange('Dates',from,to)));}},
     actions:[el('span',{class:'grow'}),exportCsv]});
   const draw=()=>{

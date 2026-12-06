@@ -1,7 +1,7 @@
 import {isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
-import {dateRange,showDay} from './date_picker.js';
+import {dateRange,dateValue,showDay} from './date_picker.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {skeleton} from './loading.js';
 import type {Context} from './forms.js';
@@ -81,9 +81,9 @@ export function dateSetEntries(row?:Row){
     const hBox=el('div',{class:'ds-hijri span-2'},el('div',{class:'mini-grid'},hFirst.wrap,hLast.wrap),words);
     const endBox=el('div',{class:'span-2'},monthEnd.wrap);
     const isHijri=()=>repeat.input.value==='yearly_hijri';
-    const read=():DateSetEntry=>{const h=isHijri();return {...(v?.id?{id:v.id}:{}),name:name.input.value.trim(),repeat:repeat.input.value as Repeat,
-      first_day:h?hFirst.input.value:gFirst.input.value,last_day:h?hLast.input.value:gLast.input.value,last_day_of_month:monthEnd.input.checked,
-      ...(imported&&repeat.input.value==='yearly_gregorian'?{start_year:fromFirst.input.checked?(v?.start_year??(gFirst.input.value?Number(gFirst.input.value.slice(0,4)):null)):null,fixed_duration:sameLength.input.checked}:{}),
+    const read=():DateSetEntry=>{const h=isHijri(),gf=dateValue(gFirst.input),gl=dateValue(gLast.input);return {...(v?.id?{id:v.id}:{}),name:name.input.value.trim(),repeat:repeat.input.value as Repeat,
+      first_day:h?hFirst.input.value:gf,last_day:h?hLast.input.value:gl,last_day_of_month:monthEnd.input.checked,
+      ...(imported&&repeat.input.value==='yearly_gregorian'?{start_year:fromFirst.input.checked?(v?.start_year??(gf?Number(gf.slice(0,4)):null)):null,fixed_duration:sameLength.input.checked}:{}),
       // A year's adjustment is keyed by the repeat's own year (Hijri or Gregorian): it stays only while the repeat does.
       overrides:v&&repeat.input.value===(v.repeat||'once')?v.overrides||[]:[]};};
     const paint=()=>{
@@ -164,9 +164,10 @@ export function dateSetDates(ctx:Context,set:Row){
     const first=field('First day','date',o.first_day,{required:true}),last=field('Last day','date',o.last_day,{required:true});
     const intro=el('div',{class:'form-grid'},dateRange('Dates',first,last),el('p',{class:'hint span-2'},`Computed: ${occurrenceText(o)}${o.adjusted?' (already adjusted)':''}. Other years keep their own dates.`));
     confirmAction(`Adjust ${o.name} ${o.year}${e.repeat==='yearly_hijri'?' AH':''}`,'Only this year changes. Sessions already in a rota are checked again.',async reason=>{
-      if(last.input.value<first.input.value)throw new Error('Choose a last day on or after the first day.');
+      const a=dateValue(first.input),b=dateValue(last.input);
+      if(b<a)throw new Error('Choose a last day on or after the first day.');
       const current=fresh();
-      await command('date_set.adjust',{entry_id:e.id,year:o.year,override:{year:o.year,first_day:first.input.value,last_day:last.input.value},reason},current.id,current.revision);
+      await command('date_set.adjust',{entry_id:e.id,year:o.year,override:{year:o.year,first_day:a,last_day:b},reason},current.id,current.revision);
       notify(`${o.name} adjusted for ${o.year}.`);await ctx.refresh();},'Save adjustment',intro);
   }
   function restore(e:DateSetEntry,o:ResolvedDateSetEntry){

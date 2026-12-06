@@ -56,8 +56,9 @@ def test_live_51_swap_offer_names_no_colleague_and_closes_the_day_before(browser
         navigate(page, 'requests')
         dialog = new_request(page, 'Swap a duty')
         expect(dialog.get_by_label('Swap with', exact=True)).to_have_value('')  # one colleague, still chosen by hand
-        # The shared date-and-time field: its .value (date_picker.dateTimeInput) is the local ISO the request sends.
-        assert dialog.locator('input[name="Offer open until"]').evaluate('i => i.value') == f'{day(-1)}T08:00'
+        # The shared date-and-time field: dateValue (date_picker.dateTimeInput) is the local ISO the request sends.
+        assert dialog.locator('input[name="Offer open until"]').evaluate(
+            "async i => (await window.importBundle('date_picker.js')).dateValue(i)") == f'{day(-1)}T08:00'
         dialog.get_by_label('Message to them', exact=True).fill('Could we swap?')
         dialog.get_by_role('button', name='Send offer', exact=True).click()
         assert h.get('staff', '/api/requests/all?type=swap')['items'] == []  # refused until a colleague is chosen

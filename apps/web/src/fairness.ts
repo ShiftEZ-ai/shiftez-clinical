@@ -1,7 +1,7 @@
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
-import {dateRange,dayOf,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateValue,dayOf,lastDayIncluded,showDay} from './date_picker.js';
 import {request,keptRead,keptAnswers,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
@@ -449,7 +449,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         root.dataset.ready='true';
       }
     };
-    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=from.input.value,b=until.input.value;
+    const apply=()=>{clearTimeout(timer);if(view.period!=='custom')return;checkDates();const a=dateValue(from.input),b=dateValue(until.input);
       if(a&&b&&a>=b){showInvalidRange(a);return;}
       if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';view={...view,starts_on:a,ends_on:b};draw(true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
