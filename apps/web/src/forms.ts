@@ -19,7 +19,7 @@ import {missingSetup,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,PersonRow,WorkspaceData} from './types.js';
 import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
-import {CONTACT_KINDS,CONTACT_VISIBILITY} from './contacts.js';
+import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
 import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
@@ -79,7 +79,8 @@ export function shiftedSessionEnd(previousStart:string,nextStart:string,currentE
   const durationMs=prevMs!==null&&endMs!==null&&endMs>prevMs?endMs-prevMs:Math.max(1,fallbackMinutes)*60000;
   return new Date(nextMs+durationMs).toISOString().slice(0,16);
 }
-const options=(rows:Row[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
+const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
 function all(ctx:Context,kind:'people'):PersonRow[];
 function all(ctx:Context,kind:string):Row[];
 function all(ctx:Context,kind:string):Row[]{return ctx.catalogues[kind]||[];}
@@ -114,13 +115,21 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
  *  order the People collection groups by), No rank last. The one picker draws a single choice flat with the rank on
  *  the row and a multiple choice in rank sections in that order, so a whole rank can be picked at once (picker.ts).
  *  A person with two current ranks takes the first in that order. */
-export function peopleChoices(ctx:Context){
+export function peopleChoices(ctx:Context,people:ChoiceRow[]=all(ctx,'people')){
   const day=today(ctx),ranks=all(ctx,'categories'),place=new Map(ranks.map((r,i)=>[r.id,i])),rank=new Map<string,number>();
   for(const m of all(ctx,'memberships')){const at=place.get(m.category_id);if(activeOn(m,day)&&at!==undefined&&at<(rank.get(m.person_id)??ranks.length))rank.set(m.person_id,at);}
   // Searchable by code, staff number, rota names and tags too.
-  const person=new Map(all(ctx,'people').map(p=>[p.id,p]));
-  return options(all(ctx,'people')).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
+  const person=new Map(people.map(p=>[p.id,p]));
+  return options(people).map(o=>{const p=person.get(o.value),at=rank.get(o.value)??ranks.length;return {...o,group:at<ranks.length?labelOf(ranks[at]):'No rank',groupOrder:at,hint:String(p?.short_code||''),
     keywords:[p?.staff_number,...((p?.aliases||[]) as string[]),...((p?.tags||[]) as string[])].filter(Boolean).join(' ')};}).sort(byLabel);
+}
+export function programmePeople(memberships:Row[],known:Row[]){
+  const byId=new Map(known.map(p=>[p.id,p])),people=new Map<string,ChoiceRow>();
+  for(const m of memberships){
+    const person=byId.get(m.person_id);
+    if(person||m.person_name)people.set(m.person_id,person||{id:m.person_id,display_name:m.person_name});
+  }
+  return [...people.values()];
 }
 function lookup(ctx:Context,kind:'people',id:string):PersonRow|undefined;
 function lookup(ctx:Context,kind:string,id:string):Row|undefined;
@@ -139,7 +148,7 @@ export function staffNeeded(type:Row|undefined){const q=(type?.definition?.requi
 /** The fewest people a session of this duty type needs at its busiest (0: no minimum). */
 export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.requirements||[]) as Row[]).map(x=>x.minimum||0));
 // SW3-D-12: a section's explanation sits behind ⓘ beside its heading, not as a paragraph under every heading.
-const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('h3',{class:'form-section-head'},title,description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
+const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
   const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
@@ -269,18 +278,20 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
     let who='';
-    const personField=(value:string)=>{
+    const personField=(value:string,people?:ChoiceRow[])=>{
       // Full width in both modes so the fields after it always pair up.
-      if(row){const one=select('Person',peopleChoices(ctx),value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
-      const many=multi('People',peopleChoices(ctx),[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
+      const choices=peopleChoices(ctx,people);
+      if(row){const one=select('Person',choices,value);one.wrap.classList.add('span-2');return {wrap:one.wrap,ids:()=>[one.input.value],names:()=>[one.input.selectedOptions[0]?.textContent||''],get:()=>one.input.value};}
+      const many=multi('People',choices,[],'Choose one or more people');many.wrap.classList.add('span-2');forEachPerson=many;return {wrap:many.wrap,ids:many.values,names:many.labels,get:()=>who};
     };
     let forEachPerson:{values:()=>string[];labels:()=>string[]}|null=null;
     let clashes:ReturnType<typeof liveClashCheck>|null=null;
     let value:()=>Record<string,unknown>=()=>({name:name.input.value,description:description.input.value,starts_on:start.input.value,ends_on:end.input.value||null,active:active.input.checked});
     if(kind==='people'){
+      const own=!!ctx.me.person_id&&row?.id===ctx.me.person_id;
       const title=field('Job title','text',row?.title||'',{maxlength:160}),section=field('Directory section','text',row?.directory_section||'',{maxlength:160});
-      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80});
-      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
+      const phone=field('Work phone','tel',row?.work_phone||'',{maxlength:80,autocomplete:contactAutocomplete('phone',own)}),extension=field('Office extension','text',row?.work_extension||'',{maxlength:80,autocomplete:contactAutocomplete('extension',own)});
+      const number=field('Employee or student number','text',row?.staff_number||'',{maxlength:80}),pager=field('Pager number','text',row?.pager||'',{maxlength:40,autocomplete:contactAutocomplete('pager',own)}),order=field('Directory order','number',row?.directory_order??1000,{min:0,max:100000,required:true});
       const initialPhone=phone.input.value,initialExtension=extension.input.value,initialPager=pager.input.value;
       const code=field('Short code','text',row?.short_code||'',{maxlength:6,pattern:'[A-Z0-9]{0,6}',autocomplete:'off'});
       const codeHint=el('small',{class:'hint'}),syncCode=()=>{code.input.value=code.input.value.toUpperCase().replace(/[^A-Z0-9]/g,'');const auto=autoCode(name.input.value);codeHint.textContent=code.input.value?'Shown on dense rota views instead of the automatic code.':auto?`Leave empty to use the automatic code ${auto}.`:'';codeHint.hidden=!codeHint.textContent;};
@@ -346,7 +357,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       value=()=>({person_id:person.get(),programme_id:programme.input.value,starts_on:start.input.value,ends_on:end.input.value,
         external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
-      const person=personField(row?.person_id||''),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
+      const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
+      const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
       available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,service.wrap,available.wrap,dates);
@@ -378,7 +390,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
-      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…'});
+      const line=field('Switchboard line','tel',row?.dial?.line||'',{maxlength:40,pattern:'\\+[1-9][0-9]{1,14}',placeholder:'+966…',autocomplete:'off'});
       const join=select('Then',[{value:'wait',label:'Wait, then dial the code'},{value:'pause',label:'Pause, then dial the code'}],row?.dial?.join||'wait');
       const required=check('Required',!!row?.required,'Every person needs a value.');
       const pattern=field('Format (pattern)','text',row?.format?.pattern||'',{maxlength:500,placeholder:'Optional, e.g. ^[0-9]{4}$',autocomplete:'off'});
@@ -706,7 +718,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;s
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
-    const name=field('Rota name','text',base?`Amendment · ${base.name||'publication '+base.sequence}`:preset?.name||'',{required:true,maxlength:160});
+    // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
+    const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
     // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
     // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
     // must not stop the name from following.
@@ -1106,13 +1119,14 @@ export function programmeEligibilityForm(ctx:Context){
     const end=field('Valid until (included)','date','',{required:true});lastDayIncluded(end.input);
     const reason=area('Verification evidence or source','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     const roster=el('div',{class:'span-2'});
-    const people=()=>[...new Set(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
-      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>String(m.person_id)))];
-    const update=()=>{const ids=people();roster.replaceChildren(note(`${ids.length} people have membership for these full dates.`),
-      ...(ids.length?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},...ids.map(id=>el('li',{},fullNameOf(lookup(ctx,'people',id)))))]:[]));};
+    const people=()=>new Map<string,string|undefined>(all(ctx,'programme_memberships').filter(m=>m.programme_id===programme.input.value
+      &&m.starts_on<=start.input.value&&(!m.ends_on||m.ends_on>=end.input.value)).map(m=>[String(m.person_id),m.person_name]));
+    const update=()=>{const members=people();roster.replaceChildren(note(`${members.size} people have membership for these full dates.`),
+      ...(members.size?[el('p',{class:'dt-pop-label'},'People covered'),el('ul',{class:'tag-member-list','aria-label':'People covered'},
+        ...[...members].map(([id,name])=>{const row=lookup(ctx,'people',id);return el('li',{},row?fullNameOf(row):name||fullNameOf(undefined));}))]:[]));};
     for(const input of [programme.input,start.input,end.input])input.addEventListener('change',update);
     form.append(programme.wrap,services.wrap,dateRange('Dates',start,end),reason.wrap,roster);update();
-    return async()=>{const ids=people();if(!ids.length)throw new Error('No programme members cover the full selected dates.');
+    return async()=>{const ids=[...people().keys()];if(!ids.length)throw new Error('No programme members cover the full selected dates.');
       const result=await command('eligibility.programme',{programme_id:programme.input.value,person_ids:ids,
         service_ids:services.values(),starts_on:start.input.value,ends_on:end.input.value,reason:reason.input.value});
       notify(`${result.created_count} clinical permissions saved for ${result.people_count} people.`);await ctx.refresh();};
@@ -2052,6 +2066,7 @@ function audienceFields(ctx:Context,given?:Row){
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},
     // Tags by record (a person's tags follow them); older notices may name a tag as text.
     {key:'tags',label:'Tag',choices:tagChoices(ctx,'tags'),creatable:true},
+    // Editors use the department management list, which includes recipients with access and no current rank.
     {key:'person_ids',label:'Person',choices:[...peopleChoices(ctx),...tagChoices(ctx,'person_ids')]},
   ];
   // The flat form: roles or named people always count; the other groups together narrow it.

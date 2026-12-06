@@ -93,7 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  denies the run or cannot read capacity, the gate fails and reports the reason.
+  denies the run or cannot read capacity, the gate fails. The nightly capacity job records the reason
+  and census duration in its summary.
 - Default-branch merge groups check that their queue ref still points to the expected commit before producer work
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
@@ -217,6 +218,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
+- Provision the private password-policy file for the API and its first-administrator commands on each install.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test

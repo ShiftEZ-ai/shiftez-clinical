@@ -113,7 +113,7 @@ def test_people_reads_and_edits_follow_department(request, database):
         for person_id in listed:
             assert h.get(role, f'/api/people/{person_id}/card')['person']['id'] == person_id
     for role, included, excluded in (('admin', local, remote), ('separate-admin', remote, local)):
-        listed = {row['id'] for row in h.get(role, '/api/catalogues?include=people')['people']}
+        listed = {row['id'] for row in h.get(role, '/api/catalogues?include=people&people_scope=department')['people']}
         assert included in listed and excluded not in listed
         response = h.client(role).get('/api/search/references', params={
             'collection': 'people', 'kind': 'people', 'q': person['display_name']})
@@ -141,8 +141,8 @@ def test_people_counts_and_bulk_rows_use_the_department_directory(h):
     expected = {*h.seed['people'], local}
     directory = h.get('staff', '/api/directory')['people']
     assert {row['id'] for row in directory} == expected
-    assert h.get('admin', '/api/catalogues?include=people&counts_only=true')['counts']['people'] == len(directory)
-    setup = h.get('admin', '/api/catalogues?include=people&include=eligibilities')
+    assert h.get('admin', '/api/catalogues?include=people&people_scope=department&counts_only=true')['counts']['people'] == len(directory)
+    setup = h.get('admin', '/api/catalogues?include=people&include=eligibilities&people_scope=department')
     assert {row['id'] for row in setup['people'] if row['active']} == expected
     assert {row['id'] for row in setup['people'] if not row['current_category_ids']} == {local}
     assert {row['person_id'] for row in setup['eligibilities']} == expected - {local}
