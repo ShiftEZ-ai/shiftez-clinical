@@ -443,6 +443,10 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice.warning{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn-line)}
 .notice.success{background:var(--ok-soft);color:var(--ok-text);border-color:var(--ok-line)}
 .notice.info{background:var(--subtle);color:var(--ink-2);border-color:var(--line)}
+.notice.read-unavailable{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.notice.read-unavailable.is-compact{font-size:12.5px;line-height:1.45;padding:7px 10px;margin-bottom:8px}
+.notice.read-unavailable .button{flex:none}
+.ag-what small.ag-leave.unknown{color:var(--warn-text)}
 .empty-state{display:flex;align-items:center;gap:14px;text-align:left;padding:16px 18px;border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}
 .empty-text{min-width:0;flex:1 1 180px}
 .empty-state h2{font-size:14px;line-height:1.4;letter-spacing:0;margin:0 0 2px}

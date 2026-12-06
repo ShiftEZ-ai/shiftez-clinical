@@ -2,11 +2,11 @@ import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dayOf,lastDayIncluded,showDay} from './date_picker.js';
-import {request,keptRead,keptAnswers,type KeptReadOptions,type ApiError,type Undone} from './api.js';
+import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
 import {tagLabel} from './tags.js';
-import {fetchViews,openingView,savedViewItems,collectionToolbar,type SavedView} from './table_view.js';
+import {readViews,openingView,savedViewItems,collectionToolbar,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
@@ -309,8 +309,19 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const alike=new Map<string,Row[]>();for(const g of all)alike.set(label.get(g)!,[...(alike.get(label.get(g)!)||[]),g]);
     for(const same of alike.values())if(same.length>1)same.sort((a,b)=>Number(a.line??0)-Number(b.line??0)).forEach((g,i)=>label.set(g,`${label.get(g)} (${i+1})`));
     return label;};
-  if(saved===null)saved=await fetchViews<Saved>('fairness').catch(()=>[]);
-  const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
+  const savedOutcome=saved===null?await readViews<Saved>('fairness'):{status:saved.length?'loaded':'empty',data:saved} as const;
+  let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
+  if(savedOutcome.status!=='unavailable'){
+    saved=savedOutcome.data;
+    const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
+  }
+  const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
+    if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
+    viewsError=null;saved=outcome.data;
+    const open=openingView('fairness',saved);
+    if(open!==undefined&&(open?.id||'')!==viewId){viewId=open?.id||'';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';draw();return;}
+    bar?.sync();
+  }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
   const root=el('div',{class:'fx-page'});
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
@@ -489,11 +500,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         // Manual activation: each density change reloads the dashboard.
         el('div',{class:'dt-pop-label',id:'fx-density'},'Density'),el('div',{class:'segmented',role:'radiogroup',activation:'manual','aria-labelledby':'fx-density'},...(['comfortable','compact'] as const).map(d=>{
           const b=el('button',{type:'button',role:'radio','aria-checked':String(view.density===d)},d[0].toUpperCase()+d.slice(1));b.addEventListener('click',()=>{panel.querySelectorAll('[role=radio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));change({density:d});});return b;})))},
-      saved:!planner?undefined:{name:()=>saved!.find(x=>x.id===viewId)?.name||'',dirty:()=>{const a=saved!.find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
-        items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved!,activeId:viewId,
+      saved:!planner?undefined:{name:()=>(saved||[]).find(x=>x.id===viewId)?.name||'',dirty:()=>{const a=(saved||[]).find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
+        unavailable:()=>viewsError?{error:viewsError,retry:retrySavedViews}:null,
+        items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved||[],activeId:viewId,
           current:()=>({fairness:clone(view)}),dirty:d=>JSON.stringify(normal(d.fairness))!==JSON.stringify(normal(view)),close,
           apply:v=>{viewId=v?.id||'';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;draw();},
-          done:(list,id)=>{saved=list;viewId=id;draw();}})}});
+          done:(list,id)=>{saved=list;viewsError=null;viewId=id;draw();}})}});
     bar.root.classList.add('fx-toolbar');
     // What the filter counts, in words under the toolbar; repainted in place as the live filter changes.
     const scopeLine=el('p',{class:'fx-scope muted'});

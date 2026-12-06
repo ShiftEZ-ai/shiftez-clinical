@@ -3,7 +3,7 @@
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
-import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
+import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
@@ -12,7 +12,7 @@ import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
-import {get,background,command,request,readAfresh,sessionChanged,sessionKey,onSessionReset,ApiError,type Undone} from './api.js';
+import {get,background,command,request,readAfresh,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type ReadOutcome,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -625,16 +625,21 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   // Checked as you edit (300 ms after the last change; an older answer never draws over a newer one: the request is
   // shared with other callers (checkLines) and not aborted, so the version guard drops it) and again by the server
   // when you propose. Overlaps acknowledged here need no second confirmation.
-  let found:Check|null=null,timer=0,inFlight:AbortController|null=null,checkVersion=0,checkFailed=false;
+  let found:Check|null=null,checkOutcome:ReadOutcome<Check>|null=null,timer=0,inFlight:AbortController|null=null,checkVersion=0;
   // An answer is for the lines it was asked about: after any change none shows until the new one comes.
   // The deep link's read already checked the saved lines: used once, while the draft is still exactly them.
   let primedCheck=primed?.check??null;
-  const recheck=()=>{window.clearTimeout(timer);inFlight?.abort();const version=++checkVersion;checkFailed=false;if(!editable)return;
-    if(primedCheck&&!changes()){found=primedCheck;primedCheck=null;learn(draft.lines,found.line_specificity);return;}
+  const isCheckEmpty=(c:Check)=>!c.issues.length&&!c.duplicates.length&&!c.overlaps.length&&!c.warnings.length;
+  const recheck=()=>{window.clearTimeout(timer);inFlight?.abort();const version=++checkVersion;checkOutcome=null;if(!editable)return;
+    if(primedCheck&&!changes()){found=primedCheck;checkOutcome={status:isCheckEmpty(found)?'empty':'loaded',data:found};primedCheck=null;learn(draft.lines,found.line_specificity);return;}
     primedCheck=null;
-    timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;void checkLines(e,{...clone(draft),day:data.day},controller.signal).then(r=>{
-      if(version!==checkVersion||controller.signal.aborted)return;found=r;learn(draft.lines,r.line_specificity);table.refresh();paint();summary();panel.sync();
-    }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;checkFailed=true;summary();panel.sync();});},300);};
+    timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;
+      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
+        if(version!==checkVersion||controller.signal.aborted)return;
+        checkOutcome=outcome;
+        if(outcome.status==='unavailable'){found=null;summary();panel.sync();return;}
+        found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();
+      }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
@@ -645,7 +650,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
         title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:String(w.line_id===id?w.other_id:w.line_id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
-    if(!found){issues.replaceChildren(...(checkFailed?[el('span',{},'⚠ The lines could not be checked now; they are checked again when you propose.')]:[]));return;}
+    if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
@@ -781,7 +786,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
-  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkFailed?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
+  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
     order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);table.refresh();}},
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;table.refresh();}}});  // the open line is outlined by the dock (its mark) after each draw
   panelReach=panel.reachOf;
@@ -1008,37 +1013,62 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
         const saysBox=el('div',{class:'rc-says',role:'status','aria-live':'polite'},el('span',{class:'rc-says-label'},'This line says'),says);
         const relation=el('p',{class:'rc-relation'});relation.hidden=true;saysBox.append(relation);
-        const effectList=el('ul',{class:'rc-lp-list rc-effect'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectList);  // in the panel only once the check has an effect
+        const effectList=el('ul',{class:'rc-lp-list rc-effect'}),effectStatus=el('div',{class:'rc-effect-status'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectStatus,effectList);  // in the panel when calculating, affected, or unavailable
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
         let relTimer=0,relAsked=0;
+        const showEffectSec=()=>{if(!effectSec.isConnected)saysBox.after(effectSec);};
         const relate=(again=false)=>{if(!s.editable||!canCheck)return;window.clearTimeout(relTimer);
           relTimer=window.setTimeout(()=>{const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
-            void (held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again)).then(async c=>{
-            if(n!==relAsked||!d.body.isConnected||key!==JSON.stringify(w))return;
-            // maintenance: a new line takes the settings and strengths the server resolves for it (its nearest broader line's),
-            // where it has none of its own yet.
-            const canon=fresh?((c as {lines?:RuleLine[]}).lines||[]).find(l=>l.id===w.id):undefined;
-            if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
-              for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
-            checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
-              ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
-              ...c.overlaps.filter(x=>x.line_id===w.id||x.winner_ids.includes(w.id)).map(x=>checkWords(e,withW,names).over(x)),
-              ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
-            refreshStrengths();paint();
-            paintRelation(relationOf(c,w.id));
-            // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
-            for(const x of numberRead)x();const complete=Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
-            const rows=s.relax?.rota?await rotaEffect():!complete?null:await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
-              catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]}).catch(()=>null);if(n!==relAsked||!d.body.isConnected)return;if(!rows?.length)effectSec.remove();else if(!effectSec.isConnected)saysBox.after(effectSec);effectList.replaceChildren(...effectRows(rows||[]));
-            if(rows?.some(effectRunning))relate(true);}).catch(()=>undefined);},again?3000:300);};  // a running effect is asked again until it is known
+            void readOutcome(()=>held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again),c=>!c.issues.length).then(async checkRes=>{
+              if(n!==relAsked||!d.body.isConnected||key!==JSON.stringify(w))return;
+              if(checkRes.status==='unavailable'){
+                showEffectSec();
+                effectStatus.replaceChildren(unavailableNote('the line check',checkRes.error,{retry:()=>relate(false),what:'line check',after:'The server validates this line when you save or propose.',compact:true,stale:true}));
+                effectList.replaceChildren();
+                return;
+              }
+              const c=checkRes.data;
+              // maintenance: a new line takes the settings and strengths the server resolves for it (its nearest broader line's),
+              // where it has none of its own yet.
+              const canon=fresh?((c as {lines?:RuleLine[]}).lines||[]).find(l=>l.id===w.id):undefined;
+              if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
+                for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
+              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
+                ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
+                ...c.overlaps.filter(x=>x.line_id===w.id||x.winner_ids.includes(w.id)).map(x=>checkWords(e,withW,names).over(x)),
+                ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
+              refreshStrengths();paint();
+              paintRelation(relationOf(c,w.id));
+              // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
+              for(const x of numberRead)x();const complete=Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
+              if(!s.relax?.rota&&!complete){effectStatus.replaceChildren();effectList.replaceChildren();effectSec.remove();return;}
+              if(!again&&!effectList.childElementCount){showEffectSec();effectStatus.replaceChildren(working('Checking effect…'));}
+              const effectRes:ReadOutcome<Effect[]|null>=s.relax?.rota
+                ?await rotaEffect()
+                :await readOutcome(()=>lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
+                    catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]}),rows=>!rows.length);
+              if(n!==relAsked||!d.body.isConnected)return;
+              if(effectRes.status==='unavailable'){
+                showEffectSec();
+                const what=s.relax?.rota?'the adjustment preview':'the rule impact';
+                effectStatus.replaceChildren(unavailableNote(what,effectRes.error,{retry:()=>relate(false),what:s.relax?.rota?'adjustment preview':'rule impact',after:'The server validates this change when you apply or propose.',compact:true,stale:true}));
+                effectList.replaceChildren();
+                return;
+              }
+              effectStatus.replaceChildren();
+              const rows=effectRes.data;
+              if(!rows?.length){effectList.replaceChildren();effectSec.remove();}
+              else{showEffectSec();effectList.replaceChildren(...effectRows(rows));}
+              if(rows?.some(effectRunning))relate(true);
+            }).catch(err=>{if(!sessionChanged(err))throw err;});},again?3000:300);};  // a running effect is asked again until it is known
         /** D16: the adjustment's effect on this rota (nothing saved), once it has a number; the justification typed so far
          *  is part of the request, as the command takes it. */
-        async function rotaEffect(){const r=s.relax!.rota!,a=r.adjustment;for(const x of numberRead)x();const amount=w.numbers[a.number]?.value;
-          if(amount==null)return null;
-          return adjustmentEffect(r.workspace_id,r.name||'This rota',r.revision??await workspaceRevision(r.workspace_id),
-            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview').catch(()=>null);}
+        async function rotaEffect():Promise<ReadOutcome<Effect[]|null>>{const r=s.relax!.rota!,a=r.adjustment;for(const x of numberRead)x();const amount=w.numbers[a.number]?.value;
+          if(amount==null)return {status:'empty',data:null};
+          return readOutcome(async()=>adjustmentEffect(r.workspace_id,r.name||'This rota',r.revision??await workspaceRevision(r.workspace_id),
+            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview'),rows=>!rows.length);}
         function paintRelation(r:Relation|null){
           const other=r&&draft.lines.find(l=>l.id===r.line_id);
           relation.hidden=!r||!other;saysBox.classList.toggle('is-warn',!!r&&!!other&&!r.overrides);s.point?.(other?other.id:null);
@@ -1950,7 +1980,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // SW3-B-19: Check / Check again starts the drafts' checks on request (a refused start is said, never left as a check
       // that never ends); Stop cancels a check that hangs (job.cancel: coordinators). Approving without a complete check
       // is offered once no check runs, with a reason, as the server requires (rule_effects can_decide).
-      let startError='',pollError='',timer=0;
+      let startError='',pollError:unknown=null,timer=0;
       const failure=el('div',{'aria-live':'polite'});
       const start=async(xs:Effect[])=>{if(life.closed)return;startError='';const at=new Date().toISOString();for(const x of xs)started.set(x.workspace_id,at);if(xs.length)paint();
         // In the order the drafts are listed (what the person sees first), CHECKS_AT_ONCE at a time; none after close.
@@ -1980,7 +2010,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         failure.replaceChildren(...(startError?[note(startError,'warning')]:[]),
           // maintenance: a review read that fails is said, with Retry, and polling goes on (it used to stop for good while the
           // elapsed time kept counting: the sweep's "Checking · 12:51").
-          ...(pollError?[(n=>{n.append(' ',button('Retry',()=>{window.clearTimeout(timer);void poll();},'secondary small'));return n;})(note(`Couldn't check · ${pollError}`,'warning'))]:[]));
+          ...(pollError?[unavailableNote('the effect of this change',pollError,{retry:()=>{window.clearTimeout(timer);void poll();},what:'effect check',stale:true,compact:true})]:[]));
         const ask=!!review.requires_acknowledgement&&review.can_decide!==false&&!checking();understood.wrap.hidden=!ask;acknowledgement.hidden=!(ask||mine);
         ackLabel.textContent=rows.some(x=>x.new_or_worse_count)?(rows.some(x=>x.status!=='ready')?
           'Approve despite added or worsened problems and incomplete checks':'Approve despite the added or worsened problems'):incompleteLabel;
@@ -2002,8 +2032,11 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const load=async()=>{if(!d.body.isConnected)return;
         if(canCheck)await start(rows.filter(needsFirstCheck));paint();
         window.clearTimeout(timer);if(checking()||pollError)timer=window.setTimeout(()=>void poll(),3000);};
-      const poll=()=>proposalReview(String(p.id)).then(r=>{pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
-        err=>{if(sessionChanged(err)||!d.body.isConnected)return;pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
+      const poll=()=>readOutcome(()=>proposalReview(String(p.id)),r=>!(r.effect?.length),review??undefined).then(outcome=>{
+        if(!d.body.isConnected)return;
+        if(outcome.status==='unavailable'){pollError=outcome.error;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);return;}
+        pollError=null;review=outcome.data;rows=outcome.data.effect||[];drawSays(outcome.data.relations||{});paint();return load();
+      }).catch(err=>{if(!sessionChanged(err))throw err;});
       const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;
       // The review: the shared skeleton while it is read ("Still loading · 0:18" past 15 s), then the effect; a failed
@@ -2022,11 +2055,14 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const retireRetry=()=>{settling=true;const held=effect.contains(document.activeElement);effect.replaceChildren(skeleton('lines','Checking the effect…'));
         if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}};
       const ask=()=>{const mine=++asked;effect.replaceChildren(skeleton('lines','Checking the effect…',{retry:again}));
-        proposalReview(String(p.id)).then(async r=>{if(mine!==asked)return;await release();if(mine!==asked||!d.body.isConnected)return;review=r;rows=r.effect||[];drawSays(r.relations||{});
-            effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''),canApprove?acknowledgement:'');
-            approve.removeAttribute('aria-describedby');delete approve.dataset.tip;paint();void load();},
-          async err=>{if(mine!==asked)return;await release();if(mine!==asked||!d.body.isConnected)return;if(sessionChanged(err)){d.close();return;}approve.setAttribute('aria-disabled','true');
-            effect.replaceChildren(failedNote(couldntLoad('the effect of this change'),err,first));/* maintenance: never the server's raw words */});};
+        void readOutcome(()=>proposalReview(String(p.id)),r=>!(r.effect?.length)).then(async outcome=>{
+          if(mine!==asked)return;await release();if(mine!==asked||!d.body.isConnected)return;
+          if(outcome.status==='unavailable'){approve.setAttribute('aria-disabled','true');
+            effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:first,what:'effect check'}));return;}
+          const r=outcome.data;review=r;rows=r.effect||[];drawSays(r.relations||{});
+          effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''),canApprove?acknowledgement:'');
+          approve.removeAttribute('aria-describedby');delete approve.dataset.tip;paint();void load();
+        }).catch(async err=>{if(mine!==asked)return;await release();if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});};
       const first=()=>{settling=false;hold();ask();};
       d.body.classList.add('rc-lp-body');
       d.body.append(says,protection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
