@@ -299,6 +299,59 @@ def test_mandatory_obligations_follow_effective_scope_and_presence_without_mutat
     assert ready['selected'] and ready['required_by'] == []
 
 
+def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h):
+    from tests.test_draft_catalogue_safety import catalogue, change_place, staffing
+
+    usual = h.seed['people'][0]
+    room = catalogue(h, 'locations', h.seed['locations'][0])
+    parent = h.configure('locations', {'name': 'Synthetic parent location', 'starts_on': '2020-01-01',
+                         'location_type_id': h.seed['location_type'], 'capacity': 2})['record']
+    staffing(h, 0, 2)
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'location_id': parent['id']})
+    w = materialise(h, series(h, 'Synthetic reparented occurrence', 0, [usual], 0))
+    away_all_week(h, usual)
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    [before] = h.get('coordinator', url)['sessions']
+    assert before['selected'] and not before['required_by']
+
+    change_place(h, room, parent_id=parent['id'])
+    validation = h.lifecycle(w, 'validate')['workspace']['validation']
+    assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['rule_id'] == cover['id']
+               and f['shift_id'] == before['shift_id'] for f in validation['findings'])
+    assert h.snapshot(w)['locations'][room['id']]['parent_id'] is None
+    [proposed] = h.get('coordinator', url)['sessions']
+    assert proposed['shift_id'] == before['shift_id'] and not proposed['selected']
+    assert proposed['required_by'] == [{'kind': 'cover', 'rule_id': cover['id'], 'name': cover['name'],
+                                       'line': None, 'minimum': 1, 'pooled': False}]
+
+
+def test_proposal_cites_shared_rule_once_and_uses_live_duty_skill_name(h):
+    from apps.api.workspace_baselines import _distinct_live_policy
+
+    usual = h.seed['people'][0]
+    skill = h.seed['supervisor_capability']
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'location_id': h.seed['locations'][0]})
+    w = materialise(h, series(h, 'Synthetic shared rule occurrence', 0, [usual], 0))
+    away_all_week(h, usual)
+    data = h.snapshot(w)
+    [shift] = data['shifts']
+    data.pop('_draft_type_safety', None)
+    shift['type_snapshot']['definition']['requirements'] = [s.RequirementSegment(minimum=0,
+        capabilities=[{'capability_id': skill, 'minimum': 1}]).model_dump(mode='json')]
+    original = next(policy for policy in data['policies'] if policy['id'] == cover['id'])
+    data['policies'].append(_distinct_live_policy({**original, '_current_safety_scope': True}))
+    data['_current_safety_scope_inputs'] = {'locations': data['locations']}
+    data['_duty_capabilities'] = {skill: {**data['capabilities'][skill], 'name': 'Renamed synthetic skill'}}
+    before = deepcopy(data)
+
+    [proposed] = closure_proposal(data, aware(shift['start']), aware(shift['end']))
+
+    assert not proposed['selected']
+    assert [(row['rule_id'], row['name'], row['minimum']) for row in proposed['required_by']] == [
+        (None, 'Renamed synthetic skill', 1), (cover['id'], cover['name'], 1)]
+    assert data == before
+
+
 def test_adjacent_or_overlapping_leave_has_a_label_only_if_the_category_is_shared(h):
     person = h.seed['people'][0]
     w = materialise(h, series(h, 'Synthetic combined leave occurrence', 0, [person], 0))

@@ -15,7 +15,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
-from packages.domain.conditions import has_session_lines, with_tags
+from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -27,8 +27,6 @@ from .settings import Settings, quota_policy_limit
 FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
 COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
-COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
                          | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
 

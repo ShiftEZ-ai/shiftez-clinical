@@ -18,6 +18,10 @@ from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, SESSION_SCOPE_FIE
 from .time import aware, local_midnight
 
 
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
+
+
 @dataclass
 class EvaluationContext:
     """One request's calendar and already-authorized viewer facts; no database reads in the evaluator."""
