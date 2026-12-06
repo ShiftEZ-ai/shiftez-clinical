@@ -343,7 +343,7 @@ def test_audit_words_account_and_invitation_sentences_are_grammatical(client_mod
     got = node(
         f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
         + r"""
-const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined;
+const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 """ + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
 const line=(actor,action,n,e)=>{const w=auditWords(action,n,e);return `${actor} ${w.verb}${w.what?` ${w.what}`:''}`;};
 console.log(JSON.stringify({
