@@ -613,7 +613,9 @@ def test_changed_required_skill_with_valid_cover_needs_and_accepts_fresh_approva
     after = h.snapshot(approved)
     assert evaluate(after)["valid"]
     assert after["fingerprint"] != before
-    assert h.lifecycle(approved, "publish", status=409)["error"]["code"] == "STALE_APPROVAL"
+    refused = h.lifecycle(approved, "publish", status=409)["error"]
+    assert refused["code"] == "STALE_INPUTS"
+    assert "obtain renewed approval before publishing" in refused["message"]
     reopened = h.lifecycle(approved, "reopen")["workspace"]
     fresh = h.lifecycle(h.lifecycle(reopened, "submit")["workspace"], "approve", "approver")["workspace"]
     published = h.lifecycle(fresh, "publish")

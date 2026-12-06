@@ -1,4 +1,6 @@
 """A rota submitted before rules or people changed is marked for resubmission, not offered for approval."""
+from datetime import date
+
 import pytest
 from sqlalchemy import select
 
@@ -7,6 +9,7 @@ from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.people import CONTACT_FIELDS
 from packages.contracts.schemas import PersonInput
+from packages.domain.input_manifest import feasibility_token
 
 
 def assert_review_currency(h, workspace, *, stale, fresh):
@@ -82,6 +85,64 @@ def test_advisory_changes_keep_review_current_but_require_a_fresh_check(h):
     assert published['publication_id']
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Publication, published['publication_id']).fingerprint != submitted['submitted_fingerprint']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('basis', ['live-rules', 'legacy', 'captured-advisory', 'duty'])
+def test_skill_dependencies_keep_advisory_changes_out_of_review_currency(h, basis):
+    from .test_resources_calendars import update
+
+    person = h.seed['people'][0]
+    skill = h.configure('capabilities', {'name': 'Synthetic review skill', 'starts_on': '2026-01-01'})['record']
+    h.command('credentialer', 'grant.create', {'person_id': person, 'capability_id': skill['id'],
+        'starts_on': '2026-01-01', 'evidence': 'Synthetic review qualification'})
+    scope = {'conditions': {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [skill['id']]}]}}
+    rule = {'kind': 'max_hours', 'hours': 100, 'window': 'week'}
+    if basis == 'captured-advisory':
+        h.policy(rule, scope=scope, severity='advisory')
+
+    duty_type = h.seed['type']
+    if basis == 'duty':
+        duty_type = h.configure('assignment_types', {'name': 'Synthetic qualified duty', 'starts_on': '2026-01-01',
+            'definition': {'requirements': [{'minimum': 1, 'capabilities': [
+                {'capability_id': skill['id'], 'minimum': 1},
+            ]}]}})['record']['id']
+
+    name = 'Review with skill dependencies'
+    if basis == 'legacy':
+        actor_id = h.seed['identities']['coordinator']
+        with transaction(h.app.state.engine, write=True) as db:
+            workspace = m.Workspace(id=m.uid(), created_at=m.now(), department_id=h.seed['department_id'],
+                created_by=actor_id, last_edited_by=actor_id, name=name, starts_on=date(2026, 10, 4),
+                ends_on=date(2026, 10, 11), status='draft', revision=1, content_revision=1)
+            db.add(workspace)
+            db.flush()
+            draft = {'id': workspace.id, 'revision': workspace.revision}
+    else:
+        draft = h.command('coordinator', 'workspace.create', {
+            'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+            **({'baseline': {'mode': 'custom', 'sources': ['duties', 'calendars', 'display']}} if basis == 'live-rules' else {}),
+        })['workspace']
+
+    submitted = h.lifecycle(h.shift(draft, typ=duty_type, people=[person])['workspace'], 'submit')['workspace']
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    before = h.snapshot(submitted)
+    if basis in ('live-rules', 'legacy'):
+        h.policy(rule, scope=scope, severity='advisory')
+    else:
+        update(h, 'capabilities', skill, starts_on='2026-02-01')
+    after = h.snapshot(submitted)
+
+    mandatory = basis == 'duty'
+    assert_review_currency(h, submitted, stale=mandatory, fresh=False)
+    assert after['fingerprint'] != before['fingerprint']
+    if basis in ('captured-advisory', 'duty'):
+        assert (feasibility_token(after) != feasibility_token(before)) is mandatory
+    result = h.lifecycle(submitted, 'approve', 'approver', status=409 if mandatory else 200)
+    if mandatory:
+        assert result['error']['code'] == 'STALE_INPUTS'
+    else:
+        assert result['workspace']['status'] == 'approved'
 
 
 def test_existing_full_fingerprint_submissions_keep_their_review_evidence(h):

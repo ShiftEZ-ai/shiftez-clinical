@@ -148,11 +148,19 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     granted = {row['capability_id'] for row in data.get('grants', ())
                if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
                and dated(row) and not row.get('revoked')}
-    skill_ids = skill_dependencies(chain(
+    # Rule review binds duty requirements and mandatory selectors. Full checks also bind advisory selectors.
+    mandatory_skill_ids = skill_dependencies(chain(
         (effective_type_definition(data, row) for row in active_shifts),
-        (row[key] for row in policies for key in ('definition', '_count_scope') if key in row),
-        (data.get('generation_options'), data.get('applied_planning_population')),
+        (row[key] for row in policies if row['definition']['severity'] == 'mandatory'
+         for key in ('definition', '_count_scope') if key in row),
+        (data.get('applied_planning_population'),),
     ), granted)
+    advisory_skill_ids = skill_dependencies(chain(
+        (row[key] for row in policies if row['definition']['severity'] != 'mandatory'
+         for key in ('definition', '_count_scope') if key in row),
+        (data.get('generation_options'),),
+    ), granted - mandatory_skill_ids)
+    skill_ids = mandatory_skill_ids | advisory_skill_ids
     duty_authority = {
         '_duty_categories': {row['category_id'] for row in data['memberships']
                              if row['person_id'] in people and row['department_id'] in departments and dated(row)},
@@ -210,7 +218,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
                 continue
             if kind == 'exceptions' and row.get('status') != 'approved':
                 continue
-            add('objective_inputs' if kind == 'wishes' else 'mandatory_inputs', kind, row['id'], project(row, fields), row)
+            objective = kind == 'wishes' or (kind in ('capabilities', '_duty_capabilities') and row['id'] in advisory_skill_ids)
+            add('objective_inputs' if objective else 'mandatory_inputs', kind, row['id'], project(row, fields), row)
     # An effective parent capacity can bind outside the ordinary catalogue date window.
     capacity = place_capacity_inputs(data, data['shifts'])
     own_capacity = {ident: row for ident, row in capacity['duties'].items() if ident in focus}
@@ -264,11 +273,13 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         scope_inputs = {kind: {ident: project(row, FIELDS[kind]) for ident, row in rows.items()
                                if row.get('department_id', period['department_id']) in departments}
                         for kind, rows in current.items() if kind in FIELDS}
-        if 'capabilities' in scope_inputs:
-            relevant = {ident: row for ident, row in scope_inputs.pop('capabilities').items()
-                        if ident in skill_ids}
-            if relevant:
-                scope_inputs['capabilities'] = relevant
+        scope_skills = scope_inputs.pop('capabilities', {})
+        mandatory_skills = {ident: row for ident, row in scope_skills.items() if ident in mandatory_skill_ids}
+        if mandatory_skills:
+            scope_inputs['capabilities'] = mandatory_skills
+        advisory_skills = {ident: row for ident, row in scope_skills.items() if ident in advisory_skill_ids}
+        if advisory_skills:
+            add('objective_inputs', 'live_advisory_skills', period['department_id'], {'digest': digest(advisory_skills)})
         if 'date_sets' in current:
             scope_inputs['date_sets'] = {ident: project(row, ('id', 'department_id', 'active', 'entries'))
                 for ident, row in current['date_sets'].items() if row.get('department_id') in departments}
