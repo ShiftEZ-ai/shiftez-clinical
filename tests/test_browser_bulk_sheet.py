@@ -292,6 +292,108 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 768, 'height': 900}])
+def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h, viewport):
+    """Staging pasted rows announces the count without an overlapping toast, so Save can be pressed at once."""
+    staff_numbers(h)
+    service, _ = walk_in(h)
+    for i in range(6):
+        extra = clinic(h, f'Overflow Clinic {i + 1}')
+        for pid in h.seed['people']:
+            permit(h, pid, extra)
+    context, page = sign_in(browser, live_server, CRED, viewport)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        dialog.get_by_label('Pasted').fill('Staff number\tClinic\tLast day\n'
+                                           '10423\tWalk-in North\t31/12/2026\n'
+                                           '10431\tWalk-in North\t31/12/2026\n')
+        expect(dialog.locator('button[type=submit]')).to_have_text('Stage 2 changes')
+        dialog.get_by_role('button', name='Stage 2 changes').click()
+        expect(dialog).to_be_hidden()
+        assert page.locator('#toast-tray .toast').count() == 0
+        bar = stage_bar(main)
+        expect(bar).to_contain_text('2 changes in 2 rows')
+        expect(bar).to_contain_text('not saved yet')
+        expect(page.locator('#sr-live')).to_have_text('2 changes staged · not saved yet.')
+        save = bar.get_by_role('button', name='Save 2 changes', exact=True)
+        expect(save).to_be_visible()
+        hit = save.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return {onButton: !!el && b.contains(el), onToast: !!el?.closest('#toast-tray'), onFooter: !!el?.closest('.app-footer')};
+        }""")
+        assert hit == {'onButton': True, 'onToast': False, 'onFooter': False}, hit
+        save.click()
+        apply_reviewed(page, 2)
+        expect(page.locator('#toast-tray .toast').filter(has_text='2 clinic permissions changed')).to_be_visible()
+        saved = {e['person_id']: e['ends_on'] for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id']}
+        assert saved[h.seed['people'][0]] == '2027-01-01'
+        assert saved[h.seed['people'][1]] == '2027-01-01'
+    finally:
+        context.close()
+
+
+def test_bulk_editor_toast_clears_stage_bar_save_button(browser, live_server, h):
+    """Any toast shown while staged changes are waiting lifts above the stage bar so Save stays clickable."""
+    service, _ = walk_in(h)
+    for i in range(6):
+        extra = clinic(h, f'Stacked Clinic {i + 1}')
+        for pid in h.seed['people']:
+            permit(h, pid, extra)
+    context, page = sign_in(browser, live_server, CRED, {'width': 1440, 'height': 900})
+    try:
+        main, grid = open_sheet(page)
+        until = cell(grid, 'Until (included)', 'Staff 01(test)', 'Walk-in North')
+        until.click()
+        page.keyboard.press('Enter')
+        box = main.get_by_label('Until (included) for Staff 01(test)')
+        box.fill('31/12/2026')
+        box.press('Enter')
+        bar = stage_bar(main)
+        expect(bar).to_contain_text('1 change in 1 row')
+        # Trigger a real warning toast while the stage bar is at the bottom of the viewport.
+        until.focus()
+        page.keyboard.press('Shift+ArrowDown')
+        main.get_by_role('button', name='Change 2 cells…').click()
+        toast = page.locator('#toast-tray .toast.warning')
+        expect(toast).to_contain_text('Some of these rows have staged changes')
+        save = bar.get_by_role('button', name='Save 1 change', exact=True)
+        page.wait_for_function("""() => {
+            const t = document.querySelector('#toast-tray .toast'), b = document.querySelector('.stage-bar');
+            return t && b && t.getBoundingClientRect().bottom <= b.getBoundingClientRect().top;
+        }""")
+        toast_box = toast.bounding_box()
+        bar_box = bar.bounding_box()
+        assert toast_box['y'] + toast_box['height'] <= bar_box['y'], (toast_box, bar_box)
+        assert save.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!el && b.contains(el);
+        }""")
+        save.click()
+        apply_reviewed(page, 1)
+        expect(page.locator('#toast-tray .toast').filter(has_text='1 clinic permission changed')).to_be_visible()
+        saved = {e['person_id']: e['ends_on'] for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id']}
+        assert saved[h.seed['people'][0]] == '2027-01-01'
+    finally:
+        context.close()
+
+
+def test_bulk_editor_phone_width_shows_desktop_notice_without_toast(browser, live_server, h):
+    """At phone width the Bulk editor shows the desktop-only notice cleanly with no toast."""
+    context, page = sign_in(browser, live_server, CRED, {'width': 390, 'height': 844})
+    try:
+        navigate(page, ROUTE)
+        main = page.locator('#main')
+        expect(main.get_by_role('heading', name='Best on a desktop', exact=True)).to_be_visible()
+        expect(main).to_contain_text('Bulk editor is built for a larger screen.')
+        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def resolution_label(h, clinic_name, ends_on, resolution_id):
     """The words the server's dry run gives a fix (by its id), for Staff 01's open-ended permission at a clinic."""
     services = {x['id']: x['name'] for x in h.get(CRED, '/api/catalogues')['services']}

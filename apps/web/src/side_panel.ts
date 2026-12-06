@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,openerOf,returnFocus,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,openerOf,returnFocus,restackToasts,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -32,7 +32,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
   // A person's resize stays within 360px … 60% of the window; the default (and a reset) is the panel's own width. The
   // page beside keeps its 360px either way (CSS max-width on the docked panel).
   const set=(w:number,keep=true)=>{width=w===base?Math.round(Math.min(w,room()-KEEP)):clampWidth(w,min,max());aside.style.setProperty('--panel-w',width+'px');grip.setAttribute('aria-valuemax',String(max()));
-    grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuetext',`${width} pixels wide`);if(keep)remember(o.key,width===base?null:width);};
+    grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuetext',`${width} pixels wide`);if(keep)remember(o.key,width===base?null:width);restackToasts();};
   aside.style.setProperty('--panel-w',width+'px');grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuemax',String(max()));
   grip.addEventListener('pointerdown',e=>{
     if(e.button!==0)return;e.preventDefault();grip.setPointerCapture(e.pointerId);
@@ -138,6 +138,7 @@ const pageShown=()=>[...document.querySelectorAll<HTMLElement>('.side-panel:not(
 function uncover(focus=false){
   const n=document.querySelector<HTMLElement>('.slot-covered');covered=null;
   document.querySelectorAll('.slot-covered').forEach(x=>x.classList.remove('slot-covered'));
+  restackToasts();
   const h=n?.querySelector<HTMLElement>('h2');if(focus&&h){h.tabIndex=-1;h.focus();}
 }
 function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){

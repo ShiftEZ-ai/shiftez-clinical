@@ -5611,7 +5611,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-grid td.cell.is-changed::after{content:'';position:absolute;top:0;left:0;border-style:solid;border-width:8px 8px 0 0;border-color:var(--ok) transparent transparent transparent}
 .sheet-grid tr.row-staged>td{background:var(--warn-soft)}
 .sheet-grid .fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--accent);border:1px solid var(--surface);cursor:crosshair;z-index:1}
-.stage-bar{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
+.stage-bar{position:sticky;bottom:var(--status-footer-height,0px);z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
 .stage-bar[hidden]{display:none}
 .sheet .dt-more-row{padding:6px 4px}
 .sheet-paste-lines td{vertical-align:middle}
