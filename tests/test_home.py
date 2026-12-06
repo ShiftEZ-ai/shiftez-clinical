@@ -210,16 +210,14 @@ def _check_distant_rota_review(h):
     own = submitted('Own far rota', 'planner-approver', start + timedelta(days=35))
     progress = h.get('planner-approver', '/api/workspaces/' + own['id'])['review_progress']
     assert not progress['can_decide'] and progress['decision_reason'] == 'SELF_APPROVAL'
-    # Submitted last, so a later submission does not leave it out of date (that would be Rota to resubmit).
     far = submitted('Far review rota', 'coordinator', start)
-    # A revision change alone leaves the semantic review fingerprint equal. Home
-    # must reconsider even a far rota once its detail read confirms that.
+    # A revision change alone leaves review current, including on Home's first read.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    assert 'reviews' not in keys(h.get('approver', '/api/home'))
-    assert h.get('approver', '/api/workspaces/' + far['id'])['review_progress']['can_decide']
     review = next(i for i in h.get('approver', '/api/home')['attention'] if i['key'] == 'reviews')
-    assert review['rota_id'] == far['id'] and review['rota_ids'] == [far['id']] and review['rota_name'] == 'Far review rota'
+    assert review['rota_id'] == far['id'] and review['rota_name'] == 'Far review rota'
+    assert review['rota_ids'] == [far['id'], own['id']]
+    assert h.get('approver', '/api/workspaces/' + far['id'])['review_progress']['can_decide']
     for role in ('coordinator', 'programme', 'staff'):
         assert 'reviews' not in keys(h.get(role, '/api/home')), role
     attention = h.get('planner-approver', '/api/home')['attention']

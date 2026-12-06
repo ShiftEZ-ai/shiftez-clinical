@@ -2090,6 +2090,12 @@ def create_app(settings: Settings | None = None, engine=None):
         return {'status': status, 'solver_status': solver_status,
                 'earlier_revision': value.earlier_revision, 'later_revision': value.later_revision}
 
+    @app.get('/api/planner/generation-sequences/{sequence_id}')
+    def generation_sequence_details(sequence_id: s.ID, request: Request):
+        from .services.generation_sequence import read
+        with transaction(engine) as db:
+            return read(db, actor_for(request, db), sequence_id)
+
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
@@ -2276,16 +2282,13 @@ def create_app(settings: Settings | None = None, engine=None):
             historical_ids = set(db.scalars(select(m.AuditEvent.target_id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
-            # Keep shared fingerprint rows alive across the list (the ORM identity map holds weak references).
-            # Submitted or approved, but inputs changed since: it must be checked and resubmitted before review or publishing.
+            # Only submitted and approved rotas need an authoritative answer on a cold read.
             from .snapshots import cheap_fingerprints
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            # A sidebar label is never permission to rebuild a full scheduling context.
             visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
             current_inputs = cheap_fingerprints(db, visible, checks=checks)
-            outdated = lambda r: r.status in ("submitted", "approved") and (
-                r.id not in current_inputs or r.submitted_fingerprint != current_inputs[r.id])
+            _, outdated = reviews.read_input_status(db, rows, checks=checks)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
@@ -2320,7 +2323,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": outdated(r),
+                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
@@ -2797,8 +2800,10 @@ def create_app(settings: Settings | None = None, engine=None):
             current_fingerprint = review_progress = None
             if workspace.status == 'submitted':
                 # Delegation, escalation and dated grants can change authority without a workspace write.
-                current_fingerprint = read_fingerprints(db, [workspace], reload=False)[workspace.id]
-                review_progress = reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint)
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
+                    db, [workspace], reload=False)[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
                 tag = revision_etag("workspace-review", tag, review_progress)
             if view != 'full':
                 tag = revision_etag("workspace-" + view, tag)
@@ -2820,7 +2825,12 @@ def create_app(settings: Settings | None = None, engine=None):
             historical = db.scalar(select(m.AuditEvent.id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
-            if current_fingerprint is None:
+            if review_progress is None:
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                if current_fingerprint is None:
+                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+            elif current_fingerprint is None:
                 current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
@@ -2836,8 +2846,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
                     "current_fingerprint": current_fingerprint,
-                    "review_progress": review_progress or reviews.viewer_progress(
-                        db, actor, workspace, current_fingerprint=current_fingerprint),
+                    "review_progress": review_progress,
                     # The viewer is a contributor (any edit, swap party or alias): approving would be self-approval.
                     "reviewer_involved": reviews.contributed(db, workspace, actor.identity_id),
                     # SW3-A-10: on the period's integrated rota only its Rota Coordinator adds or removes a fixed assignment.
@@ -3728,7 +3737,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.search_control, m.Job.read_metadata, m.Job.input_fingerprint, m.Job.error_code, m.Job.started_at,
                               m.Job.completed_at, m.Job.attempts, m.Job.heartbeat_at, m.Job.progress,
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
-            history_filters = [m.Job.department_id == actor.department_id,
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
                 *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
@@ -3764,7 +3774,7 @@ def create_app(settings: Settings | None = None, engine=None):
             list_input_keys = {'generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                                'generation_scope', 'generation_scope_source', 'run_context', 'generation_manifest',
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
-                               'proof_scope', 'completion', 'continuation'}
+                               'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
             return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -3835,6 +3845,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                .options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             projection = status_metadata(db, job.id)
@@ -3891,6 +3903,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
             job = scoped(db, m.Job, job_id, actor, options=options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
