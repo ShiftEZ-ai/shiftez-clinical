@@ -1529,3 +1529,22 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         expect(panel.locator('.request-history')).to_contain_text('Approved below zero')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role,width', [('coordinator', 1440), ('coordinator', 1024), ('staff', 1440), ('staff', 1024)])
+def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server, h, role, width):
+    """S-07: at desktop widths the Wish calendar group stays on the toolbar's main row instead of wrapping alone."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        calendar = bar.locator('.request-wishes').get_by_role('button', name='Wish calendar', exact=True)
+        expect(saved).to_be_visible()
+        expect(calendar).to_be_visible()
+        assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
+            saved.bounding_box(), calendar.bounding_box())
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
