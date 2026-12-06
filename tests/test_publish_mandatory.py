@@ -154,15 +154,17 @@ def test_publish_with_a_late_cap_and_an_approved_specific_line(rota):
     assert h.publish(draft)['publication_id']
 
 
-def test_late_advisory_activation_only_makes_approval_stale(rota):
+def test_late_advisory_activation_keeps_approval_current(rota):
     h, draft = rota
     submitted = h.lifecycle(draft, 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     cap = activate_cap(h, draft, severity='advisory')
-    stored = review_evidence(h, approved)
-    refused = h.lifecycle(approved, 'publish', status=409)['error']
-    assert refused['code'] == 'STALE_APPROVAL'
-    assert not [finding for finding in (refused.get('details') or {}).get('findings', [])
-                if finding['rule_id'] == cap['id']]
-    assert review_evidence(h, approved) == stored
-    assert h.get('coordinator', '/api/publications')['publications'] == []
+    before = h.detail(approved)
+    assert not before['review_progress']['stale_inputs']
+    assert not before['workspace']['validation_current']
+    published = h.lifecycle(approved, 'publish')
+    assert published['workspace']['status'] == 'published'
+    stored_check = review_evidence(h, approved)[1]
+    assert not [finding for finding in stored_check['findings']
+                if finding['rule_id'] == cap['id'] and finding['severity'] == 'error']
+    assert h.detail(approved)['approvals'] == before['approvals']

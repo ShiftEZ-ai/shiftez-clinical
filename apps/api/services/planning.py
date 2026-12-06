@@ -252,7 +252,7 @@ def archive(db, actor, command):
 
 
 def _check_manifest(manifest):
-    return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint')}
+    return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint', 'review_token') if key in manifest}
 
 
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
@@ -277,7 +277,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         if store:
             workspace.validation = result
         return result if include_internal else {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
-    reviewed_candidate = workspace.status in ('submitted', 'approved') and workspace.submitted_fingerprint == data['fingerprint']
+    reviewed_candidate = workspace.status in ('submitted', 'approved') and reviews.inputs_match(workspace, data)
     receipt = (workspace.validation or {}).get('wish_receipt') if reviewed_candidate else None
     full_data = data
     data = dict(data)
@@ -2796,15 +2796,16 @@ def read_stamp_holds(db, workspace, stamp):
             and snapshots.occurrences_unchanged_since(db, workspace, since, window))
 
 
-def _publication_approval(db, workspace, fp):
+def _publication_approval(db, workspace, data):
     """Check the recorded approval after the final publication validation."""
+    require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409)
     if workspace.review_snapshot:
-        reviews.require_complete(db, workspace, current_fingerprint=fp)
+        reviews.require_complete(db, workspace)
         return
     approval = db.scalar(select(m.Approval).where(
         m.Approval.workspace_id == workspace.id,
         m.Approval.content_revision == workspace.content_revision,
-        m.Approval.fingerprint == fp,
+        m.Approval.fingerprint == workspace.submitted_fingerprint,
     ).order_by(m.Approval.created_at.desc(), m.Approval.seq.desc()))
     require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE, 409)
     approver_identity = db.get(m.Identity, approval.approved_by)
@@ -2926,6 +2927,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if data['wishes']:
             data = domain_snapshot(db, workspace)
         workspace.submitted_fingerprint = data['fingerprint']
+        workspace.review_snapshot = {**workspace.review_snapshot,
+                                     'input_fingerprint': data['input_manifest']['review_token']}
         workspace.validation = {**workspace.validation, 'fingerprint': workspace.submitted_fingerprint,
                                 'input_manifest': _check_manifest(data['input_manifest'])}
     elif action == "approve":
@@ -2936,8 +2939,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        fp = data['fingerprint']
-        require(workspace.submitted_fingerprint == fp, "STALE_INPUTS",
+        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
                 "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
@@ -2950,7 +2952,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
             swaps.validate_publication(db, workspace)
             review_organisation = _lock_review_check_inputs(db, actor, data)
-        decision = reviews.approve_step(db, actor, workspace, value, current_fingerprint=fp)
+        decision = reviews.approve_step(db, actor, workspace, value)
         from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
@@ -2975,17 +2977,18 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # newly introduced mandatory finding.
         approval_error = None
         try:
-            _publication_approval(db, workspace, fp)
+            _publication_approval(db, workspace, acquired)
         except Problem as error:
-            if error.code != 'STALE_APPROVAL':
+            if error.code not in {'STALE_APPROVAL', 'STALE_INPUTS'}:
                 raise
             approval_error = error
         try:
             acknowledged_gaps.require_accepted(workspace, result, reviewed=True)
         except Problem as error:
             if error.code == 'VALIDATION_FAILED' and approval_error is not None:
+                # Keep the stale-approval evidence alongside the specific unsafe findings.
                 error.details = {**(error.details or {}), 'stale_approval': {
-                    'code': approval_error.code, 'message': approval_error.message,
+                    'code': 'STALE_APPROVAL', 'message': approval_error.message,
                     'details': approval_error.details}}
             raise
         if approval_error is not None:
@@ -3094,7 +3097,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
             **({'approval_base_revision': command.expected_revision,
-                'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=fp)}
+                'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=False)}
                if action == 'approve' else {}),
             'fix_list': acknowledged_gaps.projection(workspace),
             'review_items': acknowledged_gaps.review_items(workspace),

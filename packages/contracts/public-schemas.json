@@ -70300,6 +70300,10 @@
             "default": null,
             "title": "Base Publication Id"
           },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          },
           "health": {
             "additionalProperties": true,
             "title": "Health",
@@ -70312,6 +70316,7 @@
           "status",
           "starts_on",
           "ends_on",
+          "outdated",
           "health"
         ],
         "title": "HomeRotaRow",

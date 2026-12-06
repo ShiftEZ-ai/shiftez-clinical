@@ -47,10 +47,13 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     check = workspace.validation
     if current_fingerprint is None:
         current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
-        if current_fingerprint is None or current_fingerprint != saved['submitted_fingerprint']:
+        if current_fingerprint is None:
+            return result
+        _, outdated = reviews.read_input_status(db, [workspace], checks={workspace.id: check})
+        if workspace.id in outdated:
             return result
         result['review_progress'] = projection_json_value(
-            reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint))
+            reviews.viewer_progress(db, actor, workspace, stale_inputs=False))
 
     org = db.get(m.Organisation, actor.organisation_id)
     fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
@@ -83,7 +86,11 @@ def compact(db, actor, workspace):
         check = check_projection(workspace, validation)
     else:
         check = stored_checks(db, [workspace])[workspace.id]
-        current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+        current = None
+    review_inputs, outdated = reviews.read_input_status(db, [workspace], checks={workspace.id: check})
+    if current is None:
+        current = review_inputs.get(workspace.id) or fingerprints(
+            db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
     metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
     from .people import with_adjustment_names
@@ -118,7 +125,7 @@ def compact(db, actor, workspace):
     return {'view': 'compact', 'workspace': metadata, **extra,
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),
-        'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=current),
+        'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated),
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,

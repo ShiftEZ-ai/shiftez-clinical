@@ -7,7 +7,7 @@ from apps.api import models as m
 from apps.api.auth import current_roles, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import fingerprint, snapshot_hash
+from apps.api.snapshots import fingerprints, snapshot_hash
 from .common import scoped, expected, history, history_version, bump_inputs, range_overlaps, outbox
 from . import independence
 from .independence import person_key
@@ -158,7 +158,8 @@ def require_swap_independence(db, workspace, keys):
 
 def assert_route_current(db, workspace):
     snap = workspace.review_snapshot
-    require(snap is not None and snap == resolve_route(db, workspace),
+    require(snap is not None and {key: value for key, value in snap.items() if key != 'input_fingerprint'}
+            == resolve_route(db, workspace),
             "STALE_REVIEW_ROUTE", "The applicable review route changed; reopen and obtain renewed review", 409)
 
 
@@ -192,10 +193,43 @@ def withdraw(db, actor, workspace, reason, *, return_note=None):
     bump_inputs(db, actor)
 
 
-def progress(db, workspace, *, current_fingerprint=None):
+def _inputs_match(workspace, submitted_gate, current):
+    full, gate = current
+    return bool(workspace.submitted_fingerprint and (
+        submitted_gate == gate if submitted_gate else workspace.submitted_fingerprint == full))
+
+
+def inputs_match(workspace, data):
+    manifest = data['input_manifest']
+    return _inputs_match(workspace, (workspace.review_snapshot or {}).get('input_fingerprint'),
+                         (manifest['token'], manifest['review_token']))
+
+
+def read_input_status(db, workspaces, *, checks=None):
+    """Resolve review currency for live reviews only, including cold collection reads."""
+    rows = [w for w in workspaces if w.status in ('submitted', 'approved')]
+    if not rows:
+        return {}, set()
+    W = m.Workspace
+    deferred = [w.id for w in rows if 'review_snapshot' not in w.__dict__]
+    submitted = dict(db.execute(select(W.id, W.review_snapshot['input_fingerprint'].as_string())
+                                .where(W.id.in_(deferred))).all()) if deferred else {}
+    for w in rows:
+        if w.id not in submitted:
+            submitted[w.id] = (w.review_snapshot or {}).get('input_fingerprint')
+    current = fingerprints(db, rows, checks=checks, reload=False, review=True)
+    return ({wid: value[0] for wid, value in current.items()},
+            {w.id for w in rows if not _inputs_match(w, submitted[w.id], current[w.id])})
+
+
+def progress(db, workspace, *, stale_inputs=None):
+    if stale_inputs is None:
+        _, outdated = read_input_status(db, [workspace])
+        stale_inputs = workspace.id in outdated
     snap = workspace.review_snapshot
     if snap is None:
-        return {"route": None, "steps": [], "pending_step": None, "complete": False, "legacy": True}
+        return {"route": None, "steps": [], "pending_step": None, "complete": False, "legacy": True,
+                "stale_inputs": stale_inputs}
     all_decisions = decisions(db, workspace)
     started = aware(workspace.submitted_at) if workspace.submitted_at else m.now()
     steps = []
@@ -220,8 +254,7 @@ def progress(db, workspace, *, current_fingerprint=None):
     submission = {"note": sent.reason if sent.reason != "Routine update" else None, "by": sent.actor_id,
                   "at": aware(sent.created_at).isoformat()} if sent else None
     return {"route": snap, "steps": steps, "pending_step": pending, "complete": pending is None, "submission": submission,
-            "stale_inputs": workspace.submitted_fingerprint != (
-                current_fingerprint if current_fingerprint is not None else fingerprint(db, workspace))}
+            "stale_inputs": stale_inputs}
 
 
 def delegation_command(db, actor, command):
@@ -305,15 +338,14 @@ def validate_delegation(db, workspace, step, delegation_id, approved_by, *, now=
     return row
 
 
-def validate_existing(db, workspace, *, current_fingerprint=None, now=None):
+def validate_existing(db, workspace, *, now=None):
     """Check every prior decision, including identity/person separation and revocation."""
     contributors_keys = contributors(db, workspace)
     used = set()
     steps = {step["key"]: step for step in workspace.review_snapshot["steps"]}
-    fp = current_fingerprint if current_fingerprint is not None else fingerprint(db, workspace)
     route_hash = snapshot_hash(workspace.review_snapshot)
     for decision in decisions(db, workspace):
-        require(decision.fingerprint == fp and decision.route_hash == route_hash,
+        require(decision.fingerprint == workspace.submitted_fingerprint and decision.route_hash == route_hash,
                 "STALE_APPROVAL", STALE_APPROVAL_MESSAGE, 409)
         step = steps.get(decision.step_key)
         require(step is not None, "STALE_APPROVAL", "Review step is no longer supported", 409)
@@ -349,13 +381,13 @@ def can_review(db, actor, workspace, *, authority_id=None, context=None):
     return independence.can_decide(db, actor, 'rota.approve', independent, context=context)
 
 
-def approve_step(db, actor, workspace, value, *, record_decision=True, current_fingerprint=None):
-    fp = current_fingerprint if current_fingerprint is not None else fingerprint(db, workspace)
+def approve_step(db, actor, workspace, value, *, record_decision=True):
+    fp = workspace.submitted_fingerprint
     if workspace.review_snapshot is None:
         workspace.review_snapshot, workspace.submitted_at = resolve_route(db, workspace), m.now()
     assert_route_current(db, workspace)
-    used = validate_existing(db, workspace, current_fingerprint=fp)
-    pending = progress(db, workspace, current_fingerprint=fp)["pending_step"]
+    used = validate_existing(db, workspace)
+    pending = progress(db, workspace, stale_inputs=False)["pending_step"]
     require(pending is not None, "REVIEW_COMPLETE", "All review steps are already complete", 409)
     authority_id, role, delegation_id = actor.identity_id, pending["role"], value.delegation_id
     if delegation_id:
@@ -383,7 +415,7 @@ def approve_step(db, actor, workspace, value, *, record_decision=True, current_f
                                 self_approval_id=permission.id if permission else None)
     db.add(decision)
     db.flush()
-    complete = progress(db, workspace, current_fingerprint=fp)["complete"]
+    complete = progress(db, workspace, stale_inputs=False)["complete"]
     if complete:
         # Retain the historical summary table/API; decisions above carry actual route authority.
         db.add(m.Approval(workspace_id=workspace.id, content_revision=workspace.content_revision,
@@ -395,11 +427,10 @@ def approve_step(db, actor, workspace, value, *, record_decision=True, current_f
     return decision
 
 
-def require_complete(db, workspace, *, current_fingerprint=None):
-    fp = current_fingerprint if current_fingerprint is not None else fingerprint(db, workspace)
+def require_complete(db, workspace):
     assert_route_current(db, workspace)
-    validate_existing(db, workspace, current_fingerprint=fp)
-    require(progress(db, workspace, current_fingerprint=fp)["complete"], "REVIEW_INCOMPLETE", "Every configured review step must be completed", 409)
+    validate_existing(db, workspace)
+    require(progress(db, workspace, stale_inputs=False)["complete"], "REVIEW_INCOMPLETE", "Every configured review step must be completed", 409)
 
 
 def decision_access(db, actor, workspace, progress, *, context=None):
@@ -414,7 +445,7 @@ def decision_access(db, actor, workspace, progress, *, context=None):
     try:
         if workspace.review_snapshot:
             assert_route_current(db, workspace)
-            used = validate_existing(db, workspace, current_fingerprint=workspace.submitted_fingerprint, now=now)
+            used = validate_existing(db, workspace, now=now)
             pending = progress['pending_step']
         else:
             used = set()
@@ -444,9 +475,6 @@ def decision_access(db, actor, workspace, progress, *, context=None):
         return {**result, 'decision_reason': exc.code}
 
 
-def viewer_progress(db, actor, workspace, *, current_fingerprint=None, context=None):
-    value = progress(db, workspace, current_fingerprint=current_fingerprint)
-    if value.get('legacy'):
-        value = {**value, 'stale_inputs': workspace.submitted_fingerprint != (
-            current_fingerprint if current_fingerprint is not None else fingerprint(db, workspace))}
+def viewer_progress(db, actor, workspace, *, stale_inputs=None, context=None):
+    value = progress(db, workspace, stale_inputs=stale_inputs)
     return {**value, **decision_access(db, actor, workspace, value, context=context)}

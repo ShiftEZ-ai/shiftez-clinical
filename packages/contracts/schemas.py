@@ -5259,6 +5259,7 @@ class HomeRotaRow(Schema):
     starts_on: date
     ends_on: date
     base_publication_id: ID | None = None
+    outdated: bool
     health: dict[str, Any]
 
 

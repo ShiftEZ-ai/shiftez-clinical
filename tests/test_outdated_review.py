@@ -1,4 +1,5 @@
 """A rota submitted before rules or people changed is marked for resubmission, not offered for approval."""
+import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -8,15 +9,76 @@ from apps.api.services.people import CONTACT_FIELDS
 from packages.contracts.schemas import PersonInput
 
 
-def test_submitted_rota_becomes_outdated_when_inputs_change(h):
-    w = h.lifecycle(h.shift(h.workspace('Outdated review'))['workspace'], 'submit')['workspace']
-    listed = lambda: next(x for x in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces'] if x['id'] == w['id'])
-    assert listed()['outdated'] is False
-    h.policy({'kind': 'min_rest', 'hours': 11})
-    assert listed()['outdated'] is True
-    result = h.command('approver', 'workspace.approve', {'reason': 'Too late'}, w['id'], listed()['revision'], status=409)
-    assert result['error']['code'] == 'STALE_INPUTS'
-    assert 'submit it again before review' in result['error']['message']
+def assert_review_currency(h, workspace, *, stale, fresh):
+    ident = workspace['id']
+    for endpoint in ('/api/workspaces', '/api/home/rotas?start=2026-10-01&end=2026-11-01'):
+        row = next(row for row in h.get('approver', endpoint)['workspaces'] if row['id'] == ident)
+        assert (row['outdated'], row['health']['fresh']) == (stale, fresh)
+    for view in ('', '?view=compact', '?view=schedule'):
+        detail = h.get('approver', f'/api/workspaces/{ident}{view}')
+        review = detail['review_progress']
+        assert review['stale_inputs'] is stale
+        assert review['can_decide'] is (not stale and workspace['status'] == 'submitted')
+        assert detail['workspace']['validation_current'] is fresh
+
+
+@pytest.mark.parametrize('change', ['mandatory', 'stored-safety', 'promotion', 'demotion'])
+def test_mandatory_changes_expire_submissions_and_approvals(h, change):
+    rule = {'kind': 'max_hours', 'hours': 100, 'window': 'week'}
+    if change in {'promotion', 'demotion'}:
+        original = h.policy(rule, severity='advisory' if change == 'promotion' else 'mandatory')
+    submitted = h.lifecycle(h.shift(h.workspace('Submitted rota'))['workspace'], 'submit')['workspace']
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    approved = h.lifecycle(h.lifecycle(h.shift(h.workspace('Approved rota'))['workspace'], 'submit')['workspace'],
+                           'approve', 'approver')['workspace']
+    if change == 'mandatory':
+        h.policy(rule)
+    elif change == 'stored-safety':
+        h.stored_advisory_safety({'kind': 'min_rest', 'hours': 11})
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Policy, original['id'])
+            row.definition = {**row.definition, 'severity': 'mandatory' if change == 'promotion' else 'advisory'}
+            row.revision += 1
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    assert_review_currency(h, submitted, stale=True, fresh=False)
+    assert_review_currency(h, approved, stale=True, fresh=False)
+    result = h.lifecycle(submitted, 'approve', 'approver', status=409)['error']
+    assert result['code'] == 'STALE_INPUTS'
+    assert 'submit it again before review' in result['message']
+    assert h.lifecycle(approved, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
+    assert not {'reviews', 'to_publish'} & {row['key'] for row in h.get('approver', '/api/home')['attention']}
+    assert next(row for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'resubmit')['count'] == 2
+
+
+def test_advisory_changes_keep_review_current_but_require_a_fresh_check(h):
+    submitted = h.lifecycle(h.shift(h.workspace('Review with changed scores'))['workspace'], 'submit')['workspace']
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'}, severity='advisory')
+    assert_review_currency(h, submitted, stale=False, fresh=False)
+    review, = [row for row in h.get('approver', '/api/home')['attention'] if row['key'] == 'reviews']
+    assert review['rota_ids'] == [submitted['id']]
+    h.lifecycle(submitted, 'validate')
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    h.cover_target(2)
+    assert_review_currency(h, approved, stale=False, fresh=False)
+    assert any(row['key'] == 'to_publish' for row in h.get('coordinator', '/api/home')['attention'])
+    published = h.lifecycle(approved, 'publish')
+    assert published['publication_id']
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Publication, published['publication_id']).fingerprint != submitted['submitted_fingerprint']
+
+
+def test_existing_full_fingerprint_submissions_keep_their_review_evidence(h):
+    submitted = h.lifecycle(h.shift(h.workspace('Existing submitted rota'))['workspace'], 'submit')['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, submitted['id'])
+        row.review_snapshot = {key: value for key, value in row.review_snapshot.items() if key != 'input_fingerprint'}
+        manifest = {key: value for key, value in row.validation['input_manifest'].items() if key != 'review_token'}
+        row.validation = {**row.validation, 'input_manifest': manifest}
+    assert_review_currency(h, submitted, stale=False, fresh=True)
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    assert h.lifecycle(approved, 'publish')['publication_id']
 
 
 def test_stale_approval_explains_recovery_and_keeps_recorded_evidence(h):
@@ -40,7 +102,7 @@ def test_stale_approval_explains_recovery_and_keeps_recorded_evidence(h):
     h.configure('people', {**{k: person[k] for k in PersonInput.model_fields if k not in CONTACT_FIELDS}, 'active': False},
                 person['id'], person['revision'])
     refused = h.lifecycle(w, 'publish', status=409)['error']
-    assert refused['code'] == 'STALE_APPROVAL'
+    assert refused['code'] == 'STALE_INPUTS'
     assert 'Approval is still recorded' in refused['message']
     assert 'obtain renewed approval before publishing' in refused['message']
     assert h.detail(w)['workspace']['status'] == 'approved'

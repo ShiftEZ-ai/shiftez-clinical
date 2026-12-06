@@ -2728,6 +2728,7 @@ export type HomeRotaRow = {
   "starts_on": string;
   "ends_on": string;
   "base_publication_id"?: string | null;
+  "outdated": boolean;
   "health": Record<string, unknown>;
 };
 
