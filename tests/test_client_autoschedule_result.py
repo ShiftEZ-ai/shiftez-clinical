@@ -453,7 +453,7 @@ def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, stat
     ({'status': 'needs_more_time', 'search_stop': {'reason': 'time_limit'}}, 'UNKNOWN')])
 def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_modules, result, status):
     # Issue 2469: the stages after an unproven cover were not run and measured no schedule (value None).
-    got = stages(client_modules, {**result, 'solver_status': status,
+    got = stages(client_modules, {**result, 'solver_status': status, 'change_count': 0,
                                   'generation_outcome': {'status': status, 'candidate': 'none', 'optimality_proven': False},
                                   'objectives': [{**row('desired_coverage', 'NOT_RUN'), 'value': None},
                                                  {**row('weighted', 'NOT_RUN'), 'value': None}]})
