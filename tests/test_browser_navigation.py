@@ -14,6 +14,16 @@ def go(page, route):
     expect_loaded(page, route)
 
 
+def test_application_leaves_native_history_methods_alone(browser, live_server, h):
+    context, page = sign_in(browser, live_server, "coordinator", DESKTOP)
+    try:
+        expect_loaded(page, "home")
+        assert page.evaluate("history.replaceState === History.prototype.replaceState")
+        assert page.evaluate("history.pushState === History.prototype.pushState")
+    finally:
+        context.close()
+
+
 def test_back_steps_through_pages_and_page_tabs(browser, live_server, h):
     """N-01: moving between pages and page tabs adds history entries; Back and Forward walk them."""
     context, page = sign_in(browser, live_server, "coordinator", DESKTOP)

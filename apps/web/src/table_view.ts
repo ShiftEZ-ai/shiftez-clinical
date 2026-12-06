@@ -1637,7 +1637,8 @@ export function dataTable<T>(spec:TableSpec<T>){
       ...(onlyChanged?[]:[iconButton('Stop marking changed rows','close',()=>{forgetChanged(spec.id);draw();},{class:'bare'})])]:[]));
     // "Undo last change" + History sit with the list's status in the page footer (design §3.1b) until the next change.
     footExtra.replaceChildren(...(inList&&lastUndo(spec.id)?[button('Undo last change',async()=>{const u=lastUndo(spec.id)!;const r=await command(u.kind,u.payload);forgetChanged(spec.id);
-        await applyUndone([{kind:u.kind,result:r}]).catch(()=>undefined);notify('Undone. The previous values are back.');await spec.afterChange?.();if(root.isConnected)draw();},'',{class:'link-button'}),
+        await applyUndone([{kind:u.kind,result:r}],async()=>{if(root.isConnected){await spec.afterChange?.();if(root.isConnected)draw();}});
+        notify('Undone. The previous values are back.');},'',{class:'link-button'}),
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
     if(!rows.length&&spec.loading?.()){body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;return;}
