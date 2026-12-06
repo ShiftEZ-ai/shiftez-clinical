@@ -9,7 +9,7 @@ from apps.api.db import transaction
 from .governance_support import identity
 from .test_browser_cp_sat import _joins, _check_after_apply
 from .test_events import event_type
-from .test_browser import auto_setup, auto_result, route_fetch, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
+from .test_browser import auto_setup, auto_result, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -237,6 +237,7 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         page.route('**/api/commands', lambda route: held.append(route))
         with page.expect_request('**/api/commands'):
             detail.click()
+        wait_held(page, held)
         [save] = held
         assert save.request.post_data_json['kind'] == 'calendar_feed.settings'
         expect(dialog.get_by_role('radio', name='Generic', exact=True)).to_have_attribute('aria-checked', 'true')
