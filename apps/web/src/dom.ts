@@ -945,7 +945,7 @@ let explained:Element[]=[];
 export const panelHighlight={
   /** `scroll`: bring the first one into view (a side panel's ↑ ↓ moving through a list). Rows and cards are outlined. */
   highlight(elements:Iterable<Element>,scroll=false){panelHighlight.clear();explained=[...elements];for(const n of explained)n.classList.add('is-explained');
-    if(scroll)scrollPlannerTo(explained[0],{block:'nearest'});},
+    if(scroll)scrollPlannerTo(explained[0],{block:'nearest',inline:'nearest'});},
   clear(){for(const n of explained)n.classList.remove('is-explained');explained=[];},
 };
 /** Anchored popover. Closes on Escape, outside click or when another opens; focus returns to the anchor.
@@ -1342,6 +1342,11 @@ export function showHoverOn(target:HTMLElement){const c=hoverContent(target);if(
 /** Where a mouse rests: a redraw under it (a live refresh, a save, a check landing) brings back the card it dropped (SI-49),
  *  only on the replacement for the same thing (its rule target or name); something else now under the pointer stays bare. */
 let pointer:{x:number;y:number}|null=null;
+/** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
+ *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
+let suppressHoverAt:{x:number;y:number}|null=null;
+const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
+export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
 const hoverKey=(n:HTMLElement)=>n.dataset.rk||n.getAttribute('aria-label')||'';
 /** Called before a redraw replaces the hovered element; the function it returns runs once the new one is drawn. */
 export function keepHover(){
@@ -1349,7 +1354,7 @@ export function keepHover(){
   // A card already on an element of the page as drawn now (e.g. reopened on its chip drawn whole) is kept, never moved.
   return ()=>{if(!key||!pointer||hoverNode||hoverTarget?.isConnected)return;
     const at=document.elementFromPoint(pointer.x,pointer.y),now=hoverContent(at);
-    if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key)at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));};
+    if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
 export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
@@ -1441,7 +1446,11 @@ let tooltipsInstalled=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
-  document.addEventListener('pointermove',e=>{pointer=e.pointerType==='mouse'?{x:e.clientX,y:e.clientY}:null;},{passive:true});
+  document.addEventListener('pointermove',e=>{
+    if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
+    pointer={x:e.clientX,y:e.clientY};
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+  },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
   const focusHolds=()=>{const a=document.activeElement;return !!hoverTarget&&!!a&&hoverTarget.contains(a)&&(a.matches(':focus-visible')||hoverTarget.matches('button[data-help]'));};
@@ -1451,6 +1460,7 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
+    if(suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY))return;
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
@@ -1471,18 +1481,23 @@ export function enhanceTooltips(){
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
   const helpOnly=(from:EventTarget|null)=>{const content=hoverContent(from);return content?.target.matches('button[data-help]')?content:null;};
-  document.addEventListener('pointerdown',e=>{if(!hoverNode?.contains(e.target as Node)&&!helpOnly(e.target))dismiss();},true);
+  document.addEventListener('pointerdown',e=>{if(!hoverNode?.contains(e.target as Node)&&!helpOnly(e.target)){
+    if(e.pointerType==='mouse'){pointer={x:e.clientX,y:e.clientY};suppressHoverAt={...pointer};}
+    dismiss();}},true);
   document.addEventListener('click',e=>{
-    const help=helpOnly(e.target);if(help){dismissedHover=null;helpFromFocus=false;help.target.focus({preventScroll:true});if(hoverTarget!==help.target||!hoverNode){dropHoverCard();showHover({...help,delay:0});}return;}
-    if(!hoverNode?.contains(e.target as Node))dismiss();
+    const help=helpOnly(e.target);if(help){dismissedHover=null;suppressHoverAt=null;helpFromFocus=false;help.target.focus({preventScroll:true});if(hoverTarget!==help.target||!hoverNode){dropHoverCard();showHover({...help,delay:0});}return;}
+    if(!hoverNode?.contains(e.target as Node)){if(pointer)suppressHoverAt={...pointer};dismiss();}
   },true);
-  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
-    const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-    // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
-    // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
-    const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
-      ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
-    if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
+    if(hoverNode){
+      const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
+      // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
+      // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
+      const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
+        ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
+      if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}
+    }
+    dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
@@ -2411,7 +2426,7 @@ function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')});}
+function focusBack(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')});}
 /** On the page, laid out and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&n.getClientRects().length>0&&!n.closest('[inert]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */

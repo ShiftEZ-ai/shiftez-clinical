@@ -30,8 +30,8 @@ import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
 import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
-/** What the page needs from the shell: the address query, a way to change it, and the published rota at a day. */
-export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void}
+/** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
+export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
 type Kind='leave'|'record'|'weekly'|'wish'|'swap'|'other'|'overtime';
 
 const TABLE='requests',SIZE=100;
@@ -119,7 +119,11 @@ export const requestsWaiting=()=>wantedNow()?'The new request form opens once Re
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
-let panel:{id:string;close:()=>void}|null=null;
+let panel:{id:string;close:()=>void;refresh:()=>void}|null=null;
+let liveRefresh:(()=>Promise<boolean>|undefined)|null=null;
+onSessionReset(()=>{liveRefresh=null;});
+/** Refresh the mounted Requests page in place (one list read, no full-page skeleton wipe). Undefined when unmounted. */
+export function refreshRequests():Promise<boolean>|undefined{return liveRefresh?.();}
 
 /** Search, filters and supported sorts read the full authorized history; grouping arranges the returned rows.
  *  A link's filter narrows what is read; the person's own filters still apply to the rows (both hold). */
@@ -218,15 +222,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(!person)target.append(total);
   const showMore=()=>{more.hidden=!page.has_more;more.replaceChildren(...(page.has_more?[el('span',{class:'muted'},`Showing ${page.items.length} of ${page.total}`),
     button('Show more',()=>reload(true),'secondary small')]:[]));
-    total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));};  // "Showing n of N" ends the list (C14)
+    total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
+    if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);
   // The newest read is on its way: an empty list meanwhile is loading, not empty (LIVE-48). Only the newest counts: an
   // obsolete read that settles later (newest() gives it undefined) must not hold the skeleton over a newer empty answer.
   let reading=0,latest=0;
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
-  const reload=async(append=false)=>{
-    if(visit!==sessionKey()||state.loadedSession!==visit||gone())return;
+  let everyStale=false;
+  const reload=async(append=false):Promise<boolean>=>{
+    if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
     try{
@@ -235,12 +241,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // A concurrent page refresh must include the window explicitly requested by Show more, even before it arrives.
       if(keep)state.shown=Math.max(state.shown,offset+SIZE);
       const next=await read(keep?SIZE:state.shown,q,offset).finally(()=>{if(reading===mine)reading=0;});
-      if(!next||q!==queryNow()||gone())return;
+      if(!next||q!==queryNow()||gone())return true;
       page=keep?{...next,items:[...page.items,...next.items]}:next;state.loaded=q;state.shown=Math.max(SIZE,next.offset+next.limit);
+      if(!keep)everyStale=true;
+      if(wishes&&next.wishes)wishes.update(next.wishes);
       fill();table.refresh(!keep);showMore();
+      if(!keep&&panel)panel.refresh();
+      return true;
     }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
       readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
   };
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -303,7 +314,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // Drawn while a loaded row has details (Show more or a search can bring one); what the server withheld leaves no column.
       {key:'detail',label:'Details',sort:false,text:detailOf,whenAny:r=>!!detailOf(r),cell:r=>detailOf(r)?el('span',{class:'request-detail','data-private':''},detailOf(r)):''},
       // Your own request says you are on duty then (neutral); a reviewer reads what approving opens (gold).
-      {key:'impact',label:'Schedule',sort:false,hidden:!rows.some(r=>r.impact_count!==undefined),text:r=>impactWords(r,ownRequest(ctx,r)),
+      {key:'impact',label:'Schedule',sort:false,whenAny:r=>r.impact_count!==undefined,text:r=>impactWords(r,ownRequest(ctx,r)),
         cell:r=>{if(!impactWords(r,ownRequest(ctx,r)))return '';const own=ownRequest(ctx,r)&&affects(r);
           return el('span',{class:'request-impact'+(affects(r)&&!own?' has-impact':'')},icon(own?'calendar':affects(r)?'alert':'check'),impactWords(r,ownRequest(ctx,r)));}},
       {key:'status',label:'Status',server:{field:'stage',value:l=>keyOf(STAGES,l)||l},facet:r=>stageWord(r.stage),options:ORDER.map(stageWord),ordered:ORDER.map(stageWord),
@@ -323,6 +334,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   refilter();
   // The footer says the server total; the table's own count of loaded rows ("100 requests" of 3000) would contradict it.
   table.root.querySelector('.dt-count')?.setAttribute('hidden','');
+  // After an in-place refresh on Waiting for you, refresh other stage counts lazily only when the saved-views menu opens.
+  table.root.querySelector('.dt-saved')?.addEventListener('click',()=>{if(everyStale){everyStale=false;every=null;}});
   if(wishes)table.root.querySelector('.dt-toolbar')!.after(wishes.calendar);
   list.append(readStatus,table.root,more);
   // #requests?open=<id> (notification links) opens one request; #requests?new=1[&type=…] opens New request (Home links to it).
@@ -784,7 +797,8 @@ async function linkRota(ctx:Context,request:Row){
 let calendarOpen=false;
 function wishControls(ctx:Context,w:WishPoints){
   const own=w.used!==undefined;
-  const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'}),summary=own?wishSummary(w):null;
+  const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'});
+  let summary=own?wishSummary(w):null;
   // Open, the calendar's own meter (for the month it shows) is the one shown.
   const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
@@ -793,7 +807,8 @@ function wishControls(ctx:Context,w:WishPoints){
   const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'));
   calendar.addEventListener('click',()=>{calendarOpen=!calendarOpen;show();});
   show();
-  return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box};
+  const update=(next:WishPoints)=>{if(next.used!==undefined){const fresh=wishSummary(next);fresh.hidden=calendarOpen;if(summary)summary.replaceWith(fresh);else calendar.before(fresh);summary=fresh;}if(calendarOpen)show();};
+  return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box,update};
 }
 function wishSummary(w:WishPoints){
   return el('span',{class:'request-wish-summary'},el('meter',{min:0,max:w.budget_points,value:w.used,low:Math.ceil(w.budget_points*0.7),high:w.budget_points,optimum:0,'aria-label':`${w.used} of ${w.budget_points} wish points used in ${periodName(w.period,w.start)}`}),
@@ -840,7 +855,7 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
 function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock){
   const zone=ctx.me.organisation.timezone;
   d.body.append(skeleton('lines'));
-  const self={id,close:d.close};panel=self;
+  const self={id,close:d.close,refresh:()=>{void fill();}};panel=self;
   setQuery(q=>q.set('open',id));
   const fill=async()=>{
     let data:RequestListDetail;

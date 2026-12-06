@@ -58,7 +58,7 @@ def test_every_panel_kind_is_known():
 DIALOGS = {
     ('accounts.ts', 'title,link?`Send thi'),
     ('app.ts', "'Keyboard shortcuts'"),
-    ('app.ts', '`About ${brand().sho'),
+    ('app.ts', '`About ${brand().app'),
     ('app.ts', "'Print sheet','',(bo"),
     ('app.ts', "'Calendar subscripti"),  # the subscription panel's small form (one button, its link), as on Exports
     ('app.ts', 'actionLabel(c),c.sen'),

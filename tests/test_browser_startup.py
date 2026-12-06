@@ -5,6 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from .test_browser import browser, live_server, bundle_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
 
@@ -39,7 +40,7 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
         expect(page.get_by_role("alert")).to_have_text(BOOT_FAILURE)
         reload = page.get_by_role("button", name="Reload", exact=True)
         expect(reload).to_be_focused()
-        expect(page.get_by_text("Connecting to the shared rota service…", exact=True)).to_have_count(0)
+        expect(page.get_by_text(f"Connecting to {BRANDING_DEFAULTS['app_name']}…", exact=True)).to_have_count(0)
         theme = scheme if saved_theme == "system" else saved_theme
         if saved_theme != "system":
             expect(page.locator("html")).to_have_attribute("data-theme", saved_theme)

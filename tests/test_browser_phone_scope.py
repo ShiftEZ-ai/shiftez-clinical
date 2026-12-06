@@ -435,3 +435,50 @@ def test_widening_past_the_phone_width_closes_the_phone_menu(browser, live_serve
         expect_loaded(page, 'people')
     finally:
         context.close()
+
+
+def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser, live_server, h):
+    """W-08: at 390px on Schedule Month and Week, row 1 holds the readable saved view name and tools icon,
+    row 2 holds period navigation (< Today ... >), row 3 holds the layout switcher (List / Grid), and pressing
+    Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
+    published(h)
+    context, page = phone(browser, live_server, 'staff')
+    try:
+        for route in (f'schedule/month/{day()}', f'schedule/week/{day()}'):
+            navigate(page, route)
+            bar = page.locator('#main .planner-toolbar')
+            saved = bar.locator('> .dt-saved')
+            tools_btn = bar.locator('> .dt-tool:not(.dt-saved)').last
+            nav = bar.locator('> .wk-nav')
+            layout = bar.locator('> .pv-range')
+            expect(saved).to_be_visible()
+            expect(nav).to_be_visible()
+            expect(layout).to_be_visible()
+            geo = page.evaluate("""() => {
+              const bar = document.querySelector('#main .planner-toolbar');
+              const saved = bar.querySelector(':scope > .dt-saved');
+              const label = saved.querySelector('.dt-tool-label');
+              const tool = [...bar.querySelectorAll(':scope > .dt-tool:not(.dt-saved)')].at(-1);
+              const nav = bar.querySelector(':scope > .wk-nav');
+              const layout = bar.querySelector(':scope > .pv-range');
+              const r = n => { const b = n.getBoundingClientRect(); return {x: b.x, y: b.y, w: b.width, h: b.height, bottom: b.bottom}; };
+              return {saved: r(saved), labelText: label.textContent.trim(), labelW: label.getBoundingClientRect().width,
+                      labelScroll: label.scrollWidth, labelClient: label.clientWidth,
+                      tool: r(tool), nav: r(nav), layout: r(layout)};
+            }""")
+            assert geo['labelText'] == 'Default view' and geo['labelW'] >= 60 and geo['labelScroll'] <= geo['labelClient'] + 1, geo
+            # Row 1: saved view + tools on the right.
+            assert abs(geo['saved']['y'] - geo['tool']['y']) <= 4 and geo['saved']['x'] < geo['tool']['x'], geo
+            # Row 2: period navigation sits cleanly below row 1.
+            assert geo['nav']['y'] >= geo['saved']['bottom'] - 2, geo
+            # Row 3: layout switcher sits cleanly below period navigation.
+            assert geo['layout']['y'] >= geo['nav']['bottom'] - 2, geo
+        # Schedule tools opened and dismissed with Escape leaves no lingering tooltip over Today.
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('menu', name='Schedule tools', exact=True)).to_have_count(0)
+        page.clock.run_for(500)
+        expect(page.locator('.help-tooltip')).to_have_count(0)
+    finally:
+        context.close()

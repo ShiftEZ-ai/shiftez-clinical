@@ -1215,6 +1215,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-content{flex:1;min-width:0;align-self:stretch}
 .wk-scroller{flex:1;min-width:0;overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}  /* its sticky day header and corner stack inside the grid, never over the sticky toolbar a phone page scrolls under */
 .wk-grid{--days:7;--wk-head:var(--sched-head,208px);--wk-col:var(--sched-date,112px);display:grid;grid-template-columns:var(--wk-head) repeat(var(--days),minmax(var(--wk-col),1fr));min-width:calc(var(--wk-head) + var(--days) * var(--wk-col))}
+.wk-layout:has(>.wk-panel) .wk-grid:not(.mo):not(.long),.shell:has(>.dock-panel) .wk-grid:not(.mo):not(.long){--wk-head:var(--sched-head,168px);--wk-col:var(--sched-date,108px)}
 .wk-row{display:contents}
 .wk-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
 .wk-row>*+*{border-left:1px solid var(--line-soft)}
@@ -2662,13 +2663,17 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:8px;overflow:visible}
   .planner-toolbar .toolbar-search{flex:1 1 100%;order:10}
   .planner-toolbar .toolbar-search input{width:100%}
-  /* Every collection toolbar (DL-047): row 1 is the saved view (its name shrinks with an ellipsis, never wraps) and
-     the tools as icons (Filter, Group, Sort, View settings: names and tooltips kept); row 2 is Search alone, full width.
-     Two rows, not three, so a phone keeps its height for the collection. */
+  /* Every collection toolbar (DL-047, DESIGN.md phone toolbar): row 1 is the saved view (readable name, truncating only
+     when it meets the sibling icons) and the tools as icons; row 2 is period navigation where present; row 3 is the
+     layout switcher where present; then Search alone, full width. */
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0}  /* a zero basis: the icons decide the row, the name takes what is left */
-  .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
-  .dt-toolbar>.dt-search-wrap{flex:1 1 100%;max-width:none}
+  .dt-toolbar>.grow{display:none}
+  .dt-toolbar>:is(.wk-nav,.dt-period){order:1;flex:1 0 100%}
+  .dt-toolbar>.pv-range{order:2}
+  .dt-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}
+  .dt-toolbar>.dt-filtered{order:11}
   .dt-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   /* An icon-only tool in use says so by shape, not colour alone: Filter by its count, the others by a dot. */
   .dt-toolbar .dt-tool.on:not(.dt-saved){position:relative}
@@ -4104,7 +4109,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Saved view (first in every collection toolbar) and the icon-only View settings button. */
 .dt-saved{font-weight:600}.dt-saved>.icon:last-child{width:14px;height:14px}
 .dt-tool.dt-glyph,.dt-tool:not(:has(>.dt-tool-label)){padding:0;width:32px;justify-content:center}
-@media(max-width:700px){.dt-tool.dt-saved .dt-tool-label{max-width:120px}}
 /* The Schedule's View settings popover and its pages (ViewSettings / ViewProps mockups). */
 .dt-pop.vs-pop{width:340px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
 .vs-name,.vs-back{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
