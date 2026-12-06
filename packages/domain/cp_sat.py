@@ -2652,6 +2652,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         pending_tiers = deque(searched)
         exhausted = None
         pass_fill_start = None
+        pass_fill_spent = 0
         while pending_tiers or exhausted is not None:
             control.check()
             if not control.search_open():
@@ -2725,22 +2726,25 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     fill_budget = remaining * options.fill_tier_time_share
                 fill_remaining = max(0, fill_budget - fill_spent)
                 fill_ahead = [names[t] for t in open_tiers if t >= tier and names[t].startswith('fill:')]
-                open_fill = len(fill_ahead)
+                fill_count = len(fill_ahead)
+                open_fill = fill_count
                 if shortlist:
                     open_fill += sum(names[t].startswith('fill:') for t in open_tiers)
                 even_limit = min(limit, fill_remaining / open_fill)
                 if first_round_share:
+                    # Leave non-fill stages their share of the time still available in this pass.
+                    fair_fill_allowance = share * fill_count
                     if pass_fill_start is None:
-                        pass_fill_start = fill_budget * 0.5 if shortlist else fill_remaining
-                    pass_fill_remaining = max(0, pass_fill_start - fill_spent) if shortlist else fill_remaining
-                    pass_cap = min(remaining, pass_fill_remaining)
+                        pass_fill_start = min(fair_fill_allowance, fill_budget * 0.5 if shortlist else fill_remaining)
+                    pass_fill_remaining = max(0, pass_fill_start - pass_fill_spent)
+                    pass_cap = min(pass_fill_remaining, fill_remaining, fair_fill_allowance)
                     first_ahead = sum(name.startswith(FIRST_TRAINEE_STAGE_PREFIX) for name in fill_ahead)
                     if names[tier].startswith(FIRST_TRAINEE_STAGE_PREFIX):
-                        limit = min(pass_cap, max(even_limit, pass_cap / len(fill_ahead), pass_cap * first_round_share))
+                        limit = min(pass_cap, max(even_limit, pass_cap / fill_count, pass_cap * first_round_share))
                     elif first_ahead:
                         # Anchor the reserve so earlier stages cannot erode the time set aside for first places.
                         reserve = min(pass_fill_remaining, pass_fill_start * (1 - (1 - first_round_share) ** first_ahead))
-                        limit = min(limit, (pass_fill_remaining - reserve) / (len(fill_ahead) - first_ahead))
+                        limit = min(even_limit, (pass_fill_remaining - reserve) / (fill_count - first_ahead))
                     else:
                         limit = min(even_limit, pass_cap)
                 else:
@@ -2832,7 +2836,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if names[tier] == 'coverage' and values is not None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE):
                     break
                 if is_fill:
-                    fill_spent += max(0, clock() - solve_started)
+                    fill_elapsed = max(0, clock() - solve_started)
+                    fill_spent += fill_elapsed
+                    pass_fill_spent += fill_elapsed
                 if status == cp_model.MODEL_INVALID:
                     return {**result, 'status': 'model_invalid', 'weighted_status': 'UNKNOWN', 'optimality_proven': False}
                 if search_model is not model and status in (cp_model.OPTIMAL, cp_model.FEASIBLE):

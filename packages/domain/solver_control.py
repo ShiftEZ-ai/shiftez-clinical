@@ -356,8 +356,7 @@ class SolverControl:
                 return cp_model.UNKNOWN
             if extend_slice:
                 self.last_search_budget = self.search_budget
-            # A capped fill stage keeps its native limit. The next stage allocates its share of any added time.
-            if self.extend_search_slice:
+                # Only an extendable slice relies on the watcher instead of a fixed native limit.
                 solver.parameters.max_time_in_seconds = float('inf')
         elif self.deadline is not None:
             remaining = self.remaining(self.reserve_seconds)

@@ -615,7 +615,7 @@ def test_configured_fill_time_share_controls_the_total_budget(h, monkeypatch, sh
     (0.5, 0.5, 0, 1.5, 2, 'fixed'),
     (0.5, 0.5, 0, 1.5, 2, 'resume'),
     (0.5, 0.5, 0, 3.0, 2, 'extend'),
-    (0.5, 0.5, 6, 0.5, 3, 'fixed'),
+    (0.5, 0.5, 6, 23 / 45, 3, 'fixed'),
     (0.5, 0, 0, 0, 3, 'fixed'),
 ], ids=['even', 'quarter', 'half', 'resumed', 'extend-wall-time', 'cover-uses-most-time', 'fill-disabled'])
 def test_first_round_search_reserves_time_before_earlier_fill_stages(
@@ -768,6 +768,74 @@ def test_first_round_search_leaves_half_the_fill_budget_for_all_candidates(h, mo
     assert slices['shortlist'] == pytest.approx([1, 1.5, 1.5] if extend else [1, 0.6, 0.4])
     assert slices['all'] == pytest.approx([2, 1, 1] if extend else [1, 0.5, 0.5])
     assert result['validation']['valid'] and data == frozen
+
+
+@pytest.mark.parametrize('earlier_count, first_count, shortlist, share, fill_share, cover_time', [
+    (12, 2, 0, 0.01, 0.5, 0),
+    (1, 1, 0, 0.25, 0.5, 0),
+    (1, 1, 1, 0.25, 0.5, 0),
+    (0, 2, 0, 0.5, 1.0, 0),
+    (0, 2, 0, 0.5, 0.5, 6),
+    (12, 2, 0, 0.5, 0.5, 7),
+], ids=['below-even', 'one-each', 'one-each-shortlisted', 'all-time-for-fill', 'tight-cover', 'near-exhausted-cover'])
+def test_first_round_reserve_protects_trainee_and_weighted_search(
+        h, monkeypatch, earlier_count, first_count, shortlist, share, fill_share, cover_time):
+    if shortlist:
+        data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+    else:
+        data = tier_loop_data(h)
+        data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    synthetic_fill_tiers(monkeypatch, earlier_count)
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+
+    def first_places(rows, allocation_order, model, editable):
+        cost = model.new_int_var(0, 1, 'trainee_cost')
+        model.add(cost == 1)
+        return [(f'{prefix}{rank}', [cost], 0) for rank in range(first_count, 0, -1)]
+
+    original, slices = SolverControl.solve, {}
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else None
+        if name is not None:
+            slices.setdefault(self.context['candidates'], {})[name] = solver.parameters.max_deterministic_time
+        if name and name.startswith('fill:'):
+            self.last_solve_deterministic_time = solver.parameters.max_deterministic_time
+            return cp_model.UNKNOWN
+        status = original(self, solver, model, tier)
+        self.last_solve_deterministic_time = cover_time if name == 'coverage' else 0
+        return status
+
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+
+    def run(first_round_share):
+        slices.clear()
+        snapshot = {**data, 'generation_options': {**data['generation_options'], 'shortlist_width': shortlist,
+            'fill_tier_time_share': fill_share, 'first_round_fill_time_share': first_round_share}}
+        frozen = copy.deepcopy(snapshot)
+        result = generate(snapshot, 8, deterministic=True)
+        assert result['validation']['valid'] and snapshot == frozen
+        return result, slices.copy()
+
+    _, baseline = run(0)
+    result, reserved = run(share)
+    passes = {'shortlist', 'all'} if shortlist else {'all'}
+    assert set(baseline) == set(reserved) == passes
+    first_names = [f'{prefix}{rank}' for rank in range(first_count, 0, -1)]
+    for candidates in passes:
+        for name in first_names:
+            assert reserved[candidates][name] >= baseline[candidates][name] - 1e-9, (baseline, reserved)
+    assert reserved['all'].get('weighted', 0) > 0, reserved
+    weighted = next(row for row in result['objectives'] if row['name'] == 'weighted')
+    assert weighted['search_status'] in {'OPTIMAL', 'FEASIBLE', 'UNKNOWN'}
+    if cover_time == 7:
+        early = [value for name, value in reserved['all'].items() if name.startswith('fill:desired:')]
+        assert len(early) == earlier_count and sum(early) == pytest.approx(7 / 30)
+        for name in first_names:
+            assert reserved['all'][name] == pytest.approx(23 / 90)
+            assert reserved['all'][name] / baseline['all'][name] == pytest.approx(23 / 6)
+        assert reserved['all']['weighted'] == pytest.approx(23 / 90)
 
 
 def test_first_round_fill_time_share_has_a_validated_opt_in():
