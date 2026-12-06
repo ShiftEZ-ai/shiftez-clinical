@@ -73,12 +73,42 @@ const {shifts,...delta}=reply.delta;
 assert.deepEqual(JSON.parse(JSON.stringify(applyEditDelta(held,{...reply,delta:{...delta,assignments:[assignment]}}))),
     {...fresh,shifts:[prior]});
 const health={summary:{fix_list:{summary:{must:2}}}};
-const check={delta:{kind:'complete_check',workspace_id:'w',revision:5,current_fingerprint:'new',health,
+const check={delta:{kind:'complete_check',workspace_id:'w',revision:5,current_fingerprint:'new',stale:false,health,
     validation:{...validation,...detail(fields.check),coverage:reply.delta.coverage.items}}};
-assert.deepEqual(applyCheckDelta(fresh,check),{...fresh,health});
+assert.deepEqual(applyCheckDelta(fresh,check),{...fresh,workspace:{...fresh.workspace,validation_current:true},health});
+assert.equal(applyEditDelta({...held,health},reply).health,undefined);
 '''
     subprocess.run(['node', '--input-type=module', '-e', script.replace('EDIT_MODULE', edit)
                     .replace('CONTRACTS_MODULE', contracts)], capture_output=True, text=True, check=True, timeout=15)
+
+
+def test_approval_receipts_keep_newer_copies_and_require_the_previous_revision(client_modules):
+    script = """
+import assert from 'node:assert/strict';
+const {applyDecision}=await import(process.argv[1]);
+const row=revision=>({id:'w',revision,content_revision:2,name:'Visible',status:'submitted',health:{open_places:3}});
+const detail=revision=>({workspace:row(revision),current_fingerprint:'checked'});
+const reply={workspace:{...row(6),status:'approved'},approval_base_revision:5,review_progress:{complete:true},
+    approval_detail:{workspace:{status:'approved',revision:6},current_fingerprint:'checked',validation:{review_item_decisions:[]},approvals:[],review_items:[]}};
+for(const revision of [6,7]){
+    const held=detail(revision), summary=row(revision), window={...detail(revision),partial:true};
+    const next=applyDecision(held,summary,window,reply);
+    assert.equal(next.draft,held);assert.equal(next.row,summary);assert.equal(next.window,window);
+}
+const newer=row(7), held=detail(5),newDetail=detail(7),newWindow={...detail(7),partial:true};
+assert.deepEqual(applyDecision(detail(6),newer,detail(6),reply),{draft:undefined,row:newer,window:undefined});
+assert.deepEqual(applyDecision(newDetail,row(6),detail(6),reply),{draft:newDetail,row:undefined,window:undefined});
+assert.deepEqual(applyDecision(detail(6),row(6),newWindow,reply),{draft:undefined,row:undefined,window:newWindow});
+assert.deepEqual(applyDecision(detail(6),row(6),detail(6),reply,7),{draft:undefined,row:undefined,window:undefined});
+const skipped=applyDecision(detail(4),row(4),detail(4),reply);
+assert.equal(skipped.draft,undefined);assert.equal(skipped.row,undefined);assert.equal(skipped.window,undefined);
+const current=row(6), mixed=applyDecision(detail(4),current,undefined,reply);
+assert.equal(mixed.draft,undefined);assert.equal(mixed.row,current);
+const recovered=applyDecision(held,row(5),undefined,{workspace:reply.workspace});
+assert.equal(recovered.draft,undefined);assert.equal(recovered.row,undefined);
+"""
+    subprocess.run(['node', '--input-type=module', '-e', script, (client_modules / 'edit_delta.js').as_uri()],
+                   capture_output=True, text=True, check=True, timeout=15)
 
 
 def test_an_edit_delta_adding_a_new_assignment_lands_in_its_session(client_modules):

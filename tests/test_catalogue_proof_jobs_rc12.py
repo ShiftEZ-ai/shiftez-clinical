@@ -12,7 +12,7 @@ from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.services import jobs, rule_catalogue_v2
 from apps.worker.catalogue_proof import run
-from apps.worker.main import claim_job, finish_job, heartbeat_job, process_one
+from apps.worker.main import claim_job, claim_pending, finish_job, heartbeat_job, process_one
 from packages.domain.solver_control import Cancelled
 from packages.domain import cp_sat, rule_migration_proof
 
@@ -181,6 +181,24 @@ def test_catalogue_proof_shares_one_heavy_slot_and_recovers_its_lease(h, monkeyp
     retry_write(h.app.state.engine, lambda db: finish_job(db, claim, {'status': 'identical'}, None))
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, queued['id']).status == 'running'
+
+
+def test_catalogue_proof_waits_for_a_live_feasibility_lease(h, monkeypatch):
+    workspace = fixture(h)
+    stable_identity(monkeypatch)
+    proof = queue(h)
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        check = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                      requested_by=h.seed['identities']['coordinator'], kind='feasibility',
+                      input_fingerprint='test', input_snapshot={}, status='running', started_at=m.now(), attempts=1)
+        db.add(check)
+        db.flush()
+        check_id = check.id
+    assert claim_pending(engine, kinds={'catalogue_proof'}) is None
+    with transaction(engine, write=True) as db:
+        db.get(m.Job, check_id).started_at = m.now() - timedelta(hours=1)
+    assert claim_pending(engine, kinds={'catalogue_proof'})['id'] == proof['id']
 
 
 @pytest.mark.parametrize('queued', [True, False])

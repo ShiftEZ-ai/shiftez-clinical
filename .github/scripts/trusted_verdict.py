@@ -1,6 +1,7 @@
 """Compare candidate evidence with target policy using only the protected dev verifier."""
 import argparse
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,15 +14,27 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(TRUSTED / "ci")]
 import working_policy as policy
 import known_skips
 import canary_evidence
+import hosted_ci as hosted
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (affected_files, census_files, pr_changed_files, pr_required_files, pr_scope,
+from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, duration_shards, pr_changed_files,
+                        pr_required_files, pr_scope, pr_unit_files,
                         quarantine_policy, quarantine_revision,
-                        require_plan_allowance_date, settings)
+                        require_plan_allowance_date, settings, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
 from latest_reports import earlier_reports, validate_selected_reports
 import stale_evidence
+
+RENAME_CONTEXT_PATHS = (
+    ".github/scripts/hosted_ci.py", ".github/scripts/sentinel_plugin.py", ".github/scripts/trusted_ci.py",
+    ".github/workflows/ci-tests.yml", ".github/workflows/ci.yml",
+    "ci/known-skips.json", "ci/quarantine_registry.py", "conftest.py",
+    "pyproject.toml", "requirements/build.lock", "requirements/postgres.lock", "requirements/test.lock",
+    "tests/__init__.py", "tests/conftest.py", "tests/quarantine.json", "tests/quarantine.py",
+)
+# Re-review the hooks, autouse fixtures and runner inputs before refreshing this Git tree seal.
+RENAME_CONTEXT_SHA256 = "394e2de40aed2df9ee8e60343d522b2e1f76cd28fbe333cf2e65313053d9c8bf"
 
 
 def git(*args):
@@ -41,7 +54,8 @@ def policy_context(data, kind, candidate):
     return branch, policy.push_base(data, branch, candidate) if kind == "push" else candidate
 
 
-def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False):
+def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=False, pr_unit_only=False,
+                     trusted_sha=None, pr_labels=()):
     if plan.get("smoke") is not False or set(plan.get("suites", {})) != {"unit", "browser"}:
         raise ValueError("Public verdict requires both functional suites")
     selected = {"unit": [], "browser": []}
@@ -62,12 +76,28 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
         actual = [path for row in shards for path in row["files"]]
         count_ok = 1 <= len(shards) <= counts[suite] if partial else len(shards) == counts[suite]
         files_ok = set(actual) <= set(expected) if partial else set(actual) == set(expected)
-        if partial and not shards:
+        if pr_unit_only and suite == "browser":
+            count_ok = not shards
+        elif not pr_unit_only and partial and not shards:
             count_ok = exact_base
         if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
         selected_files.update(actual)
-    if partial:
+    if pr_unit_only:
+        inventory = set(selected["unit"]) | set(selected["browser"])
+        if (plan.get("selection") != PR_UNIT_ONLY or plan["replicas"] != [1]
+                or scope is None or trusted_sha is None or selected_files != pr_unit_files(
+                    scope, inventory, base=plan["base_sha"], candidate=plan["sha"], trusted_sha=trusted_sha,
+                    labels=pr_labels)):
+            raise ValueError("Unit-only plan differs from the verified pull request selection")
+        durations = TRUSTED / "ci/hosted-durations.json"
+        if plan.get("duration_sha256") != canary_evidence.sha(durations):
+            raise ValueError("Unit-only plan uses different duration weights")
+        seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
+        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], settings()["unit_shards"])
+        if len(plan["suites"]["unit"]["shards"]) != len(shards):
+            raise ValueError("Unit-only plan differs from the verified balanced shard count")
+    elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
         inventory = set(selected["unit"]) | set(selected["browser"])
@@ -128,6 +158,37 @@ def stale_options(kind, branch, data, base, candidate, scope):
     return {}
 
 
+def rename_context(base, candidate, nodes, maker):
+    for revision in (base, candidate, "HEAD"):
+        inputs = git("ls-tree", "-z", revision, "--", *RENAME_CONTEXT_PATHS)
+        if hashlib.sha256(inputs).hexdigest() != RENAME_CONTEXT_SHA256:
+            return False
+    quarantine = policy.decode(policy.read_file(base, QUARANTINE))
+    skips = policy.decode(policy.read_file(base, "ci/known-skips.json"))["skips"]
+    registered = {row["node"] for row in skips}
+    for row in quarantine:
+        node = row["nodeid"]
+        registered.add(node if maker.SAFE_NODE.fullmatch(node) else maker.canonical_node(node))
+    return not (nodes & registered)
+
+
+def compare_census(before, after, ledger, candidate_ledger, census_base, candidate, maker):
+    def read_sources(path):
+        return policy.read_file(census_base, path), policy.read_file(candidate, path)
+
+    possible, approved = node_census.source_renames(before, after, read_sources, maker.canonical_node)
+    if approved:
+        paths = policy.paths(git("diff", "--no-renames", "--name-only", "-z", census_base, candidate, "--"))
+        modules = {node.split("::", 1)[0].encode() for node in approved}
+        # A changed fixture, dependency, or collection hook can change the meaning of the test.
+        if (set(paths) - modules - {b"ci/removed-tests.json"}
+                or not rename_context(census_base, candidate, set(approved) | set(approved.values()), maker)):
+            approved = {}
+    allowed = node_census.allowed_removals(
+        ledger, candidate_ledger, before, after | possible.keys(), maker.SAFE_NODE.fullmatch)
+    return node_census.compare(before, after, allowed, renames=possible, approved_renames=approved)
+
+
 def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker, flags):
     if plan["replicas"] != [1, 2] or policy.read_file(candidate, policy.KNOWN) is not None:
         raise ValueError("Bootstrap measurement requires two replicas and no allowance list")
@@ -142,11 +203,13 @@ def bootstrap_verdict(plan, reports, output, candidate, base, census_base, maker
         expected = {p.decode() for p in raw_files if policy.re.fullmatch(rb"tests/(?:[\w-]+/)*test_[\w-]+\.py", p)}
         before = node_census.base_nodes(plan, reports, census_base, os.environ["GITHUB_RUN_ID"],
             os.environ["GITHUB_RUN_ATTEMPT"], maker.canonical_node, expected)
-        ledger = policy.read_file(candidate, "ci/removed-tests.json")
-        if ledger is None:
+        candidate_ledger = policy.read_file(candidate, "ci/removed-tests.json")
+        if candidate_ledger is None:
             raise ValueError("Bootstrap node-removal ledger is missing")
-        allowed = node_census.removed_nodes(ledger, maker.SAFE_NODE.fullmatch)
-        node_census.emit(node_census.compare(before, set(runs[0]), allowed), output)
+        policy.decode(candidate_ledger)
+        ledger = policy.read_file(census_base, "ci/removed-tests.json")
+        census = compare_census(before, set(runs[0]), ledger, candidate_ledger, census_base, candidate, maker)
+        node_census.emit(census, output)
     output.mkdir(parents=True, exist_ok=True)
     if evidence.recovered or evidence.unobserved:
         maker.report_outside(None, runs, output, recovered=evidence.recovered, reruns=evidence.reruns,
@@ -189,13 +252,25 @@ def main():
     source_tree = policy.tree(candidate)
     if plan["sha"] != candidate or plan["tree"] != source_tree or plan["base_sha"] != base:
         raise ValueError("Evidence is not bound to the independently resolved candidate/target")
+    nightly_nodes = verify_nightly_selection(plan, merge_group=kind == "merge_group")
+    if nightly_nodes and not flags["node_census"]:
+        raise ValueError("Nightly selection requires the base and candidate node census")
     partial = "selection" in plan
     trusted_sha = policy.commit(git("rev-parse", "HEAD").decode().strip())
-    scope = pr_scope(data, git, trusted_sha, base, candidate) if partial and kind == "pull_request" else None
+    pr_unit_only = plan.get("selection") == PR_UNIT_ONLY
+    scope = None
+    if pr_unit_only:
+        if not default_branch_pr(data, kind):
+            raise ValueError("Unit-only plan requires a default-branch pull request")
+        scope = pr_changed_files(base, candidate, git)
+    elif partial and kind == "pull_request":
+        scope = pr_scope(data, git, trusted_sha, base, candidate)
     config = settings(plan=plan)
     selected_files = assert_inventory(plan, git("ls-tree", "-r", "-z", candidate, "--", "tests"),
                                       {suite: config[suite + "_shards"] for suite in ("unit", "browser")}, scope,
-                                      exact_base=trusted_sha == base)
+                                      exact_base=scope is not None and branch == default,
+                                      pr_unit_only=pr_unit_only, trusted_sha=trusted_sha,
+                                      pr_labels=data["pull_request"]["labels"] if pr_unit_only else ())
     if policy.bootstrap(data, kind, base):
         if partial:
             raise ValueError("Bootstrap requires the full plan")
@@ -269,6 +344,8 @@ def main():
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
                                          evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+            if any(nightly_nodes.intersection(run) for run in runs):
+                raise ValueError("Reported tests include nodes deferred to nightly")
             if flags['node_census']:
                 raw_files=policy.paths(git("ls-tree","-r","--name-only","-z",census_base,"--","tests"))
                 expected_files={p.decode() for p in raw_files if policy.re.fullmatch(rb"tests/(?:[\w-]+/)*test_[\w-]+\.py",p)}
@@ -278,9 +355,13 @@ def main():
                 ledger=policy.read_file(base,"ci/removed-tests.json")
                 if ledger is None:raise ValueError("Target node-removal ledger is missing")
                 candidate_ledger=policy.read_file(candidate,'ci/removed-tests.json') if candidate_ledger_allowed else ledger
-                allowed=node_census.allowed_removals(ledger,candidate_ledger,before_nodes,set(runs[0]),maker.SAFE_NODE.fullmatch)
-                census=node_census.compare(before_nodes,set(runs[0]),allowed)
+                # The shard checked that the candidate collected every deferred node before excluding it from execution.
+                candidate_nodes = set(runs[0]) | nightly_nodes
+                census = compare_census(before_nodes, candidate_nodes, ledger, candidate_ledger,
+                                        census_base, candidate, maker)
                 node_census.emit(census,output)
+                if nightly_nodes:
+                    maker.write_summary_lines([f"Tests deferred to nightly: {len(nightly_nodes)} (ci/nightly-selection.json)"])
             if release and policy.tree(base) != source_tree:
                 raise ValueError("Main execution tree differs from the accepted dev source")
             error_nodes = {row["node"] for row in policy.decode(current)["fails"] if row["class"] == "baseline-error"}

@@ -1,5 +1,5 @@
 """Retain the exact generated candidate evidence with its completed job."""
-from sqlalchemy import insert
+from sqlalchemy import delete, insert
 from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import _write_timeouts
@@ -34,13 +34,16 @@ def retain_completed_candidate_evidence(db, job, baseline, result):
                                           'digest': digest(evidence)}
     manifest = generation_manifest(baseline, job.input_snapshot, job=job,
                                    requester_id=job.requested_by, result=result, status=job.status)
+    table = JobCandidateEvidence.__table__
+    if 'attempts_before_requeue' in (job.search_control or {}):
+        # Replace the clash phase's rows in the same transaction as the new result and reference.
+        db.connection().execute(delete(table).where(table.c.job_id == job.id))
     if has_evidence:
         if evidence:
             connection = db.connection()
             if connection.dialect.name == 'postgresql':
                 _copy_evidence(connection, job.id, evidence)
             else:
-                table = JobCandidateEvidence.__table__
                 for start in range(0, len(evidence), 1000):
                     connection.execute(insert(table), [
                         {'job_id': job.id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}

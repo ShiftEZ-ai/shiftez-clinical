@@ -8,11 +8,24 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 ARCHIVE_SECONDS = 60
+ARCHIVE_BYTES_PER_SECOND = 2_000_000
+ARCHIVE_MAX_SECONDS = 120
 LIST_SECONDS = 30
 REPORT = re.compile(r"ci-test-([1-9][0-9]*)-[a-z]+-[1-9][0-9]*-[1-9][0-9]*")
 INPUT = re.compile(r"ci-(?:browser|web|plan)-[1-9][0-9]*")
+HTTP_ERROR = re.compile(rb"^gh: (?:HTTP ([45][0-9]{2})|[^\r\n]* \(HTTP ([45][0-9]{2})\))\r?$", re.MULTILINE)
+
+
+def api_failure(action, error, seconds):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return SystemExit(f"{action} timed out after {seconds}s")
+    # CLI diagnostics may contain signed archive URLs. Emit only the numeric status.
+    match = HTTP_ERROR.search(error.stderr or b"")
+    status = f", HTTP {(match[1] or match[2]).decode('ascii')}" if match else ""
+    return SystemExit(f"{action} failed (GitHub CLI exit status {error.returncode}{status})")
 
 
 def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
@@ -22,8 +35,8 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
             [*command, "--paginate", "--slurp", f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100"],
             timeout=LIST_SECONDS, stderr=subprocess.PIPE,
         ))
-    except subprocess.SubprocessError:
-        raise SystemExit(f"GitHub run artifact listing failed (limit {LIST_SECONDS}s)") from None
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        raise api_failure("GitHub run artifact listing", error, LIST_SECONDS) from None
 
     prefix = f"ci-test-{report_attempt}-" if report_attempt else "ci-test-"
     artifacts = [row for page in pages for row in page["artifacts"]
@@ -34,20 +47,33 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack):
         raise SystemExit("Missing or duplicate run artifacts")
     for row in artifacts:
         name, artifact_id, digest = row["name"], row["id"], row.get("digest")
+        size = row.get("size_in_bytes")
         if (name not in destinations and not REPORT.fullmatch(name)
                 or type(artifact_id) is not int or artifact_id < 1 or row["expired"] is not False
-                or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
+                or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                or type(size) is not int or size < 1):
             raise SystemExit("Invalid run artifact metadata")
 
     def fetch(row):
         artifact_id = row["id"]
         archive = scratch / f"{artifact_id}.zip"
+        size = row["size_in_bytes"]
+        rate = ARCHIVE_BYTES_PER_SECOND
+        limit = min(ARCHIVE_MAX_SECONDS, max(ARCHIVE_SECONDS, (size + rate - 1) // rate))
+        started = monotonic()
         try:
             with archive.open("wb") as output:
                 subprocess.run([*command, f"repos/{repo}/actions/artifacts/{artifact_id}/zip"],
-                               stdout=output, stderr=subprocess.PIPE, timeout=ARCHIVE_SECONDS, check=True)
-        except subprocess.SubprocessError:
-            raise SystemExit(f"Run artifact {artifact_id} download failed (limit {ARCHIVE_SECONDS}s)") from None
+                               stdout=output, stderr=subprocess.PIPE, timeout=limit, check=True)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            raise api_failure(f"Run artifact {artifact_id} download", error, limit) from None
+        finally:
+            if archive.is_file():
+                received = archive.stat().st_size
+                elapsed = monotonic() - started
+                label = "Browser archive" if row["name"].startswith("ci-browser-") else row["name"]
+                print(f"{label} download: {received} of {size} bytes in {elapsed:.2f}s "
+                      f"(limit {limit}s)", flush=True)
         digest = row["digest"]
         return {"id": artifact_id, "path": archive, "sha256": digest[7:], "github_digest": digest}
 
