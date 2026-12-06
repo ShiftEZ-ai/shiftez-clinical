@@ -740,9 +740,14 @@
     "sha256": "6fdbb940dedf1d780b0f5cbda284b5c9e61fe667bc84d44b5176eef8b1bee648",
     "review": "Creates an empty activity table and restricts its PostgreSQL grants. The conditional grant block is outside the additive proof. Confirm this revision after a verified backup. Recover with a forward repair or restore the verified backup with its compatible image."
   },
-  "0165_calendar_feed_detail": {
+  "0165_agent_access": {
     "class": "additive",
-    "sha256": "64ee3efb90110968397cf9fa54c0dd5ec2e91fcf7d42b5ff2161bcdddffbff8d",
+    "sha256": "913ba536c0462c0d50a26c5af590781d5d760d99596ccb4713c116f7831de062",
+    "review": "Adds agent access settings with lifetime checks, consent and grant storage, token and call records, and indexes without rewriting existing rows."
+  },
+  "0166_calendar_feed_detail": {
+    "class": "additive",
+    "sha256": "5dec7f930803e203398668ae4b9bd83d692a9918110f478aba4d6694c9981d6c",
     "review": "Adds a calendar link detail column with the private default without rewriting existing rows."
   }
 }

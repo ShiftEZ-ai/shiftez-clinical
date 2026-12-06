@@ -196,9 +196,16 @@ def test_staff_choose_how_much_their_calendar_shows_and_undo_it(browser, live_se
         context.close()
 
 
-def search_for(page, word):
-    """Search (Ctrl K) for a word and wait for its results to settle; returns the open command menu."""
-    page.keyboard.press('Control+k')
+def search_for(page, word, tap=False):
+    """Search for a word and wait for its results to settle; returns the open command menu. `tap`: as on a phone, the
+    search button in Menu (which stays open behind what search opened), not Ctrl K."""
+    if tap:
+        menu = page.get_by_role('button', name='Menu', exact=True)
+        if menu.get_attribute('aria-expanded') != 'true':
+            menu.click()
+        page.get_by_role('dialog', name='Menu').get_by_role('button', name='Search or jump to', exact=True).click()
+    else:
+        page.keyboard.press('Control+k')
     palette = page.get_by_role('dialog', name='Command menu', exact=True)
     palette.get_by_role('combobox').fill(word)
     expect(palette.get_by_role('listbox')).not_to_have_attribute('aria-busy', 'true')
@@ -232,7 +239,7 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
         expect(dialog).to_have_count(0)
         for word in ('calendar', 'subscribe', 'sync'):
-            search_for(page, word).get_by_role('option', name='Subscribe in my calendar', exact=True).click()
+            search_for(page, word, tap=viewport['width'] < 720).get_by_role('option', name='Subscribe in my calendar', exact=True).click()
             expect(dialog).to_be_visible()
             expect(dialog.get_by_role('button', name='More link actions', exact=True)).to_be_visible()  # the same subscription
             dialog.get_by_role('button', name='Close dialog', exact=True).click()
@@ -756,6 +763,66 @@ def test_an_account_without_a_person_is_not_offered_a_calendar_subscription(brow
         palette.get_by_role('combobox').fill('subscribe')
         expect(palette.get_by_role('listbox')).not_to_have_attribute('aria-busy', 'true')
         expect(palette.get_by_role('option', name='Subscribe in my calendar', exact=True)).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(palette).to_have_count(0)
+        # Schedule tools leaves it out too (issue 2360), beside what it does offer.
+        h.publish(h.shift(h.workspace('No person entry'))['workspace'])
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        tools = page.get_by_role('menu', name='Schedule tools')
+        expect(tools.get_by_role('menuitem', name='Print or export…', exact=True)).to_be_visible()
+        expect(tools.get_by_role('menuitem', name='Subscribe in my calendar…', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 390, 'height': 844}, {'width': 1440, 'height': 1000}], ids=['phone', 'desktop'])
+def test_a_subscribed_person_opens_the_calendar_window_on_its_only_control(browser, live_server, h, viewport):
+    """Issue 2360: subscribed, with no link on show, the window's only control is the ⋯ button: it opens on that, never
+    on Close."""
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Subscribed entry'), people=[me])['workspace'])
+    h.command('staff', 'calendar_feed.create')
+    context, page = sign_in(browser, live_server, 'staff', viewport, phone_notice=True)
+    try:
+        navigate(page, 'schedule')
+        page.get_by_role('button', name='Schedule tools', exact=True).click()
+        page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Subscribe in my calendar…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        expect(dialog.get_by_text('Ready to add · No calendar request yet.', exact=True)).to_be_visible()  # no link on show
+        expect(dialog.get_by_label('Your private calendar link', exact=True)).to_have_count(0)
+        expect(dialog.get_by_role('button', name='More link actions', exact=True)).to_be_focused()
+    finally:
+        context.close()
+
+
+def test_a_window_closed_while_subscribing_leaves_the_focus_off_the_page_behind(browser, live_server, h):
+    """Issue 2360: the window's Subscribe answers after the window closed: the focus stays put, never on the subscription
+    panel of the page behind it (Insights › Exports)."""
+    me = h.get('staff', '/api/me')['person_id']
+    h.publish(h.shift(h.workspace('Closed window entry'), people=[me])['workspace'])
+    context, page = sign_in(browser, live_server, 'staff')
+    held = []
+    try:
+        navigate(page, 'insights/exports')
+        behind = page.locator('#main .subscription')
+        expect(behind.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_visible()
+        search_for(page, 'subscribe').get_by_role('option', name='Subscribe in my calendar', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Calendar subscription', exact=True)
+        expect(dialog.get_by_role('button', name='Subscribe in my calendar', exact=True)).to_be_focused()
+        page.route('**/api/commands', lambda route: held.append(route))  # the request waits until the window is closed
+        with page.expect_request(lambda r: r.url.endswith('/api/commands')):
+            dialog.get_by_role('button', name='Subscribe in my calendar', exact=True).click()
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert len(held) == 1 and held[0].request.post_data_json['kind'] == 'calendar_feed.create'
+        assert page.evaluate("() => !document.activeElement?.closest('#main .subscription')")
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'):
+            held[0].continue_()
+        expect(behind.get_by_text('Your new link cannot be shown again. Choose ⋯ › New link to make a fresh one.', exact=True)).to_be_visible()
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')  # its focus step has run
+        assert h.get('staff', '/api/calendar-feed')['active'] is True
+        assert page.evaluate("() => !document.activeElement?.closest('#main .subscription')")
     finally:
         context.close()
 

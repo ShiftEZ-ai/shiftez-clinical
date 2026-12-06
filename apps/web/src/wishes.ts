@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,iconButton,labelOf,formatDate,toLocal,weekdayNames,type Tone,CAPABILITY} from './dom.js';
+import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,toLocal,weekdayNames,type Tone,CAPABILITY} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -36,6 +36,8 @@ export const wishWords=(w:Row,types:Row[])=>`${(WISH_KIND_WORDS[w.kind as WishKi
 const OUTCOME:Record<string,[string,Tone]>={granted:['Granted','ok'],partly:['Partly granted','warn'],declined:['Not granted','err']};
 const iso=(d:Date)=>d.toISOString().slice(0,10);
 const shift=(day:string,n:number)=>iso(new Date(Date.parse(day+'T12:00:00Z')+n*86400000));
+/** A settled rota closes wishes on its days (services/wishes.py `locked`); the calendar and the form say it the same way. */
+const closedWords=(name:string,days='these days')=>`The rota for ${days} (${name}) is already settled, so wishes for them are closed. Ask for leave or swap a duty instead.`;
 // One page visit keeps its month and person (not saved).
 const state={month:'',person:null as string|null};
 
@@ -83,13 +85,17 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     const start=shift(month,-(((new Date(month+'T12:00:00Z').getUTCDay()+6)%7-data.week_start+7)%7));
     // A group of day buttons (each names its full date and wishes), not an ARIA grid: weekday headings are visual only.
     const grid=el('div',{class:'wish-cal',role:'group','aria-label':'Wishes by day'});
+    const shut=new Set<string>();  // the settled rotas whose days the calendar shows closed, by name
     for(let i=0;i<7;i++)grid.append(el('div',{class:'wish-dow'+(isWeekend(shift(start,i))?' weekend':''),'aria-hidden':'true'},new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'}).format(new Date(shift(start,i)+'T12:00:00Z'))));
     for(let day=start;day<next||grid.children.length%7!==0;day=shift(day,1)){
       const here=mine.filter(w=>!w.repeat&&w.first_day<=day&&day<=w.last_day),inMonth=day.slice(0,7)===month.slice(0,7);
-      const own=person?here.find(oneOffWish):undefined,action=own?(changeable(own)?'change':''):canAdd?'add':'';
-      const label=`${formatDate(day)}${here.length?' · '+here.map(w=>(person?'':who(w.person_id)+': ')+words(w)+(w.outcome?` (${OUTCOME[w.outcome][0].toLowerCase()})`:w.locked?' (settled)':'')).join(', '):''}${action==='add'?' · add a wish':''}`;
-      const cell=el('button',{type:'button',class:'wish-day'+(inMonth?'':' other-month')+(isWeekend(day)?' weekend':'')+(day===today?' today':'')+(here.length?' has-wish':''),'aria-label':label,'data-tip':label,disabled:!action},
-        el('span',{class:'wish-date'},String(Number(day.slice(8)))),
+      // A day of a settled rota offers no wish (its dialog could only refuse): it reads closed, with a lock.
+      const own=person?here.find(oneOffWish):undefined,rota=canAdd&&!own?data.settled?.find(r=>r.starts_on<=day&&day<r.ends_on):undefined,closed=!!rota;
+      if(rota)shut.add(rota.name);
+      const action=own?(changeable(own)?'change':''):canAdd&&!closed?'add':'';
+      const label=`${formatDate(day)}${here.length?' · '+here.map(w=>(person?'':who(w.person_id)+': ')+words(w)+(w.outcome?` (${OUTCOME[w.outcome][0].toLowerCase()})`:w.locked?' (settled)':'')).join(', '):''}${action==='add'?' · add a wish':closed?' · settled, wishes closed':''}`;
+      const cell=el('button',{type:'button',class:'wish-day'+(inMonth?'':' other-month')+(isWeekend(day)?' weekend':'')+(day===today?' today':'')+(here.length?' has-wish':'')+(closed?' settled':''),'aria-label':label,'data-tip':label,disabled:!action},
+        el('span',{class:'wish-date'},String(Number(day.slice(8))),closed?icon('lock'):''),
         ...here.slice(0,2).map(w=>el('span',{class:'wish-chip '+w.kind+(w.outcome?' '+w.outcome:'')},person?`${wishKindLabel(w.kind,true)} ${w.points}`:who(w.person_id).split(' ').pop()!)),
         here.length>2?overflowMore(here.length-2,['wish','wishes'],{as:'hidden',cls:'wish-more'}):'');
       cell.addEventListener('click',()=>open(day,action==='change'?own:undefined));
@@ -118,7 +124,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
         person?el('span',{class:'wish-meter'},meter,el('span',{},`${used} of ${data.budget_points} points used · ${periodName}`)):'',
         person&&decided.length?el('span',{class:'muted'},`${granted} of ${decided.length} decided wish${decided.length===1?'':'es'} granted`):'',
         person&&boost>1?badge(`Next wishes count ×${boost}`,'warn','',{tip:'Wishes that could not be granted count for more next time.'}):''),
-      grid,list.root);
+      shut.size?note(closedWords([...shut].join(', '),'the days with a lock')):'',grid,list.root);
   };
   // A month or person change that fails says so instead of leaving the old month on screen.
   const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>.read-failed')?.remove();section.prepend(readFailed('the wishes',e,redraw));});
@@ -191,7 +197,6 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     // named, are said as soon as they are picked, by the rule the server refuses with (services/wishes.py `locked`).
     let settled=data.settled||[];
     const closedBy=()=>{const a=first.input.value,b=last.input.value;return a&&b?settled.find(r=>r.starts_on<=b&&r.ends_on>a):undefined;};
-    const closedWords=(name:string)=>`The rota for these days (${name}) is already settled, so wishes for them are closed. Ask for leave or swap a duty instead.`;
     const closed=el('div',{class:'span-2',id:'wish-closed','aria-live':'polite'});
     // data-held: the New request sheet's own relabel keeps Send off too.
     const paintClosed=(again=true)=>{const r=closedBy();closed.replaceChildren(...(r?[note(closedWords(r.name),'warning')]:[]));

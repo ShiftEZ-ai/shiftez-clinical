@@ -70,7 +70,7 @@ def logged_command_kind(kind):
 
 def command_roles(command):
     kind = command.kind
-    if kind == "person.contact.set":
+    if kind in {"person.contact.set", "agent_grant.revoke"}:
         return ALL_ROLES
     if kind in {"push.subscribe", "push.rotate", "push.unsubscribe", "push.test", "notification.preferences.update", "notification.preferences.undo"}:
         return ALL_ROLES
@@ -392,6 +392,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return table_views.set_default(db, actor, command)
     if kind in {"table_view.create", "table_view.update", "table_view.delete"}:
         return table_views.view_command(db, actor, command)
+    if kind == "agent_grant.revoke":
+        from .services.agent_grants import revoke_command
+        return revoke_command(db, actor, command)
     if kind in {"calendar_feed.create", "calendar_feed.revoke", "calendar_feed.settings"}:
         from .services import calendar_feeds
         return calendar_feeds.feed_command(db, actor, command)
@@ -403,7 +406,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {"catalogue.create", "catalogue.update"}:
         return catalogue.write_catalogue(db, actor, command, update=kind.endswith("update"))
     if kind in {"membership.create", "eligibility.create", "grant.create"}:
-        return catalogue.relationship(db, actor, command)
+        return catalogue.relationship(db, actor, command, report_grant_impact=kind == "grant.create")
     if kind == "membership.bulk_create":
         return catalogue.bulk_membership(db, actor, command)
     if kind in {"eligibility.bulk_create", "grant.bulk_create"}:
@@ -1179,7 +1182,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # Unknown command kinds are deliberately silent: the periodic pulse remains the last-resort
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
-            live.signal(db, actor.department_id, **change)
+            live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         result["activity"] = live.activity(db, actor.department_id)  # the pulse value this change leads to
@@ -1250,7 +1253,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.flush()
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
-        if not automatic_check and not conditional_cancel_missed:
+        # The grant service already writes a single audit event for its actual revocation.
+        if not automatic_check and not conditional_cancel_missed and command.kind != "agent_grant.revoke":
             if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']

@@ -93,7 +93,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
 - The required check is `ci-gate`. It checks producer results on every CI event and verifies the selected test
   reports. On a qualifying main push it independently verifies the queue proof, retains the qualification reports
   with their original run identity, and links to that run for the shard reports. If the nightly capacity check
-  denies the run or cannot read capacity, the gate fails and reports the reason.
+  denies the run or cannot read capacity, the gate fails. The nightly capacity job records the reason
+  and census duration in its summary.
 - Default-branch merge groups check that their queue ref still points to the expected commit before producer work
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
@@ -128,9 +129,12 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   branch uses its starting commit, and reader changes land before the policy or ruleset changes they support.
 - Dependency pins, lock files and the product modules the checks rely on are allowed and get the label
   `changes what the checks run on` for visibility.
-- The required check counts collected tests at the base and the head. A unique same-file function rename with the
-  same parameter case IDs is counted separately. Other disappearances require a node-level removal ledger entry.
-  An undeclared disappearance fails.
+- The required check compares collected tests at the base and the head. It accepts name or literal label edits for
+  standalone functions with direct inputs and plain assertions when both collections prove a one-to-one match.
+  Automatic approval also requires the reviewed runner and collection inputs and unchanged PostgreSQL marking.
+  A possible rename blocks until it can be proved. A removal ledger row cannot resolve it.
+  Give parameter cases stable, descriptive labels before changing their inputs. Genuine retirements require a
+  node-level removal ledger entry.
 - Baseline source classifications are in `ci/failure-classifications.json`. The trusted gate reads the active
   failure ledger in `ci/known-failures.json`.
 - Planted canary tests prove in every run that the reporter reports outcomes honestly.
@@ -214,6 +218,7 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   use the operations profile. Schema changes run through the approved migration entry. Provision the per-install
   identity volume with the managed users file before starting the API. Run account setup through the API service
   so it uses the same identity store as sign-in. Preserve the existing users file when moving an installed service.
+- Provision the private password-policy file for the API and its first-administrator commands on each install.
 - Configuration and secrets are per environment. Secrets live only on the servers, never in the repository, its
   variables or its environments.
 - Never copy one environment's data (database, backups, exports, files) into another, and never copy test
@@ -413,8 +418,8 @@ Operations reports current-department live leases and the shared limits. The lim
   an expiry are kept for scheduling and history. Archiving a draft preserves its contents.
 - The application offers administrators an audited leaver workflow. After the person is marked inactive,
   `person.anonymise` clears identifying directory and account fields, private notes, copied delivery addresses
-  and unapplied staged payloads. It disables sign-in and revokes active sessions and calendar feeds. Rotas and
-  fairness keep a former-staff reference. See `apps/api/services/leavers.py` and `tests/test_leavers.py`.
+  and unapplied staged payloads. It disables sign-in and revokes active sessions, calendar feeds and agent grants.
+  Rotas and fairness keep a former-staff reference. See `apps/api/services/leavers.py` and `tests/test_leavers.py`.
 - Publication and audit evidence is never deleted or rewritten, with two exceptions: the leaver workflow removes
   private leave reasons from availability history, and authentication events age out as described below.
   Publications, audit records and definition history can retain personal references indefinitely.
@@ -438,9 +443,10 @@ Operations reports current-department live leases and the shared limits. The lim
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
   batches through the existing authentication-event retention pass in `apps/worker/main.py`.
-- Grant, consent and revocation events stay in the audit log indefinitely. Agent call expiry is a data-loss
-  critical change and needs one independent review. Its first production run requires the owner's approval
-  for the production deploy that ships it, with agent call expiry named in that approval.
+- The worker prunes expired single-use agent consent requests in bounded batches. Grant, consent and revocation
+  events stay in the audit log indefinitely. Agent call expiry is a data-loss critical change and needs one
+  independent review. Its first production run requires the owner's approval for the production deploy that ships
+  it, with agent call expiry named in that approval.
 
 ## Speed and quality gates
 - Measure before setting any limit (timeout, deadline, budget, cap). Raising a limit needs a new measurement and
@@ -460,6 +466,8 @@ Operations reports current-department live leases and the shared limits. The lim
   resources.
 - Compare PR feedback and merge-queue wall time with the standard's targets using the timing sample under
   Checks. The daily delivery record includes first-commit-to-main lead time and where it waited.
+- Proposal reconciliation uses the department's existing diagnostic time. The deployment setting
+  `ROTA_PROPOSAL_SUBSET_SEARCH_PERCENT` in `apps/api/settings.py` reserves part of that time for finding a safe subset.
 - **The one admission rule (fair share):** the CI workflow groups runs by pull request to cancel superseded
   runs. Other events have individual run groups. Matrix limits cap the test jobs within a run, and GitHub
   queues excess jobs. Re-measure when runner capacity, jobs per run or pickup time changes, and at least once
