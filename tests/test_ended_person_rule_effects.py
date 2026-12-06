@@ -35,8 +35,8 @@ def removal(h, entry='protected_time', *, end='2026-11-30', case=None):
     current = approve(h, propose(h, entry, lines)['record'])
     workspace = h.workspace('December effect', '2026-12-01', '2027-01-01')
     if case == 'saved_assignment':
-        workspace = h.shift(workspace, start='2026-12-06T08:00:00+03:00',
-                            end='2026-12-06T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start='2026-12-06T08:00:00+02:00',
+                            end='2026-12-06T12:00:00+02:00', people=[])['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         ended = set(h.seed['people']) if case == 'all_three' else {pid, h.seed['people'][1]} if case == 'multiple_people' else {pid}
         for row in db.scalars(select(m.Membership).where(m.Membership.person_id.in_(ended))):

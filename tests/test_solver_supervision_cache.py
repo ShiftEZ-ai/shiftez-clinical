@@ -19,16 +19,16 @@ def snapshot(h):
     plain = h.configure("assignment_types", {"name": "Cache independent duty", "starts_on": "2020-01-01",
         "definition": {"requirements": []}})["record"]["id"]
     workspace = h.workspace()
-    for start, end in (("2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"),
-                       ("2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00"),
-                       ("2026-10-04T12:00:00+03:00", "2026-10-04T16:00:00+03:00")):
+    for start, end in (("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"),
+                       ("2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00"),
+                       ("2026-10-04T12:00:00+02:00", "2026-10-04T16:00:00+02:00")):
         people = [{"person_id": supervisor, "start": start, "end": end,
                    "participation": "supervisor", "fixed": True},
                   {"person_id": trainee, "start": start, "end": end,
                    "participation": "trainee", "supervisor_person_id": supervisor}]
         workspace = h.shift(workspace, typ=typ, people=people, start=start, end=end)["workspace"]
     workspace = h.shift(workspace, typ=plain, location=1, people=[],
-                        start="2026-10-04T09:00:00+03:00", end="2026-10-04T11:00:00+03:00")["workspace"]
+                        start="2026-10-04T09:00:00+02:00", end="2026-10-04T11:00:00+02:00")["workspace"]
     data = h.snapshot(workspace)
     ordered = sorted((s for s in data["shifts"] if s["assignment_type_id"] == typ), key=lambda s: s["start"])
     first, adjacent, distant = ordered
@@ -79,9 +79,9 @@ def test_new_supervisor_reservation_rechecks_only_the_intersecting_supervised_se
 
 
 @pytest.mark.parametrize('start,end', [
-    ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'),
-    ('2026-10-04T10:00:00+03:00', '2026-10-04T12:00:00+03:00'),
-    ('2026-10-04T08:00:00+03:00', '2026-10-04T10:00:00+03:00')])
+    ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'),
+    ('2026-10-04T10:00:00+02:00', '2026-10-04T12:00:00+02:00'),
+    ('2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00')])
 @pytest.mark.parametrize('explain_findings', [False, True])
 def test_repeated_cache_reads_keep_supervisor_dependencies_when_reservation_is_removed(h, start, end, explain_findings):
     data, first, _, _, independent, _, supervisor, _ = snapshot(h)
@@ -118,7 +118,7 @@ def test_supervision_cache_tracks_in_place_changes_to_independent_reservations(h
     elif change == "replace-person":
         independent["participants"][0]["person_id"] = other_person
     else:
-        independent.update(start="2026-10-04T12:00:00+03:00", end="2026-10-04T14:00:00+03:00")
+        independent.update(start="2026-10-04T12:00:00+02:00", end="2026-10-04T14:00:00+02:00")
         independent["participants"][0].update(start=independent["start"], end=independent["end"])
         expected[adjacent["id"]] = 1
     counts.clear()
@@ -128,9 +128,9 @@ def test_supervision_cache_tracks_in_place_changes_to_independent_reservations(h
 
 
 @pytest.mark.parametrize("start,end,affected", [
-    ("2026-10-04T07:00:00+03:00", "2026-10-04T08:00:00+03:00", None),
-    ("2026-10-04T11:00:00+03:00", "2026-10-04T12:00:00+03:00", "first"),
-    ("2026-10-04T12:00:00+03:00", "2026-10-04T13:00:00+03:00", "adjacent")])
+    ("2026-10-04T07:00:00+02:00", "2026-10-04T08:00:00+02:00", None),
+    ("2026-10-04T11:00:00+02:00", "2026-10-04T12:00:00+02:00", "first"),
+    ("2026-10-04T12:00:00+02:00", "2026-10-04T13:00:00+02:00", "adjacent")])
 def test_supervision_cache_uses_half_open_reservation_boundaries(h, monkeypatch, start, end, affected):
     data, first, adjacent, _, independent, _, supervisor, _ = snapshot(h)
     counts, cache = count_checks(monkeypatch), {}

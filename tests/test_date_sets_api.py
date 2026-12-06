@@ -132,7 +132,7 @@ def test_invalid_hijri_start_is_rejected_on_write_and_old_stored_entries_are_iso
         markers = h.get('staff', path + '?start=2025-02-28&end=2025-03-01')['date_set_markers']
         assert {marker['set_id'] for marker in markers['2025-02-28']} == {row['id'], other['id']}
     workspace = h.workspace(start='2025-02-28', end='2025-03-01')
-    checked = h.shift(workspace, start='2025-02-28T08:00:00+03:00', end='2025-02-28T12:00:00+03:00')
+    checked = h.shift(workspace, start='2025-02-28T08:00:00+02:00', end='2025-02-28T12:00:00+02:00')
     assert checked['validation']['valid']
 
 
@@ -236,7 +236,7 @@ def test_department_isolation_and_reference_validation(h):
     for set_id, names, status in [(foreign_id, [], 404), (str(uuid.uuid4()), [], 404),
                                  (row['id'], ['Typo'], 422), (row['id'], ['Public holiday'], 200)]:
         calendar = h.configure('operating_calendars', {'name': 'Scoped calendar', 'starts_on': '2020-01-01',
-            'definition': {'timezone': 'Asia/Riyadh', 'date_set_rules': [
+            'definition': {'timezone': 'Etc/GMT-2', 'date_set_rules': [
                 {'date_set_id': set_id, 'entry_names': names, 'windows': []}]}}, status=status)
         policy = h.command('coordinator', 'policy.create', {'name': 'Scoped date rule', 'owner': 'Synthetic owner',
             'source': 'Synthetic reference validation', 'starts_on': '2020-01-01',
@@ -258,7 +258,7 @@ def test_date_set_changes_preserve_rule_and_calendar_references(h, action):
         'lines': [{'id': str(uuid.uuid4()), 'where': {'conditions': [condition]}, 'numbers': {'max': {'value': 2}}}],
         'reason': 'Synthetic date-scoped quota'})['record']
     calendar = h.configure('operating_calendars', {'name': 'Holiday calendar', 'starts_on': '2020-01-01',
-        'definition': {'timezone': 'Asia/Riyadh', 'date_set_rules': [
+        'definition': {'timezone': 'Etc/GMT-2', 'date_set_rules': [
             {'date_set_id': row['id'], 'entry_names': ['Public holiday'], 'windows': []}]}})['record']
     before = h.get('admin', '/api/date-sets')
     if action == 'rename':
@@ -285,7 +285,7 @@ def test_date_set_reference_names_can_remain_in_another_selected_set_or_entry(h)
     rule = h.policy({'kind': 'restriction'}, {'conditions': {'conditions': [{'field': 'date_set_ids',
         'values': [row['id'], other['id']], 'entry_names': ['Public holiday']}]}})
     calendar = h.configure('operating_calendars', {'name': 'Any entry closes', 'starts_on': '2020-01-01',
-        'definition': {'timezone': 'Asia/Riyadh', 'date_set_rules': [
+        'definition': {'timezone': 'Etc/GMT-2', 'date_set_rules': [
             {'date_set_id': row['id'], 'windows': []}]}})['record']
     row = change(h, row, 'entry.delete', entry_id=row['entries'][0]['id'])['record']
     row = change(h, row, 'entry.update', entry={**row['entries'][0], 'name': 'Renamed holiday'})['record']
@@ -300,7 +300,7 @@ def test_retired_rules_and_inactive_calendars_do_not_block_date_set_changes(h):
         'values': [row['id']], 'entry_names': ['Public holiday']}]}})
     retire_rule(h, rule, 'Synthetic rule no longer used')
     h.configure('operating_calendars', {'name': 'Inactive calendar', 'starts_on': '2020-01-01', 'active': False,
-        'definition': {'timezone': 'Asia/Riyadh', 'date_set_rules': [
+        'definition': {'timezone': 'Etc/GMT-2', 'date_set_rules': [
             {'date_set_id': row['id'], 'entry_names': ['Public holiday'], 'windows': []}]}})
     row = change(h, row, 'entry.delete', entry_id=row['entries'][0]['id'])['record']
     assert change(h, row, 'delete')['record']['active'] is False
@@ -532,11 +532,11 @@ def test_migration_is_additive_and_preserves_existing_calendar(tmp_path, prior_r
     engine = make_engine(url)
     with engine.begin() as db:
         db.execute(text("INSERT INTO organisations (id,revision,created_at,name,timezone,week_start,input_revision,availability_revision) "
-                        "VALUES ('org',1,CURRENT_TIMESTAMP,'Existing','Asia/Riyadh',6,1,1)"))
+                        "VALUES ('org',1,CURRENT_TIMESTAMP,'Existing','Etc/GMT-2',6,1,1)"))
         db.execute(text("INSERT INTO departments (id,revision,created_at,organisation_id,name,generation_defaults) "
                         "VALUES ('dept',1,CURRENT_TIMESTAMP,'org','Existing','{}')"))
         db.execute(text("INSERT INTO operating_calendars (id,revision,created_at,department_id,name,description,definition,starts_on,active) "
-                        "VALUES ('cal',1,CURRENT_TIMESTAMP,'dept','Existing','Preserved','{\"timezone\":\"Asia/Riyadh\",\"week\":[]}', '2020-01-01',1)"))
+                        "VALUES ('cal',1,CURRENT_TIMESTAMP,'dept','Existing','Preserved','{\"timezone\":\"Etc/GMT-2\",\"week\":[]}', '2020-01-01',1)"))
         add_historical_admin(db, 'dept')
         before = tuple(db.execute(text('SELECT * FROM operating_calendars')).one())
     migrate(url)

@@ -10,7 +10,7 @@ from packages.domain import validation
 from packages.domain.time import aware
 
 
-def view(cache, zone='Asia/Riyadh', **rows):
+def view(cache, zone='Etc/GMT-2', **rows):
     return {'organisation': {'timezone': zone}, '_resolver_clock_cache': cache, **rows}
 
 
@@ -22,7 +22,7 @@ def test_shared_clocks_keep_candidate_programme_and_rotation_intersections_fresh
     cache, builds = {}, []
     real = validation.restricted_intervals
     monkeypatch.setattr(validation, 'restricted_intervals', lambda *args, **kwargs: builds.append(1) or real(*args, **kwargs))
-    a, b = map(aware, ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'))
+    a, b = map(aware, ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'))
     scope = {'start_time': '08:00', 'end_time': '12:00', 'programme_id': 'programme', 'rotation_type_id': 'rotation'}
     static = {'programmes': {'programme': {'active': True}}, 'rotation_types': {'rotation': {'active': True}},
               'cohorts': {'cohort': {'active': True, 'programme_id': 'programme'}},
@@ -46,21 +46,21 @@ def test_clock_cache_separates_timezone_clocks_and_exact_query_bounds():
     cache = {}
     a, b = map(aware, ('2026-10-04T00:00:00Z', '2026-10-05T00:00:00Z'))
     scope = {'start_time': '08:00', 'end_time': '12:00'}
-    assert validation.scope_intervals(view(cache), scope, 'p', a, b) == [tuple(map(aware, ('2026-10-04T05:00:00Z', '2026-10-04T09:00:00Z')))]
+    assert validation.scope_intervals(view(cache), scope, 'p', a, b) == [tuple(map(aware, ('2026-10-04T06:00:00Z', '2026-10-04T10:00:00Z')))]
     assert validation.scope_intervals(view(cache, 'UTC'), scope, 'p', a, b) == [tuple(map(aware, ('2026-10-04T08:00:00Z', '2026-10-04T12:00:00Z')))]
-    assert validation.scope_intervals(view(cache), {**scope, 'start_time': '09:00'}, 'p', a, b) == [tuple(map(aware, ('2026-10-04T06:00:00Z', '2026-10-04T09:00:00Z')))]
+    assert validation.scope_intervals(view(cache), {**scope, 'start_time': '09:00'}, 'p', a, b) == [tuple(map(aware, ('2026-10-04T07:00:00Z', '2026-10-04T10:00:00Z')))]
     assert validation.scope_intervals(view(cache), {**scope, 'weekdays': [0]}, 'p', a, b) == []
-    lo, hi = map(aware, ('2026-10-04T06:00:00Z', '2026-10-04T07:00:00Z'))
+    lo, hi = map(aware, ('2026-10-04T07:00:00Z', '2026-10-04T08:00:00Z'))
     assert validation.scope_intervals(view(cache), scope, 'p', lo, hi) == [(lo, hi)]
 
 
 def test_cached_windows_return_fresh_lists_and_respect_effective_midnight():
     cache = {}
     data = view(cache)
-    a, b = map(aware, ('2026-10-14T22:00:00+03:00', '2026-10-15T03:00:00+03:00'))
+    a, b = map(aware, ('2026-10-14T22:00:00+02:00', '2026-10-15T03:00:00+02:00'))
     rule = {'weekdays': list(range(7)), 'start_time': '22:00', 'end_time': '02:00'}
     policy = {'definition': {'rule': rule}, 'starts_on': '2026-10-15'}
-    expected = [tuple(map(aware, ('2026-10-15T00:00:00+03:00', '2026-10-15T02:00:00+03:00')))]
+    expected = [tuple(map(aware, ('2026-10-15T00:00:00+02:00', '2026-10-15T02:00:00+02:00')))]
     found = validation.restricted_intervals(data, policy, a, b)
     assert found == expected
     found.clear()
@@ -98,7 +98,7 @@ def test_leave_buffers_do_not_share_candidate_absence_answers():
 @pytest.mark.parametrize('admitted', [65535, 65536])
 def test_clock_admission_ceiling_falls_back_without_truncating(admitted):
     cache = {('sentinel', n): () for n in range(admitted)}
-    a, b = map(aware, ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'))
+    a, b = map(aware, ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'))
     scope = {'start_time': '08:00', 'end_time': '12:00'}
     assert validation.scope_intervals(view(cache), scope, 'p', a, b) == [(a, b)]
     assert validation.scope_intervals(view(cache), scope, 'q', a, b) == [(a, b)]
@@ -186,7 +186,7 @@ def test_resolver_parity_sequential_commitments_cache_isolation_and_freshness(h,
     changed = copy.deepcopy(data)
     person = next(iter(candidates))
     changed['availability'].append({'person_id': person, 'kind': 'recorded_leave',
-                                    'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+                                    'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     later = issues.best_replacements(changed, targets, candidates)
     assert sum(row['replacement_id'] is not None for row in later) == 1
 

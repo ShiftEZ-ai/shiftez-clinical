@@ -63,7 +63,7 @@ def test_event_tag_choices_refuse_an_over_limit_catalogue_instead_of_silently_tr
     h = request.getfixturevalue(backend)
     typ = event_type(h, notify_inbox=False)
     common = {'department_id': h.seed['department_id'], 'event_type_id': typ['id'],
-        'start': aware('2026-10-04T09:00:00+03:00'), 'end': aware('2026-10-04T10:00:00+03:00')}
+        'start': aware('2026-10-04T09:00:00+02:00'), 'end': aware('2026-10-04T10:00:00+02:00')}
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Event), [{**common, 'heading': f'Synthetic event choice {index:04}'} for index in range(2000)])
     choices = h.get('coordinator', '/api/catalogues')['events']

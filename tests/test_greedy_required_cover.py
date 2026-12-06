@@ -16,8 +16,8 @@ def stranding_world(h):
     for index in range(3):
         typ = h.configure('assignment_types', {'name': f'Synthetic required duty {index}', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-        workspace = h.shift(workspace, typ=typ, people=[], start=f'2026-10-{5+index:02}T08:00:00+03:00',
-                            end=f'2026-10-{5+index:02}T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, typ=typ, people=[], start=f'2026-10-{5+index:02}T08:00:00+02:00',
+                            end=f'2026-10-{5+index:02}T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     people = sorted(h.seed['people'])
     data['people'] = {pid: data['people'][pid] for pid in people}

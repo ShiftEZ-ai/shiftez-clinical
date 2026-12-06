@@ -18,7 +18,7 @@ def assert_same_instant(actual, expected):
 
 @pytest.mark.parametrize('other', [
     '2026-10-03T06:20:16.787001+00:00',
-    '2026-10-03T09:20:16.787001+03:00',
+    '2026-10-03T08:20:16.787001+02:00',
     '2026-10-03T06:20:16.787001Z',
 ])
 def test_timestamp_comparison_keeps_the_exact_instant_across_offsets(other):
@@ -27,7 +27,7 @@ def test_timestamp_comparison_keeps_the_exact_instant_across_offsets(other):
 
 @pytest.mark.parametrize('invalid', [None, '', 0, '2026-10-03',
     '2026-10-03T06:20:16.787001', '2026-10-03T06:20:16.787001+0000',
-    '2026-10-03T06:20:16.787002Z', '2026-10-03T06:20:16.787001+03:00',
+    '2026-10-03T06:20:16.787002Z', '2026-10-03T06:20:16.787001+02:00',
     '2026-10-03T06:20:16.7870011Z'])
 @pytest.mark.parametrize('side', [0, 1])
 def test_timestamp_comparison_refuses_missing_naive_or_different_instants(invalid, side):

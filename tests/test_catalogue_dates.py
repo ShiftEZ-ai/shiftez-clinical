@@ -27,7 +27,7 @@ def series(h, **values):
     return h.configure('recurring_series', {'name': 'Synthetic guarded series',
         'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
         'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-        'definition': {'anchor': '2026-10-04', 'days': [
+        'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [
             {'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]}, **values})['record']
 
 
@@ -64,7 +64,7 @@ def test_earlier_end_refuses_unmaterialised_series_by_its_own_range(h, kind, end
 def test_contained_uses_and_local_midnight_boundaries_allow_edit_and_undo(h, kind):
     row = current(h, kind)
     series(h)
-    h.shift(h.workspace(), start='2026-10-04T00:00:00+03:00', end='2026-10-04T04:00:00+03:00', people=[])
+    h.shift(h.workspace(), start='2026-10-04T00:00:00+02:00', end='2026-10-04T04:00:00+02:00', people=[])
     saved = change(h, kind, row, starts_on='2026-10-01', ends_on='2026-11-01')
     assert saved['record']['starts_on'] == '2026-10-01'
     assert saved['record']['ends_on'] == '2026-11-01'
@@ -135,7 +135,7 @@ def test_location_type_dates_allow_all_contained_location_ranges(h):
 @pytest.mark.parametrize('edge', ['start', 'end'])
 def test_sessions_crossing_local_boundaries_are_refused(h, edge):
     row = current(h, 'assignment_types')
-    h.shift(h.workspace(), start='2026-10-04T23:00:00+03:00', end='2026-10-05T01:00:00+03:00', people=[])
+    h.shift(h.workspace(), start='2026-10-04T23:00:00+02:00', end='2026-10-05T01:00:00+02:00', people=[])
     values = {'starts_on': '2026-10-05'} if edge == 'start' else {'ends_on': '2026-10-05'}
     reply = change(h, 'assignment_types', row, status=409, **values)['error']
     assert reply['details']['counts']['sessions'] == 1
@@ -186,8 +186,8 @@ def test_duty_type_dates_protect_mentorship_ranges(h):
 
 
 @pytest.mark.parametrize('kind', ('assignment_types', 'locations'))
-@pytest.mark.parametrize('start,end', [('2026-10-04T00:00:00+03:00', '2026-10-04T04:00:00+03:00'),
-                                     ('2026-10-04T20:00:00+03:00', '2026-10-05T00:00:00+03:00')])
+@pytest.mark.parametrize('start,end', [('2026-10-04T00:00:00+02:00', '2026-10-04T04:00:00+02:00'),
+                                     ('2026-10-04T20:00:00+02:00', '2026-10-05T00:00:00+02:00')])
 def test_session_exactly_within_local_day_is_allowed(h, kind, start, end):
     row = current(h, kind)
     h.shift(h.workspace(), start=start, end=end, people=[])
@@ -203,7 +203,7 @@ def test_location_dates_protect_resource_pool_and_closure(h):
         from packages.domain.time import aware
         location = db.get(m.Location, row['id'])
         db.add(m.LocationClosure(department_id=location.department_id, location_id=row['id'],
-            start=aware('2026-10-04T08:00:00+03:00'), end=aware('2026-10-04T12:00:00+03:00'),
+            start=aware('2026-10-04T08:00:00+02:00'), end=aware('2026-10-04T12:00:00+02:00'),
             reason='Synthetic dated closure'))
     reply = change(h, 'locations', row, starts_on='2026-10-05', status=409)['error']
     assert reply['details']['counts']['resource pools'] == 1

@@ -85,6 +85,44 @@ def test_audit_feed_keeps_the_upgrade_separate_from_the_holders_actions(browser,
         context.close()
 
 
+def test_audit_account_and_invitation_sentences_read_grammatically(browser, live_server, h):
+    """Account invitation, acceptance, resend and revoke rows read as natural sentences without 'an account' clutter."""
+    inviter_id = h.seed['identities']['admin']
+    invitee_id = h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        inviter = db.get(m.Identity, inviter_id).display_name
+        invitee = db.get(m.Identity, invitee_id).display_name
+        db.add_all([
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=inviter_id, action='account.invite',
+                         target_id=invitee_id, created_at=datetime(2026, 10, 4, 10, 0, tzinfo=timezone.utc),
+                         reason='Initial account setup', detail={'target_label': f'{invitee} · Staff'},
+                         correlation_id='synthetic-audit-invite'),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=inviter_id, action='account.resend',
+                         target_id=invitee_id, created_at=datetime(2026, 10, 4, 10, 1, tzinfo=timezone.utc),
+                         reason='Resent setup link', detail={'target_label': invitee},
+                         correlation_id='synthetic-audit-resend'),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=invitee_id, action='account.invite_accepted',
+                         target_id=invitee_id, created_at=datetime(2026, 10, 4, 10, 2, tzinfo=timezone.utc),
+                         reason='Invitation accepted; password set', detail={'target_label': invitee},
+                         correlation_id='synthetic-audit-accepted'),
+        ])
+
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        navigate(page, 'system/audit')
+        invited = page.locator('.audit-row').filter(has_text='Initial account setup')
+        expect(invited).to_have_count(1)
+        expect(invited.locator('.audit-text > span')).to_have_text(f'{inviter} invited “{invitee} · Staff”')
+        resent = page.locator('.audit-row').filter(has_text='Resent setup link')
+        expect(resent).to_have_count(1)
+        expect(resent.locator('.audit-text > span')).to_have_text(f'{inviter} resent an invitation for “{invitee}”')
+        accepted = page.locator('.audit-row').filter(has_text='Invitation accepted; password set')
+        expect(accepted).to_have_count(1)
+        expect(accepted.locator('.audit-text > span')).to_have_text(f'{invitee} accepted their invitation')
+    finally:
+        context.close()
+
+
 def test_audit_log_copy_buttons_use_roving_focus_and_distinct_names(browser, live_server, h):
     """Audit row copy buttons share one Tab stop with arrow-key roving focus and distinct accessible names even within
     the same minute."""

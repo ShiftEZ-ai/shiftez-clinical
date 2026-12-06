@@ -926,9 +926,34 @@ def scope_of(line):
     return scope
 
 
+def trainee_place_settings(settings):
+    """Read the old first-place switch as the first ordinal without changing the stored rule."""
+    preference = settings.get('allocation_preference') or {}
+    if 'first_trainee_places' not in preference:
+        return settings
+    values = dict(preference)
+    first = values.pop('first_trainee_places')
+    values.setdefault('trainee_place', 1 if first else None)
+    return {**settings, 'allocation_preference': values}
+
+
+def trainee_place_editor_definition(definition):
+    rule = definition['rule']
+    if (rule.get('id'), rule.get('catalogue_version')) != ('allocation_order', 2):
+        return definition
+
+    def normalize(row):
+        settings = row.get('settings') or {}
+        canonical = trainee_place_settings(settings)
+        return {**row, 'settings': canonical} if canonical is not settings else row
+
+    return {**definition, 'rule': {**normalize(rule), 'lines': [normalize(line) for line in rule['lines']]}}
+
+
 def _settings(rule, line):
-    kinds = set(rule.get('settings') or {}) | set(line.get('settings') or {})
-    return {k: {**(rule.get('settings') or {}).get(k, {}), **(line.get('settings') or {}).get(k, {})} for k in kinds}
+    parent = trainee_place_settings(rule.get('settings') or {})
+    own = trainee_place_settings(line.get('settings') or {})
+    return {k: {**parent.get(k, {}), **own.get(k, {})} for k in parent.keys() | own.keys()}
 
 
 def fair_share_goal_settings(rule, line=None, *, stored_goal=False):
@@ -1072,6 +1097,8 @@ def preserve_quota_maximum(rule, source, fragment):
 
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
     fields = entry['line_settings'][kind]
+    if kind == 'allocation_preference':
+        fields = [f for f in fields if f != 'count']
     if kind == 'balance_goal':
         fields = [f for f in fields if f not in FAIR_SHARE_DIALS]
     if kind == 'block_quota':
@@ -1622,11 +1649,13 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.update(slot['fixed'])
         if slot['field']:
             body[slot['field']] = int(value) if float(value).is_integer() else value
-    if (body.get('first_trainee_places') and has_value(line, 'session_priority')
+    if (body.get('trainee_place') is not None and has_value(line, 'session_priority')
             and not any(key == 'session_priority' for _, _, key in numbers)):
         # A separately scored personal priority does not carry the supervised places.
-        del body['first_trainee_places']
+        del body['trainee_place']
         body.pop('count', None)
+    if not stored_goal and body.get('trainee_place') is not None and level == 'mandatory':
+        raise ValueError('Ranked trainee rounds are scored in order. Choose an advisory strength.')
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
