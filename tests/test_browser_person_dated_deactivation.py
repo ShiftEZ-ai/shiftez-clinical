@@ -14,7 +14,7 @@ pytestmark = pytest.mark.browser
 
 
 def _saved(h, person_id):
-    return next(p for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == person_id)
+    return next(p for p in h.get('coordinator', '/api/catalogues?people_scope=department')['people'] if p['id'] == person_id)
 
 
 def _shown(day):

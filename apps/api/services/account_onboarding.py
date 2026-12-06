@@ -13,7 +13,7 @@ from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
 from . import accounts, auth_configuration
 from .independence import today
-from .people import active_people_on
+from .people import current_department_member
 
 
 def pending_for(department_id, row):
@@ -29,13 +29,9 @@ def plan(db, actor, rows, settings):
     usernames = Counter(row.username for row in rows)
     emails = Counter(row.email.casefold() for row in rows)
     day = today(db, actor.department_id)
-    membership = select(m.Membership.id).where(
-        m.Membership.department_id == actor.department_id, m.Membership.person_id == m.Person.id,
-        m.Membership.withdrawn.is_(False), m.Membership.starts_on <= day,
-        or_(m.Membership.ends_on.is_(None), m.Membership.ends_on > day)).exists()
     labels = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
         m.Person.id.in_(persons), m.Person.organisation_id == actor.organisation_id,
-        active_people_on(day), membership)).all())
+        current_department_member(actor.department_id, day))).all())
 
     by_person, by_username, by_email = defaultdict(list), defaultdict(set), defaultdict(set)
     identities = db.execute(select(m.Identity, m.Account).outerjoin(m.Account, m.Account.identity_id == m.Identity.id)

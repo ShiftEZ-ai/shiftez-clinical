@@ -332,8 +332,14 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
+    local_web = ("github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
+                 "github.event.pull_request.base.ref == github.event.repository.default_branch)")
+    checks_steps = ci["checks"]["steps"]
+    web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
+    assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
     assert reusable["on"]["workflow_call"]["inputs"]["artifact_attempt"] == {"type": "string", "required": "true"}
     shards = reusable["jobs"]["tests"]
+    assert shards["env"]["SHARD_LOCAL_WEB"] == "${{ " + local_web + " }}"
     shard_inputs = next(step for step in shards["steps"] if step.get("id") == "shard-inputs")
     assert shard_inputs["env"]["ARTIFACT_ATTEMPT"] == "${{ inputs.artifact_attempt }}"
     for name in ("ci-web-", "ci-browser-", "ci-plan-"):
@@ -348,9 +354,10 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         checkout = next(step for step in steps if step.get("with", {}).get("path") == path)
         assert steps.index(bound) < steps.index(checkout)
         assert checkout["with"]["ref"] == f"${{{{ steps.{step_id}.outputs.{revision} }}}}"
-    build = next(step for step in shards["steps"] if step.get("name") == "Build web inputs for default-branch PR shards")
-    assert build["if"] == ("github.event_name == 'pull_request' && "
-                           "github.event.pull_request.base.ref == github.event.repository.default_branch")
+    transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
+    assert transport["if"] == "env.SHARD_LOCAL_WEB != 'true' || inputs.suite == 'browser'"
+    build = next(step for step in steps if step.get("name") == "Build web inputs on the shard")
+    assert build["if"] == local_web
     assert build["run"].splitlines() == ["python scripts/build_web.py", "python scripts/compiled_client.py stamp"]
     for job in ("unit", "browser"):
         assert ci[job]["permissions"] == shards["permissions"]
@@ -414,7 +421,7 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
     step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
     plan = b'{"schema":1,"suites":{}}\n'
     output = tmp_path / "outputs"
-    env = {**os.environ, "PR_LOCAL_INPUTS": "true", "INCLUDE_PLAN": "true", "SUITE": "unit",
+    env = {**os.environ, "SHARD_LOCAL_WEB": "true", "INCLUDE_PLAN": "true", "SUITE": "unit",
            "ARTIFACT_ATTEMPT": "1", "SHARD_PLAN": b64encode(gzip.compress(plan)).decode(),
            "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(output)}
     # There is no artifact transport checkout here, so any attempted download fails the step.
@@ -426,6 +433,25 @@ def test_default_branch_unit_shard_restores_the_plan_without_artifact_transport(
         subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env={**env, "SHARD_PLAN": ""}, check=True)
 
 
+@pytest.mark.parametrize(("suite", "local_web", "include_plan", "expected"), [
+    ("unit", "true", "false", []),
+    ("browser", "true", "false", ["ci-browser-1"]),
+    ("unit", "false", "true", ["ci-web-1", "ci-plan-1"]),
+])
+def test_shard_transport_downloads_only_the_requested_inputs(tmp_path, suite, local_web, include_plan, expected):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_bytes(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["tests"]["steps"] if step.get("id") == "shard-inputs")
+    transport = tmp_path / ".artifact-transport/.github/scripts/ci_artifacts.py"
+    transport.parent.mkdir(parents=True)
+    transport.write_text("import sys\nprint('\\n'.join(sys.argv[4::3]))\n", encoding="utf-8")
+    env = {**os.environ, "SHARD_LOCAL_WEB": local_web, "INCLUDE_PLAN": include_plan,
+           "SUITE": suite, "ARTIFACT_ATTEMPT": "1", "RUNNER_TEMP": str(tmp_path),
+           "GITHUB_OUTPUT": str(tmp_path / "outputs")}
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True,
+                            text=True, check=True)
+    assert result.stdout.splitlines() == expected
+
+
 @pytest.fixture
 def download_steps(tmp_path, monkeypatch):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
@@ -433,7 +459,7 @@ def download_steps(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
-              sizes=None, limits=None):
+              sizes=None, limits=None, api_error=None):
         sizes, limits = sizes or {}, limits or {}
         payloads, artifacts = {}, []
         for artifact_id, name in enumerate(names, 1):
@@ -454,6 +480,8 @@ def download_steps(tmp_path, monkeypatch):
         def list_artifacts(command, *, timeout, stderr):
             assert timeout == ci_artifacts.LIST_SECONDS and stderr == subprocess.PIPE
             assert command[-1] == "repos/example/project/actions/runs/10/artifacts?per_page=100"
+            if api_error and api_error[0] == "list":
+                raise api_error[1]
             return json.dumps([{"artifacts": artifacts[:1]}, {"artifacts": artifacts[1:]}])
 
         def get_archive(command, *, stdout, stderr, timeout, check):
@@ -467,6 +495,8 @@ def download_steps(tmp_path, monkeypatch):
                 raise subprocess.TimeoutExpired(command, timeout)
             if fault == "request":
                 raise subprocess.CalledProcessError(1, command)
+            if api_error and api_error[0] == "archive":
+                raise api_error[1]
             stdout.write(payloads[artifact_id])
 
         monkeypatch.setattr(subprocess, "check_output", list_artifacts)
@@ -527,7 +557,8 @@ def test_download_inventory_refuses_invalid_provider_metadata(download_steps, na
 
 
 @pytest.mark.parametrize("fault, error, match", [
-    ("timeout", SystemExit, "limit 60s"),
+    # Keep the existing census identity as the timeout message changes.
+    pytest.param("timeout", SystemExit, "timed out after 60s", id="timeout-SystemExit-limit 60s"),
     ("missing_digest", SystemExit, "Invalid run artifact metadata"),
     ("digest", ValueError, "digest differs"),
     ("empty", SystemExit, "Empty run artifact"),
@@ -538,6 +569,26 @@ def test_failed_or_invalid_archives_refuse_the_transport(download_steps, fault, 
     files = {name: {}} if fault == "empty" else None
     with pytest.raises(error, match=match):
         fetch([name], files, fault=fault)
+
+
+@pytest.mark.parametrize(("stage", "action", "seconds"), [
+    ("list", "GitHub run artifact listing", 30),
+    ("archive", "Run artifact 1 download", 60),
+])
+@pytest.mark.parametrize(("error", "message"), [
+    (subprocess.TimeoutExpired(["gh"], 0, stderr=b"private diagnostic"), "timed out after {seconds}s"),
+    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: HTTP 502\nprivate diagnostic"),
+     "failed (GitHub CLI exit status 1, HTTP 502)"),
+    (subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: private diagnostic (HTTP 403)\r\n"),
+     "failed (GitHub CLI exit status 1, HTTP 403)"),
+    (subprocess.CalledProcessError(2, ["gh"], stderr=b"gh: private diagnostic"),
+     "failed (GitHub CLI exit status 2)"),
+])
+def test_artifact_api_failures_report_only_safe_categories(download_steps, stage, action, seconds, error, message):
+    fetch, _ = download_steps
+    with pytest.raises(SystemExit) as failure:
+        fetch(["ci-test-1-unit-1-1"], api_error=(stage, error))
+    assert str(failure.value) == f"{action} {message.format(seconds=seconds)}"
 
 
 def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_steps, tmp_path):
@@ -572,7 +623,7 @@ def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
     fetch, _ = download_steps
     name = "ci-browser-1"
     target = tmp_path / name
-    with pytest.raises(SystemExit, match="limit 106s"):
+    with pytest.raises(SystemExit, match="timed out after 106s"):
         fetch([name], destinations={name: target}, fault="timeout", sizes={name: 211_079_956}, limits={name: 106})
     subprocess.run.assert_called_once()
     assert "0 of 211079956 bytes in " in capsys.readouterr().out

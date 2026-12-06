@@ -196,7 +196,7 @@ def test_generation_uses_existing_options_budget(clock, monkeypatch, configured_
     def generate(snapshot, budget, workers, control, options, *args):
         observed.append((budget, control.deadline))
         clock[0] += configured_seconds + 1 if deterministic else 7
-        return {'status': 'model_ready', 'additions': [], 'removals': [], 'optimality_proven': False}
+        return {'status': 'model_ready', 'additions': [], 'removals': [], 'optimality_proven': False}, None
 
     monkeypatch.setattr(cp_sat, '_generate', generate)
     result = cp_sat.generate({'fingerprint': 'budget-source', 'generation_options': {'search_seconds': configured_seconds}},
