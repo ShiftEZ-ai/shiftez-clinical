@@ -431,7 +431,7 @@ def workspace_content(db, workspace) -> dict:
             "shifts": read_shifts(db, workspace.id)}
 
 
-def precondition_snapshot(db, workspace):
+def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     """Acquire current preview inputs once per unchanged rota in this transaction."""
     held = db.info.get('_precondition_snapshot') or {}
     context = context_draft_hint(db, workspace)
@@ -442,10 +442,13 @@ def precondition_snapshot(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
-    data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'])
+    edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
+    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
+                           edit_sources=edit_sources, **snapshot_options)
     db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
                                          'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
-                                         'context': (department, organisation)}
+                                         'edit_sources': edit_sources, 'context': (workspace, department, organisation)}
     return data
 
 
@@ -1281,7 +1284,10 @@ def _complete_draft_location_ancestry(locations, captured, live, referenced):
             locations[ident] = {**row, 'parent_id': captured[ident].get('parent_id')}
 
 
-def _draft_catalogue_refs(db, workspace, window=None):
+def _draft_catalogue_refs(db, workspace, *, window=None, own_shifts=None):
+    if window is None and own_shifts is not None:
+        return ({row['assignment_type_id'] for row in own_shifts}, {row['location_id'] for row in own_shifts},
+                {ident for row in own_shifts for ident in row['service_ids']})
     own = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
     if window is not None:
         lo, hi = window
@@ -1332,7 +1338,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
-            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, coverage_window)
+            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -1608,14 +1614,17 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             live_inputs, department, captured_locations)
 
 
-def _edit_snapshot_context(db, workspace, sources, options):
+def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     import pickle
 
     if 'shared_inputs' not in sources:
         sources['shared_inputs'] = _fingerprint_shared_inputs(db, workspace)
-    draft = _verified_baseline(db, workspace)
-    refs = _draft_catalogue_refs(db, workspace) if draft[0] is not None else None
-    refs_key = tuple(tuple(ids) for ids in refs) if refs is not None else None
+    # A local session edit can advance the workspace revision without touching its baseline.
+    if 'draft_inputs' not in sources:
+        sources['draft_inputs'] = _verified_baseline(db, workspace)
+    draft = sources['draft_inputs']
+    refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if draft[0] is not None else None
+    refs_key = tuple(frozenset(ids) for ids in refs) if refs is not None else None
     key = (refs_key, options['operational'], options['mandatory_rules'], options['current_mandatory'],
            options['live_memberships'])
     held = sources.get('context')
@@ -1751,11 +1760,18 @@ def _checked_place_capacity(shifts, captured, live, issued):
     return {'duties': duties, 'limits': limits}
 
 
+def _own_snapshot_shifts(db, workspace, *, window=None):
+    if window is not None:
+        return workspace_shifts(db, workspace.id, window=window)
+    edited = db.info.get('_prepared_shift_edit')
+    return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
+
+
 def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
-                    own_shifts: list[dict] | None = None,
+                    own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
                     context_shifts: dict[str, dict] | None = None,
                     external_snapshot: dict | None = None, shared_inputs: dict | None = None,
                     scope_interval_cache: dict | None = None, include_fairness: bool = True,
@@ -1771,10 +1787,18 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window)
+    # A coverage read has its own catalogue references, rotations and availability bounds.
+    # The edit memo describes the complete rota and cannot supply those windowed inputs.
+    if coverage_window is not None:
+        _edit_sources = None
     if _edit_sources is None:
         context = _snapshot_context(db, workspace, **options)
     else:
-        context = _edit_snapshot_context(db, workspace, _edit_sources, options)
+        if own_shifts is None:
+            own_shifts = _own_snapshot_shifts(db, workspace)
+            complete_own_shifts = True
+        context = _edit_snapshot_context(db, workspace, _edit_sources, options,
+                                         own_shifts if complete_own_shifts else None)
     # The department row stays referenced for the whole snapshot; the identity map holds it only weakly.
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
@@ -1834,13 +1858,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from .services.schedule import in_force_shifts
     from packages.contracts.schemas import GenerationOptions
     scoring = GenerationOptions.model_validate(department_settings.get('generation_defaults') or {}).scoring
-    own = own_shifts
-    if own is None:
-        edited = db.info.get('_prepared_shift_edit')
-        if coverage_window is not None:
-            own = workspace_shifts(db, workspace.id, window=coverage_window)
-        else:
-            own = edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
+    own = own_shifts if own_shifts is not None else _own_snapshot_shifts(db, workspace, window=coverage_window)
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
@@ -1990,7 +2008,7 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
 def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
     if edit_sources is not None:
-        # One assignment edit shares inputs only within its writer transaction.
+        # A local session edit shares inputs only within the transaction that read them.
         db.flush()
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
