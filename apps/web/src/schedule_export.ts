@@ -7,7 +7,7 @@
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
 import {ApiError} from './api.js';
-import {dateRange} from './date_picker.js';
+import {dateRange,dateValue} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
@@ -766,8 +766,8 @@ export function exportDialog(host:ExportHost){
         if(datesOn)chosen.weekOnce=true;s=normalise({...s,...next});refresh();rebuild();void draw();});
       const rows=datesOn?[...dates.map(([a,b],i)=>{
         const first=field('First day','date',a),last=field('Last day','date',b);
-        const apply=()=>{const p=first.input.value,q=last.input.value,n=p&&q&&q>=p?daysFrom(p,q).length:0;
-          last.input.setCustomValidity(n>366?'Choose at most 366 days.':'');if(n>366)last.input.reportValidity();
+        const apply=()=>{const p=dateValue(first.input),q=dateValue(last.input),n=p&&q&&q>=p?daysFrom(p,q).length:0;
+          if(n>366||last.input.validationMessage==='Choose at most 366 days.')last.input.setCustomValidity(n>366?'Choose at most 366 days.':'');if(n>366)last.input.reportValidity();
           if(!n||n>366||dates[i][0]===p&&dates[i][1]===q)return;dates[i]=[p,q];refresh();void draw();};
         first.input.addEventListener('change',apply);last.input.addEventListener('change',apply);
         return el('div',{class:'export-dates-row'},dateRange(dates.length>1?`Dates ${i+1}`:'Dates',first,last,{maxDays:366}),

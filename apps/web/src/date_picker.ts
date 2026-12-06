@@ -1,9 +1,11 @@
-import {phoneQuery,el,icon,iconButton,button,popover,notify,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,type Field} from './dom.js';
+import {phoneQuery,el,icon,iconButton,button,popover,notify,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,missingProblem,type Field} from './dom.js';
 import {sheetHead} from './picker.js';
 
 /** The one date picker, used by every date field through field(label,'date') and dateRange().
- *  A text input you can type in (1 Oct 2026, 01/10/2026 or 2026-10-01) shows "Thu 1 Oct 2026"; its.value reads and
- *  writes ISO yyyy-mm-dd, so forms, the API and tests keep ISO. A calendar button opens a dialog with a grid of day
+ *  A text input you can type in (1 Oct 2026, 01/10/2026 or 2026-10-01) shows "Thu 1 Oct 2026" in its native .value;
+ *  a shared controller (dateValue/setDateValue/dayOf) reads and writes ISO yyyy-mm-dd (or yyyy-mm-ddTHH:MM for a date
+ *  and time) and syncs FormData, so forms, the API and Playwright stay in sync without redefining .value on the element.
+ *  A calendar button opens a dialog with a grid of day
  *  buttons (WAI-ARIA APG date picker dialog): arrows move by day/week, Home/End to the week's ends, PageUp/PageDown by
  *  month (with Shift by year), Enter picks, Escape closes; focus goes back to the field. Weeks start on the department's
  *  week start (/api/me), weekends are WEEKEND_DAYS, today is the department's today. min/max (a day, or on a date and
@@ -43,19 +45,61 @@ export function parseDay(text:string):string|null{
   return m&&y>=1000&&x.getUTCMonth()===m-1&&x.getUTCDate()===d?iso(x):null;
 }
 
-/** The day a date field shows (and the calendar picks), whatever its .value means (see lastDayIncluded). */
-const shown=new WeakMap<HTMLInputElement,{get:()=>string;set:(v:unknown)=>void;check:()=>void}>();
-export const dayOf=(input:HTMLInputElement)=>shown.get(input)?.get()??input.value;
-const setDayOf=(input:HTMLInputElement,v:string)=>{const s=shown.get(input);if(s)s.set(v);else input.value=v;};
+/** Shared state for a date, inclusive-end or date-and-time input: native input.value stays the visible text. */
+export interface DateFieldController {
+  /** The calendar day shown and picked by the calendar (ISO yyyy-mm-dd, or '' when empty/invalid). */
+  day(): string;
+  /** Writes a calendar day to the visible input (formatting valid days as "Thu 1 Oct 2026") and re-validates. */
+  setDay(v: unknown): void;
+  /** The stored/submitted ISO value (yyyy-mm-dd, exclusive end yyyy-mm-dd for lastDayIncluded, or yyyy-mm-ddTHH:MM). */
+  value(): string;
+  /** Writes a stored/submitted ISO value, updating display text, paired time (if any) and validation. */
+  setValue(v: unknown): void;
+  /** Re-runs date, bound, required-whitespace and custom-rule validation on the field. */
+  check(): void;
+}
+
+const controllers=new WeakMap<HTMLInputElement,DateFieldController>();
+const watchedForms=new WeakSet<HTMLFormElement>();
+
+/** Controller for a date/datetime input created through dateInput/dateTimeInput/lastDayIncluded, if any. */
+export const dateController=(input:HTMLInputElement)=>controllers.get(input);
+/** The day a date field shows (and the calendar picks), whatever dateValue() stores (see lastDayIncluded). */
+export const dayOf=(input:HTMLInputElement)=>controllers.get(input)?.day()??input.value;
+const setDayOf=(input:HTMLInputElement,v:string)=>{const c=controllers.get(input);if(c)c.setDay(v);else input.value=v;};
+/** Stored/submitted ISO value of a date, inclusive-end or date-and-time field (falls back to native .value for other inputs). */
+export const dateValue=(input:HTMLInputElement)=>controllers.get(input)?.value()??input.value;
+/** Programmatically sets a date, inclusive-end or date-and-time field from an ISO value (or clears it). */
+export const setDateValue=(input:HTMLInputElement,v:unknown)=>{const c=controllers.get(input);if(c)c.setValue(v);else input.value=String(v??'');};
+
+/** Ensures FormData(form) receives parsed ISO values for any date/datetime inputs inside `form`. */
+export function watchDateForm(form:HTMLFormElement|null){
+  if(!form||watchedForms.has(form))return;
+  watchedForms.add(form);
+  form.addEventListener('formdata',e=>{
+    const names=new Set<string>();
+    for(const n of form.elements)if(n instanceof HTMLInputElement&&n.name&&!n.disabled&&controllers.has(n))names.add(n.name);
+    for(const name of names){
+      e.formData.delete(name);
+      for(const n of form.elements)if(n instanceof HTMLInputElement&&n.name===name&&!n.disabled)e.formData.append(name,dateValue(n));
+    }
+  });
+}
 
 /** The one conversion for end dates stored as the day after the last day (ends_on, not included): the field shows,
- *  takes and picks the last day included, while .value keeps reading and writing the stored end, so the API and the
- *  data mean the same as before. Use it on a date field (field(…,'date') or dateInput) and label it "… (included)". */
+ *  takes and picks the last day included, while dateValue()/setDateValue() read and write the stored exclusive end, so
+ *  the API and the data mean the same as before. Use it on a date field (field(…,'date') or dateInput) and label it "… (included)". */
 export function lastDayIncluded(input:HTMLInputElement):HTMLInputElement{
-  const s=shown.get(input)!,stored=input.value;
-  Object.defineProperty(input,'value',{configurable:true,get:()=>{const d=s.get();return d?shiftDay(d,1):'';},
-    set:(v:unknown)=>{const d=parseDay(String(v??''));s.set(d?lastIncludedDate(d):v);}});
-  input.value=stored;
+  const base=controllers.get(input)!,stored=base.value();
+  const ctrl:DateFieldController={
+    day:base.day,
+    setDay:base.setDay,
+    check:base.check,
+    value:()=>{const d=base.day();return d?shiftDay(d,1):'';},
+    setValue:(v:unknown)=>{const text=String(v??''),d=parseDay(text);base.setDay(d?lastIncludedDate(d):text);},
+  };
+  controllers.set(input,ctrl);
+  ctrl.setValue(stored);
   return input;
 }
 
@@ -67,39 +111,40 @@ const showBound=(b:string)=>showDay(b.slice(0,10))+(b.length>10?' '+b.slice(11,1
 export const fieldRules=new WeakMap<HTMLInputElement,()=>string>();
 /** Turns an input into a date field: returns the box holding it and its calendar button. */
 export function dateInput(input:HTMLInputElement,options:DateOptions={}):HTMLElement{
-  // Looked up here, not at import: Node imports these modules in unit tests without a DOM.
-  const nativeValue=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!;
-  const start=input.value,raw=()=>String(nativeValue.get!.call(input));
+  const start=input.value;
   input.type='text';input.autocomplete='off';input.spellcheck=false;input.classList.add('date-text');
   if(!input.placeholder)input.placeholder='e.g. 1 Oct 2026';
   // min/max are a day or, on a date-and-time field, a local "yyyy-mm-ddTHH:MM": the whole value (with its time, when
   // there is one) is compared to the minute; a day alone, or a day-only bound, compares days.
+  // Whitespace-only input counts as empty: required fields fail with the standard required-field message, optional ones pass.
   // A rule beside the field (dom.ts inlineCheck) still applies once the date itself is fine: this check never clears it.
-  const check=()=>{const t=raw().trim(),d=parseDay(t),full=String(input.value??''),v=d&&full.startsWith(d)?full:d||'';
-    input.setCustomValidity(!t?fieldRules.get(input)?.()||'':!d?'Enter a date such as 1 Oct 2026 or 01/10/2026.':input.min&&beyond(v,input.min)<0?`Choose ${showBound(input.min)} or later.`
-      :input.max&&beyond(v,input.max)>0?`Choose ${showBound(input.max)} or earlier.`:options.disabled?.(d)?`${showDay(d)} can't be chosen.`:fieldRules.get(input)?.()||'');};
-  // shortcut: .value is redefined on this one input (reads ISO, writes ISO, shows "Thu 1 Oct 2026") so every caller
-  // and the API keep ISO; a wrapper object would mean changing ~40 call sites. Playwright runs in its own JS world and
-  // reads the shown text (to_have_value('Thu 1 Oct 2026')); fill() accepts any accepted format.
+  const check=()=>{const raw=input.value,t=raw.trim(),d=parseDay(t),full=controllers.get(input)?.value()??'',v=d&&full.startsWith(d)?full:d||'';
+    input.setCustomValidity(!t?(input.required&&raw.length>0?missingProblem(input):fieldRules.get(input)?.()||'')
+      :!d?'Enter a date such as 1 Oct 2026 or 01/10/2026.'
+      :input.min&&beyond(v,input.min)<0?`Choose ${showBound(input.min)} or later.`
+      :input.max&&beyond(v,input.max)>0?`Choose ${showBound(input.max)} or earlier.`
+      :options.disabled?.(d)?`${showDay(d)} can't be chosen.`
+      :fieldRules.get(input)?.()||'');};
   let committed='';
   // A write while the person has the whole text selected (a late answer setting a copy's last day as they start to
   // type) keeps it selected, so their typing replaces it rather than joining it, as dom.ts suggested does for names.
-  const day=()=>parseDay(raw())||'',setDay=(v:unknown)=>{const text=String(v??''),d=parseDay(text);
-    const all=document.activeElement===input&&input.selectionStart===0&&input.selectionEnd===raw().length;
-    nativeValue.set!.call(input,d?showDay(d):text);if(all)input.select();committed=d||'';check();};
-  Object.defineProperty(input,'value',{configurable:true,get:day,set:setDay});
-  shown.set(input,{get:day,set:setDay,check});
-  input.value=start;
-  new MutationObserver(check).observe(input,{attributes:true,attributeFilter:['min','max']});
+  const day=()=>parseDay(input.value)||'',setDay=(v:unknown)=>{const text=String(v??''),trimmed=text.trim(),d=parseDay(trimmed);
+    const all=document.activeElement===input&&input.selectionStart===0&&input.selectionEnd===input.value.length;
+    input.value=d?showDay(d):trimmed;if(all)input.select();committed=d||'';check();};
+  controllers.set(input,{day,setDay,value:day,setValue:setDay,check});
+  setDay(start);
+  new MutationObserver(check).observe(input,{attributes:true,attributeFilter:['min','max','required','disabled']});
   // Like a native date input, 'change' fires as soon as the typed text is a whole date or empty (not only on leaving the field);
-  // leaving it then tidies the text to "Thu 1 Oct 2026" without a second 'change'.
-  input.addEventListener('input',()=>{check();const v=day();if(v!==committed&&(v||!raw().trim())){committed=v;input.dispatchEvent(new Event('change',{bubbles:true}));}});
-  input.addEventListener('change',e=>{check();if(!e.isTrusted)return;
-    const d=parseDay(raw());if(d)nativeValue.set!.call(input,showDay(d));
+  // leaving it then tidies the text to "Thu 1 Oct 2026" (or clears whitespace-only text) without a second 'change'.
+  input.addEventListener('input',()=>{watchDateForm(input.form);check();const v=day();if(v!==committed&&(v||!input.value.trim())){committed=v;input.dispatchEvent(new Event('change',{bubbles:true}));}});
+  input.addEventListener('change',e=>{watchDateForm(input.form);if(!e.isTrusted){check();return;}
+    const raw=input.value,t=raw.trim(),d=parseDay(t);
+    if(d)input.value=showDay(d);else if(!t&&raw)input.value='';
+    check();
     if((d||'')===committed)e.stopImmediatePropagation();else committed=d||'';});
   const open=iconButton('Choose date','calendar',()=>openCalendar(open,[input],options),{class:'bare date-open','aria-haspopup':'dialog','aria-expanded':'false'});
   // A date wrapped in its label (a row of From/Until) is named by the label's words, not also by this button.
-  queueMicrotask(()=>pinName(input));
+  queueMicrotask(()=>{pinName(input);watchDateForm(input.form);});
   return el('div',{class:'date-box'},input,open);
 }
 
@@ -112,55 +157,61 @@ export function parseTime(text:string):string|null{
 /** The one time field (every former type=time, and the time part of a date and time): a 24-hour "HH:MM" text input
  *  that is a WAI-ARIA spinbutton: type 0830 or 8:30, ↑/↓ step 5 minutes (off the grid it snaps first: 08:03 ↑ 08:05),
  *  PageUp/PageDown an hour, wrapping at midnight. A step fires input and change like typing does. */
-export function timeInput(time:HTMLInputElement):HTMLInputElement{
+export function timeInput(time:HTMLInputElement,standalone=true):HTMLInputElement{
   time.type='text';time.classList.add('time-text');time.inputMode='numeric';time.autocomplete='off';time.maxLength=5;
   time.setAttribute('role','spinbutton');time.setAttribute('aria-valuemin','0');time.setAttribute('aria-valuemax','1439');if(!time.placeholder)time.placeholder='08:00';
   const minutes=()=>{const t=parseTime(time.value);return t?+t.slice(0,2)*60+ +t.slice(3):null;};
-  const sync=()=>{const n=minutes();if(n===null){time.removeAttribute('aria-valuenow');time.removeAttribute('aria-valuetext');}else{time.setAttribute('aria-valuenow',String(n));time.setAttribute('aria-valuetext',parseTime(time.value)!);}
-    time.setCustomValidity(!time.value.trim()||n!==null?'':'Enter a time such as 08:00 (24-hour).');};
-  time.value=parseTime(time.value)||time.value;sync();
+  const sync=()=>{const raw=time.value,t=raw.trim(),n=minutes();
+    if(n===null){time.removeAttribute('aria-valuenow');time.removeAttribute('aria-valuetext');}else{time.setAttribute('aria-valuenow',String(n));time.setAttribute('aria-valuetext',parseTime(raw)!);}
+    time.setCustomValidity(!t?(time.required&&raw.length>0?missingProblem(time):''):n!==null?'':'Enter a time such as 08:00 (24-hour).');};
+  time.value=parseTime(time.value)||time.value.trim();sync();
   time.addEventListener('keydown',e=>{
     const step=({ArrowUp:5,ArrowDown:-5,PageUp:60,PageDown:-60} as Record<string,number>)[e.key];if(!step||time.readOnly||time.disabled)return;e.preventDefault();
     const n=minutes()??480,next=((step>0?Math.floor(n/5)*5:Math.ceil(n/5)*5)+step+1440)%1440;
     time.value=`${String(Math.floor(next/60)).padStart(2,'0')}:${String(next%60).padStart(2,'0')}`;
     time.dispatchEvent(new Event('input',{bubbles:true}));time.dispatchEvent(new Event('change',{bubbles:true}));});
   time.addEventListener('input',sync);
-  time.addEventListener('change',()=>{const t=parseTime(time.value);if(t)time.value=t;sync();});
+  time.addEventListener('change',()=>{const t=parseTime(time.value);if(t)time.value=t;else if(!time.value.trim()&&time.value)time.value='';sync();});
+  if(standalone)new MutationObserver(sync).observe(time,{attributes:true,attributeFilter:['required','disabled']});
   return time;
 }
 
 /** The one date-and-time field (every former datetime-local): the shared date field and a timeInput beside it named
- *  "<label> time". The labelled date input's .value reads and writes local ISO "yyyy-mm-ddTHH:MM" as datetime-local
- *  did, so callers and the API are unchanged; a whole "2026-10-05T09:00" typed or pasted into the date splits into
- *  both parts. disabled/readonly/required follow the date input; a time change fires input and change on it.
+ *  "<label> time". The labelled date input's controller (dateValue/setDateValue) reads and writes local ISO
+ *  "yyyy-mm-ddTHH:MM" as datetime-local did, while native input.value stays the displayed day; a whole
+ *  "2026-10-05T09:00" typed or pasted into the date splits into both parts. disabled/readonly/required follow the date
+ *  input; a time change fires input and change on it.
  *  The pair is one group named "<label>: date and time", so the label is announced for what the field holds. */
 export function dateTimeInput(input:HTMLInputElement,label:string,options:DateOptions&{allDay?:'start'|'end'}={}):HTMLElement{
   const start=String(input.value||'');input.value=start.slice(0,10);
-  const box=dateInput(input,options),date=shown.get(input)!;
-  const time=timeInput(el('input',{'aria-label':label+' time',...(options.allDay?{placeholder:'All day','aria-description':'Leave the time blank for all day'}:{})}) as HTMLInputElement);
+  const box=dateInput(input,options),date=controllers.get(input)!;
+  const time=timeInput(el('input',{'aria-label':label+' time',...(options.allDay?{placeholder:'All day','aria-description':'Leave the time blank for all day'}:{})}) as HTMLInputElement,false);
   const sync=()=>{
-    const hasDate=!!date.get(),typedTime=time.value.trim();
+    const hasDate=!!date.day(),typedTime=time.value.trim();
     time.disabled=input.disabled;time.readOnly=input.readOnly;
     time.required=!options.allDay&&(input.required||hasDate);
-    if(!typedTime||parseTime(typedTime))time.setCustomValidity(typedTime&&!hasDate?'Enter a date for this time.':
-      hasDate&&!typedTime&&!options.allDay?'Enter a time such as 08:00 (24-hour).':'');
+    if(!typedTime){
+      time.setCustomValidity(hasDate&&!options.allDay?'Enter a time such as 08:00 (24-hour).':time.required&&time.value.length>0?missingProblem(time):'');
+    }else if(parseTime(typedTime)){
+      time.setCustomValidity(hasDate?'':'Enter a date for this time.');
+    }
   };
   const changed=()=>{input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));};
   // Setting the value updates the time's own state (aria, validity) with a non-bubbling input, not the field's listeners.
   const set=(v:unknown)=>{const text=String(v??''),m=/^(.+?)[T ](\d{1,2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/.exec(text.trim());
-    if(m&&parseDay(m[1])){date.set(m[1]);time.value=parseTime(m[2])!;}else{date.set(text);if(!text)time.value='';}
+    if(m&&parseDay(m[1])){date.setDay(m[1]);time.value=parseTime(m[2])!;}else{date.setDay(text);if(!text.trim())time.value='';}
     time.dispatchEvent(new Event('input'));date.check();};
-  const get=()=>{const d=date.get(),t=parseTime(time.value);
+  const get=()=>{const d=date.day(),t=parseTime(time.value);
     if(!d)return '';
     if(t)return `${d}T${t}`;
     if(!options.allDay||time.value.trim())return '';
     return `${options.allDay==='end'?shiftDay(d,1):d}T00:00`;
   };
-  Object.defineProperty(input,'value',{configurable:true,get,set});
+  controllers.set(input,{day:date.day,setDay:date.setDay,value:get,setValue:set,check:date.check});
   time.addEventListener('input',sync);
   set(start);
   // A whole date and time typed or pasted into the date part (or a test's fill) lands in both parts.
-  input.addEventListener('input',()=>{const raw=String(Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.get!.call(input));
+  input.addEventListener('input',()=>{const raw=input.value;
     const m=/^(.+?)[T ](\d{1,2}:\d{2})(?::\d{2})?$/.exec(raw.trim());if(m&&parseDay(m[1])){const before=get();set(raw);if(get()!==before)changed();}},true);
   input.addEventListener('input',sync);
   // The time's own events stop here; the field reports its change on the labelled input.
