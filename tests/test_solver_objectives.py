@@ -30,7 +30,7 @@ def test_distinct_trainee_place_count_is_exact_even_without_maximizing_it():
     solver = cp_model.CpSolver()
     assert solver.solve(model) == cp_model.OPTIMAL
     assert solver.value(count) == sum(observed.values()) == 2
-    assert ('r', None, (), '2026-10-05', 'trainee inactive') not in reached
+    assert (('r', None, ()), '2026-10-05', 'trainee inactive') not in reached
 
 
 def test_trainee_place_rows_orders_tier_before_weighted_and_handles_none_line_id():

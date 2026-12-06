@@ -170,6 +170,7 @@ def check_distinct_trainee_reach(data, ids, spec):
     favorite = policy(trial, ids['prefer_first'])['definition']['scope']
     favorite.update(weekdays=list(range(7)), person_ids=trainees[:1])
     seed = spec['expect']['seed_robustness']['seeds'][0]
+    reach = spec['expect']['distinct_trainee_reach']
     for result in (greedy(trial, 5, deterministic=True), solve(trial, seed)):
         candidate = feasible(trial, result)
         seen = set()
@@ -178,7 +179,7 @@ def check_distinct_trainee_reach(data, ids, spec):
             assert trainee['supervisor_person_id'] == supervisor
             seen.add(trainee['person_id'])
         assert seen == set(trainees)
-        assert evaluate(candidate)['trainee_places'][0]['filled'] == 2
+        assert evaluate(candidate)['trainee_places'][0]['filled'] == reach['filled']
 
     broad = deepcopy(trial)
     non_trainee = ids['p1']
@@ -196,7 +197,7 @@ def check_distinct_trainee_reach(data, ids, spec):
         assert assigned['person_id'] in {ids['p3'], ids['p4']}
         assert assigned['person_id'] != non_trainee
         assert assigned['participation'] == 'trainee'
-        assert evaluate(candidate)['trainee_places'][0]['filled'] == 2
+        assert evaluate(candidate)['trainee_places'][0]['filled'] == reach['filled']
 
     named = {'participation': 'trainee', 'supervisor_person_id': supervisor}
     trial['types'][ids['duty_type']]['definition']['requirements'][0]['maximum'] = 3
@@ -207,15 +208,15 @@ def check_distinct_trainee_reach(data, ids, spec):
                          {'person_id': trainees[0], **named}])
     # Either trainee can represent the first duty, but only one can use its credit.
     observed = evaluate(trial)
-    assert observed['valid'] and observed['trainee_places'][0]['filled'] == 2
+    assert observed['valid'] and observed['trainee_places'][0]['filled'] == reach['filled']
     trial['focus_ids'] = [first]
-    assert evaluate(trial)['trainee_places'][0]['filled'] == 1
+    assert evaluate(trial)['trainee_places'][0]['filled'] == reach['repeated']
     trial['focus_ids'] = [first, second]
     place(trial, first, [{'person_id': supervisor, 'participation': 'supervisor'},
                         {'person_id': trainees[0], **named}])
-    assert evaluate(trial)['trainee_places'][0]['filled'] == 1
+    assert evaluate(trial)['trainee_places'][0]['filled'] == reach['repeated']
     trial['organisation']['week_start'] = 1
-    assert evaluate(trial)['trainee_places'][0]['filled'] == 2
+    assert evaluate(trial)['trainee_places'][0]['filled'] == reach['new_week']
 @register_check
 def check_fair_share(data, ids, spec):
     expected = spec['expect']
@@ -266,6 +267,7 @@ def check_fair_share(data, ids, spec):
 @register_check
 def check_spread(data, ids, spec):
     expected = spec['expect']
+    reach_data = data
     weekly_data = disabled(data, ids['order'])
     data = disabled(data, ids['weekly'])
     observed = expected['session_loads']
@@ -343,8 +345,10 @@ def check_spread(data, ids, spec):
                     if variant == 'with_order':
                         bound.add(duty_id)
     week_findings = check_weekly_spread(weekly_data, ids, expected, duties, supervisors, trainees, loads)
+    check_distinct_trainee_reach(reach_data, ids, spec)
     return {'assertions': {'session_loads', 'permitted_gap', 'seed_robustness',
-                           'first_trainee_places', 'weekly_loads', 'stored_person_adjustment', 'feasibility_findings'},
+                           'first_trainee_places', 'distinct_trainee_reach', 'weekly_loads',
+                           'stored_person_adjustment', 'feasibility_findings'},
             'bindings': {'spread': len({duty_id for duty_id, _, _ in findings}),
                          'order': len(bound), 'weekly': week_findings}}
 
