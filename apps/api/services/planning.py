@@ -2236,7 +2236,7 @@ def move(db, actor, command):
             'DUPLICATE_PARTICIPATION', 'This person is already on the target session')
     require(series_candidate_allowed(data, destination, assignment.person_id), 'USUAL_ASSIGNEES_FIXED',
             'This recurring session keeps its configured usual people', 409)
-    baseline = command_evaluate(db, data, include_goals=False) if pending else command_evaluate(db, data)
+    baseline = command_evaluate(db, data, include_fairness_goals=False) if pending else command_evaluate(db, data)
     open_places = target_deficit(baseline, target.id)
     require(open_places > 0, 'NO_OPEN_PLACE', 'The target session has no open place', 409)
     participant = {key: seat[key] for key in s.ParticipantInput.model_fields if key in seat}
@@ -2260,7 +2260,7 @@ def move(db, actor, command):
                                        message='The move introduces a mandatory problem; no assignment was moved')
     if pending:
         # Move still needs the whole decision check, including whether the destination gained cover.
-        check = command_evaluate(db, admission[1], include_goals=False)
+        check = command_evaluate(db, admission[1], include_fairness_goals=False)
     else:
         result = changed(db, actor, workspace, before, value.reason)
         check = workspace.validation

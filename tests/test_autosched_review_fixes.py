@@ -107,15 +107,15 @@ def test_resumed_precheck_issues_have_the_same_global_sort_and_cap_as_fresh_chec
         (issue['classification'], issue['code']) for issue in issues)
 
 
-def test_legacy_preparation_clears_stored_live_score_before_search(h, monkeypatch):
+def test_legacy_preparation_clears_stored_live_score_before_search(h):
     data = scoring_snapshot(h)
     options = GenerationOptions.model_validate(data['generation_options'])
     prepared = cp_sat._prepare(data, 2, 1, SolverControl(), options, False, False)
     prepared['score_program'].pop('goal_cost_checks')
-    monkeypatch.setattr(solver_resume, 'restore', lambda *args, check=None: prepared)
-    updates = []
     key = solver_resume.resume_key(data, options, False, False)
-    result = cp_sat.generate(data, 2, resume_state={'key': key, 'hint': []}, progress=updates.append)
+    state = solver_resume.prepared_state(key, prepared)
+    updates = []
+    result = cp_sat.generate(data, 2, resume_state=state, progress=updates.append)
     assert result['status'] == 'candidate_feasible' and result['preparation_reused']
     assert updates[0]['stage'] == 'preparing' and 'best_score' in updates[0]
     assert updates[0]['best_score'] is None

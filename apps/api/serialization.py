@@ -334,7 +334,8 @@ def job_result_summary(result):
     if result is None:
         return None
     value = {k: v for k, v in result.items()
-             if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail', 'checkpoint_assignments', '_checkpoint_recovery'}}
+             if k not in {'candidate_evidence', CANDIDATE_EVIDENCE_REF, 'error', 'error_detail',
+                          'checkpoint_assignments', '_checkpoint_recovery'}}
     if (error_detail := job_error_detail(result)) is not None:
         value['error_detail'] = error_detail
     if result.get('status') in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict',
