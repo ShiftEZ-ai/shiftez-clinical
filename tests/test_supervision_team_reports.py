@@ -50,10 +50,14 @@ def test_team_summary_in_all_reports_retains_supervisor_column_and_attendance():
 
 @pytest.mark.parametrize('detail', PWA_DETAIL_LEVELS)
 def test_each_feed_detail_level_shows_only_its_own_fields_and_never_a_colleague(detail):
-    feed = calendar_feed([(snapshot(), 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed',
+    data = snapshot()
+    feed = calendar_feed([(data, 1, datetime(2026, 10, 1, tzinfo=timezone.utc))], 'a', 'Synthetic feed',
                          detail=detail).replace('\r\n ', '')
     duty = dict(line.split(':', 1) for line in feed.split('BEGIN:VEVENT\r\n')[1].split('\r\nEND:VEVENT')[0].split('\r\n'))
-    assert (duty['DTSTART'], duty['DTEND']) == ('20261004T050000Z', '20261004T090000Z')
+    shift = data['shifts'][0]
+    expected_times = tuple(datetime.fromisoformat(shift[field]).astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+                           for field in ('start', 'end'))
+    assert (duty['DTSTART'], duty['DTEND']) == expected_times
     assert duty['SUMMARY'] == {'generic': 'Duty', 'event': 'Synthetic duty', 'event_date': 'Synthetic duty'}[detail]
     assert duty.get('LOCATION') == ('Synthetic room' if detail == 'event_date' else None)
     assert ('role:' in duty['DESCRIPTION']) is (detail == 'event_date')
