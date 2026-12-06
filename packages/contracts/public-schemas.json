@@ -22062,6 +22062,11 @@
         "title": "Unread",
         "type": "integer"
       },
+      "push_enabled": {
+        "default": false,
+        "title": "Push Enabled",
+        "type": "boolean"
+      },
       "as_of": {
         "format": "date-time",
         "title": "As Of",
@@ -85556,6 +85561,11 @@
       "enabled": {
         "default": false,
         "title": "Enabled",
+        "type": "boolean"
+      },
+      "calendar_feeds_enabled": {
+        "default": true,
+        "title": "Calendar Feeds Enabled",
         "type": "boolean"
       },
       "provider_hosts": {

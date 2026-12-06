@@ -3131,6 +3131,7 @@ export type LivePulse = {
   "activity": number;
   "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "unread": number;
+  "push_enabled"?: boolean;
   "as_of": string;
   "build": string | null;
   "department_id": string;
@@ -4638,6 +4639,7 @@ export type PwaStatus = {
 
 export type PwaSystemInput = {
   "enabled"?: boolean;
+  "calendar_feeds_enabled"?: boolean;
   "provider_hosts"?: Array<string>;
   "provider_suffixes"?: Array<string>;
   "timeout_seconds"?: number;

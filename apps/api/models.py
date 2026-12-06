@@ -1522,6 +1522,28 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
 
 
 @event.listens_for(OrmSession, "before_flush")
+def capture_outbox_delivery_switches(db, _context, _instances):
+    """Record the switches on the source event before delayed worker fan-out."""
+    parents = [row for row in db.new if isinstance(row, Outbox) and row.kind not in ('email', 'push', 'push_test')]
+    if not parents:
+        return
+    from .services import pwa
+    system_push = pwa.system(db)[0].enabled
+    pending_departments = {row.id: row for row in db.new if isinstance(row, Department)}
+    switches = {}
+    for row in parents:
+        if row.department_id not in switches:
+            department = pending_departments.get(row.department_id) or db.get(Department, row.department_id)
+            email = (department.email_settings or {}) if department else {}
+            switches[row.department_id] = {
+                'smtp': email.get('smtp_enabled', False),
+                'microsoft': email.get('m365_enabled', False),
+                'push': system_push and pwa.policy(db, row.department_id)[0]['push_enabled'],
+            }
+        row.payload = {**row.payload, 'delivery_at_enqueue': switches[row.department_id]}
+
+
+@event.listens_for(OrmSession, "before_flush")
 def bump_outbox_payload_revision(db, _context, _instances):
     """Payload assignments invalidate revision-based projections exactly once.
 

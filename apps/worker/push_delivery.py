@@ -45,6 +45,8 @@ def _allowed(db, delivery, subscription, install, settings):
     if delivery.event_id == 'test':
         return None
     source = db.get(m.Outbox, delivery.source_outbox_id)
+    if source is not None and not pwa.push_enabled_at_enqueue(db, source):
+        return 'PUSH_DISABLED_AT_ENQUEUE'
     if source is not None and pwa.classify_event(source, identity, current_roles(db, identity.id, delivery.department_id)) != delivery.event_id:
         return 'PUSH_EVENT_AUDIENCE_CHANGED'
     if not pwa.channel_allowed(db, delivery.department_id, identity.id, delivery.event_id, 'push'):
