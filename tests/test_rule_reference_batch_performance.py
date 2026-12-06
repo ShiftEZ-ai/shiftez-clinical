@@ -56,7 +56,7 @@ def test_batched_reference_reads_keep_each_object_authorization(h, invalid):
         department_id = second_department(h)
     with transaction(h.app.state.engine, write=True) as db:
         if invalid == 'person_organisation':
-            organisation = m.Organisation(name='Other synthetic organisation')
+            organisation = m.Organisation(timezone='Etc/GMT-2', name='Other synthetic organisation')
             db.add(organisation)
             db.flush()
             row = m.Person(organisation_id=organisation.id, display_name='Other organisation person')

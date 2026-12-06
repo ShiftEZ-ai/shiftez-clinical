@@ -70,7 +70,7 @@ def test_person_wish_history_advertises_truncation_and_can_be_read_by_period(h):
 
 def published_assignments(h):
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     publication_id = h.publish(w)["publication_id"]
     shifts = h.get("coordinator", "/api/publications/" + publication_id)["snapshot"]["shifts"]
     return publication_id, {p["person_id"]: p["id"] for shift in shifts for p in shift["participants"]}

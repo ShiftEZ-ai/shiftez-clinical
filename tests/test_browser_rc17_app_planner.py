@@ -72,7 +72,7 @@ def test_rules_in_context_search_is_part_of_its_toolbar(browser, live_server, h)
 def test_draft_switcher_is_the_shared_picker_with_search_and_keyboard(browser, live_server, h):
     """F5: the draft switcher opens the shared picker (picker.ts): searchable, keyboard-driven, its actions under the list."""
     h.shift(h.workspace('Alpha draft'))
-    h.shift(h.workspace('Beta draft', '2026-10-11', '2026-10-18'), '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')
+    h.shift(h.workspace('Beta draft', '2026-10-11', '2026-10-18'), '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner')

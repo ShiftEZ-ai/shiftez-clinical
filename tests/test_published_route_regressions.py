@@ -81,7 +81,7 @@ def test_approved_rota_publishes_with_scope_free_catalogue_history_and_coverage(
                      {'person_ids': [a, b]}, severity='advisory')
 
     def duty(workspace, day, person):
-        start, end = f'2026-10-{day:02}T08:30:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:30:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         return pg.shift(workspace, start, end, typ=typ, people=[{
             'person_id': person, 'start': start, 'end': end, 'team_lead': True}])['workspace']
 

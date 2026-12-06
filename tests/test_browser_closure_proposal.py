@@ -2,6 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 
+from .conftest import TEST_ZONE
 from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F401
 from .test_browser_schedule import at, show, sign_in
 from .test_closure_proposal import PRIVATE, REASON, away_all_week, leave_display, series
@@ -30,8 +31,11 @@ def draft_with_proposals(h):
     optional_staffing(h)
     leave_display(h, 'type')
     cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'service_ids': [h.seed['services'][1]]})
-    templates = [series(h, 'Synthetic Monday list', 0, [one], 0), series(h, 'Synthetic Tuesday list', 1, [two], 1),
-                 series(h, 'Synthetic Wednesday list', 2, [one], 0)]
+    templates = [
+        series(h, 'Synthetic Monday list', 0, [one], 0, timezone=TEST_ZONE),
+        series(h, 'Synthetic Tuesday list', 1, [two], 1, timezone=TEST_ZONE),
+        series(h, 'Synthetic Wednesday list', 2, [one], 0, timezone=TEST_ZONE),
+    ]
     leave = selected(h)
     for person in [one, two]:
         absence(h, leave, person_id=person, start=at(4)[0], end=at(10)[1])
@@ -187,7 +191,7 @@ def test_the_approver_sees_each_closure_independently_of_pooled_cover(browser, l
                       'minimum': 2 if case == 'shortfall' else 1}, scope=scope)
     if case == 'mixed':
         h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope=scope)
-    duty = series(h, 'Synthetic Tuesday list', 1, [one], 0)
+    duty = series(h, 'Synthetic Tuesday list', 1, [one], 0, timezone=TEST_ZONE)
     away_all_week(h, one)
     w = materialise(h, duty, h.workspace(end='2026-10-13'))
     if case != 'last peer':

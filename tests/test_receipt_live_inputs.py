@@ -49,7 +49,7 @@ def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
         if kind in {'leave', 'protected_time'}:
             db.add(m.Availability(person_id=person_id, department_id=department_id,
                 kind='recorded_leave' if kind == 'leave' else 'protected_time',
-                start=aware('2026-10-04T08:00:00+03:00'), end=aware('2026-10-04T12:00:00+03:00'),
+                start=aware('2026-10-04T08:00:00+02:00'), end=aware('2026-10-04T12:00:00+02:00'),
                 private_reason='Synthetic receipt currency test', recorded_by=h.seed['identities']['coordinator']))
         elif kind == 'person_fact':
             db.get(m.Person, person_id).active = False

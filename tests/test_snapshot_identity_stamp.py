@@ -21,7 +21,7 @@ def all_stamps(h):
 
 def extra_organisations(h):
     with transaction(h.app.state.engine, write=True) as db:
-        other, untouched = [m.Organisation(id=m.uid(), name=name) for name in ('Other synthetic org', 'Untouched synthetic org')]
+        other, untouched = [m.Organisation(timezone='Etc/GMT-2', id=m.uid(), name=name) for name in ('Other synthetic org', 'Untouched synthetic org')]
         db.add_all([other, untouched])
         db.flush()
         person = m.Person(id=m.uid(), organisation_id=other.id, display_name='Synthetic linked person')

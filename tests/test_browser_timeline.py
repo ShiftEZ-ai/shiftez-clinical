@@ -38,10 +38,10 @@ def board_with_conflict_and_time_away(h):
         source = db.get(m.Rotation, next(r["id"] for r in planned if r["person_id"] == trainee))
         copy = {c.key: getattr(source, c.key) for c in m.Rotation.__table__.columns if c.key != "id"}
         db.add(m.Rotation(**{**copy, "rotation_type_id": types[2]["id"], "starts_on": date(2026, 10, 20), "ends_on": date(2026, 11, 10)}))
-    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "recorded_leave", "start": "2027-01-15T00:00:00+03:00",
-                                                     "end": "2027-01-22T00:00:00+03:00", "private_reason": "Fictional leave"})
-    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "protected_time", "start": "2026-12-06T08:00:00+03:00",
-                                                     "end": "2026-12-06T12:00:00+03:00", "private_reason": "Fictional study morning"})
+    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "recorded_leave", "start": "2027-01-15T00:00:00+02:00",
+                                                     "end": "2027-01-22T00:00:00+02:00", "private_reason": "Fictional leave"})
+    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "protected_time", "start": "2026-12-06T08:00:00+02:00",
+                                                     "end": "2026-12-06T12:00:00+02:00", "private_reason": "Fictional study morning"})
     return types, trainee
 
 

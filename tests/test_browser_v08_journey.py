@@ -44,7 +44,7 @@ def month_rota(h, first, last):
     w = h.workspace('Journey month', first.isoformat(), last.isoformat())
     for d in (2, 3, 4, 5, 9, 10, 11, 12):
         day = first.replace(day=d).isoformat()
-        w = h.shift(w, day + 'T08:00:00+03:00', day + 'T12:00:00+03:00', people=[], service=d % 2, location=d % 2)['workspace']
+        w = h.shift(w, day + 'T08:00:00+02:00', day + 'T12:00:00+02:00', people=[], service=d % 2, location=d % 2)['workspace']
     return w
 
 
