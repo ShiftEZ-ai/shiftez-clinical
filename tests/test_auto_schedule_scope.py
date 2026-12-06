@@ -20,14 +20,14 @@ def _rota(h, rule):
     people = h.seed['people']
     h.policy(rule)
     w = h.shift(h.workspace(), people=people[:2])['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=people[:1])['workspace']
-    w = h.shift(w, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=people[:1])['workspace']
+    w = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     by_start = sorted(data['shifts'], key=lambda s: s['start'])
     for s in by_start[:2]:
         s['locked'] = True
     data['availability'].append({'id': 'kept-leave', 'person_id': people[1], 'kind': 'recorded_leave',
-                                 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00'})
+                                 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
     return w, data, by_start
 
 
@@ -128,7 +128,7 @@ def test_understaffed_context_coverage_is_report_only(h):
 
 def test_open_places_elsewhere_do_not_stop_a_scoped_run(h):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     later = max(data['shifts'], key=lambda s: s['start'])
     data['generation_session_ids'] = [later['id']]
@@ -142,8 +142,8 @@ def test_api_runs_and_applies_a_scoped_proposal_despite_problems_elsewhere(h):
     people = h.seed['people']
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace(), people=people[:1])['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=people[:1])['workspace']
-    w = h.shift(w, start='2026-10-10T08:00:00+03:00', end='2026-10-10T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00', people=people[:1])['workspace']
+    w = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     assert not h.detail(w)['workspace']['validation']['valid']  # the kept rest breach
     client = h.client('coordinator')

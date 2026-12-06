@@ -14,7 +14,7 @@ from packages.contracts import schemas as s
 from packages.domain.validation import evaluate, rotation_blocks, rotation_leave_findings
 
 REASON = 'Synthetic rotation leave policy fixture'
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def resident(h, policy='not_allowed', *, create=True):
@@ -42,7 +42,7 @@ def record_away(h, kind='recorded_leave', *, status=200, start=START, end=END):
 
 
 def domain_data(policy='not_allowed', kind='recorded_leave'):
-    return {'organisation': {'timezone': 'Asia/Riyadh'},
+    return {'organisation': {'timezone': 'Etc/GMT-2'},
         'rotations': [{'id': 'rotation', 'person_id': 'person', 'rotation_type_id': 'type',
                        'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'department_available': False}],
         'rotation_types': {'type': {'leave_policy': policy}},
@@ -91,9 +91,9 @@ def test_protected_and_academic_time_never_conflict(kind):
 
 def test_domain_uses_local_midnights_exclusive_ends_and_requested_window():
     data = domain_data()
-    data['availability'][0].update(start='2026-10-03T21:00:00Z', end='2026-10-04T00:00:00Z')
+    data['availability'][0].update(start='2026-10-03T22:00:00Z', end='2026-10-04T01:00:00Z')
     assert len(rotation_leave_findings(data)) == 1
-    data['availability'][0].update(start='2026-10-04T21:00:00Z', end='2026-10-04T23:00:00Z')
+    data['availability'][0].update(start='2026-10-04T22:00:00Z', end='2026-10-05T00:00:00Z')
     assert rotation_leave_findings(data) == []
     data = domain_data()
     data['workspace'] = {'starts_on': '2026-10-05', 'ends_on': '2026-10-06'}
@@ -204,7 +204,7 @@ def test_meeting_approval_cannot_authorize_leave_during_a_rotation(pg):
 @pytest.mark.postgres
 def test_protected_time_rejects_dates_outside_the_local_range(pg):
     # The end fits in UTC but falls past the final day in the fixture's local timezone.
-    start, end = '9999-12-31T20:00:00Z', '9999-12-31T21:00:00Z'
+    start, end = '9999-12-31T21:00:00Z', '9999-12-31T22:00:00Z'
     refused = record_away(pg, 'protected_time', start=start, end=end, status=422)
     assert refused['error']['code'] == 'INTERVAL_DATES'
     assert pg.get('coordinator', '/api/availability')['availability'] == []
@@ -226,8 +226,8 @@ def test_actual_facts_record_update_restore_and_undo_without_approval(h, policy,
     assert saved['conflicts'][0]['severity'] == severity
     assert saved['conflicts'][0]['detail']['availability_id'] == row['id']
     assert REASON not in str(saved)
-    updated = h.command('coordinator', 'availability.update', {'start': '2026-10-05T08:00:00+03:00',
-        'end': '2026-10-05T12:00:00+03:00', 'reason': REASON}, row['id'], row['revision'])
+    updated = h.command('coordinator', 'availability.update', {'start': '2026-10-05T08:00:00+02:00',
+        'end': '2026-10-05T12:00:00+02:00', 'reason': REASON}, row['id'], row['revision'])
     assert updated['conflicts'][0]['severity'] == severity
     undo = updated['undo']
     undone = h.command('coordinator', undo['kind'], undo['payload'], undo['target_id'], undo['expected_revision'])
@@ -300,7 +300,7 @@ def test_rotation_create_change_plan_and_request_approval_recheck_leave(h):
     setting = {key: typ[key] for key in s.RotationTypeInput.model_fields}
     allowed = h.configure('rotation_types', {**setting, 'leave_policy': 'allowed'}, typ['id'], typ['revision'])['record']
     request = h.command('coordinator', 'request.create', {'person_id': value['person_id'],
-        'start': '2026-11-04T08:00:00+03:00', 'end': '2026-11-04T12:00:00+03:00', 'private_reason': REASON})['record']
+        'start': '2026-11-04T08:00:00+02:00', 'end': '2026-11-04T12:00:00+02:00', 'private_reason': REASON})['record']
     h.configure('rotation_types', setting, typ['id'], allowed['revision'])
     assert h.command('approver', 'request.decide', {'decision': 'approve', 'reason': REASON}, request['id'],
                      request['revision'], status=409)['error']['code'] == 'ROTATION_LEAVE_NOT_ALLOWED'
@@ -437,7 +437,7 @@ def test_planned_leave_policy_cannot_be_bypassed_by_update_restore_or_undo(h, po
     absence = record_away(h)['record']
     retained = record_away(h)['record']
     updated = h.command('coordinator', 'availability.update', {
-        'start': '2026-11-04T08:00:00+03:00', 'end': '2026-11-04T12:00:00+03:00', 'reason': REASON},
+        'start': '2026-11-04T08:00:00+02:00', 'end': '2026-11-04T12:00:00+02:00', 'reason': REASON},
         absence['id'], absence['revision'])
     setting = {key: typ[key] for key in s.RotationTypeInput.model_fields}
     h.configure('rotation_types', {**setting, 'leave_policy': policy}, typ['id'], typ['revision'])
@@ -506,7 +506,7 @@ def test_request_undo_of_undo_never_bypasses_planned_leave_in_a_mixed_receipt(h,
     typ, _, _ = resident(h, 'allowed')
     rows = [approved_leave(h)]
     if include_actual:
-        rows.append(approved_leave(h, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00'))
+        rows.append(approved_leave(h, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00'))
         _, actual = rows[0]
         h.command('coordinator', 'availability.update', {'kind': 'off_duty', 'reason': REASON},
                   actual['id'], actual['revision'])

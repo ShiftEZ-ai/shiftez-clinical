@@ -3,6 +3,7 @@
  *. Every change goes through /api/commands with the record's revision. */
 import {brand} from './brand.js';
 import {get,request,command,ApiError} from './api.js';
+import {jobErrorWords} from './findings.js';
 import {SCORE_CHECK_LIMITS} from './generated.js';
 import type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,ScoreImportSaved,ScoreImportUpdateSource,
   RotaExtractionAssignment,Benchmark,BenchmarkSide,AiSettings,AiProviderProfileRecord,AiProviderProfileInput,AiCallRecord,ScoreProviderChoice,ScoreProviderChoices,ImportMatch,ImportMatches} from './generated.js';
@@ -109,7 +110,7 @@ export async function testProfile(p:AiProviderProfileRecord,still:()=>boolean=()
   const {job}=await command<{job:ExtractionJob}>('ai_provider.test',{reason:'Connection test'},p.id,p.revision);
   for(let i=0;i<90;i++){if(!still())return null;  // the page was left: stop asking
     const now=await get<ExtractionJob>(`/api/score-extraction-jobs/${encodeURIComponent(job.id)}`);
-    if(now.state==='completed'||now.state==='failed')return {ok:now.state==='completed'&&!!now.result?.ok,message:now.result?.message||now.error_code||''};
+    if(now.state==='completed'||now.state==='failed')return {ok:now.state==='completed'&&!!now.result?.ok,message:now.result?.message||jobErrorWords(now.error_code)};
     await new Promise(r=>setTimeout(r,2000));}
   return {ok:false,message:'No answer yet. Try again later.'};
 }

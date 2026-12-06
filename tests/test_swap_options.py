@@ -52,7 +52,7 @@ def test_exchange_eligibility_stops_when_the_colleague_cannot_take_the_offered_d
     identity(h, 'staff_two', ['staff'], colleague)
     w = h.shift(h.workspace())['workspace']
     for day in (5, 6, 7):
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00', people=[colleague])['workspace']
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[colleague])['workspace']
     source = h.get('coordinator', '/api/publications/' + h.publish(w)['publication_id'])['snapshot']
     offered = next(p['id'] for shift in source['shifts'] for p in shift['participants']
                    if p['person_id'] == h.seed['people'][0])
@@ -66,7 +66,7 @@ def test_exchange_eligibility_stops_when_the_colleague_cannot_take_the_offered_d
     # Unavailable for the offered duty: none of the colleague's three return duties can change that.
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.Availability(person_id=colleague, department_id=h.seed['department_id'],
-            start=datetime.fromisoformat('2026-10-04T07:00:00+03:00'), end=datetime.fromisoformat('2026-10-04T13:00:00+03:00'),
+            start=datetime.fromisoformat('2026-10-04T07:00:00+02:00'), end=datetime.fromisoformat('2026-10-04T13:00:00+02:00'),
             kind='approved_leave', private_reason='Synthetic leave', recorded_by=h.seed['identities']['coordinator']))
         db.get(m.Organisation, h.seed['organisation_id']).availability_revision += 1
     trials.clear()

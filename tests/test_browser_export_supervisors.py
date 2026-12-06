@@ -18,7 +18,7 @@ from .test_browser_schedule_cards import paired
 from .test_browser_schedule_export import open_export
 
 pytestmark = pytest.mark.browser
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 # One word wider than a day column: it widens its day rather than break or end in "…".
 LONG_WORD = 'Fictionalsupervisingconsultantnorthumberland'
 PAGER = '4471'  # a contact part: rows show it, a supervisor's line never does

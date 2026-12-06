@@ -27,7 +27,7 @@ def configure(h, days, *, month=1, day=1, carry=0, overrides=(), status=200):
 
 
 def request_between(h, start, end, **kwargs):
-    return request_leave(h, start=f'{start}T00:00:00+03:00', end=f'{end}T00:00:00+03:00', **kwargs)['record']
+    return request_leave(h, start=f'{start}T00:00:00+02:00', end=f'{end}T00:00:00+02:00', **kwargs)['record']
 
 
 def balances(h, row, role='approver', **kwargs):
@@ -80,7 +80,7 @@ def test_allowance_year_override_carry_and_decision_undo(h):
 
 
 def test_department_allowance_change_preserves_closed_year_and_carry(h, monkeypatch):
-    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 20, 59, 55, tzinfo=timezone.utc))
+    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 21, 59, 55, tzinfo=timezone.utc))
     year = {'month': 10, 'day': 4, 'carry': 3}
     setup = configure(h, 4, **year)
     earlier = request_between(h, '2026-10-03', '2026-10-04')
@@ -349,5 +349,5 @@ def test_recorded_leave_counts_and_started_approval_cannot_be_withdrawn(h):
     row = request_between(h, '2026-10-01', '2026-10-02')
     approved = decide(h, row)['record']
     assert decide(h, approved, 'withdraw', 'staff', status=409)['error']['code'] == 'LEAVE_ALREADY_STARTED'
-    absence(h, start='2026-10-05T00:00:00+03:00', end='2026-10-06T00:00:00+03:00')
+    absence(h, start='2026-10-05T00:00:00+02:00', end='2026-10-06T00:00:00+02:00')
     assert balances(h, row)[0]['used_days'] == 2

@@ -354,7 +354,7 @@ def test_double_booked_series_and_published_sessions_project_only_the_named_fiel
     draft = rota('Synthetic double-booked series', '2026-10-11', '2026-10-18')
     pid = h.seed['people'][0]
     leave = h.command('coordinator', 'request.create', {'person_id': pid, 'kind': 'leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-12T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-12T00:00:00+02:00',
         'private_reason': 'Private synthetic leave note'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic leave'},
               leave['id'], leave['revision'])

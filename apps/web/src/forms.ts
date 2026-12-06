@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
@@ -941,6 +941,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
       const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
       holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic.':'');
+      syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
@@ -1197,9 +1198,11 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
   const zone=ctx.me.organisation.timezone;
   formDialog('Change leave record','Published rotas are not changed automatically.',form=>{  // a behaviour fact, as on Record leave
     const kinds=RECORD_AS.some(k=>k.value===r.kind)?RECORD_AS:[...RECORD_AS,{value:String(r.kind),label:r.kind==='approved_leave'?'Approved leave':String(r.kind).replaceAll('_',' ')}];
-    const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker();leaveType.input.value=String(r.leave_type_id||leaveType.input.value);
+    const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker(r);
     const start=field('Unavailable from','datetime-local',toLocal(String(r.start),zone),{required:true}),end=field('Unavailable until','datetime-local',toLocal(String(r.end),zone),{required:true});
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
+    const checkReason=()=>{const trimmed=reason.input.value.trim();reason.input.setCustomValidity(reason.input.value&&trimmed.length<3?(trimmed?'At least 3 characters':'Add a reason'):'');};
+    reason.input.addEventListener('input',checkReason);
     const isLeave=()=>[...LEAVE_RECORD_KINDS,'approved_leave'].includes(kind.input.value);
     const sync=()=>{leaveType.wrap.hidden=!isLeave();leaveType.input.disabled=!isLeave();};kind.input.addEventListener('change',sync);sync();
     form.append(kind.wrap,leaveType.wrap,start.wrap,end.wrap,reason.wrap);

@@ -78,10 +78,10 @@ def test_one_short_sentence_per_rule_kind(browser, live_server):
         for text in got:
             assert 'matching this scope' not in text and 'simultaneous' not in text and 'in any 1 day' not in text
         # What the sentence leaves out is in the sheet's details.
-        details = run(page, "return arg.map(rule => m.ruleDetails(rule, 'Asia/Riyadh'));",
+        details = run(page, "return arg.map(rule => m.ruleDetails(rule, 'Etc/GMT-2'));",
                       [{'kind': 'max_hours', 'include_overtime': False}, {'kind': 'restriction'},
                        {'kind': 'max_consecutive_weekends', 'weekend_start': 4, 'weekend_days': 2}, {'kind': 'min_rest'}])
-        assert details == [['Planned overtime does not count.'], ['Times are in Asia/Riyadh.'], ['The weekend starts on Friday and lasts 2 days.'], []]
+        assert details == [['Planned overtime does not count.'], ['Times are in Etc/GMT-2.'], ['The weekend starts on Friday and lasts 2 days.'], []]
         # An allocation order lists its sessions first to last.
         order = run(page, 'return m.ruleSentence({kind:"allocation_preference"}, arg, name);',
                     {'line_number': 'session_priority', 'per_person': [{'amount': 1, 'service_ids': ['s-fm']}, {'amount': 2, 'service_ids': ['s-phys']}]})

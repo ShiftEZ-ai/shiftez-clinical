@@ -393,7 +393,7 @@ def test_default_retirement_requires_two_people_even_without_creator(h, monkeypa
 def test_retire_then_propose_cannot_self_approve_a_weaker_rule(h, monkeypatch, case):
     from apps.api.services import policies
 
-    freeze_clock(monkeypatch, aware("2026-10-04T00:00:00+03:00"))
+    freeze_clock(monkeypatch, aware("2026-10-04T00:00:00+02:00"))
     original = active(h)
     person = h.seed["people"][1]
     proposer = identity(h, "new_author", ["coordinator", "approver"], person=person)

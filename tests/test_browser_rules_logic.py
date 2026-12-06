@@ -254,7 +254,7 @@ def test_resolve_only_bulk_selection_does_not_claim_a_staged_fix(browser, live_s
     catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 1, 'level': 'mandatory'}})])
     workspace = h.workspace(name='Rota requiring attention', start='2026-10-04', end='2026-10-11')
     for day in ('2026-10-05', '2026-10-06'):
-        workspace = h.shift(workspace, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+        workspace = h.shift(workspace, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')

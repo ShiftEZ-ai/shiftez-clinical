@@ -638,7 +638,7 @@ def test_push_only_wake_from_availability_command_not_inbox_scope(ready):
     h = ready
     subscribe(h)
     payload = {'person_id': h.seed['people'][0], 'kind': 'actual_absence',
-               'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00',
+               'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
                'private_reason': 'Synthetic push wake'}
     result = h.command('coordinator', 'availability.record', payload)
     changes = worker.live.command_changes('availability.record', payload=payload, result=result)

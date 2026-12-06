@@ -571,7 +571,7 @@ td small{font-size:12px;color:var(--muted)}
 .field-head>.icon-button[data-help]{margin-block:-4px}
 .help-tail{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .help-tail>.icon-button[data-help]{width:24px;height:24px;margin-left:0;flex:none}
-.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea){border-color:var(--err)}
+.field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.multi-field:has([aria-invalid=true]){border-color:var(--err)}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:30px;
   background-image:var(--caret-left),var(--caret-right);background-position:calc(100% - 17px) 55%,calc(100% - 12px) 55%;background-size:5px 5px;background-repeat:no-repeat}
@@ -5085,7 +5085,7 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .date-list-count{margin-left:auto}
 .date-paste{width:min(360px,80vw);font-family:var(--mono,ui-monospace,monospace);font-size:12.5px}
 .popover p.warn{color:var(--warn-text)}
-.field-error{display:block;margin-top:4px;color:var(--err-text);font-size:12px}
+.field-error{display:block;margin-top:4px;color:var(--err-text);font-size:12.5px;font-weight:500}
 .field-error[hidden]{display:none}
 /* A wrapped control's message stays in its label (dom.ts namingLabel) on a line of its own, under the control. */
 label.checkbox:has(>.field-error:not([hidden])){flex-wrap:wrap}  /* row labels only: a column never wraps into columns */

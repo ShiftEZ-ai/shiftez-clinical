@@ -25,14 +25,14 @@ def test_staff_duty_reads_respect_the_linked_person(h, monkeypatch):
     freeze_clock(monkeypatch, datetime(2026, 10, 1, 9, tzinfo=timezone.utc))
     staff, supervisor, other = h.seed["people"]
     identity(h, "unlinked_staff", ["staff"])
-    start, end = "2026-10-04T08:00:00+03:00", "2026-10-04T12:00:00+03:00"
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     participants = [
         {"person_id": staff, "start": start, "end": end, "participation": "trainee", "supervisor_person_id": supervisor},
         {"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"},
         {"person_id": other, "start": start, "end": end},
     ]
     first = h.shift(h.workspace(), start, end, people=participants, typ=supervision_type(h))
-    second = h.shift(first["workspace"], "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[other])
+    second = h.shift(first["workspace"], "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[other])
     publication_id = h.publish(second["workspace"])["publication_id"]
     pager = "5550141"
     with transaction(h.app.state.engine, write=True) as db:
