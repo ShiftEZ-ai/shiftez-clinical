@@ -6,7 +6,7 @@ from ortools.sat.python import cp_model
 from pydantic import ValidationError
 from packages.contracts.schemas import GenerationOptions, ScoreWeights
 from packages.domain.cp_sat import generate
-from packages.domain.fill_priority import distinct_trainee_credits, trainee_place_rows
+from packages.domain.fill_priority import distinct_trainee_credits, trainee_place_credit, trainee_place_rows
 from packages.domain.score import flags, schedule_score
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
@@ -103,6 +103,16 @@ def test_trainee_place_rows_orders_tier_before_weighted_and_handles_none_line_id
         [same_rule_with_line, same_rule_no_line],
     )
     assert sum(filled for *_, filled in stable_rows) == 1, stable_rows
+
+
+@pytest.mark.parametrize('load, expected', [(1, 0), (2, 1), (3, 1)])
+def test_ordinal_credit_uses_the_threshold_in_both_directions(load, expected):
+    model = cp_model.CpModel()
+    pairs = [model.new_constant(1) for _ in range(load)]
+    credit = trainee_place_credit(pairs, model, ordinal=2)
+    model.add(credit != expected)
+    assert cp_model.CpSolver().solve(model) == cp_model.INFEASIBLE
+    assert trainee_place_credit([1] * load, ordinal=2) == expected
 
 
 def test_reserved_hours_balance_and_configurable_stability_weight(h):

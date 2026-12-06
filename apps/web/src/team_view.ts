@@ -1,4 +1,4 @@
-import {el,labelOf,MARKS,overflowMore,type Legend} from './dom.js';
+import {el,labelOf,legendMark,overflowMore,type Legend} from './dom.js';
 import {TEAM_PROBLEM_WORDS,VIEW_PROPERTY_DEFINITIONS} from './generated.js';
 import {issueMarker,issueLine,type Issue} from './issue_marker.js';
 import {personPill} from './person_pill.js';
@@ -132,7 +132,7 @@ export function teamView<T extends Paired>(team:readonly TeamEntry<T>[],o:{densi
     ...(o.presentational?{'aria-hidden':'true'}:{role:'group','aria-label':groupName})},headRow,el('div',{class:'tm-kids'},...rows));
   // Its swatch: a one-line team of the same layout drawn by the view's own pill (a supervisor in bold, then one trainee),
   // so the key shows what the view draws: no SUP or TR badge (DESIGN.md).
-  o.key?.mark(box,'team',el('span',{class:`team-box ${layout} row lg-mark`,'aria-hidden':'true'},el('span',{class:'tm-row tm-sup'},personPill({label:MARKS.sup[1],sup:true})),
-    el('span',{class:'tm-kids'},el('span',{class:'tm-row tm-tr'},personPill({label:MARKS.tr[1]})))),'Supervision team: a supervisor and their trainees');
+  o.key?.mark(box,'team',el('span',{class:`team-box ${layout} row lg-mark`,'aria-hidden':'true'},el('span',{class:'tm-row tm-sup'},personPill({label:legendMark('sup').label,sup:true})),
+    el('span',{class:'tm-kids'},el('span',{class:'tm-row tm-tr'},personPill({label:legendMark('tr').label})))),'Supervision team: a supervisor and their trainees');
   return box;
 }
