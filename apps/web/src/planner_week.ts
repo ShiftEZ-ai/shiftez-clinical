@@ -34,6 +34,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
+import {plannerPutBack,scrollPlannerTo} from './dom.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -314,7 +315,7 @@ function highlightFocus(root:HTMLElement,workspace:string){
   for(const n of current)n.setAttribute('aria-current','true');
   // Brought into view once each time the panel's subject changes, not on every redraw.
   const key=on?[panel!.shift,panel!.tab,panel!.why?.mode,person].join('|'):'';
-  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>nodes[0].isConnected&&nodes[0].scrollIntoView({block:'nearest',inline:'nearest'}));}
+  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>scrollPlannerTo(nodes[0],{block:'nearest',inline:'nearest'}));}
 }
 export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
@@ -915,7 +916,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   shownGroups.length=0;if(weekView.groupBy!=='none')for(const g of ordered){shownGroups.push(g.name);if(thenBy)for(const r of g.rows.values())if(!shownGroups.includes(`${g.name} › ${r.sub}`))shownGroups.push(`${g.name} › ${r.sub}`);}
   const nav=periodNav(periodTitle(period),unit,period,onPage,
     `${inWeek.length} session${inWeek.length===1?'':'s'} this ${unit} · ${ordered.length} ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'group'} as Record<string,string>)[weekView.groupBy]}${ordered.length===1?'':'s'}`);
-  const layout=el('div',{class:'wk-layout'});
+  const layout=el('planner-scroll-box',{class:'wk-layout'});
   const {root,redraw,openPanel,rulesFor}=plannerPanels(ctx,data,period,hooks,nav,layout,()=>weekGrid(ctx,data,visible,period,onPage,hooks));
 
   // Longer ranges are the same grid with narrower day columns (scrolls sideways; duty names and dates stay pinned).
@@ -926,7 +927,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  and tags; in the Week time, place, service and hours are the row's (rowFacts), a Month pill says them too. */
   const PILL=new Set<PropKey>(['code','lead','overtime','tags',...(bands?['time','location','service','duty','hours'] as PropKey[]:[])]);
   const pillParts=(s:Row,pid:string)=>itemNodes(itemParts(ctx,s,pid,zone,props,{only:PILL}),key,()=>'pchip-meta',{codeKey:true});
-  const grid=el('div',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
+  const grid=el('planner-scroll-box',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
   grid.style.setProperty('--days',String(days.length));
   cellEvents(grid);hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
@@ -985,7 +986,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // watch the corner cell and each group head (added below, once the groups are drawn).
   const corner=head.querySelector<HTMLElement>(':scope>.wk-corner');
   // observeSize runs in the next frame and lets a removed box go; several boxes reporting in one frame stick once.
-  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;stickTops();});};
+  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
   sizes?.observe(corner!);
@@ -1309,7 +1310,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
-        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${issue?', breaks a rule: '+errs[0].message:away?', absent':''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
+        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${away?', absent':''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;
       // The one person pill (person_pill.ts): this chip's own name and listeners, the pill's look and issue marker.
       // My duties (a read-only grid with only you on it): the chip says when and where, not your own name (S-12).
@@ -1384,7 +1385,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // name or open place in that direction; Home/End to the first/last in its row, Ctrl+Home/End to the grid's first and
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
-  const scroller=el('div',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the
@@ -1435,7 +1436,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
-  const reveal=(n:HTMLElement)=>n.scrollIntoView({block:'nearest',inline:'nearest'});
+  const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});
   grid.addEventListener('focusin',e=>{
     const t=e.target as HTMLElement;if(t.closest('.wk-more')||grip(t))return;
     // Tab can return to a cell covered by a sticky heading. A redraw restoring focus keeps its scroll position.

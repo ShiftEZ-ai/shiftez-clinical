@@ -14,10 +14,12 @@ from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import (digest, live_session_clause, person_access, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
+from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
 from .access import department_identities, organisation_identities, require_role_change, require_sign_in
+from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 
 LINK_HOURS = {"invite": 72, "reset": 24}
@@ -89,18 +91,29 @@ def issue_link(db, actor, identity_id, purpose, settings):
 
 
 def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
+    person_id = lock_agent_identity(db, identity_id)
     moment = m.now()
-    query = update(m.Session).where(m.Session.identity_id == identity_id, live_session_clause(moment))
+    scope = [m.Session.identity_id == identity_id, m.Session.revoked.is_(False)]
     if keep:
-        query = query.where(m.Session.id != keep)
-    ended = list(db.scalars(query.values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
+        scope.append(m.Session.id != keep)
+    # Count and audit live sessions as before. Fence every targeted credential against in-flight activity.
+    live = set(db.scalars(select(m.Session.id).where(*scope, live_session_clause(moment, db=db))))
+    ended = list(db.scalars(update(m.Session).where(*scope)
+                                  .values(revoked=True, revision=m.Session.revision + 1, expiry_unlimited=False, oidc_id_token=None,
                                         expires_at=case((m.Session.expiry_unlimited.is_(True), moment),
                                                         else_=m.Session.expires_at)).returning(m.Session)))
-    person_id = db.get(m.Identity, identity_id).person_id
+    counted = 0
     for session in ended:
-        session_event(db, session, person_id, "auth.session_revoke",
-                      actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
-    return len(ended)
+        if session.id in live:
+            session_event(db, session, person_id, "auth.session_revoke",
+                          actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
+            counted += 1
+    # A retained browser session may start a new connection after revocation. Its pending approvals end here.
+    session_ids = select(m.Session.id).where(m.Session.identity_id == identity_id)
+    db.execute(update(m.AgentConsent).where(m.AgentConsent.session_id.in_(session_ids),
+               m.AgentConsent.used_at.is_(None), m.AgentConsent.expires_at > moment).values(used_at=moment))
+    revoke_identity_grants(db, identity_id, actor=actor, correlation_id=correlation_id)
+    return counted
 
 
 def managed(db, actor, identity_id, need_account=True):
@@ -192,22 +205,29 @@ def session_command(db, actor, command, settings):
     value = s.SessionSettingsInput.model_validate(command.payload)
     department = db.get(m.Department, actor.department_id)
     expected(department, command.expected_revision)
+    agent_limits = {key: getattr(value, key) if key in value.model_fields_set else getattr(department, key)
+                    for key in ("agent_idle_days", "agent_max_days")}
     # Validate the effective pair too: inherited values must still fit when both timeouts are finite.
     s.DeploymentSessionSettingsInput(
         idle_minutes=value.idle_minutes if value.idle_minutes is not None else settings.session_idle_minutes,
         max_hours=value.max_hours if value.max_hours is not None else settings.session_hours,
-        idle_unlimited=value.idle_unlimited, max_unlimited=value.max_unlimited)
+        idle_unlimited=value.idle_unlimited, max_unlimited=value.max_unlimited,
+        **{key: val if val is not None else getattr(settings, key) for key, val in agent_limits.items()})
     previous = {"idle_minutes": department.session_idle_minutes, "max_hours": department.session_max_hours,
-                "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited}
+                "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited,
+                **{key: getattr(department, key) for key in agent_limits}}
     old_limits = session_limits(department, settings)
-    if (department.session_idle_minutes, department.session_max_hours,
-        department.session_idle_unlimited, department.session_max_unlimited) != (
-            value.idle_minutes, value.max_hours, value.idle_unlimited, value.max_unlimited):
+    browser_changed = any(getattr(value, key) != previous[key]
+                          for key in ("idle_minutes", "max_hours", "idle_unlimited", "max_unlimited"))
+    if browser_changed or any(previous[key] != val for key, val in agent_limits.items()):
+        for key, val in agent_limits.items():
+            setattr(department, key, val)
         department.session_idle_minutes, department.session_max_hours = value.idle_minutes, value.max_hours
         department.session_idle_unlimited, department.session_max_unlimited = value.idle_unlimited, value.max_unlimited
         department.revision += 1
-        reconcile_session_limits(db, department.id, old_limits, session_limits(department, settings))
-        history(db, actor, "department_sessions", department, value.reason)
+        if browser_changed:
+            reconcile_session_limits(db, department.id, old_limits, session_limits(department, settings))
+        history(db, actor, POLICY_HISTORY if browser_changed else "department_agent_sessions", department, value.reason)
     return {"department": record(department), "sessions": session_view(department, settings),
             "previous": previous}
 
@@ -215,13 +235,20 @@ def session_command(db, actor, command, settings):
 def session_view(department, settings):
     from apps.api.settings import new_department_session_limits
     defaults = new_department_session_limits()
-    return {"idle_minutes": department.session_idle_minutes if department.session_idle_minutes is not None else settings.session_idle_minutes,
+    from .agent_tokens import grant_limits
+    idle_days, max_days = grant_limits(department, settings)
+    return {"agent_idle_days": idle_days, "agent_max_days": max_days,
+            "agent_limits": s.AGENT_GRANT_LIMITS,
+            "idle_minutes": department.session_idle_minutes if department.session_idle_minutes is not None else settings.session_idle_minutes,
             "max_hours": department.session_max_hours if department.session_max_hours is not None else settings.session_hours,
             "idle_unlimited": department.session_idle_unlimited, "max_unlimited": department.session_max_unlimited,
             "inherited": {"idle_minutes": department.session_idle_minutes is None,
-                          "max_hours": department.session_max_hours is None},
+                          "max_hours": department.session_max_hours is None,
+                          "agent_idle_days": department.agent_idle_days is None,
+                          "agent_max_days": department.agent_max_days is None},
             "defaults": {"idle_minutes": defaults["session_idle_minutes"] if defaults["session_idle_minutes"] is not None
-                                          else settings.session_idle_minutes, "max_hours": defaults["session_max_hours"]},
+                                          else settings.session_idle_minutes, "max_hours": defaults["session_max_hours"],
+                         "agent_idle_days": settings.agent_idle_days, "agent_max_days": settings.agent_max_days},
             "limits": s.SESSION_LIMITS}
 
 

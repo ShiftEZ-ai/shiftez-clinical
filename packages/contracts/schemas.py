@@ -35,11 +35,18 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
+DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_TIMEOUT_MESSAGES = {
+    COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
+    DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+}
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'CATALOGUE_BUSY': 'definite',
-    'COMMAND_WRITE_TIMEOUT': 'unknown',
+    COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',
+    DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
@@ -88,6 +95,8 @@ WorkspacePart = Literal['shifts', 'validation']
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
 
+
+PeopleCatalogueScope = Literal['active', 'department', 'organisation']
 
 # Every catalogue reader must declare its audience; unknown kinds never default open.
 CATALOGUE_READS: dict[str, dict[str, str]] = {
@@ -302,6 +311,9 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
+    # change it has already received in the write reply.
+    command: str | None = None
 
 
 class LivePulse(Schema):
@@ -1829,6 +1841,13 @@ class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
 
 
+class CalendarFeedChangeInput(Schema):
+    # Explicit null means the control was offered before any subscription existed.
+    expected_feed_id: ID | None
+    # The linked person the reader saw; required with the guard (a payload without either keeps the old behaviour).
+    expected_person_id: ID
+
+
 CONTENT_PAGE_SIZE = 200
 
 
@@ -2320,6 +2339,7 @@ class DepartmentCreatePreview(Schema):
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
+    agent_access_enabled: bool | None = Field(default=None, strict=True)
     autoschedule_animation: AutoscheduleAnimationSettings | None = None
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
@@ -3091,6 +3111,9 @@ DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
+ParticipationKind = Literal["staff", "trainee", "supervisor"]
+
+
 def _ordered_unique_weekdays(days):
     if len(days) != len(set(days)):
         raise ValueError('Proration weekdays must be unique')
@@ -3119,7 +3142,7 @@ class BlockQuota(Schema):
     target_amount: float | None = Field(default=None, ge=0, le=100000)
     target_strength: Strength | None = None  # empty: the rule's strength
     assignment_type_ids: list[ID] = Field(default_factory=list, max_length=32)
-    participation: list[Literal["staff", "trainee", "supervisor"]] = Field(default_factory=list, max_length=3)
+    participation: list[ParticipationKind] = Field(default_factory=list, max_length=3)
     overtime: Literal["include", "exclude", "only"] = "include"
     window_days: int | None = Field(default=None, ge=1, le=BLOCK_QUOTA_MAX_DAYS, strict=True)
     # rolling: every run of window_days in a row; fixed: back-to-back blocks of window_days from starts_on;
@@ -3448,7 +3471,8 @@ class BalanceGoal(Schema):
     ends_on: date | None = None
     # equal_share: pro rata to days available in the department; target: an amount each (or per person);
     # min_per_pair: at least `amount` with each partner; max_min: lift whoever is furthest below their share.
-    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread'] = 'equal_share'
+    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread', 'least_used_lead'] = Field(
+        default='equal_share', json_schema_extra={'x-choice-metrics': {'least_used_lead': ['lead_turns']}})
     amount: float | None = Field(default=None, ge=0, le=100000)
     person_amounts: dict[ID, float] = Field(default_factory=dict, max_length=500)
     share_by: BalanceShareBy = Field(default='available_days',
@@ -3475,6 +3499,8 @@ class BalanceGoal(Schema):
     @model_validator(mode='after')
     def coherent(self, info: ValidationInfo):
         _balance_share_metric(self.metric, self.share_by)
+        if self.aim == 'least_used_lead' and self.metric != 'lead_turns':
+            raise ValueError('Prefer the lead with fewer turns is only available for Lead turns')
         if (self.metric == 'workload') != (self.aim == 'workload_spread'):
             raise ValueError('Workload uses the workload spread aim, and only workload does')
         if self.metric == 'workload' and self.period != 'rota':
@@ -5150,6 +5176,12 @@ class RuleLineReplacement(Schema):
 class RuleCatalogueInForceEntry(Schema):
     also_in_force: list[RuleInForce]
     line_replaces: dict[ID, list[RuleLineReplacement]] = Field(default_factory=dict)
+    applied_strengths: dict[ID, dict[str, list[Level] | None]] = Field(default_factory=dict,
+        description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
+
+
+class RuleCatalogueCheckContext(Schema):
+    day: date | None = None
 
 
 class RuleCatalogueCounts(Schema):
@@ -5355,7 +5387,7 @@ class WorkspaceInput(Schema):
 
 class ParticipationInterval(InstantInterval):
     fixed: bool = False
-    participation: Literal["staff", "trainee", "supervisor"] = "staff"
+    participation: ParticipationKind = "staff"
     overtime: bool = False
     supervisor_person_id: ID | None = None
     team_lead: bool = False
@@ -6901,12 +6933,19 @@ SESSION_LIMITS = {"idle_minutes": {"min": SESSION_IDLE_MINUTES_MIN, "max": SESSI
                   "max_hours": {"min": SESSION_MAX_HOURS_MIN, "max": SESSION_DURATION_MAX_HOURS}}
 
 
+AGENT_GRANT_DEFAULTS = {"idle_days": 14, "max_days": 90}
+AGENT_GRANT_LIMITS = {"min": 1, "max": 3650}
+AgentGrantDays = Annotated[int, Field(ge=AGENT_GRANT_LIMITS["min"], le=AGENT_GRANT_LIMITS["max"], strict=True)]
+
+
 class SessionSettingsInput(Schema):
     """Numeric overrides use admin minimums; null retains deployment inheritance."""
     idle_minutes: int | None = Field(ge=SESSION_IDLE_MINUTES_MIN, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int | None = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
     idle_unlimited: bool = Field(default=False, strict=True)
     max_unlimited: bool = Field(default=False, strict=True)
+    agent_idle_days: AgentGrantDays | None = None
+    agent_max_days: AgentGrantDays | None = None
     reason: Reason = "Session settings"
 
     @model_validator(mode="after")
@@ -6914,6 +6953,8 @@ class SessionSettingsInput(Schema):
         if not self.idle_unlimited and not self.max_unlimited and self.idle_minutes is not None \
                 and self.max_hours is not None and self.idle_minutes > self.max_hours * 60:
             raise ValueError("The idle timeout cannot be longer than the maximum session length")
+        if self.agent_idle_days is not None and self.agent_max_days is not None and self.agent_idle_days > self.agent_max_days:
+            raise ValueError("The agent idle timeout cannot be longer than the maximum connection length")
         return self
 
 
@@ -6921,6 +6962,42 @@ class DeploymentSessionSettingsInput(SessionSettingsInput):
     """Existing operator configuration permits 1–4 minute idle limits; admin overrides still start at five."""
     idle_minutes: int = Field(ge=1, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
     max_hours: int = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
+
+
+class AgentConsentDetails(Schema):
+    client_name: str
+    client_host: str | None
+    redirect_host: str
+    redirect_loopback: bool
+    scopes: list[str]
+    department_name: str
+    display_name: str
+
+
+class AgentConsentDecision(Schema):
+    allow: bool = Field(strict=True)
+
+
+class AgentConsentResult(Schema):
+    redirect_to: str
+
+
+class AgentGrantRow(Schema):
+    id: ID
+    revision: int
+    person_id: ID
+    display_name: str
+    client_name: str
+    client_host: str | None
+    scopes: list[str]
+    connected_at: datetime
+    last_used_at: datetime | None
+    can_revoke: bool
+
+
+class AgentGrantList(Schema):
+    enabled: bool
+    grants: list[AgentGrantRow]
 
 
 class PasswordSet(Schema):
@@ -8123,6 +8200,7 @@ GENERATION_STOP_REASONS = {'optimal': 'proven best for these priorities', 'time_
 GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota': 'Minimum quotas',
     'desired': 'Desired cover', 'staffing_targets': 'Staffing targets', 'staffing': 'Requested work',
     'transition_protection': 'Protected duties',
+    'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}

@@ -10,7 +10,7 @@ import {measureWords} from './rule_catalogue.js';
 
 /** Why someone is ruled out, keyed by the contract's typed codes (a new code fails the build here). */
 export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILABLE:'Recorded unavailability',RESTRICTION:'Active scheduling restriction',
-  ELIGIBILITY_MISSING:'Clinical eligibility missing',ELIGIBILITY_ENDED:'Clinical eligibility ended',MEMBERSHIP_MISSING:'Department membership missing',
+  ELIGIBILITY_MISSING:'Clinical eligibility missing',ELIGIBILITY_ENDED:'Clinical eligibility ended',MEMBERSHIP_MISSING:'No current rank (department membership missing)',
   RANK_NOT_ALLOWED:'Rank not permitted',PERSON_INACTIVE:'Employee inactive',EXTERNAL_ROTATION:'External rotation',CAPABILITY_NOT_GRANTED:'Required clinical capability missing',
   DUTY_NOT_EDITABLE:'Duty is protected',USUAL_ASSIGNEES_FIXED:'Usual people are fixed on this duty',OVERTIME_NOT_ALLOWED:'Overtime not allowed',
   OUTSIDE_GENERATION_POPULATION:'Not in the people chosen for this run',SUPERVISION_UNAVAILABLE:TEAM_PROBLEM_WORDS.needs};
