@@ -71,7 +71,7 @@ def proposal_guard_matches(result, version, guard):
     return snapshot_hash(proposal_body(result)) == expected
 
 
-def prepare(db, actor, command):
+def prepare(db, actor, command, *, full_check=False):
     value = s.GenerationApply.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     job, version = load_apply_job(db, actor, value.job_id)
@@ -131,7 +131,8 @@ def prepare(db, actor, command):
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     subset_search_percent = settings.proposal_subset_search_percent
     quality_limits = allocation_quality_limits(current)
-    if not quality_limits and not population_changed and not workspace.base_publication_id and planning.background_checks_available(db):
+    if (not full_check and not quality_limits and not population_changed
+            and not workspace.base_publication_id and planning.background_checks_available(db)):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -193,13 +194,17 @@ def prepare(db, actor, command):
             'current_stamp': stamp, 'overlap_flags': flags, 'summary_cache': summary_cache}
 
 
+def require_context_link(earlier, later, hint):
+    require(later.status == 'draft' and later.archived_at is None
+            and hint.get('context_draft', {}).get('id') == earlier.id,
+            'INVALID_CONTEXT_DRAFT', 'Choose a later draft that uses this earlier draft as context', 409)
+
+
 def continuation_drafts(db, actor, value):
     earlier = draft(db, actor, value.proposal.workspace_id, value.earlier_revision)
     later = scoped(db, m.Workspace, value.later_workspace_id, actor)
     expected(later, value.later_revision)
-    require(later.status == 'draft' and later.archived_at is None
-            and context_draft_hint(db, later).get('context_draft', {}).get('id') == earlier.id,
-            'INVALID_CONTEXT_DRAFT', 'Choose a later draft that uses this earlier draft as context', 409)
+    require_context_link(earlier, later, context_draft_hint(db, later))
     return earlier, later
 
 
@@ -211,10 +216,11 @@ def continuation_currency(db, actor, earlier, later, job_id):
     return preparation_stamp(db, earlier), preparation_stamp(db, later), job.revision
 
 
-def prepare_continuation(db, actor, value):
+def prepare_continuation(db, actor, value, *, plan=None):
     earlier, later = continuation_drafts(db, actor, value)
-    plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
-                                       payload=value.proposal.model_dump(mode='json')))
+    if plan is None:
+        plan = prepare(db, actor, s.Command(kind='generation.apply', expected_revision=value.earlier_revision,
+                                           payload=value.proposal.model_dump(mode='json')))
     receipt = plan['receipt']
     require(receipt['status'] != 'allocation_quality_held', 'ALLOCATION_QUALITY_HELD',
             'The selected changes could not pass an advisory quota limit on the earlier draft', 409,
@@ -238,13 +244,16 @@ def require_current_continuation(db, actor, value, before):
             'STALE_INPUTS', 'The proposal or scheduling inputs changed during the check', 409)
 
 
-def solve_continuation(data):
+def solve_continuation(data, *, cancelled=None, budget_seconds=None):
     from packages.domain.cp_sat import generate
     from .jobs import FEASIBILITY_CHECK_SECONDS
 
-    deadline = monotonic() + FEASIBILITY_CHECK_SECONDS
-    result = generate(data, FEASIBILITY_CHECK_SECONDS, workers=1, feasibility_only=True,
-                      cancelled=lambda: monotonic() >= deadline)
+    budget = FEASIBILITY_CHECK_SECONDS if budget_seconds is None else budget_seconds
+    if budget <= 0:
+        return 'inconclusive', 'UNKNOWN'
+    deadline = monotonic() + budget
+    result = generate(data, budget, workers=1, feasibility_only=True,
+                      cancelled=lambda: monotonic() >= deadline or (cancelled is not None and cancelled()))
     validation = result.get('validation') or {}
     status = 'inconclusive'
     if result['status'] == 'requirements_conflict':
@@ -252,4 +261,5 @@ def solve_continuation(data):
     elif (result['status'] == 'candidate_feasible' and validation.get('valid') is True
           and (validation.get('quota_report') or {}).get('complete', True)):
         status = 'feasible'
-    return status, result['solver_status']
+    from packages.domain.generation_outcome import solver_status
+    return status, solver_status(result)
