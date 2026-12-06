@@ -3438,6 +3438,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .request-wish-summary:not([hidden]){display:contents}
 .wish-day.today .wish-date{color:var(--accent-text);font-weight:700}
 .wish-date{font-size:12px;color:var(--muted)}
+.wish-day.settled .wish-date{display:flex;align-items:center;justify-content:space-between}.wish-day.settled .icon{width:12px;height:12px}
 .wish-chip{font-size:11px;line-height:1.3;padding:1px 5px;border-radius:5px;background:var(--violet-bg);color:var(--violet-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wish-chip.prefer_on,.wish-chip.prefer_shift_type{background:var(--accent-soft);color:var(--accent-text)}
 .wish-chip.granted{box-shadow:inset 0 0 0 1px var(--ok-text)}
