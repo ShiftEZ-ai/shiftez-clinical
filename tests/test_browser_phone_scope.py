@@ -254,8 +254,10 @@ def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser,
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_every_desktop_only_route_shows_the_notice_and_leads_home(browser, live_server, h, theme):
-    identity(h, 'coordinator_staff', ['coordinator', 'staff'], h.seed['people'][0])
-    context, page = phone(browser, live_server, 'coordinator_staff', theme)
+    # Include admin so the account is permitted to open every desktop-only route (including access/people);
+    # S-32 refuses role-restricted tabs with Restricted page before the phone desktop notice.
+    identity(h, 'admin_coordinator_staff', ['admin', 'coordinator', 'staff'], h.seed['people'][0])
+    context, page = phone(browser, live_server, 'admin_coordinator_staff', theme)
     try:
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
