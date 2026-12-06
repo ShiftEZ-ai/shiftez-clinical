@@ -70,7 +70,7 @@ class UICoverage:
 @cache
 def init_script(record):
     source = (INIT.parents[1] / 'apps/web/src/dom.ts').read_text(encoding='utf-8')
-    phone_query = re.search(r"const phoneMedia=.*?matchMedia\('([^']+)'\)", source)
+    phone_query = re.search(r"const phoneMedia=[^}]*?matchMedia\('([^']+)'\)", source)
     assert phone_query, 'Read the client phone breakpoint from dom.ts'
     options = {'record': record, 'phoneQuery': phone_query[1], 'desktopWidth': DESKTOP_WIDTH, 'phoneWidth': PHONE_WIDTH}
     return f"({INIT.read_text(encoding='utf-8')})({json.dumps(options)})"
