@@ -254,17 +254,28 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+@pytest.mark.parametrize(("seconds", "cap", "smaller_count", "expected"), [
+    ({"a": 100, "b": 100, "c": 100}, 2, 2, 2),
+    ({"a": 360, "b": 10, "c": 10}, 4, 2, 2),
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 3),
+])
+def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(monkeypatch, seconds, cap, smaller_count, expected):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    shards = duration_shards(list(seconds), seconds, cap, smaller_count)
+    assert len(shards) == expected
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
+
+
 @pytest.mark.parametrize(("seconds", "cap", "smaller_count", "workers", "expected"), [
-    ({"a": 100, "b": 100, "c": 100}, 2, 2, 1, 2),
-    ({"a": 360, "b": 10, "c": 10}, 4, 2, 1, 2),
     ({"a": 240, "b": 240, "c": 240}, 4, 2, 2, 3),
     ({"a": 240, "b": 240, "c": 240}, 4, 2, 4, 2),
     ({"a": 240, "b": 240, "c": 240}, 4, 2, 8, 1),
     ({"a": 1021, "b": 100, "c": 100, "d": 100}, 4, 1, 4, 3),
     ({"a": 500, "b": 500, "c": 500, "d": 500}, 2, 2, 4, 2),
 ])
-def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(
-        monkeypatch, seconds, cap, smaller_count, workers, expected):
+def test_duration_shards_accounts_for_pytest_workers(monkeypatch, seconds, cap, smaller_count, workers, expected):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     from trusted_ci import duration_shards
 
@@ -272,6 +283,15 @@ def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(
     assert len(shards) == expected
     assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
     assert max(row["expected_seconds"] for row in shards) >= max(seconds.values())
+
+
+@pytest.mark.parametrize("workers", [0, False, -1, "4"])
+def test_duration_shards_rejects_invalid_worker_count(monkeypatch, workers):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    with pytest.raises(ValueError, match="^Worker count must be a positive integer$"):
+        duration_shards(["a"], {"a": 100}, 2, 2, workers=workers)
 
 
 @pytest.mark.parametrize(("width", "emitted"), [(140, True), (141, False), (220, False)])
@@ -297,7 +317,7 @@ def test_plan_output_bounds_affected_units_in_combined_needs_json(monkeypatch, t
     "removal", "append", "browser-only", "owned-change", "unowned-change", "protected-change", "full-label",
     "no-removal", "addition", "expiry-edit", "reencoded-row", "reordered-registry", "invalid-base", "invalid-head",
     "unreadable-head", "missing-target", "ledger-only", "ledger-pruned", "ledger-unmatched", "ledger-invalid",
-    "ledger-reencoded", "ledger-reordered",
+    "ledger-reencoded", "ledger-reordered", "missing-browser-target",
 ])
 def test_pr_unit_scopes_only_proven_quarantine_removals(monkeypatch, case):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
@@ -338,6 +358,8 @@ def test_pr_unit_scopes_only_proven_quarantine_removals(monkeypatch, case):
         changed.remove(QUARANTINE)
     if case == "missing-target":
         files.remove(unit)
+    if case == "missing-browser-target":
+        files.remove(browser)
     after = {"browser-only": before[:1] + after, "no-removal": before, "ledger-only": before,
              "addition": [*after, row("tests/test_other.py::test_new")],
              "expiry-edit": [{**after[0], "expires": "2000-01-03"}, *after[1:]],
@@ -381,6 +403,28 @@ def test_pr_unit_scopes_only_proven_quarantine_removals(monkeypatch, case):
         assert selected == expected
     else:
         assert selected == {path for path in files if not Path(path).name.startswith("test_browser")}
+
+
+@pytest.mark.parametrize(("blocker", "reason"), [(True, "baseline: reviewed"), (False, "unstable: reviewed")])
+def test_quarantine_removal_falls_back_when_policy_refuses_the_retirement(monkeypatch, blocker, reason):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED
+
+    test_file = "tests/test_retired_unit.py"
+    node = test_file + "::test_recovered"
+    entry = {"nodeid": node, "reason": reason, "owner": "maintainers", "issue": 1,
+             "blocker": blocker, "added": "2000-01-01", "expires": "2000-01-02"}
+    revisions = {"base": {QUARANTINE: [entry], QUARANTINE_RETIRED: []},
+                 "candidate": {QUARANTINE: [], QUARANTINE_RETIRED: [node]}}
+    monkeypatch.setattr(trusted_ci.policy, "read_file",
+                        lambda revision, path: json.dumps(revisions[revision][path]).encode())
+
+    assert trusted_ci.quarantine_removal_files("base", "candidate") is None
+    files = trusted_ci.PR_SMOKE | trusted_ci.QUARANTINE_GUARDS | {test_file, "tests/test_unrelated.py"}
+    selected = trusted_ci.pr_unit_files({QUARANTINE, QUARANTINE_RETIRED}, files,
+                                        base="base", candidate="candidate", trusted_sha="base")
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
 
 
 @pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [

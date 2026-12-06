@@ -356,6 +356,8 @@ def verify_nightly_selection(plan, *, merge_group):
 
 
 def duration_shards(selected, seconds, count, smaller_count, *, workers=1):
+    if type(workers) is not int or workers < 1:
+        raise ValueError("Worker count must be a positive integer")
     if not selected:
         return []
     median = statistics.median(seconds.values())
