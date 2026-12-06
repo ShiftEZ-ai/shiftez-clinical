@@ -4,8 +4,8 @@ while in flight, and Opening hours still sees boot's services without a calendar
 import json
 import subprocess
 
-BOOT = {'_versions': {'locations': 'a', 'services': 'b', 'assignment_types': 'c', 'categories': 'd', 'people': 'e'},
-        'locations': [{'id': 'l1'}], 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}], 'people': [{'id': 'p1'}],
+BOOT = {'_versions': {'location_types': 'lt', 'locations': 'a', 'services': 'b', 'assignment_types': 'c', 'categories': 'd', 'people': 'e'},
+        'location_types': [{'id': 'lt1'}], 'locations': [{'id': 'l1'}], 'assignment_types': [{'id': 't1'}], 'categories': [{'id': 'c1'}], 'people': [{'id': 'p1'}],
         'services': [{'id': 's1', 'calendar_id': 'cal1'}, {'id': 's2', 'calendar_id': None}]}
 
 
@@ -31,12 +31,20 @@ def test_one_counts_read_for_the_deferred_steps_shared_while_in_flight(client_mo
     assert 'include=operating_calendars' in got['asked'][0] and 'include=policies' in got['asked'][0]
     assert 'include=services' not in got['asked'][0]
     steps = {s[0]: s[1:] for s in got['steps']}
+    assert [s[0] for s in got['steps'][:3]] == ['location_types', 'locations', 'services']
     # One calendar exists but s2 has none: Opening hours is not done (boot's services answer it exactly).
     assert steps['hours'] == [1, False]
-    assert steps['rules'] == [3, True] and steps['types'] == [1, True]
+    assert steps['rules'] == [3, True] and steps['types'] == [1, True] and steps['location_types'] == [1, True]
     assert got['words'] == ''
 
 
 def test_missing_duty_types_are_said_from_the_boot_lists(client_modules):
     got = run(client_modules, {**BOOT, 'assignment_types': []}, "Promise.resolve({words:m.missingSetupWords(ctx),asked})")
     assert got == {'words': 'No duty types yet', 'asked': []}
+
+
+def test_missing_location_types_and_services_are_said_from_the_boot_lists(client_modules):
+    no_types = run(client_modules, {**BOOT, 'location_types': []}, "Promise.resolve({words:m.missingSetupWords(ctx),asked})")
+    assert no_types == {'words': 'No location types yet', 'asked': []}
+    no_services = run(client_modules, {**BOOT, 'services': []}, "Promise.resolve({words:m.missingSetupWords(ctx),asked})")
+    assert no_services == {'words': 'No services yet', 'asked': []}
