@@ -24,6 +24,7 @@ import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,defaultRota,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {orderPublishedVersions,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -3890,7 +3891,7 @@ function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTML
     // An amendment is planner editing, which stays on the desktop; a phone changes a duty through Replace… and Mark absent.
     {label:'Change a published rota…',glyph:'edit',run:()=>void changePublished(),may:mayAmend,phone:false},
     {label:CLOSE_AWAY_LABEL+'…',glyph:'close',run:()=>undefined,may:mayAmend,phone:false,disabledReason:CLOSE_AWAY_PUBLISHED},
-    {label:'Published versions…',glyph:'history',run:()=>void publishedVersions(),may:may('publications.read_team'),phone:true}];
+    {label:'Published versions…',glyph:'history',run:()=>void publishedVersions().catch(reportError),may:may('publications.read_team'),phone:true}];
   return tools.filter(t=>t.may&&(t.phone||desktopNow())).map(t=>{
     const control=item(t.label,t.glyph,t.run);
     return t.disabledReason?notYet(control,t.disabledReason):control;
@@ -3943,16 +3944,25 @@ async function changePublished(){
   workspaceForm(ctx(),{...p,name:p.name});
 }
 async function publishedVersions(){
-  const list:Row[]=(await get<{publications:Row[]}>('/api/publications')).publications;
+  const list=(await get<{publications:(Row&PublishedVersionRow)[]}>('/api/publications')).publications;
+  const today=departmentToday();
+  const focusDay=view==='schedule'?(schedView==='year'?pickedDay||planDay:planDay):'';
+  const displayedDays=view==='schedule'&&planDay?(schedView==='year'?[focusDay]:periodNow(planDay,me!.organisation.week_start).days):undefined;
+  const ordered=orderPublishedVersions(list,{today,displayedDays,displayedDay:focusDay||undefined,activePublicationId:sourcePublication||undefined});
   dockPanel({key:'published-versions',title:'Published versions',sub:'Each change to a published rota is a new version; earlier ones stay readable.',build:({body,close})=>{
     // A list of versions in the docked panel (DESIGN: lists are panels, not modals); each opens its version.
-    body.append(list.length?el('ul',{class:'dock-list','aria-label':'Published versions'},...list.map(p=>{
-      const b=el('button',{type:'button',class:'menu-item'},el('span',{class:'issue-text'},el('strong',{},`${p.name} · version ${p.sequence}`),el('small',{},`${formatDate(p.starts_on,zone())} – ${formatDate(lastIncludedDate(p.effective_until||p.ends_on),zone())} · ${p.current?'current':'superseded'}`)),badge(p.current?'Current':'Superseded',p.current?'ok':''));
+    body.append(ordered.length?el('ul',{class:'dock-list pub-versions','aria-label':'Published versions'},...ordered.map(item=>{
+      const p=item.publication;
+      const periodText=publishedVersionPeriod(p,zone());
+      const meta=item.contextLabel?`${periodText} · ${item.contextLabel}`:periodText;
+      const b=el('button',{type:'button',class:'menu-item pub-version-item','data-publication-id':p.id,'data-rota-group':item.groupId,'data-period-match':item.match},
+        el('span',{class:'issue-text'},el('strong',{},`${item.rotaName} · version ${p.sequence}`),el('small',{},meta)),
+        badge(item.badgeLabel,item.badgeTone,'pub-version-badge'));
       b.addEventListener('click',()=>{close();planDay=String(p.starts_on);switchView('month');sourcePublication=p.current?'':p.id;workspaceId='';draftNone=true;void renderPage();});
       // A version that replaced another says what it changed, day by day (SR-35), without the audit log.
       const what=p.supersedes_id?el('button',{type:'button',class:'menu-item menu-sub'},icon('history'),el('span',{},`What changed in version ${p.sequence}`)):null;
       what?.addEventListener('click',()=>{void publicationChanges(p).catch(reportError);});  // opens within: Back to the list
-      return el('li',{},b,what);})):empty('Nothing published yet','Published rotas and their versions appear here.',null,'history'));
+      return el('li',{class:item.isGroupStart&&item.groupIndex>0?'pub-version-group-start':undefined},b,what);})):empty('Nothing published yet','Published rotas and their versions appear here.',null,'history'));
   }});
 }
 async function publicationChanges(p:Row){
