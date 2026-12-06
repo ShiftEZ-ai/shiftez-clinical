@@ -720,10 +720,10 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertIn('python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/trusted_ci.py" run', run)
 
     def test_pipeline_limits_follow_hosted_measurements(self):
-        # The bootstrap balancing inputs stay fixed. Job limits use the separate hosted timing sample.
+        # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [44114266718, 44131154009])
+        self.assertCountEqual(source_runs, [47207812846, 47210019795])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
