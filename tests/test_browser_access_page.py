@@ -83,6 +83,7 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
     target = identity(h, 'unlinked_access_staff', ['staff'])
     name = 'Fictional unlinked_access_staff'
     _, person, _ = h.seed['people']
+    unranked = h.configure('people', {'display_name': 'Synthetic unranked staff'})['record']['id']
 
     def linked():
         return next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == target)['person_id']
@@ -92,7 +93,9 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
         page.get_by_role('button', name=re.compile('^More actions for ' + name)).first.click()
         page.get_by_role('menuitem', name='Link to a person', exact=True).click()
         dialog = page.get_by_role('dialog', name='Link a person to ' + name)
-        dialog.get_by_label('Their staff profile', exact=True).select_option(person)
+        picker = dialog.get_by_label('Their staff profile', exact=True)
+        expect(picker.locator(f'option[value="{unranked}"]')).to_have_count(0)
+        picker.select_option(person)
         dialog.get_by_label('Reason', exact=True).fill('Fictional invitation without a staff profile')
         dialog.get_by_role('button', name='Save', exact=True).click()
         expect(dialog).to_have_count(0)
@@ -104,6 +107,29 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
         assert linked() is None
         page.get_by_role('button', name=re.compile('^More actions for ' + name)).first.click()
         expect(page.get_by_role('menuitem', name='Link to a person', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_existing_unranked_sign_in_link_stays_selected_until_removed(browser, live_server, h):
+    person = h.configure('people', {'display_name': 'Synthetic unranked staff'})['record']['id']
+    target = identity(h, 'linked_access_staff', ['staff'], person=person)
+    name = 'Fictional linked_access_staff'
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'access/people')
+        page.get_by_role('button', name=re.compile('^More actions for ' + name)).first.click()
+        page.get_by_role('menuitem', name='Change linked person', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change the person linked to ' + name)
+        picker = dialog.get_by_label('Their staff profile', exact=True)
+        expect(picker).to_have_value(person)
+        expect(picker.locator(f'option[value="{person}"]')).to_be_disabled()
+        picker.select_option('')
+        dialog.get_by_label('Reason', exact=True).fill('Remove the fictional link')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        linked = next(i for i in h.get('admin', '/api/access')['identities'] if i['id'] == target)
+        assert linked['person_id'] is None
     finally:
         context.close()
 

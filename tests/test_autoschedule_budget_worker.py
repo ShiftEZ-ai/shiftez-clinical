@@ -374,10 +374,10 @@ def test_heartbeat_commits_a_pending_checkpoint(pg, monkeypatch):
     monkeypatch.setattr(worker, 'heartbeat', lambda *args, **kwargs: None)
 
     def tracked_checkpoint(db, claim, state, **kwargs):
-        result = checkpoint_job(db, claim, state, **kwargs)
-        if threading.get_ident() != main_thread and state.get('key') == 'heartbeat-checkpoint':
-            persisted.set()
-        return result
+        alive = checkpoint_job(db, claim, state, **kwargs)
+        if alive and threading.get_ident() != main_thread and state.get('key') == 'heartbeat-checkpoint':
+            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
+        return alive
 
     monkeypatch.setattr(worker, 'checkpoint_job', tracked_checkpoint)
 
@@ -655,7 +655,8 @@ def test_temporary_checkpoint_contention_keeps_solving_and_persists_pending_best
         if len(writes) == 1:
             raise DatabaseWriteTimeout()
         alive = checkpoint_job(db, claim, saved, **kwargs)
-        persisted.set()
+        if alive:
+            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
         return alive
 
     monkeypatch.setattr(worker, 'checkpoint_job', busy_once)
@@ -1001,8 +1002,9 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
 
     def capture_write(db, claim, state, **kwargs):
         alive = checkpoint_job(db, claim, state, **kwargs)
-        if alive and state.get('provisional') is True:
-            heartbeat_saved.set()
+        if alive and state.get('provisional') is True and state.get('result'):
+            # Completion reads through a separate transaction.
+            event.listen(db, 'after_commit', lambda _: heartbeat_saved.set(), once=True)
         return alive
 
     def generate_error(snapshot, *, checkpoint, **kwargs):
@@ -1020,8 +1022,9 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
                     'end': (datetime.fromisoformat(participant['start']) + timedelta(minutes=1)).isoformat()}}]}
             state = {**state, 'result': candidate}
             checkpoints.append(state)
+            heartbeat_saved.clear()
             checkpoint(state)
-            assert heartbeat_saved.wait(5)
+            assert heartbeat_saved.wait(5), 'Heartbeat did not commit the provisional checkpoint'
 
         result = generate(snapshot, 3, deterministic=True, checkpoint=capture_solution, **kwargs)
         terminal.append(result)
@@ -1261,15 +1264,18 @@ def test_lost_model_invalid_receipt_replays_search_after_a_confirmed_checkpoint(
     def committed(db, claim, state, **kwargs):
         alive = original(db, claim, state, **kwargs)
         if alive and state.get('provisional') is False and (state.get('result') or {}).get('checkpointed'):
-            durable.set()
+            event.listen(db, 'after_commit', lambda _: durable.set(), once=True)
         return alive
 
     def run(snapshot, *, checkpoint, **kwargs):
         def save(state):
+            if state.get('provisional') is not False or not (state.get('result') or {}).get('checkpointed'):
+                checkpoint(state)
+                return
+            durable.clear()
             checkpoint(state)
-            if state.get('provisional') is False and (state.get('result') or {}).get('checkpointed'):
-                confirmed.append(state['hint'])
-                assert durable.wait(5)
+            assert durable.wait(5), 'Heartbeat did not commit the confirmed checkpoint'
+            confirmed.append(state['hint'])
 
         result = generate(snapshot, 3, deterministic=True, checkpoint=save, **kwargs)
         assert result['status'] == 'model_invalid'

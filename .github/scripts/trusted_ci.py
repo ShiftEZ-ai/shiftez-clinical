@@ -48,9 +48,10 @@ TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 def settings(*, plan=None):
     data = policy.decode((TRUSTED / "ci/bootstrap-settings.json").read_bytes())
     group_shards = data.pop("merge_group_shards", None)
-    if (set(data) != {"schema", "unit_shards", "browser_shards", "unstable_limit", "unstable_issue",
-                     "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
-            or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))):
+    if (set(data) != {"schema", "unit_shards", "browser_shards", "unit_workers", "browser_workers",
+                     "unstable_limit", "unstable_issue", "unstable_expires_on", "cleanup_issue"} or data["schema"] != 1
+            or any(type(data[k]) is not int or data[k] < 1 for k in ("unit_shards", "browser_shards", "unstable_limit"))
+            or any(type(data[k]) is not int or not 1 <= data[k] <= 8 for k in ("unit_workers", "browser_workers"))):
         raise ValueError("Protected bootstrap configuration is invalid")
     if group_shards is not None:
         if (not isinstance(group_shards, dict) or set(group_shards) != {"unit_shards", "browser_shards"}
@@ -206,7 +207,7 @@ def pr_required_files(changed, files, *, exact_base=False):
     return required
 
 
-def affected_files(changed, files, *, exact_base=False):
+def affected_files(changed, files, *, exact_base=False, release_base=None):
     if not changed:
         return None
     required = pr_required_files(changed, files, exact_base=exact_base)
@@ -214,8 +215,21 @@ def affected_files(changed, files, *, exact_base=False):
         print("PR test selection: FULL (the candidate inventory is missing a required test)")
         return None
     try:
-        selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-        owners = selector["direct_test_owners"](sorted(changed), files, direct_only=exact_base)
+        read_owners = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))["direct_test_owners"]
+        paths = sorted(changed)
+        if release_base is None:
+            owners = read_owners(paths, files, direct_only=exact_base)
+        else:
+            # Use a separate index and worktree so the verified base is read only as data.
+            with tempfile.TemporaryDirectory(prefix="ci-ownership-") as scratch:
+                root = Path(scratch) / "tree"
+                root.mkdir()
+                env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+                git = ["git", "--work-tree", str(root)]
+                subprocess.run([*git, "read-tree", "--no-sparse-checkout", release_base], env=env, check=True)
+                subprocess.run([*git, "checkout-index", "--all", "--prefix", str(root) + os.sep],
+                               env=env, check=True)
+                owners = read_owners(paths, files, root=root)
     except Exception as error:
         print(f"::warning::PR test selection: FULL (selector error: {type(error).__name__})")
         return None
@@ -325,7 +339,8 @@ def plan(base, measurement, *, pr_unit_only=False):
         event = policy.event()
         merge_base = policy.pr_test_base(event, candidate)
         branch = event["pull_request"]["base"]["ref"]
-        if branch == policy.default_branch(event) or policy.release_branch(branch):
+        default = policy.default_branch(event)
+        if branch == default or policy.release_branch(branch):
             base = merge_base
     if measurement:
         root = pinned_root()
@@ -360,7 +375,9 @@ def plan(base, measurement, *, pr_unit_only=False):
             print(f"::warning::PR test selection: FULL (scope reader error: {type(error).__name__})")
             changed = None
         if changed is not None:
-            selected_files = affected_files(changed, set(files), exact_base=branch == policy.default_branch(event))
+            release_base = base if branch != default else None
+            selected_files = affected_files(changed, set(files), exact_base=branch == default,
+                                            release_base=release_base)
         if selected_files is not None:
             print(f"PR test selection: {len(selected_files)} of {len(files)} test files")
     if selected_files is not None:
@@ -673,9 +690,7 @@ def main():
     shards = candidate["suites"][args.suite]["shards"]
     if type(args.shard) is not int or not 1 <= args.shard <= len(shards):
         raise ValueError("Invalid shard")
-    workers = os.getenv(f"CI_{args.suite.upper()}_WORKERS", "")
-    if not policy.re.fullmatch(r"[1-8]", workers):
-        workers = "4"
+    workers = str(settings()[args.suite + "_workers"])
     selected = shards[args.shard - 1]["files"]
     nightly_nodes = [node for node in candidate.get("nightly_nodes", []) if node.partition("::")[0] in selected]
     commands = [("junit.xml", selected, [])]
