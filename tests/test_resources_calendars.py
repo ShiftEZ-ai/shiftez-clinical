@@ -1,12 +1,16 @@
 """Independent calendar/capacity arithmetic plus migrated API/lifecycle evidence."""
 import copy
 from datetime import date
+import json
+import subprocess
 import uuid
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
+from packages.domain.finding_identity import finding_key
+from packages.domain.generation import citation_finding_key
 from packages.domain.resources import closed_intervals
 from packages.domain.time import aware
 from packages.domain.validation import evaluate
@@ -86,6 +90,88 @@ def test_closed_holiday_then_replacement_opening_changes_validation(h):
     definition=copy.deepcopy(cal['definition']);definition['overrides'][0]['windows']=[{'start_time':'08:00','end_time':'12:00'}]
     update(h,'operating_calendars',cal,definition=definition)
     result=h.lifecycle(result['workspace'],'validate');assert result['validation']['valid']
+
+
+def inherited_calendar(h, closure):
+    room_hours = [{'start_time': '08:00', 'end_time': '16:00'}]
+    room_calendar = calendar(h, week=[{'weekday': day, 'windows': room_hours} for day in (6, 0)])
+    parent_hours = [{'start_time': '08:00', 'end_time': '12:00'}]
+    definition = {'timezone': 'Asia/Riyadh', 'week': [{'weekday': 0, 'windows': parent_hours}]}
+    parent_name = 'Synthetic parent site'
+    expected = f'“{parent_name}” is closed on Sundays.'
+    if closure != 'omitted_weekday':
+        definition['week'].append({'weekday': 6, 'windows': [] if closure == 'weekly' else parent_hours})
+    if closure == 'override':
+        definition['overrides'] = [{'on': '2026-10-04', 'label': 'Shift handover maintenance', 'windows': []}]
+        expected = f'“{parent_name}” is closed for “Shift handover maintenance”.'
+    if closure == 'date_set':
+        dates = h.configure('date_sets', {'name': 'Synthetic holidays', 'entries': [
+            {'name': 'Synthetic holiday', 'first_day': '2026-10-04', 'last_day': '2026-10-04'}]})['record']
+        definition['date_set_rules'] = [{'date_set_id': dates['id'], 'windows': []}]
+        expected = f'“{parent_name}” is closed for “Synthetic holidays”.'
+    parent_calendar = calendar(h, name='Synthetic parent opening', definition=definition)
+    parent = update(h, 'locations', attach(h, parent_calendar), name=parent_name)
+    room = attach(h, room_calendar, location=1)
+    update(h, 'locations', room, parent_id=parent['id'])
+    return parent, expected
+
+
+@pytest.mark.parametrize('closure', ['weekly', 'omitted_weekday', 'override', 'date_set'])
+def test_inherited_calendar_closure_names_its_source(h, client_modules, closure):
+    parent, expected = inherited_calendar(h, closure)
+    closed = h.shift(h.workspace(), location=1)
+    workspace = closed['workspace']
+    findings = [f for f in closed['validation']['findings'] if f['code'] == 'CALENDAR_CLOSED']
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding['detail']['location_id'] == parent['id'] and finding['severity'] == 'error'
+    assert not closed['validation']['valid']
+    refusal = h.lifecycle(workspace, 'submit', status=422)['error']
+    assert refusal['code'] == 'VALIDATION_FAILED'
+    blocked, = refusal['details']['fix_list']['causes']
+    assert blocked['safety'] and not blocked['acknowledgeable']
+
+    next_day = h.shift(workspace, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', location=1)
+    assert [f['shift_id'] for f in next_day['validation']['findings'] if f['code'] == 'CALENDAR_CLOSED'] == [
+        finding['shift_id']]
+    path = f"/api/workspaces/{workspace['id']}/fix-list"
+    cause, = h.get('coordinator', path + '?view=lean')['causes']
+    assert cause['level'] == 'must'
+    full_cause, = h.get('coordinator', path)['causes']
+    evidence, = full_cause['evidence']
+
+    outside = h.shift(next_day['workspace'], '2026-10-05T12:00:00+03:00', '2026-10-05T16:00:00+03:00', location=1)
+    ordinary, = [f for f in outside['validation']['findings']
+                 if f['code'] == 'CALENDAR_CLOSED' and f['shift_id'] != finding['shift_id']]
+    data = h.snapshot(outside['workspace'])
+    original = copy.deepcopy(data)
+    assert not evaluate(data)['valid']
+    assert data == original
+    mixed, = h.get('coordinator', path + '?view=lean')['causes']
+
+    client = """
+    const [findingsModule, markerModule, raw] = process.argv.slice(1);
+    const {plainFindings} = await import(findingsModule);
+    const {findingIssue, issueLabel} = await import(markerModule);
+    const findings = JSON.parse(raw);
+    console.log(JSON.stringify(findings.map(finding => {
+      const plain = plainFindings(structuredClone(finding));
+      return [plain.message, issueLabel([findingIssue(finding)]), issueLabel([findingIssue(plain)])];
+    })));
+    """
+    result = subprocess.run(['node', '--input-type=module', '-e', client,
+        (client_modules / 'findings.js').as_uri(), (client_modules / 'issue_marker.js').as_uri(),
+        json.dumps([finding, ordinary])], capture_output=True, text=True, check=True, timeout=15)
+    assert [finding['message'], cause['sentence'], evidence['reason'], blocked['sentence']] == [expected] * 4
+    assert ordinary['message'] == 'The required interval is outside configured opening windows'
+    prior_finding = {**finding, 'message': ordinary['message']}
+    assert prior_finding.pop('display') == {'closed_days': ['2026-10-04']}
+    assert finding_key(prior_finding) == finding_key(finding)
+    assert citation_finding_key(prior_finding) == citation_finding_key(finding)
+    generic = 'The session is outside the opening hours'
+    assert expected in mixed['sentence'] and generic in mixed['sentence']
+    assert json.loads(result.stdout) == [[words, f'Must fix: {words}', f'Must fix: {words}']
+                                         for words in (expected, generic)]
 
 
 def test_unattached_closed_calendar_has_no_inert_global_authority(h):
@@ -190,6 +276,8 @@ def test_calendar_parent_intersection_and_overnight_midnight_exclusive(h):
     assert 'CALENDAR_CLOSED' in codes(changed)
     gaps=[f for f in changed['validation']['findings'] if f['code']=='CALENDAR_CLOSED']
     assert gaps[0]['start']=='2026-10-04T21:00:00+00:00'
+    assert gaps[0]['display'] == {'closed_days': ['2026-10-05']}
+    assert gaps[0]['message'] == f'“{parent["name"]}” is closed on Mondays.'
 
 
 @pytest.mark.parametrize('on,begin,end',[('2026-03-08','02:30','04:00'),('2026-11-01','01:30','04:00')])
