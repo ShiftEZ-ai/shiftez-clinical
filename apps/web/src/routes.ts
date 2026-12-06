@@ -1,4 +1,18 @@
 import {CAPABILITY} from './dom.js';
+import {recordCurrentRoute} from './feedback_context.js';
+
+/** The last hash the router handled. A different hash may have a hashchange still to come. */
+export let routeSeen='';
+export function rememberAddress(){routeSeen=location.hash;}
+
+/** Replacing an address keeps its history step unless the router assigns a new one. */
+export function writeAddress(url?:string|URL,{push=false,state}:{push?:boolean;state?:unknown}={}){
+  if(push)history.pushState(state??null,'',url);
+  else history.replaceState(state??history.state,'',url);
+  recordCurrentRoute();
+  if(url!==undefined)rememberAddress();
+}
+
 /** Addresses: one place that knows every page, its tabs and every old address (SSOT for redirects).
  * An address is `#page[/tab or record…][?query]`. Old pages that were merged redirect here, so bookmarks,
  * notification links, saved links and tests that use them keep working. */
