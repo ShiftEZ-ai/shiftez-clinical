@@ -13,7 +13,7 @@ def _approved(h, mutation):
     policy = None
     if mutation in {"rule", "adjustment", "exception"}:
         policy = h.policy({"kind": "max_duties", "maximum": 99, "window": "week"},
-                          severity="advisory", exception=mutation == "exception")
+                          severity="mandatory" if mutation == "rule" else "advisory", exception=mutation == "exception")
     workspace = h.shift(workspace)["workspace"]
     workspace = h.lifecycle(workspace, "submit")["workspace"]
     workspace = h.lifecycle(workspace, "approve", "approver")["workspace"]

@@ -559,7 +559,10 @@ def context_draft_hint(db, workspace):
     return hints.get(workspace.id, {}) if hints else {}
 
 
-def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
+REVIEW_CURRENCY_PROJECTION = 'review_currency'
+
+
+def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, review=False):
     """One shared acquisition per organisation for a visible batch; never authority across transactions.
 
     With `rebuild`, a rota it rejects is never rebuilt: it gets its current stored manifest or
@@ -577,9 +580,14 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         from .services.workspace_reads import stored_checks
         checks = stored_checks(db, workspaces)
     from .services.read_projections import cached as cached_reads, input_stamp, CANONICAL_AUDIENCE
+    kind = REVIEW_CURRENCY_PROJECTION if review else 'fingerprint'
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
     current_toolchain = digest(toolchain(quota_policy_limit()))
+
+    def currency(manifest):
+        return [manifest['token'], manifest['review_token']] if review else manifest['token']
+
     for workspace in workspaces:
         department = db.get(m.Department, workspace.department_id)
         org = db.get(m.Organisation, department.organisation_id)
@@ -593,8 +601,9 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
                 **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
-                ) and cached.get('components', {}).get('toolchain') == current_toolchain):
-            result[workspace.id] = cached['token']
+                ) and cached.get('components', {}).get('toolchain') == current_toolchain
+                and (not review or cached.get('review_token'))):
+            result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
     skipped = [wid for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)]
@@ -602,12 +611,14 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         # Collection reads must not rebuild many drafts per request; the worker warms these rows.
         C = m.WorkspaceReadProjection
         stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
-            C.audience == CANONICAL_AUDIENCE, C.kind == 'fingerprint')).all()
+            C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
         result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
         for wid in skipped:
             del pending[wid]
     def build(wid):
         workspace = pending[wid]
+        if review and (existing := db.info.get('read_snapshots', {}).get(wid)) is not None:
+            return currency(existing['input_manifest'])
         department = db.get(m.Department, workspace.department_id)
         org = db.get(m.Organisation, department.organisation_id)
         if org.id not in shared:
@@ -616,10 +627,10 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         # Only a single-rota check can reuse this payload; lists must release each full snapshot.
         if len(workspaces) == 1:
             db.info.setdefault('read_snapshots', {})[wid] = data
-        return data['fingerprint']
-    result.update(cached_reads(db, pending, 'fingerprint',
+        return currency(data['input_manifest']) if review else data['fingerprint']
+    result.update(cached_reads(db, pending, kind,
         {wid: input_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
-         for wid, workspace in pending.items()}, build))
+         for wid, workspace in pending.items()}, build, audience=CANONICAL_AUDIENCE if review else None))
     return result
 
 
@@ -1956,7 +1967,8 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result["score_context"] = score_context
     if include_manifest:
         from packages.domain.input_manifest import manifest
-        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources)
+        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources,
+            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
         result['fingerprint'] = result['input_manifest']['token']
     return result
 

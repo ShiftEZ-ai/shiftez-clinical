@@ -96,6 +96,7 @@ def assert_current_self_review_permission(h, monkeypatch):
     policy = h.command('solo', 'policy.create', {'name': 'Own rule', 'owner': 'Test', 'source': 'Test fixture',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 11}}})['record']
 
+    assert h.get('solo', '/api/workspaces/' + workspace['id'])['review_progress']['stale_inputs']
     assert not {'reviews', 'rules'} & counts().keys()
     grant_fields = {'identity_id': h.seed['identities']['solo'], 'starts_on': '2026-01-01',
                     'actions': ['rota.approve', 'rule.activate'], 'reason': 'Sole reviewer cover'}
