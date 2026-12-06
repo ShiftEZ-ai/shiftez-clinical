@@ -370,8 +370,8 @@ def test_line_numbers_agree_between_list_page_and_panel(browser, live_server, h)
         expect(next_btn).to_be_disabled()
 
         # Reordering the table while the panel stays open updates arrow states without losing the stored number.
-        max_col = main.get_by_role('columnheader', name='Max', exact=True)
-        max_col.get_by_role('button', name='Max', exact=True).click()
+        max_col = main.get_by_role('columnheader', name='Max (duties)', exact=True)
+        max_col.get_by_role('button', name='Max (duties)', exact=True).click()
         page.get_by_role('menu', name='Max column', exact=True).get_by_role('menuitemradio', name='Sort A → Z', exact=True).click()
         expect(max_col).to_have_attribute('aria-sort', 'ascending')
         expect(panel).to_contain_text('Line 1 of 2')

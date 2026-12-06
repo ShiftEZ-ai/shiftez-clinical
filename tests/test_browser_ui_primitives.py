@@ -373,11 +373,17 @@ def test_column_header_menu_and_then_by_save_with_the_view(browser, live_server,
         expect(page.get_by_role('button', name='Group: Current rank › Skills', exact=True)).to_be_visible()
         expect(page.locator('.dt-table tr.dt-subgroup').first).to_be_visible()
         # A group's box ticks its rows and rolls up to select-all.
-        # Its box draws the rows' square inside a 24 px target, clear of the group toggle beside it (#2270; WCAG 2.2 SC 2.5.8).
+        # Its box draws the rows' square inside a 24 px target, clear of the group toggle beside it (WCAG 2.2 SC 2.5.8),
+        # and aligns horizontally with both the header select-all box and data-row boxes (S-21).
         assert page.locator('tr.dt-group:not(.dt-subgroup)').first.evaluate(
             """r => {const box = r.querySelector('.bulk-check'), b = box.getBoundingClientRect(), hit = box.closest('.dt-check-hit').getBoundingClientRect();
-                const row = [...document.querySelectorAll('.dt-table tr[data-row] .bulk-check')].map(n => n.getBoundingClientRect()).find(x => x.width > 0), t = r.querySelector('.dt-group-toggle').getBoundingClientRect();
-                return b.width === row.width && b.height === row.height && hit.width >= 24 && hit.height >= 24 && t.left - hit.right >= 4;}""")
+                const table = r.closest('table');
+                const head = table.querySelector('thead th.dt-check .bulk-check').getBoundingClientRect();
+                const row = [...table.querySelectorAll('tbody tr[data-row] td.dt-check .bulk-check')].map(n => n.getBoundingClientRect()).find(x => x.width > 0), t = r.querySelector('.dt-group-toggle').getBoundingClientRect();
+                const cx = x => x.left + x.width / 2;
+                return b.width === row.width && b.height === row.height && hit.width >= 24 && hit.height >= 24 && t.left - hit.right >= 4
+                    && Math.abs(b.left - row.left) <= 1 && Math.abs(head.left - row.left) <= 1
+                    && Math.abs(cx(b) - cx(row)) <= 1 && Math.abs(cx(head) - cx(row)) <= 1;}""")
         page.locator('tr.dt-group:not(.dt-subgroup) .bulk-check').first.check()
         bar = page.get_by_role('toolbar', name='Bulk actions')
         expect(bar).to_contain_text('3 people selected')
@@ -558,5 +564,31 @@ def test_popover_entry_preserves_preceding_controls_and_unchecked_radio_fallback
             page.keyboard.press('Escape')
             expect(panel).to_have_count(0)
             expect(opener).to_be_focused()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 390])
+def test_search_placeholders_fit_without_clipping(browser, live_server, h, width):
+    """S-16: collection search placeholders fit inside their inputs at desktop and phone widths."""
+    context, page = signed_in(browser, live_server, width, 'light')
+    try:
+        for route in ('people', 'schedule/people/2026-10-12?edit=none', 'rules'):
+            navigate(page, route)
+            boxes = page.locator('#main input.dt-search:visible')
+            expect(boxes.first).to_be_visible()
+            clipped = boxes.evaluate_all("""inputs => {
+              const canvas = document.createElement('canvas').getContext('2d');
+              return inputs.flatMap(input => {
+                const ph = input.getAttribute('placeholder') || '';
+                if (!ph) return [];
+                const cs = getComputedStyle(input);
+                canvas.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+                const textW = canvas.measureText(ph).width;
+                const innerW = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+                return textW > innerW + 1 ? [{ph, textW: Math.round(textW), innerW: Math.round(innerW)}] : [];
+              });
+            }""")
+            assert not clipped, (width, route, clipped)
     finally:
         context.close()
