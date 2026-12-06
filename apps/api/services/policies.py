@@ -15,7 +15,7 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, weakens_safety_rules
+from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
@@ -152,7 +152,8 @@ def policy_versions(db, actor, rows):
         definition = row['definition']
         stored = definition.get('severity', 'mandatory')
         severity = effective_severity(definition['rule']['kind'], stored)
-        result.append({**row, 'approved_by_name': identities.get(approval_by, (None, None))[0],
+        result.append({**row, 'definition': trainee_place_editor_definition(definition),
+                       'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
                           if severity != stored else {})})
