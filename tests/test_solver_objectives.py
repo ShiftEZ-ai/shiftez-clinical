@@ -459,6 +459,95 @@ def test_stop_without_improvement_option_is_honoured(h, monkeypatch, seconds, ex
     assert GenerationOptions().stop_without_improvement_seconds == 10
 
 
+@pytest.mark.parametrize('infeasible', [True, False], ids=['confirmed-infeasible', 'watcher-timeout'])
+def test_fair_share_search_keeps_the_incumbent_and_reports_why_the_weighted_stage_stopped(h, monkeypatch, infeasible):
+    from threading import Event
+    from apps.api.serialization import job_detail_result
+    from packages.domain import solver_control
+
+    goal = h.policy({'kind': 'balance_goal', 'metric': 'hours', 'period': 'rota', 'share_by': 'equal',
+                     'tolerance_units': 0, 'tolerance_percent': 0}, severity='advisory')
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    data['people'] = {pid: data['people'][pid] for pid in h.seed['people'][:2]}
+    [shift] = data['shifts']
+    shift['type_snapshot']['definition']['requirements'][0]['maximum'] = 1
+    data['policies'] = [goal]
+    data['generation_options'] = {'shortlist_width': 0}
+    original = deepcopy(data)
+
+    elapsed, budget = 0.0, 10
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: elapsed)
+    control = solver_control.SolverControl()
+    solve, native_solve = control.solve, cp_model.CpSolver.solve
+    native_stop = cp_model.CpSolver.stop_search
+    weighted_solver, attempts, incumbent = None, [], []
+    interrupted = Event()
+
+    def solve_tier(solver, model, tier):
+        nonlocal weighted_solver
+        if control.fairness_plateau and isinstance(tier, int):
+            assert control.context['objective_names'][tier] == 'weighted' and control.context['candidates'] == 'all'
+            weighted_solver = solver
+            # The regular incumbent path skips presolve. Exercise its confirmation path as well.
+            solver.parameters.cp_model_presolve = infeasible
+            hint = model.proto.solution_hint
+            selected = {model.proto.variables[index].name for index, value in zip(hint.vars, hint.values) if value == 1}
+            incumbent.extend(pid for pid in data['people'] if f"{shift['id']}:{pid}" in selected)
+            assert len(incumbent) == 1
+        return solve(solver, model, tier)
+
+    def solve_native(solver, model, callback):
+        nonlocal elapsed
+        if solver is not weighted_solver:
+            return native_solve(solver, model, callback)
+        attempts.append(solver.parameters.cp_model_presolve)
+        synthetic = cp_model.CpModel()
+        if infeasible:
+            assert control.remaining() > 0 and not interrupted.is_set()
+            synthetic.add_bool_or([])
+            return native_solve(solver, synthetic, None)
+        native_solve(solver, synthetic, None)
+        elapsed += budget
+        assert interrupted.wait(5), 'The search watcher did not stop the weighted solve'
+        return cp_model.UNKNOWN
+
+    def stop_native(solver):
+        if solver is weighted_solver:
+            interrupted.set()
+        native_stop(solver)
+
+    monkeypatch.setattr(control, 'solve', solve_tier)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', solve_native)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', stop_native)
+    result = generate(data, budget, _control=control)
+    assert attempts == ([True, False] if infeasible else [False])
+    assert interrupted.is_set() is (not infeasible)
+    assert control.last_search['stop_reason'] == (None if infeasible else 'time_limit')
+    assert data == original
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert not result['removals']
+    assert [row['participant']['person_id'] for row in result['additions']] == incumbent
+
+    details = job_detail_result('generation', result)
+    weighted = next(row for row in details['objectives'] if row['name'] == 'weighted')
+    reason = 'failed' if infeasible else 'time_limit'
+    assert weighted['search_status'] == ('INFEASIBLE' if infeasible else 'UNKNOWN')
+    assert not weighted['proven_optimal']
+    assert weighted.get('solver_inconsistency', False) is infeasible
+    assert weighted['search']['stop_reason'] == details['fair_share_search']['stop_reason'] == reason
+    assert details['fair_share_search']['status'] == 'FEASIBLE'
+    assert details['search_stop']['reason'] == reason
+    warnings = details['warnings']
+    if infeasible:
+        [warning] = [w for w in warnings if 'Solver inconsistency' in w]
+        assert 'INFEASIBLE' in warning and 'The incumbent was kept' in warning
+        assert not any('time allowance' in w.lower() or 'more time' in w.lower() for w in warnings)
+    else:
+        assert 'Fair share search exhausted its time allowance; a better distribution may still exist.' in warnings
+        assert not any('Solver inconsistency' in w for w in warnings)
+
+
 @pytest.mark.parametrize('order', [
     ['balance', 'targets', 'preferences', 'changes'],
     ['balance', 'preferences', 'targets', 'changes'],

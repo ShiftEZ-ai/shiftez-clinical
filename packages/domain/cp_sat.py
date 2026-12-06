@@ -240,7 +240,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                               'slice_limit': 'time_limit'}.get(final_stop_reason, final_stop_reason)
         if search_stop_reason == 'optimal' and outcome['status'] != 'OPTIMAL':
             search_stop_reason = 'model_proven'
-        if search_stop_reason not in {'optimal', 'model_proven', 'time_limit', 'plateau', 'gap', 'score', 'clock', 'operator_stop'}:
+        if search_stop_reason not in {'optimal', 'model_proven', 'time_limit', 'plateau', 'gap', 'score', 'clock', 'operator_stop', 'failed'}:
             search_stop_reason = 'no_search' if not control.search_spent and not control.improvements_found else 'time_limit'
         search_stop_detail = result.get('message', '')
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
@@ -2938,6 +2938,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if status == cp_model.INFEASIBLE:
                     # The incumbent satisfies this tier's bound; infeasibility cannot be a proof.
                     outcome[tier]['solver_inconsistency'] = True
+                    if names[tier] == 'weighted' and fair_share_active and not shortlist:
+                        control.mark_stop('failed')
                     solver_warning(tier, 'infeasible_incumbent',
                         f'Solver inconsistency in {stage_label(names[tier])}: search reported INFEASIBLE despite a '
                         'feasible incumbent. The incumbent was kept; this stage has no optimality proof.')
@@ -2962,6 +2964,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                  'stopped_without_improvement': control.stalled, 'search_status': solver.status_name(status)}
             if attempted and control.fairness_plateau:
                 outcome[tier]['search'] = control.last_search
+                if outcome[tier].get('solver_inconsistency'):
+                    outcome[tier]['search'] = {**control.last_search, 'stop_reason': 'failed'}
             if feasibility_only:
                 break
             remaining = available_search()
