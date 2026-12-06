@@ -3,6 +3,7 @@ import copy
 from datetime import timedelta
 from random import Random
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from ortools.sat.python import cp_model
@@ -42,6 +43,146 @@ def synthetic_fill_tiers(monkeypatch, count):
             rows.append((f'fill:desired:synthetic-{index}', [cost], 0))
         return rows
     monkeypatch.setattr(FillPriority, 'objectives', objectives)
+
+
+@pytest.fixture
+def search_clock(monkeypatch):
+    elapsed = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: elapsed[0], thread_time=solver_control.time.thread_time)
+    monkeypatch.setattr(cp_sat, 'time', clock)
+    monkeypatch.setattr(solver_control, 'time', clock)
+    return elapsed
+
+
+@pytest.mark.parametrize('source', ['close', 'heartbeat'])
+def test_added_time_restarts_at_the_first_skipped_stage(h, monkeypatch, search_clock, source):
+    data = tier_loop_data(h)
+    synthetic_fill_tiers(monkeypatch, 2)
+    first_fill, second_fill = 'fill:desired:synthetic-0', 'fill:desired:synthetic-1'
+    original = SolverControl.solve
+    controls, searched, admitted, closed = [], [], [], []
+    extension = {}
+
+    def solve(control, solver, model, tier):
+        controls.append(control)
+        if tier is not None:
+            searched.append(control.context['objective_names'][tier])
+        return original(control, solver, model, tier)
+
+    def progress(update):
+        if update['stage'] != 'improving' or 'shared_validation_passed' in update:
+            return
+        name = update['objective_names'][update['tier']]
+        admitted.append(name)
+        if name == first_fill:
+            controls[-1].incumbent_latency_seconds = 20
+        if name == 'weighted' and source == 'heartbeat':
+            extension['minutes'] = 2
+
+    def close_search(extension_after, spent):
+        closed.append((extension_after, spent))
+        if source == 'close':
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 12, progress=progress, search_control=lambda: extension, close_search=close_search)
+    first_skip = admitted.index(first_fill)
+    assert admitted[first_skip:first_skip + 3] == [first_fill, second_fill, 'weighted']
+    assert searched[-3:] == [first_fill, second_fill, 'weighted']
+    assert closed == ([(12, 0)] if source == 'close' else [])
+    rows = {row['name']: row for row in result['objectives']}
+    assert all(rows[name]['search_status'] == 'OPTIMAL' for name in (first_fill, second_fill, 'weighted'))
+    assert result['validation']['valid'] and result['optimality_proven']
+
+
+@pytest.mark.parametrize('extend', [False, True])
+def test_exhausted_infeasibility_confirmation_checks_for_added_time(h, monkeypatch, search_clock, extend):
+    data = tier_loop_data(h)
+    solve, solve_once = SolverControl.solve, SolverControl._solve_once
+    presolve, closed = [], []
+    extension = {}
+
+    def solve_with_presolve(control, solver, model, tier):
+        if tier is not None and control.context['objective_names'][tier] == 'weighted':
+            solver.parameters.cp_model_presolve = True
+        return solve(control, solver, model, tier)
+
+    def return_infeasible(control, solver, model, tier, *, extend_slice=True):
+        if len(presolve) < 2 and tier is not None and control.context['objective_names'][tier] == 'weighted':
+            assert model.proto.solution_hint.vars
+            presolve.append(solver.parameters.cp_model_presolve)
+            control.search_spent += 5 if solver.parameters.cp_model_presolve else 55
+            return cp_model.INFEASIBLE
+        return solve_once(control, solver, model, tier, extend_slice=extend_slice)
+
+    def close_search(extension_after, spent):
+        closed.append((extension_after, spent))
+        if extend:
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve_with_presolve)
+    monkeypatch.setattr(SolverControl, '_solve_once', return_infeasible)
+    result = generate(data, 60, search_control=lambda: extension, close_search=close_search)
+    assert presolve == [True, False] and closed == [(60, 60)]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['solver_status'] == ('OPTIMAL' if extend else 'FEASIBLE')
+    assert result['search_elapsed_seconds'] == 60 and len(result['additions']) == 1
+    weighted = next(row for row in result['objectives'] if row['name'] == 'weighted')
+    assert weighted['search_status'] == ('OPTIMAL' if extend else 'INFEASIBLE')
+    assert weighted['proven_optimal'] == extend
+    assert weighted.get('solver_inconsistency', False) != extend
+    assert any('INFEASIBLE' in warning for warning in result['warnings'])
+
+
+@pytest.mark.parametrize('extend_before_admission', [False, True])
+def test_add_time_reopens_fill_with_its_configured_share(h, monkeypatch, search_clock, extend_before_admission):
+    data = tier_loop_data(h)
+    data['generation_options'].update(fill_tier_time_share=0.25, stop_without_improvement_seconds=0)
+    synthetic_fill_tiers(monkeypatch, 1)
+    fill = 'fill:desired:synthetic-0'
+    solve, native = SolverControl.solve, cp_model.CpSolver.solve
+    stop_search = cp_model.CpSolver.stop_search
+    slices, extension = [], {}
+    limit_reached = Event()
+    first_fill_solver = None
+
+    def solve_tier(control, solver, model, tier):
+        nonlocal first_fill_solver
+        if tier is not None:
+            name = control.context['objective_names'][tier]
+            slices.append((name, solver.parameters.max_time_in_seconds))
+            if name == fill and first_fill_solver is None:
+                first_fill_solver = solver
+        return solve(control, solver, model, tier)
+
+    def interrupt(solver):
+        if solver is first_fill_solver:
+            limit_reached.set()
+        stop_search(solver)
+
+    def native_solve(solver, model, callback):
+        status = native(solver, model, callback)
+        if solver is first_fill_solver:
+            assert status == cp_model.OPTIMAL
+            extension['minutes'] = 2
+            search_clock[0] += 15
+            assert limit_reached.wait(5), 'The active fill stage exceeded its original allocation'
+            return cp_model.FEASIBLE
+        return status
+
+    def progress(update):
+        if (extend_before_admission and first_fill_solver is None and update['stage'] == 'improving'
+                and update['objective_names'][update['tier']] == fill):
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve_tier)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', native_solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', interrupt)
+    result = generate(data, 60, search_control=lambda: extension, progress=progress)
+    assert slices[-3:] == [(fill, 15), (fill, 15), ('weighted', 105)]
+    row = next(row for row in result['objectives'] if row['name'] == fill)
+    assert row['search_status'] == 'OPTIMAL' and row['proven_optimal']
+    assert result['validation']['valid'] and result['optimality_proven']
 
 
 @pytest.mark.parametrize('ending', ['later_optimum', 'later_infeasible', 'clock'])
