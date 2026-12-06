@@ -1969,7 +1969,7 @@ let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false){return latestRender=drawPage(live);}
 async function drawPage(live=false){
   const leaving=leaveCheck;
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules')revealRules=[];
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;captureTableScroll(document.querySelector<HTMLElement>('#main'));const serial=++renderSerial;reuseFor=reusePlanner?serial:0;reusePlanner=false;leaveCheck=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
   // Owner, 6 Nov 2026: the top bar only for what the person is waiting for (a page or address being opened, their own
@@ -5352,7 +5352,7 @@ let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
 onSessionReset(()=>{keptAccess=null;accessRead=null;baselineDriftCache.clear();rankCodeClashes=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();
-  pillCounts.clear();leaveRead=null;draftChoice=null;});
+  pillCounts.clear();leaveRead=null;draftChoice=null;draftMaps.clear();});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
   applyDisplay();leaveCheck=null;keptAccess=access||null;await renderPage();}
@@ -6442,18 +6442,28 @@ const ruleDatesNode=(p:Row)=>dateUnits(ruleDateParts(p).map((part,i)=>(i?'– ':
 /** A draft's rule map, once per Rules visit. */
 let draftMaps=new Map<string,Promise<RuleMap>>();
 const draftMap=(id:string)=>{let m=draftMaps.get(id);if(!m){m=get<RuleMap>(`/api/workspaces/${id}/rule-map`);draftMaps.set(id,m);}return m;};
-/** The drafts the Rules page reports on (newest first) and the one shown: the first covering today, else the draft open
- *  in Schedule, else the most recent. Once per visit; a rule sheet may
- *  switch it for the rest of the visit. Null: no draft, or a role that does not read rotas. */
+/** The drafts the Rules page reports on (newest first) and the one shown: the draft covering today (preferring the
+ *  open Schedule draft if several cover today), else the draft open in Schedule, else the nearest upcoming planned
+ *  draft, else the most recent. Once per visit; a rule sheet may switch it for the rest of the visit.
+ *  Null: no draft, or a role that does not read rotas. */
 let draftChoice:Promise<{drafts:Row[];chosen:string}|null>|null=null;
 const currentDrafts=()=>draftChoice||=(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?get<{workspaces:Row[]}>('/api/workspaces?limit=50&offset=0').then(r=>{
   const today=toLocal(new Date().toISOString(),zone()).slice(0,10);
   const drafts=r.workspaces.filter(w=>w.status==='draft').sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)));
   if(!drafts.length)return null;
-  // F-R9: the rotas being planned (not amendments of a published one) that have not ended, the nearest first; then the
-  // draft open on the Schedule; then the others. An old amendment covering today says nothing about the lines planned.
-  const planned=(w:Row)=>!w.base_publication_id&&today<w.ends_on,open=(w:Row)=>w.id===workspaceId;
-  const order=[...drafts.filter(planned).reverse(),...drafts.filter(w=>!planned(w)&&open(w)),...drafts.filter(w=>!planned(w)&&!open(w))];
+  // F-R9 & RU-02: a non-amendment draft covering today first (open Schedule draft first among those); else the draft
+  // open on the Schedule; else upcoming non-amendment drafts nearest first; then the others (newest first). An old
+  // amendment covering today says nothing about the lines planned unless it is the draft open on the Schedule.
+  const covering=(w:Row)=>!w.base_publication_id&&w.starts_on<=today&&today<w.ends_on;
+  const upcoming=(w:Row)=>!w.base_publication_id&&today<w.starts_on;
+  const open=(w:Row)=>w.id===workspaceId;
+  const order=[
+    ...drafts.filter(w=>covering(w)&&open(w)),
+    ...drafts.filter(w=>covering(w)&&!open(w)).reverse(),
+    ...drafts.filter(w=>!covering(w)&&open(w)),
+    ...drafts.filter(w=>!covering(w)&&!open(w)&&upcoming(w)).reverse(),
+    ...drafts.filter(w=>!covering(w)&&!open(w)&&!upcoming(w)),
+  ];
   // Chosen by order alone; no draft's rule map is read to choose (a rule page reads none until asked).
   return {drafts,chosen:order[0].id};}).catch(()=>null):Promise.resolve(null));
 /** People each rule reaches today (GET /api/policies/reach), kept between draws of the Rules page. */
