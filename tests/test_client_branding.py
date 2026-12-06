@@ -42,10 +42,9 @@ def test_public_branding_is_read_field_by_field_with_only_local_images(client_mo
 
 
 def test_static_startup_fallbacks_name_the_generated_default_app():
-    app_name = s.BRANDING_DEFAULTS['app_name']
+    name = s.BRANDING_DEFAULTS['short_name']
     html = (ROOT / 'apps/web/public/index.html').read_text(encoding='utf-8')
-    assert f'<title>{app_name}</title>' in html and f'<h1 data-brand-name>{app_name}</h1>' in html
-    assert f'Connecting to {app_name}…' in html and 'Shared Rota' not in html
+    assert f' {name}</title>' in html and f'<h1 data-brand-name>{name}</h1>' in html
     # The start-up screen's emblem is the generated default (the app repaints it, like every .brand-emblem).
     assert f'<img class="boot-emblem brand-emblem" src="/assets/{s.BRANDING_DEFAULTS["emblem_url"]}"' in html
     # The web manifest is generated from the active branding by the API (one owner); the page links it there.

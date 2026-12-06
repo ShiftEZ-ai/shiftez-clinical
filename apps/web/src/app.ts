@@ -5970,8 +5970,11 @@ async function peoplePage(target:HTMLElement){
     return [p.id,values] as const;
   }));
   const configuredContactTypes=rows('contact_types') as {legacy_field?:string|null;name?:string}[];
-  const phoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile');
-  const extLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes,'Extension');
+  const extraContactNames=new Set([...contactTypes.values()].map(c=>contactTypeLabel(c).toLowerCase()));
+  const rawPhoneLabel=legacyContactLabel('work_phone',allContacts,configuredContactTypes,'Mobile');
+  const phoneLabel=extraContactNames.has(rawPhoneLabel.toLowerCase())?'Work phone':rawPhoneLabel;
+  const rawExtLabel=legacyContactLabel('work_extension',allContacts,configuredContactTypes,'Extension');
+  const extLabel=extraContactNames.has(rawExtLabel.toLowerCase())?'Work extension':rawExtLabel;
   const extraContacts:Column<Row>[]=[...contactTypes.values()]
     .sort((a,b)=>a.sort_order-b.sort_order||a.name.localeCompare(b.name)||a.contact_type_id.localeCompare(b.contact_type_id))
     .map(c=>{
