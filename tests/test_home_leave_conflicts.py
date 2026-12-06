@@ -45,9 +45,10 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database, mon
         return {**value, 'attention': [row for row in value['attention'] if row['key'] != 'leave_conflicts']}
 
     with monkeypatch.context() as before_upgrade:
-        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 9)
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 10)
         before_upgrade.setattr(home, '_home_uncached', old_home)
         assert 'leave_conflicts' not in keys(h.get('coordinator', '/api/home'))
+    home._HOME_CACHE.clear()
 
     item = next(i for i in h.get('coordinator', '/api/home')['attention'] if i['key'] == 'leave_conflicts')
     assert item == {'key': 'leave_conflicts', 'count': 1, 'classification': DUTIES_DURING_APPROVED_LEAVE, 'sample': [expected]}
