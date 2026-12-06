@@ -212,7 +212,7 @@ def workspace_validation(db, workspace, current_fingerprint=None):
         return normalized_check(validation)
     validation = normalized_check(workspace.validation) or {}
     score = validation.get('score')
-    if (validation.get('scope') != 'command_changes' or isinstance(score, dict)
+    if (validation.get('scope') != 'command_changes' or validation.get('display_pending') or isinstance(score, dict)
             or not validation.get('evaluated_at')):
         return validation
     data = db.info.get('read_snapshots', {}).get(workspace.id)

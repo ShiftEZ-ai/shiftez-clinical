@@ -1993,7 +1993,8 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
-             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None) -> dict:
+             trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
+             include_fairness_goals=True) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -2004,7 +2005,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     `trial_cache` reuses personal rule checks and quota attribution for unchanged duties. Rebuild it after any fact,
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
-    Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together."""
+    Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together.
+    Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks."""
     from .generation import allocation_overtime_allowed
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
@@ -3010,7 +3012,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     from .fairness import evaluate_goals
     goals = (evaluate_goals(data if goal_source is None else {**data, **goal_source}, add, quota_report=quota_report or {})
-             if data.get("workspace") and not data.get('_skip_staffing_quota') else [])
+             if include_fairness_goals and data.get("workspace") and not data.get('_skip_staffing_quota') else [])
     if data.get('workspace') and not data.get('_skip_staffing_quota'):
         from .allocation_score import least_used_lead_items
         from .generation import allocation_strengths, least_used_lead_goals
