@@ -1,8 +1,9 @@
 """Live mandatory cover for duties in the rota currently in force."""
+from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
-from sqlalchemy.orm import defer
+from sqlalchemy import func, select
+from sqlalchemy.orm import aliased, defer
 
 from apps.api import models as m
 from apps.api.snapshots import domain_snapshot
@@ -16,22 +17,56 @@ MINIMUM_FINDINGS = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY
 UNCONFIRMED = 'COVER_ALERT_DELIVERY_UNCONFIRMED'
 
 
-def current_duty(db, event):
-    """Pin the exact issued duty and its department, including after a dated replacement."""
+@dataclass(frozen=True)
+class CurrentDuty:
+    publication_id: str
+    workspace: m.Workspace
+    shift: m.Shift
+    zone: str
+
+    def link(self):
+        day = aware(self.shift.start).astimezone(ZoneInfo(self.zone)).date()
+        return {'publication_id': self.publication_id, 'shift_id': self.shift.id, 'duty_date': day.isoformat()}
+
+
+def duty_reference(payload):
+    return payload['publication_id'], payload['shift_id']
+
+
+def duty_lineage(shift):
+    return func.coalesce(shift.lineage_id, shift.id)
+
+
+def current_duties(db, department_id, references, *, publication_visible=True):
+    """Resolve issued duty references by lineage within the department's in-force rota."""
+    if not references:
+        return {}
     P, W, S, D, O = m.Publication, m.Workspace, m.Shift, m.Department, m.Organisation
-    row = db.execute(select(P, W, S, O.timezone).join(W, W.id == P.workspace_id).join(S, S.workspace_id == W.id)
+    issued, source = aliased(S), aliased(P)
+    rows = db.execute(select(source.id, issued.id, P, W, S, O.timezone).select_from(P)
+        .join(W, W.id == P.workspace_id).join(S, S.workspace_id == W.id)
         .join(D, D.id == P.department_id).join(O, O.id == D.organisation_id)
-        .options(defer(P.snapshot), defer(P.validation), defer(W.review_snapshot), defer(W.validation)).where(
-        P.id == event.payload['publication_id'], S.id == event.payload['shift_id'],
-        P.department_id == event.department_id, W.department_id == event.department_id,
+        .join(issued, duty_lineage(issued) == duty_lineage(S))
+        .join(source, source.workspace_id == issued.workspace_id)
+        .options(defer(P.snapshot), defer(P.validation), defer(W.review_snapshot), defer(W.validation))
+        .where(issued.id.in_({shift_id for _, shift_id in references}),
+        source.department_id == department_id, P.department_id == department_id, W.department_id == department_id,
         P.current.is_(True), W.status == 'published', W.archived_at.is_(None), S.cancelled.is_(False),
-        S.start > m.now())).one_or_none()
-    if row is None:
-        return None
-    pub, workspace, shift, zone = row
-    if local_midnight(pub.starts_on, zone) <= aware(shift.start) < local_midnight(schedule.until(pub), zone):
-        return workspace, shift, zone
-    return None
+        S.start > m.now(), publication_visible))
+    duties, ambiguous = {}, set()
+    for source_id, issued_id, pub, workspace, shift, zone in rows:
+        ref = (source_id, issued_id)
+        day = aware(shift.start).astimezone(ZoneInfo(zone)).date()
+        if ref in references and pub.starts_on <= day < schedule.until(pub):
+            if ref in duties:
+                ambiguous.add(ref)
+            duties[ref] = CurrentDuty(pub.id, workspace, shift, zone)
+    return {ref: duty for ref, duty in duties.items() if ref not in ambiguous}
+
+
+def current_duty(db, event):
+    ref = duty_reference(event.payload)
+    return current_duties(db, event.department_id, {ref}).get(ref)
 
 
 def short_duties(db, workspace, duties):
@@ -51,19 +86,17 @@ def short_duties(db, workspace, duties):
 
 def enabled(db, event):
     department = db.get(m.Department, event.department_id)
-    return event.payload['lead_hours'] in department.cover_alert_lead_hours
+    return department is not None and event.payload['lead_hours'] in department.cover_alert_lead_hours
 
 
 def still_short(db, event):
     if not enabled(db, event) or (duty := current_duty(db, event)) is None:
         return False
-    workspace, shift, _ = duty
-    return bool(short_duties(db, workspace, [shift])) and aware(shift.start) > m.now()
+    return bool(short_duties(db, duty.workspace, [duty.shift])) and aware(duty.shift.start) > m.now()
 
 
 def describe(duty):
-    _, shift, zone = duty
-    start = aware(shift.start).astimezone(ZoneInfo(zone))
-    return f'{shift.type_snapshot["name"]} needs cover', (
+    start = aware(duty.shift.start).astimezone(ZoneInfo(duty.zone))
+    return f'{duty.shift.type_snapshot["name"]} needs cover', (
         f'The duty starting {start:%a %d %b %Y at %H:%M} is below its mandatory minimum cover. '
         'Open Schedule to arrange cover.')

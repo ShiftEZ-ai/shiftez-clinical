@@ -5,6 +5,7 @@ are immutable projections, not write authorities. Every mutable command is audit
 """
 from packages.domain.time import now as clock_now
 from datetime import date, datetime, timezone
+import json
 import uuid
 from typing import get_args
 from sqlalchemy import (Boolean, CheckConstraint, Column, Date, DateTime, Enum, Float, ForeignKey, Index,
@@ -153,7 +154,7 @@ class Department(Record, Base):
     event_horizon_days: Mapped[int] = mapped_column(Integer, default=365, server_default="365")
     event_receipt_window_days: Mapped[int] = mapped_column(Integer, default=14, server_default="14")
     cover_alert_lead_hours: Mapped[list[int]] = mapped_column(JSON,
-        default=lambda: list(COVER_ALERT_LEAD_TIMES['default']), server_default=str(COVER_ALERT_LEAD_TIMES['default']))
+        default=lambda: list(COVER_ALERT_LEAD_TIMES['default']), server_default=json.dumps(COVER_ALERT_LEAD_TIMES['default']))
     events_checked_on: Mapped[date | None] = mapped_column(Date)
     email_settings: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     __table_args__ = (Index("uq_departments_organisation_id_id", "organisation_id", "id", unique=True),

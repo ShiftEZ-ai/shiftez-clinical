@@ -2,17 +2,18 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
-from apps.api.services import pwa_transport
+from apps.api.services import published_cover_alerts, pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_organisation_isolation import second_organisation
+from .test_publish_test_people_guard import enabled as set_test_people_gate, rename
 from .test_published_operational import update_duty
 from .test_pwa_push import ready, subscribe  # noqa: F401
 
@@ -149,21 +150,125 @@ def test_alerts_follow_elapsed_hours_and_deliver_once_per_lead(ready, monkeypatc
     assert not cover_notes(h, 'staff')
 
 
-@pytest.mark.parametrize('resolved', ['filled', 'cancelled', 'replaced'])
-def test_pending_inbox_check_drops_when_issued_duty_changes(h, monkeypatch, resolved):
+@pytest.mark.parametrize('pending', ['due', 'queued', 'retry'])
+def test_unrelated_amendments_keep_cover_checks_channels_and_links(ready, monkeypatch, pending):
+    h = ready
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    other_start, other_end = '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00'
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    monkeypatch.setattr(pwa_transport, 'now', m.now)
+    enable_channels(h)
+    typ = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    draft = h.shift(h.workspace(), start, end, typ=typ)['workspace']
+    draft = h.shift(draft, other_start, other_end, people=[h.seed['people'][1]])['workspace']
+    pub = h.publish(draft)['publication_id']
+    engine = h.app.state.engine
+    now = aware(start) - timedelta(hours=24)
+    if pending != 'due':
+        with transaction(engine, write=True) as db:
+            [check] = cover_alerts.due_checks(db, now, 100)
+            cover_alerts.enqueue(db, [check])
+            parent = db.scalar(select(m.Outbox).where(m.Outbox.event_key == check['event_key']))
+            parent.state = pending
+    now += timedelta(minutes=1)
+    reopen(h, 'coordinator', 'approver')
+    draft = h.workspace(base=pub)
+    short, other = h.detail(draft)['shifts']
+    earlier_end = '2026-10-08T11:00:00+02:00'
+    updated = update_duty(h, draft, other, end=earlier_end, participants=[
+        {'person_id': h.seed['people'][1], 'start': other_start, 'end': earlier_end}])
+    amended = h.publish(updated)['publication_id']
+    absence = record_absence(h, start, end)
+    worker.dispatch_pending(engine)
+    [note] = cover_notes(h)
+    assert note['link'] == {'publication_id': amended, 'shift_id': short['id'], 'duty_date': start[:10]}
+
+    # The publication gate requires cover. The worker only observes the short duty before and after the amendment.
+    h.command('coordinator', 'availability.retract', {'reason': 'Correct the recorded absence'},
+              absence['id'], absence['revision'])
+    draft = h.workspace(base=amended)
+    short, other = h.detail(draft)['shifts']
+    updated = update_duty(h, draft, other, end=other_end, participants=[
+        {'person_id': h.seed['people'][1], 'start': other_start, 'end': other_end}])
+    amended = h.publish(updated)['publication_id']
+    record_absence(h, start, end)
+    [current_note] = cover_notes(h)
+    assert current_note['id'] == note['id']
+    assert current_note['link'] == {'publication_id': amended, 'shift_id': short['id'], 'duty_date': start[:10]}
+    destination = h.get('coordinator', f'/api/notifications/{note["id"]}/destination')
+    assert destination['notification']['link'] == current_note['link']
+    sent_email, sent_push = [], []
+    monkeypatch.setattr(email_delivery, 'send', lambda db, delivery, message, *args: sent_email.append(message))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent_push.append(args) or 201, None))
+    email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+    push_delivery.dispatch_pending(engine, h.settings)
+    worker.dispatch_pending(engine)
+    assert [item['id'] for item in cover_notes(h)] == [note['id']]
+    assert len(sent_email) == len(sent_push) == 1
+    assert f'/n/{note["id"]}' in sent_email[0].get_body(preferencelist=('plain',)).get_content()
+
+
+def test_cover_link_follows_live_publication_privacy(h, monkeypatch):
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     now = aware('2026-10-03T10:00:00Z')
     freeze_clock(monkeypatch, lambda: now)
-    pub, duty = issued(h, start, end)
+    rename(h, h.seed['identities']['coordinator'], 'Synthetic regular publisher')
+    test_publisher = identity(h, 'test-coordinator', ['coordinator'])
+    rename(h, test_publisher, 'Synthetic publisher (test)')
+    pub, _ = issued(h, start, end)
+    absence = record_absence(h, start, end)
+    now = aware(start) - timedelta(hours=24)
+    reopen(h, 'coordinator', 'approver')
+    worker.dispatch_pending(h.app.state.engine)
+    [note] = cover_notes(h)
+    [test_note] = cover_notes(h, 'test-coordinator')
+    h.command('coordinator', 'availability.retract', {'reason': 'Correct the recorded absence'},
+              absence['id'], absence['revision'])
+    draft = h.workspace(base=pub)
+    draft = h.shift(draft, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00',
+                    people=[h.seed['people'][1]])['workspace']
+    draft = h.lifecycle(draft, 'submit')['workspace']
+    draft = h.lifecycle(draft, 'approve', 'approver')['workspace']
+    amended = h.lifecycle(draft, 'publish', 'test-coordinator')['publication_id']
+    record_absence(h, start, end)
+    set_test_people_gate(h, True)
+    assert cover_notes(h)[0]['link'] == {}
+    h.get('coordinator', f'/api/notifications/{note["id"]}/destination', status=404)
+    permitted = h.get('test-coordinator', f'/api/notifications/{test_note["id"]}/destination')
+    assert permitted['notification']['link']['publication_id'] == amended
+
+
+@pytest.mark.parametrize('resolved', ['filled', 'cancelled', 'removed', 'replaced'])
+def test_pending_inbox_check_drops_when_issued_duty_changes(ready, monkeypatch, resolved):
+    h = ready
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    monkeypatch.setattr(pwa_transport, 'now', m.now)
+    enable_channels(h)
+    typ = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    created = h.shift(h.workspace(), start, end, typ=typ)
+    duty = created['shift_id']
+    draft = h.shift(created['workspace'], '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00',
+                    people=[h.seed['people'][1]])['workspace']
+    pub = h.publish(draft)['publication_id']
     record_absence(h, start, end)
     engine = h.app.state.engine
     now = aware(start) - timedelta(hours=24)
     reopen(h, 'coordinator', 'approver')
+    worker.dispatch_pending(engine)
+    [note] = cover_notes(h)
+    now = aware(start) - timedelta(hours=2)
+    reopen(h, 'coordinator', 'approver')
     with transaction(engine, write=True) as db:
         [check] = cover_alerts.due_checks(db, now, 100)
         cover_alerts.enqueue(db, [check])
+    now += timedelta(seconds=1)
     amendment = h.workspace(base=pub)
-    [clone] = h.detail(amendment)['shifts']
+    clone, _ = h.detail(amendment)['shifts']
     if resolved == 'filled':
         amendment = update_duty(h, amendment, clone, participants=[
             {'person_id': h.seed['people'][1], 'start': start, 'end': end}])
@@ -173,13 +278,101 @@ def test_pending_inbox_check_drops_when_issued_duty_changes(h, monkeypatch, reso
             'shift_ids': [clone['id']], 'action': action, 'reason': 'Resolve the issued duty'},
             revision=amendment['revision'])['workspace']
         if resolved == 'replaced':
-            amendment = h.shift(amendment, start, end, people=[h.seed['people'][1]])['workspace']
+            amendment = h.shift(amendment, start, end, people=[h.seed['people'][1]], typ=typ)['workspace']
     h.publish(amendment)
+    checked = []
+    evaluate = published_cover_alerts.short_duties
+
+    def observe(db, workspace, duties):
+        result = evaluate(db, workspace, duties)
+        checked.extend((shift.id, result) for shift in duties)
+        return result
+
+    monkeypatch.setattr(published_cover_alerts, 'short_duties', observe)
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: pytest.fail('Sent resolved email alert'))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: pytest.fail('Sent resolved push alert'))
     worker.dispatch_pending(engine)
-    assert not cover_notes(h)
+    assert [item['id'] for item in cover_notes(h)] == [note['id']]
+    email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+    push_delivery.dispatch_pending(engine, h.settings)
     with transaction(engine) as db:
         parent = db.scalar(select(m.Outbox).where(m.Outbox.event_key == check['event_key']))
         assert parent.state == 'superseded' and parent.payload['shift_id'] == duty
+        push = db.scalar(select(m.PushDelivery).where(m.PushDelivery.source_outbox_id == note['outbox_id']))
+        email = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == note['outbox_id']))
+        assert db.get(m.Outbox, push.outbox_id).state == 'superseded'
+        assert email.sent_at is None and db.get(m.Outbox, email.outbox_id).state == 'available_in_app'
+    assert checked == ([(clone['id'], set())] * 3 if resolved == 'filled' else [])
+    if resolved != 'filled':
+        assert not cover_notes(h)[0]['link']
+        h.get('coordinator', f'/api/notifications/{note["id"]}/destination', status=404)
+
+
+@pytest.mark.parametrize('amendment', [False, True], ids=['initial', 'new-duty-in-amendment'])
+def test_a_duty_published_after_a_lead_boundary_skips_that_check(h, monkeypatch, amendment):
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    typ = h.configure('assignment_types', {'name': 'Required cover', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    base = None
+    if amendment:
+        other = h.shift(h.workspace(), '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00')
+        base = h.publish(other['workspace'])['publication_id']
+    now = aware(start) - timedelta(hours=23)
+    reopen(h, 'coordinator', 'approver')
+    created = h.shift(h.workspace(base=base), start, end, typ=typ)
+    h.publish(created['workspace'])
+    record_absence(h, start, end)
+    engine = h.app.state.engine
+    worker.dispatch_pending(engine)
+    assert not cover_notes(h)
+    now = aware(start) - timedelta(hours=2)
+    reopen(h, 'coordinator')
+    worker.dispatch_pending(engine)
+    [note] = cover_notes(h)
+    assert note['link']['shift_id'] == created['shift_id']
+
+
+def test_cover_channels_retry_a_failed_preflight_before_provider_io(ready, monkeypatch):
+    h = ready
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    now = aware('2026-10-03T10:00:00Z')
+    freeze_clock(monkeypatch, lambda: now)
+    monkeypatch.setattr(pwa_transport, 'now', m.now)
+    enable_channels(h)
+    issued(h, start, end)
+    record_absence(h, start, end)
+    engine = h.app.state.engine
+    now = aware(start) - timedelta(hours=24)
+    reopen(h, 'coordinator')
+    worker.dispatch_pending(engine)
+    [note] = cover_notes(h)
+    sent = []
+    monkeypatch.setattr(email_delivery, 'send', lambda *args: sent.append('email'))
+    monkeypatch.setattr(pwa_transport, 'post', lambda *args: (sent.append('push') or 201, None))
+
+    def unavailable(db, event):
+        db.execute(text('SELECT * FROM missing_cover_test_table'))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(published_cover_alerts, 'still_short', unavailable)
+        email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+        push_delivery.dispatch_pending(engine, h.settings)
+    assert sent == []
+    with transaction(engine) as db:
+        children = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.id.in_(select(m.EmailDelivery.outbox_id).where(m.EmailDelivery.source_outbox_id == note['outbox_id']))
+            | m.Outbox.id.in_(select(m.PushDelivery.outbox_id).where(m.PushDelivery.source_outbox_id == note['outbox_id'])))))
+        assert {child.kind: (child.state, child.last_error, child.attempts) for child in children} == {
+            'email': ('retry', 'EMAIL_DELIVERY_ERROR', 1),
+            'push': ('retry', push_delivery.COVER_CHECK_UNAVAILABLE, 1),
+        }
+        assert all(aware(child.next_attempt_at) > now for child in children)
+        now = max(aware(child.next_attempt_at) for child in children)
+    email_delivery.dispatch_one(engine, h.settings, h.seed['department_id'])
+    push_delivery.dispatch_pending(engine, h.settings)
+    assert sent == ['email', 'push']
 
 
 def test_advisory_shortfall_never_alerts_and_pending_channels_recheck_live_cover(ready, monkeypatch):

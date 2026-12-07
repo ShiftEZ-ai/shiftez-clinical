@@ -142,7 +142,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
                 'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
                 'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',
                 'announcement_auto_reminder_days', 'announcement_reminder_interval_hours', 'event_horizon_days',
-                'event_receipt_window_days', 'events_checked_on', 'email_settings',
+                'event_receipt_window_days', 'events_checked_on', 'email_settings', 'cover_alert_lead_hours',
             ), ()),
         })),
     SnapshotInputSpec('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset(),

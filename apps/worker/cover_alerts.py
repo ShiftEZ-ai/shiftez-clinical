@@ -6,10 +6,24 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.services import published_cover_alerts as cover, schedule
 from packages.domain.time import aware, local_midnight
+
+
+def _first_issued(pub):
+    """Find when the same duty and start first appeared in this amendment chain."""
+    P, S = m.Publication, m.Shift
+    columns = (P.workspace_id, P.supersedes_id, P.created_at)
+    chain = select(*columns).where(P.id == pub.id).cte('cover_publications', recursive=True)
+    chain = chain.union(select(*columns).join(chain, P.id == chain.c.supersedes_id)
+                        .where(P.department_id == pub.department_id))
+    issued = aliased(S)
+    return select(func.min(chain.c.created_at)).select_from(chain).join(issued, issued.workspace_id == chain.c.workspace_id).where(
+        cover.duty_lineage(issued) == cover.duty_lineage(S), issued.start == S.start, issued.cancelled.is_(False)
+    ).correlate(S).scalar_subquery()
 
 
 def due_checks(db, now, limit):
@@ -26,41 +40,56 @@ def due_checks(db, now, limit):
         for pub in db.scalars(publications):
             pub_start = local_midnight(pub.starts_on, zone)
             pub_end = local_midnight(schedule.until(pub), zone)
+            first_issued = _first_issued(pub) if pub.supersedes_id else literal(aware(pub.created_at))
             for hours in lead_hours:
                 lead = timedelta(hours=hours)
                 # A cloned duty keeps its lineage across amendments. Keep the check even if no alert is sent.
-                key = literal(f'{cover.KIND}:{department_id}:') + func.coalesce(S.lineage_id, S.id) + literal(f':{hours}')
+                key = literal(f'{cover.KIND}:{department_id}:') + cover.duty_lineage(S) + literal(f':{hours}')
                 already_checked = select(m.Outbox.id).where(m.Outbox.event_key == key).exists()
-                rows = db.execute(select(S.id, S.start, key).where(
+                query = select(S.id, S.start, key, first_issued).where(
                     S.workspace_id == pub.workspace_id, S.cancelled.is_(False),
-                    S.start > now, S.start <= now + lead, S.start >= max(pub_start, aware(pub.created_at) + lead),
-                    S.start < pub_end, ~already_checked).order_by(S.start, S.id).limit(limit - len(checks)))
-                for shift_id, start, event_key in rows:
-                    start = aware(start)
-                    checks.append({'department_id': department_id, 'kind': cover.KIND, 'event_key': event_key,
-                        'next_attempt_at': now, 'payload': {'publication_id': pub.id, 'shift_id': shift_id,
-                            'lead_hours': hours, 'duty_start': start.isoformat(),
-                            'duty_date': start.astimezone(tz).date().isoformat()}})
-                if len(checks) >= limit:
-                    return checks
+                    S.start > now, S.start <= now + lead, S.start >= pub_start,
+                    S.start < pub_end, ~already_checked).order_by(S.start, S.id)
+                with db.execute(query.execution_options(yield_per=limit)) as rows:
+                    for shift_id, start, event_key, issued_at in rows:
+                        start = aware(start)
+                        if start < aware(issued_at) + lead:
+                            continue
+                        checks.append({'department_id': department_id, 'event_key': event_key, 'next_attempt_at': now,
+                            'publication_id': pub.id, 'shift_id': shift_id, 'lead_hours': hours,
+                            'duty_start': start.isoformat(), 'duty_date': start.astimezone(tz).date().isoformat()})
+                        if len(checks) >= limit:
+                            return checks
     return checks
 
 
 def enqueue(db, checks):
     insert = postgres_insert if db.bind.dialect.name == 'postgresql' else sqlite_insert
     table = m.Outbox.__table__
-    db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), checks)
+    for check in checks:
+        db.execute(insert(table).on_conflict_do_nothing(index_elements=[table.c.event_key]), [{
+            'department_id': check['department_id'], 'kind': cover.KIND, 'event_key': check['event_key'],
+            'next_attempt_at': check['next_attempt_at'],
+            'payload': {'publication_id': check['publication_id'], 'shift_id': check['shift_id'],
+                        'lead_hours': check['lead_hours'], 'duty_start': check['duty_start'],
+                        'duty_date': check['duty_date']},
+        }])
 
 
 def prepare(db, events):
     """Batch the live check by publication, including overlapping duties that share cover."""
+    by_department = defaultdict(list)
+    for event in events:
+        if event.kind == cover.KIND and cover.enabled(db, event):
+            by_department[event.department_id].append((event.id, cover.duty_reference(event.payload)))
     by_workspace = defaultdict(dict)
     sources = {}
-    for event in events:
-        if event.kind == cover.KIND and cover.enabled(db, event) and (duty := cover.current_duty(db, event)) is not None:
-            workspace, shift, _ = duty
-            by_workspace[workspace.id][shift.id] = shift
-            sources[event.id] = duty
+    for department_id, pending in by_department.items():
+        duties = cover.current_duties(db, department_id, {ref for _, ref in pending})
+        for event_id, ref in pending:
+            if (duty := duties.get(ref)) is not None:
+                by_workspace[duty.workspace.id][duty.shift.id] = duty.shift
+                sources[event_id] = duty
     results = {}
     for workspace_id, duties in by_workspace.items():
         try:
@@ -71,9 +100,9 @@ def prepare(db, events):
             results[workspace_id] = exc
     ready = {}
     for event_id, duty in sources.items():
-        result = results[duty[0].id]
+        result = results[duty.workspace.id]
         if isinstance(result, Exception):
             ready[event_id] = result
-        elif duty[1].id in result:
+        elif duty.shift.id in result:
             ready[event_id] = duty
     return ready

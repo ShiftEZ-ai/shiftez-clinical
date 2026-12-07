@@ -569,14 +569,17 @@ def notification_reaches(db, note):
     if source is None or source.state not in ('available_in_app', 'queued', 'retry') or identity is None or identity.disabled:
         return False
     from .notification_audience import filter_recipients
+    from . import published_cover_alerts
+    roles = current_roles(db, identity.id, source.department_id)
+    if source.kind == published_cover_alerts.KIND:
+        if 'coordinator' not in roles or (duty := published_cover_alerts.current_duty(db, source)) is None:
+            return False
+        return bool(filter_recipients(db, source, {identity.id}, {identity.id: identity},
+                                      audit=False, live_publication_id=duty.publication_id))
     if not filter_recipients(db, source, {identity.id}, {identity.id: identity}, audit=False):
         return False
-    roles = current_roles(db, identity.id, source.department_id)
     if not roles:
         return False
-    from . import published_cover_alerts
-    if source.kind == published_cover_alerts.KIND:
-        return 'coordinator' in roles and published_cover_alerts.current_duty(db, source) is not None
     if source.payload.get('workspace_id') and source.kind != 'generation_finished':
         workspace = db.get(m.Workspace, source.payload['workspace_id'])
         if workspace:

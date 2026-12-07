@@ -41,7 +41,15 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         .outerjoin(m.AnnouncementReceipt, ((m.AnnouncementReceipt.content_id == m.DepartmentContent.id)
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
-        .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset))
+        .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset)).all()
+    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows
+                  if kind == published_cover_alerts.KIND}
+    cover_links = {}
+    if cover_refs:
+        from .notification_audience import source_visibility
+        duties = published_cover_alerts.current_duties(db, actor.department_id, cover_refs,
+            publication_visible=source_visibility(db, actor, m.Publication))
+        cover_links = {ref: duty.link() for ref, duty in duties.items()}
     links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
     from .swaps import stored_audience_reason
     result = [{**record(row), "kind": kind,
@@ -55,8 +63,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         'duty_changes': ((payload or {}).get('person_changes') or {}).get(actor.person_id),
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
-        "link": {key: (payload or {}).get(key) for key in
-            (links + ('shift_id', 'duty_date') if kind == published_cover_alerts.KIND else links) if (payload or {}).get(key)
+        "link": cover_links.get(published_cover_alerts.duty_reference(payload), {})
+            if kind == published_cover_alerts.KIND else {key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
             and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                 and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
                          and actor.person_id in {proposer, recipient}))}}

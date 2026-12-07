@@ -24,6 +24,9 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 
+COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
+
+
 def _sendable(event, delivery):
     return event.state in ('queued', 'retry') or (
         delivery.event_id == published_cover_alerts.KIND
@@ -217,7 +220,7 @@ def _retry_after(value):
             return 0
 
 
-def finish(db, claim, status, retry_after, duration_ms):
+def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailable=False):
     lease = db.get(m.PushTransportLease, claim['outbox_id'])
     if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
         return False
@@ -243,7 +246,8 @@ def finish(db, claim, status, retry_after, duration_ms):
             .values(state='superseded', last_error='PUSH_SUBSCRIPTION_EXPIRED'))
         event.state, event.last_error = 'failed', 'PUSH_SUBSCRIPTION_EXPIRED'
         outcome = 'subscription_expired'
-    elif delivery.event_id == published_cover_alerts.KIND and (status is None or status >= 500):
+    elif (delivery.event_id == published_cover_alerts.KIND and not cover_check_unavailable
+          and (status is None or status >= 500)):
         event.state, event.last_error = 'failed', published_cover_alerts.UNCONFIRMED
         outcome = 'unconfirmed'
         subscription.consecutive_failures += 1
@@ -256,13 +260,16 @@ def finish(db, claim, status, retry_after, duration_ms):
         remaining = max(0, (aware(delivery.expires_at) - m.now()).total_seconds())
         # A provider delay beyond TTL expires the delivery; never overflow datetime or retry early.
         due = m.now() + timedelta(seconds=min(delay, remaining))
-        event.next_attempt_at, event.last_error = due, 'PUSH_RATE_LIMITED' if status == 429 else 'PUSH_PROVIDER_UNAVAILABLE'
+        event.next_attempt_at = due
+        event.last_error = (COVER_CHECK_UNAVAILABLE if cover_check_unavailable else
+                            'PUSH_RATE_LIMITED' if status == 429 else 'PUSH_PROVIDER_UNAVAILABLE')
         if status == 429:
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
             provider.cooldown_until = max(aware(provider.cooldown_until) if provider.cooldown_until else m.now(), due)
         event.state = 'retry' if event.attempts < retry['max_attempts'] and delay < remaining else 'failed'
         outcome = 'retrying' if event.state == 'retry' else 'retry_exhausted'
-        subscription.consecutive_failures += 1
+        if not cover_check_unavailable:
+            subscription.consecutive_failures += 1
     else:
         event.state, event.last_error = 'failed', 'PUSH_PROVIDER_' + str(status)
         outcome = 'configuration' if status in (401, 403) else 'protocol'
@@ -298,11 +305,12 @@ def _send(engine, settings, claim):
             denied = 'PUSH_PROVIDER_COOLDOWN'
         if not denied and delivery.event_id == published_cover_alerts.KIND:
             try:
-                source = db.get(m.Outbox, delivery.source_outbox_id)
-                if not published_cover_alerts.still_short(db, source):
-                    denied = 'PUSH_COVER_NO_LONGER_SHORT'
+                with db.begin_nested():
+                    source = db.get(m.Outbox, delivery.source_outbox_id)
+                    if not published_cover_alerts.still_short(db, source):
+                        denied = 'PUSH_COVER_NO_LONGER_SHORT'
             except Exception:
-                denied = 'PUSH_COVER_CHECK_UNAVAILABLE'
+                denied = COVER_CHECK_UNAVAILABLE
         if not denied:
             try:
                 config = pwa.system(db)[0]
@@ -319,6 +327,9 @@ def _send(engine, settings, claim):
                 prepared = endpoint, body, headers, min(config.timeout_seconds, WORKER_IDLE_MAX_SECONDS)
             except Exception as exc:
                 denied = getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')
+    if denied == COVER_CHECK_UNAVAILABLE:
+        retry_write(engine, lambda db: finish(db, claim, None, None, 0, cover_check_unavailable=True))
+        return claim['department_id']
     if denied:
         def cancel(db):
             lease = db.get(m.PushTransportLease, claim['outbox_id'])

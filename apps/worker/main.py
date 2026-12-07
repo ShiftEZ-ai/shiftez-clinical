@@ -433,7 +433,8 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     publication = db.get(m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
     targets = recipients_of(db, event, publication, roles, identities)
     if publication is None:
-        targets = notification_audience.filter_recipients(db, event, targets, identities)
+        targets = notification_audience.filter_recipients(db, event, targets, identities,
+            live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
     if event.kind != "feedback":
         targets.discard(event.payload.get("actor_id"))
     done = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)))
@@ -491,7 +492,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=()):
             cover_duty = cover_duties.get(event.id)
             if isinstance(cover_duty, Exception):
                 raise cover_duty
-            if event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty[1].start) <= m.now()):
+            if event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
                 continue

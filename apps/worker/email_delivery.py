@@ -223,8 +223,10 @@ def _eligible_notification(db, delivery, parent, child):
             or not pwa.notification_reaches(db, note) or not pwa.channel_allowed(db, parent.department_id,
                 identity.id, child.payload['event_id'], 'email')):
         raise DeliveryError('EMAIL_ACCESS_ENDED')
-    if parent.kind == published_cover_alerts.KIND and not published_cover_alerts.still_short(db, parent):
-        raise DeliveryError('STALE_EMAIL_SOURCE')
+    if parent.kind == published_cover_alerts.KIND:
+        with db.begin_nested():
+            if not published_cover_alerts.still_short(db, parent):
+                raise DeliveryError('STALE_EMAIL_SOURCE')
     return identity, None
 
 
