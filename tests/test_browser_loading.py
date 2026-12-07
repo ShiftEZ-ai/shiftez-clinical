@@ -301,8 +301,9 @@ def test_long_job_progress_reads_percent_steps_and_time_used(browser, live_serve
 
 @pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
 def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme):
-    """Remove a person from a session (the footer's blocking list): the command, then the draft read again — no session,
-    lists in memory, rota list, published days or jobs; the grid is patched without a reload, scroll and selection kept."""
+    """Remove a person from a session (the footer's blocking list): the whole rota on the first session action (the draft
+    opens on its window), then the command, whose delta patches the draft held — no session, lists in memory, rota list,
+    published days or jobs; the grid is patched without a reload, scroll and selection kept."""
     from .test_leave_disclosure import rota
     from .test_browser_qa_planner_a2 import settled
     w, _ = rota(h)
@@ -318,7 +319,13 @@ def test_schedule_forward_action_applies_in_place_with_two_requests(browser, liv
     try:
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'planner')
-        open_rota(page, w['id']); settled(page)
+        if width < 768:
+            open_rota(page, w['id']); settled(page)
+        else:
+            # a draft opens on its first day's week, which here ends before its one session: the forward action below
+            # needs that session's week on screen.
+            day = h.detail(w)['shifts'][0]['start'][:10]
+            navigate(page, f"schedule/week/{day}?edit={w['id']}"); settled(page)
         expect(page.locator('.topbar .planner-bar')).to_have_attribute('data-fitted', '1')
         page.evaluate("document.querySelector('.topbar').dataset.mark='kept';window.scrollTo(0,40)")
         scrolled = page.evaluate('scrollY')
@@ -346,8 +353,9 @@ def test_schedule_forward_action_applies_in_place_with_two_requests(browser, liv
         expect(page.locator('.toast').last.get_by_role('button', name='Undo')).to_be_visible()
         expect(page.locator('.planner-main .pchip.is-saving')).to_have_count(0)
         expect(page.locator('#main[data-loaded-view=schedule] .planner-main')).to_be_visible()
-        # The edit, then the draft: nothing else (a hover over the redrawn grid may read the new rule map, as any first hover).
-        assert [u for u in sent if not u.endswith('/rule-map')] == ['commands', 'workspaces/' + w['id']], sent
+        # The whole rota for the first session action, then the edit: nothing else (no read after it; a hover over the
+        # redrawn grid may read the new rule map, as any first hover).
+        assert [u for u in sent if not u.endswith('/rule-map')] == ['workspaces/' + w['id'] + '?view=schedule', 'commands'], sent
         assert sent.count(f"workspaces/{w['id']}/rule-map") <= 1, sent
         assert page.evaluate("document.querySelector('.topbar')?.dataset.mark") == 'kept', 'redrawn in place, not a page reload'
         record_scroll('grid-ready')
