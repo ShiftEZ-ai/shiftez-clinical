@@ -435,6 +435,7 @@ class ImporterV34Tests(unittest.TestCase):
             'push-privacy.yml': {
                 'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
+            'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})
