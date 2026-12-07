@@ -50,10 +50,13 @@ def test_main_guard_uses_the_digest_pinned_toolchain(workflow):
     assert CONTAINER_IMAGE.fullmatch(container["image"])
 
 
-def test_main_guard_checks_out_only_the_candidate_with_the_reviewed_action(steps):
+# Keep the existing pytest node IDs across the toolchain change.
+def test_main_guard_restores_the_existing_cache_with_the_reviewed_actions(steps):
+    """Use the reviewed candidate checkout with preinstalled dependencies."""
     ci = load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     ci_steps = ci["jobs"]["checks"]["steps"]
     checkout_pin = next(step["uses"] for step in ci_steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert all(step.get("id") != "dependency-cache" for step in steps)
     candidate, = [step for step in steps if "uses" in step]
     assert candidate["uses"] == checkout_pin
     assert candidate["with"] == {
@@ -66,11 +69,14 @@ def test_main_guard_checks_out_only_the_candidate_with_the_reviewed_action(steps
     }
 
 
-def test_main_guard_uses_preinstalled_tools_for_static_checks_and_build(steps):
+def test_main_guard_installs_pins_and_runs_static_checks_and_build(steps):
+    """Run every static check and build with the image's preinstalled tools."""
     run = {step["name"]: step["run"] for step in steps if "run" in step}
+    assert {"Install the committed runtime pins", "Install hash-locked dependencies"}.isdisjoint(run)
     unavailable_tool = re.compile(r"\b(?:npm|npx|pip|gh|jq|docker|zstd)\b")
     for command in run.values():
         assert not unavailable_tool.search(command), command
+        assert "hosted_ci.py runtime" not in command, command
     link_modules = "Link preinstalled Node modules"
     assert run[link_modules] == "ln -sfn /opt/ci/node_modules node_modules"
     names = [step["name"] for step in steps]
