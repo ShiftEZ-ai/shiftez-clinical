@@ -12,7 +12,11 @@ from weakref import ref
 
 from apps.api import models as m
 
-LIMIT = 32  # rotas x input versions; one entry holds a few thousand integers
+LIMIT = 32  # rotas x input versions
+# Masks held across all entries. Each costs about 200 bytes, so this is about 100 MB per API process. One rota at
+# the target scale (about 1,000 rules x 150 people) holds about 150,000 in its save entry and as many in its rule-map
+# entry, and both must stay for an edit, its Undo and the reads after them to share them.
+MASK_LIMIT = 500_000
 _MASKS: OrderedDict[tuple, dict] = OrderedDict()
 _LOCK = Lock()
 
@@ -27,9 +31,12 @@ def rule_masks(db, workspace):
         with _LOCK:
             if key in _MASKS:
                 _MASKS.move_to_end(key)
-                return _MASKS[key]
-            _MASKS[key] = value = {}
-            while len(_MASKS) > LIMIT:
-                _MASKS.popitem(last=False)
-            return value
+            else:
+                _MASKS[key] = {}
+            # Entries fill after they are returned, so every call checks the total. The entry asked for is the
+            # newest and is never evicted, so a rota whose masks alone exceed MASK_LIMIT still reuses them.
+            total = sum(map(len, _MASKS.values()))
+            while len(_MASKS) > LIMIT or total > MASK_LIMIT and len(_MASKS) > 1:
+                total -= len(_MASKS.popitem(last=False)[1])
+            return _MASKS[key]
     return held

@@ -394,7 +394,9 @@ def mask_token(data):
     scope_segments with no session, so they never read who is assigned. An assignment-only save changes nothing
     else in the snapshot but the session fields in ASSIGNMENT_FIELDS, the rota's revision counters and the two stamps
     derived from them; the digest leaves out only those. It is the input manifest's canonical digest, the equality
-    by which a stored check is current; a difference in anything else, even a cache, means computing them again."""
+    by which a stored check is current; a difference in anything else, even a cache, means computing them again.
+    That JSON reads a datetime and its ISO text, or a tuple and a list, as equal; it is safe here only because one
+    snapshot builder produces both sides, so a field never changes type between them."""
     from .input_manifest import digest
     from .validation_scope import ASSIGNMENT_FIELDS
     view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest')}

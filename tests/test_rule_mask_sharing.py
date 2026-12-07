@@ -1,4 +1,5 @@
 """Per-person rule masks are computed once and shared by an edit save, its Undo and the rule-map reads (issue 1227)."""
+from collections import OrderedDict
 import copy
 import json
 from dataclasses import replace
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
-from apps.api.services import planning
+from apps.api.services import planning, rule_masks as rule_mask_store
 from apps.api.services.rule_masks import rule_masks
 from apps.api.snapshots import domain_snapshot
 from packages.domain import rule_map as rule_map_module
@@ -66,6 +67,28 @@ def test_rule_mask_store_is_per_organisation_and_database():
     assert rule_masks(db(engine), SimpleNamespace(id='w', department_id='d2'))('token') == {}
     assert rule_masks(db(other_engine), SimpleNamespace(id='w', department_id='d1'))('token') == {}
     assert rule_masks(db(engine), SimpleNamespace(id='w', department_id='d1'))('other token') == {}
+
+
+def test_rule_mask_store_evicts_least_recently_used_masks_over_the_cap(monkeypatch):
+    class Engine:
+        pass
+    engine = Engine()
+    monkeypatch.setattr(rule_mask_store, '_MASKS', OrderedDict())
+    monkeypatch.setattr(rule_mask_store, 'MASK_LIMIT', 5)
+    store = rule_masks(SimpleNamespace(get=lambda model, ident: SimpleNamespace(organisation_id='o'),
+                                       get_bind=lambda: SimpleNamespace(engine=engine)),
+                       SimpleNamespace(id='w', department_id='d'))
+    a = store('a')
+    a.update(dict.fromkeys(range(4), 1))
+    b = store('b')
+    b.update(dict.fromkeys(range(4), 2))  # Eight masks now: the next call evicts the least recently used entry.
+    assert store('b') is b
+    assert store('a') == {}  # a, the least recently used, was evicted; b stays.
+    assert store('b') is b
+    big = store('big')
+    big.update(dict.fromkeys(range(9), 3))
+    assert store('big') is big  # Over the cap alone, the entry asked for is kept and every other one goes.
+    assert [key[-1] for key in rule_mask_store._MASKS] == ['big']
 
 
 def test_department_edit_and_undo_share_masks_with_identical_outputs(scale_harness, monkeypatch):
