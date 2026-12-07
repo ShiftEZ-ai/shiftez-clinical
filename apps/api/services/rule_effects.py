@@ -2,6 +2,7 @@
 import json
 from copy import deepcopy
 from datetime import date, timedelta
+from math import ceil
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import func, or_, select
@@ -13,7 +14,9 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import domain_snapshot, input_current, line_trial_snapshot, snapshot_inputs
 from packages.contracts import schemas as s
-from packages.domain.rule_lines import named_people, unconditional_people, when
+from packages.contracts.schemas import DUTY_RUN_MAX_DAYS, DUTY_RUN_MAX_REST_HOURS, MAX_DUTY_DURATION_MINUTES
+from packages.domain.duty_runs import CAP, REST, rest_tail_days
+from packages.domain.rule_lines import _kinds, named_people, unconditional_people, when
 from packages.domain.solver_rules import COMPILER_VERSION
 from packages.domain.validation import evaluate, finding_observations
 from .common import scoped
@@ -318,9 +321,48 @@ def touches_safety_rules(db, actor, policies, *, predecessors=None, replaces_ids
                for p in policies_with_status(db, actor, 'active'))
 
 
-def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
-    from packages.domain.duty_runs import REST, rest_tail_days
+# Ending or extending a retained line changes these always-mandatory, never-outranked kinds only on the dates between
+# its old and new end; every other kind (quotas, goals, weekly/run counts, duty pairs, preferences) keeps both full spans.
+NARROWED_KINDS = frozenset({'restriction', 'minimum_cover', 'maximum_participants', 'team_lead_requirement',
+                            'supervision_limit', CAP, REST})
+# Earlier rotas a changed day can still reach: a duty overlapping it starts up to two local days before, a duty run
+# (cap or rest) spans up to DUTY_RUN_MAX_DAYS earlier days, and a weekly spread bucket six.
+NARROWED_BEFORE = timedelta(days=DUTY_RUN_MAX_DAYS + ceil(MAX_DUTY_DURATION_MINUTES / (24 * 60)))
+# Later rotas: the longest rest after a run ending on the last changed day, which also covers a weekly spread bucket.
+NARROWED_AFTER = timedelta(days=rest_tail_days(DUTY_RUN_MAX_REST_HOURS))
 
+
+def _clamped(p, first, last):
+    """A line's (first, last) inside its policy row's dates, or None when it never applies there."""
+    first = max(p.starts_on, date.fromisoformat(str(first)) if first else p.starts_on)
+    last = min([d for d in (p.ends_on, date.fromisoformat(str(last)) if last else None) if d is not None], default=None)
+    return (first, last) if last is None or first < last else None
+
+
+def _ended_span(rule, before, after, previous, policy):
+    """The dates on which only one of two versions of a retained line applies, when they differ only in `ends_on`;
+    None when the line must keep both full spans (another field, a kind outside NARROWED_KINDS, a bound source, or a
+    version that never applies)."""
+    if ({**before, 'ends_on': None} != {**after, 'ends_on': None} or after.get('source_bindings')
+            or after.get('source_default') or not set(_kinds(rule, after)) <= NARROWED_KINDS):
+        return None
+    old, new = _clamped(previous, *when(rule, before)), _clamped(policy, *when(rule, after))
+    if old is None or new is None:
+        return None
+    if old == new:
+        return ()  # Both ends fall beyond the policy's own end.
+    lo = min(d for d in (old[1], new[1]) if d is not None)
+    hi = None if None in (old[1], new[1]) else max(old[1], new[1])
+    return lo - NARROWED_BEFORE, hi and hi + NARROWED_AFTER
+
+
+def _only_person(line, comparable):
+    people = (named_people(line) if comparable and unconditional_people(line)
+              and not line.get('source_bindings') and not line.get('source_default') else [])
+    return people[0] if len(people) == 1 else None
+
+
+def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
     if predecessors is None:
         predecessors = predecessor_rows(db, actor, policies)
     by_id = {p.id: p for p in predecessors}
@@ -343,26 +385,31 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
             and (p.starts_on, p.ends_on, p.active) == (policy.starts_on, policy.ends_on, policy.active)
             for p, definition, rule in zip(previous, definitions, rules))
         changed = None
+        narrowed = {}
         if comparable:
             before, after = ({line['id']: s.RuleLine.model_validate(line).model_dump(mode='json') for line in rule.get('lines') or []}
                              for rule in (rules[0], rules[-1]))
             changed = {ident for ident in before.keys() | after.keys() if before.get(ident) != after.get(ident)}
+            for ident in sorted(changed & before.keys() & after.keys()):
+                span = _ended_span(rules[-1], before[ident], after[ident], previous[0], policy)
+                if span is not None:
+                    narrowed[ident] = span
+                    if span:
+                        periods.append((*span, policy.definition.get('workspace_id')))
+                        person_spans.append((_only_person(after[ident], comparable), span[0]))
         for p in rows:
             rule = p.definition['rule']
             spans = [(line, when(rule, line)) for line in rule.get('lines') or []
-                     if changed is None or line['id'] in changed] if catalogue else [(None, (None, None))]
+                     if changed is None or line['id'] in changed and line['id'] not in narrowed] if catalogue else [(None, (None, None))]
             for line, (first, last) in spans:
-                first = max(p.starts_on, date.fromisoformat(str(first)) if first else p.starts_on)
-                last = min([d for d in (p.ends_on, date.fromisoformat(str(last)) if last else None) if d is not None], default=None)
-                if last is None or first < last:
+                if clamped := _clamped(p, first, last):
+                    first, last = clamped
                     if last is not None and (rule['kind'] == REST or rule.get('id') == REST):
                         hours = (line.get('numbers', {}).get('min', {}).get('value') if line else rule.get('hours'))
                         if hours:
                             last += timedelta(days=rest_tail_days(hours))
                     periods.append((first, last, p.definition.get('workspace_id')))
-                    people = (named_people(line) if comparable and unconditional_people(line)
-                              and not line.get('source_bindings') and not line.get('source_default') else [])
-                    person_spans.append((people[0] if len(people) == 1 else None, first))
+                    person_spans.append((_only_person(line, comparable), first))
     if person_spans and all(pid for pid, _ in person_spans):
         from packages.domain.time import local_midnight
         from packages.domain.validation import valid_dates
