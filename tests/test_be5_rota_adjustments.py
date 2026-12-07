@@ -13,7 +13,7 @@ from apps.api.services.rota_adjustments import adjustment_review_items, remove_r
 from apps.worker.main import claim_job, prepare_deferred_generation
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules, scope_applies
-from packages.domain.rule_map import weakens_safety
+from packages.domain.rule_map import adjustment_safety_reason, weakens_safety
 from packages.domain.time import aware
 from .governance_support import identity
 from .test_be5_governance import binding_fixture
@@ -337,9 +337,18 @@ def test_command_adds_a_cap_where_the_safety_line_has_no_limit(h):
     assert limit['detail']['maximum'] == 1
 
 
+@pytest.mark.parametrize('key,strict,loose', [('min', 2, 0), ('max', 1, 3)])
+def test_team_lead_counts_are_never_adjusted_for_a_rota(key, strict, loose):
+    for original in ((1 if key == 'min' else 2), None):
+        binding = line(numbers={key: {'value': original}})
+        policy = catalogue_policy('team_leads', 2, binding)
+        for amount in (strict, loose):
+            entry = line_entry(policy, binding, key, amount)
+            assert adjustment_safety_reason(policy, entry) == 'Change team lead counts in the department rule.'
+            assert adjusted_rules(copy.deepcopy(policy), [entry]) == policy
+
+
 @pytest.mark.parametrize('kind,key,field,base,strict,loose', [
-    ('team_leads', 'min', 'minimum', 1, 2, 0),
-    ('team_leads', 'max', 'maximum', 2, 1, 3),
     ('supervision', 'max', 'maximum', 2, 1, 3),
 ])
 def test_safety_adjustment_uses_its_declared_slot_direction(kind, key, field, base, strict, loose):

@@ -64,6 +64,9 @@ def adjustment_safety_reason(policy, entry):
         original = rule.get(field)
     if entry['mode'] == 'off':
         return 'A rota adjustment cannot switch off a safety rule.'
+    if kind == 'team_lead_requirement':
+        # A split piece loses the captured and live lead bounds a draft merges, so counts change only in the department rule.
+        return 'Change team lead counts in the department rule.'
     direction = safety_direction(kind, field)
     if kind == 'spread_evenly' and field == NUMBERS[kind][0]:
         # Spread can be advisory and keeps both revisions, so it is outside the safety merge direction table.
