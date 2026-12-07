@@ -12,6 +12,7 @@ import pytest
 from packages.domain.conditions import (TAG_FIELDS, bucket_keys, counting_views, evaluate,
                                         bucket_atoms, bucket_count, has_each, has_person_lines, matched_paths, rule_holds,
                                         tag_scope, with_tags)
+from packages.domain.input_manifest import skill_dependencies
 from packages.domain.rule_map import rule_map
 from .test_rule_conditions import NOV, OCT, SEPT, SHIFT, data, line, tree
 from .test_rule_map import big_department
@@ -328,6 +329,13 @@ def test_unknown_rank_buckets_remain_possible_when_no_current_person_holds_the_r
     conditions = tree({**line('category_ids', 'R1', 'R2'), 'count': 'each'})
     holds = rule_holds(data(), None, SHIFT, *SEPT)
     assert bucket_keys(conditions, holds) == ((('0:category_ids', 'R1'),), (('0:category_ids', 'R2'),))
+
+
+def test_currency_reads_skills_from_a_bound_bucket_scope():
+    scope = {'conditions': tree({**line('capability_ids', 'S'), 'count': 'each'})}
+    policy = {'id': 'skill-limit', 'definition': {'scope': scope}}
+    bound, = counting_views(data(), [policy])
+    assert skill_dependencies([bound['definition']['scope']], {'S', 'other'}) == {'S'}
 
 
 @pytest.mark.parametrize('flat,field,value', [

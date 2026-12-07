@@ -102,7 +102,8 @@ def revalidate_snapshot(data, monkeypatch):
     from apps.api.services import planning
     from packages.domain.input_manifest import manifest
     data['input_manifest'] = manifest(data)
-    workspace = SimpleNamespace(department_id=data['workspace']['department_id'], status='draft', validation=None)
+    workspace = SimpleNamespace(department_id=data['workspace']['department_id'], status='draft',
+                                validation=None, accepted_issues=[])
     db = SimpleNamespace(info={}, flush=lambda: None, get=lambda *args: SimpleNamespace(generation_defaults={}))
     monkeypatch.setattr(planning, 'domain_snapshot', lambda *args, **kwargs: data)
     return planning.revalidate(db, workspace)
