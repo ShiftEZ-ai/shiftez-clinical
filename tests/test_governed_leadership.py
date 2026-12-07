@@ -423,6 +423,9 @@ def test_draft_lead_count_overlay_keeps_departments_separate(h):
 
 @pytest.mark.parametrize('captured,live', [(1, 2), (2, 1)])
 def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, live):
+    from apps.api.services.planning import scoped_adjusted_rule
+    from apps.api.snapshots import domain_snapshot
+
     typ = h.configure('assignment_types', {'name': 'Leadership revision duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0, 'maximum': 3}]}})['record']
     old_line = line(typ['id'], minimum=captured, maximum=captured)
@@ -458,6 +461,24 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     [target] = cause['action']['scope']['rule_lines']
     assert (target['rule_id'], target['line_id'], target['href']) == (
         current['id'], new_line['id'], f"#rules?source={current['id']}&line=0")
+
+    adjustment = {'policy_id': current['id'], 'line_id': new_line['id'], 'number': 'min', 'mode': 'set',
+                  'amount': live, 'starts_on': '2026-10-05', 'ends_on': '2026-10-06',
+                  'reason': 'Check leadership adjustment admission'}
+    rejected = h.command('coordinator', 'workspace.rule_adjust', adjustment, draft['id'], draft['revision'], status=409)
+    assert rejected['error']['code'] == 'SAFETY_RULE'
+
+    # Team lead adjustments are refused. Exercise projection directly to check that new piece IDs retain conflict evidence.
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, draft['id']))
+    [merged] = [p for p in data['policies'] if p.get('_lead_count_sources')]
+    original = copy.deepcopy(merged)
+    split = scoped_adjusted_rule(merged, {**adjustment, 'id': str(uuid.uuid4())})
+    assert merged == original
+    assert all(piece['id'] != new_line['id'] for piece in split['definition']['rule']['lines'])
+    projected = {**data, 'policies': [split if p is merged else p for p in data['policies']]}
+    assert errors(projected) == errors(data) == [conflict]
+
     refused = h.lifecycle(draft, 'submit', status=422)
     assert refused['error']['code'] == 'VALIDATION_FAILED'
     assert refused['error']['details']['refresh_baseline'] is True
