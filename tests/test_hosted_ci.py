@@ -233,7 +233,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
-    counts = {"unit": 25, "browser": 28}
+    counts = {"unit": 34, "browser": 52}
 
     def verify(candidate_plan):
         return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, changed,
@@ -1058,7 +1058,7 @@ def test_bucket_runner_and_verdict_require_exact_execution_of_each_partition(tmp
     (False, (2, 2)),
     (None, (2, 2)),
     ("true", (2, 2)),
-    (True, (25, 18)),
+    (True, (34, 52)),
 ])
 def test_smoke_requires_private_visibility_and_two_shards(private, counts):
     hosted_ci.require_smoke(True, 2, 2)
