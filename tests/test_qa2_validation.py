@@ -132,7 +132,7 @@ def test_fairness_line_issues_keep_all_goal_reports_and_scores(pg):
     assert len(findings) == len(h.seed['people']) == len({issue_key(f) for f in findings})
     alex = next(f for f in findings if f['person_id'] == h.seed['people'][0])
     assert len(all_observations(alex)) == 2
-    assert sum(len(all_observations(f)) for f in findings) == 4
+    assert sum(len(all_observations(f)) for f in findings) == len(h.seed['people']) * 2
     assert len([goal for goal in validation['goals'] if goal['policy_id'] == policy['id']]) == 2
     ungrouped = {**validation, 'findings': [f for issue in validation['findings'] for f in all_observations(issue)]}
     assert schedule_score(data, validation)['uncapped_score'] == schedule_score(data, ungrouped)['uncapped_score']
