@@ -2797,6 +2797,44 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
             listener.close()
 
 
+_CGROUP_ROOT = Path('/sys/fs/cgroup')
+_PROC_SELF_CGROUP = Path('/proc/self/cgroup')
+
+
+def _cpu_max_whole_cpus(path):
+    """Whole CPUs allowed by one cgroup v2 cpu.max file, at least 1; None for max, missing or malformed."""
+    try:
+        quota, period = (int(value) for value in path.read_text(encoding='ascii').split())
+    except (OSError, ValueError):
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
+def _cgroup_cpu_limit(cgroup_root=None, proc_cgroup=None):
+    """Strictest finite cpu.max on the cgroup v2 path from this process's leaf up to the cgroup root."""
+    root = Path(cgroup_root or _CGROUP_ROOT)
+    relative = ''
+    try:
+        lines = Path(proc_cgroup or _PROC_SELF_CGROUP).read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError):
+        lines = []
+    for line in lines:
+        hierarchy, _, rest = line.partition(':')
+        controllers, unified, path = rest.partition(':')
+        if hierarchy == '0' and unified and not controllers:
+            relative = path
+            break
+    parts = [part for part in relative.split('/') if part not in ('', '.')]
+    if '..' in parts:
+        # The leaf sits outside this cgroup mount (for example another cgroup namespace); only the root is ours.
+        parts = []
+    limits = [_cpu_max_whole_cpus(root.joinpath(*parts[:depth], 'cpu.max')) for depth in range(len(parts), -1, -1)]
+    limits = [limit for limit in limits if limit is not None]
+    return min(limits) if limits else None
+
+
 def _solver_worker_count():
     configured = os.getenv('ROTA_SOLVER_WORKERS')
     if configured is not None:
@@ -2812,13 +2850,10 @@ def _solver_worker_count():
             available = len(os.sched_getaffinity(0))
         except (AttributeError, OSError):
             available = 1
-    try:
-        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text(encoding='ascii').split()
-        if quota != 'max':
-            available = min(available, max(1, int(quota) // int(period)))
-    except (OSError, ValueError, ZeroDivisionError):
-        # An unavailable quota leaves the process CPU count as the limit.
-        pass
+    quota = _cgroup_cpu_limit()
+    if quota is not None:
+        # No readable finite quota leaves the process CPU count as the limit.
+        available = min(available, quota)
     return max(1, min(8, available))
 
 
