@@ -204,6 +204,7 @@ class LazyPgHarness(Harness):
         )
         scoped_url = make_url(raw_url).update_query_dict(self._pool.query).render_as_string(hide_password=False)
         inner = Harness(scoped_url, seed)
+        self._stack.callback(_close_harness, self)
         self._stack.callback(_close_harness, inner)
         self._app = inner.app
         self._settings = inner.settings
@@ -222,15 +223,33 @@ class LazyPgHarness(Harness):
         self._pristine = False
         return self._app
 
+    @app.setter
+    def app(self, value):
+        self._ensure_blank()
+        self._pristine = False
+        self._app = value
+
     @property
     def settings(self):
         self._ensure_blank()
         return self._settings
 
+    @settings.setter
+    def settings(self, value):
+        self._ensure_blank()
+        self._pristine = False
+        self._settings = value
+
     @property
     def clients(self):
         self._ensure_blank()
         return self._clients
+
+    @clients.setter
+    def clients(self, value):
+        self._ensure_blank()
+        self._pristine = False
+        self._clients = value
 
     def client(self, role):
         self._ensure_blank()
