@@ -1450,26 +1450,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_performance_budget.py::test_mixed_work_and_execution_bounds_stay_in_core_tests[case-hnkaochhenaklpojlkkhhemoiibkaoenkdikhibclbeonnhohpkgmlpbjcmfjagm]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-09",
-    "issue": 726,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_performance_budget.py::test_owned_descendant_timeout_budget_stays_in_marked_test",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-09",
-    "issue": 726,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_person_workload_proration.py::test_person_workload_and_fairness_keep_shared_partial_week_amounts[case-anfnieognijlecdpdponfnobjkbiknkacggnkckhncmmbjgnpnlepnnchdahinij]",
     "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
     "owner": "maintainers",

@@ -312,6 +312,9 @@ class SolverControl:
             remaining = 10.0  # Keep confirmation bounded for callers with no solve allowance.
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
+            if managed and self.fairness_plateau and not self.last_search_stop_reason and self.search_open():
+                self.mark_stop('time_limit')
+                self.last_search['stop_reason'] = 'time_limit'
             return cp_model.UNKNOWN
         if managed and extend_slice:
             self.last_search_budget = self.search_budget
@@ -554,7 +557,7 @@ class SolverControl:
             fair_age = ended - fair_gains[-1] if fair_gains else None
             notice_window = self.fairness_stall_seconds or self.stall_seconds
             self.last_search = {
-                'stop_reason': reason or 'time_limit',
+                'stop_reason': reason,
                 'objective_improvement_age_seconds': age, 'objective_improvements': gains,
                 'fairness_improvement_age_seconds': fair_age,
                 'fairness_penalty': fairness[-1][1] if fairness else None,

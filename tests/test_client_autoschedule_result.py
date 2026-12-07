@@ -458,6 +458,25 @@ def test_receipt_names_fixed_and_ordinal_fill_stages(client_modules):
     ]
 
 
+@pytest.mark.parametrize(('reason', 'status', 'stage_words', 'fair_words'), [
+    ('failed', 'INFEASIBLE', 'solver inconsistency (INFEASIBLE)', 'solver inconsistency'),
+    ('time_limit', 'UNKNOWN', 'search time used up', 'the search time ran out'),
+])
+def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeout(
+        client_modules, reason, status, stage_words, fair_words):
+    from packages.contracts.schemas import GENERATION_STOP_REASONS
+
+    result = {'status': 'candidate_feasible', 'solver_status': 'FEASIBLE',
+              'search_stop': {'reason': reason}, 'fair_share_search': {'stop_reason': reason},
+              'objectives': [row('weighted', status, search={'stop_reason': reason},
+                                 solver_inconsistency=status == 'INFEASIBLE')]}
+    got = stages(client_modules, result)
+    assert got['text'].startswith(f'Solver status: FEASIBLE · Stop reason: {GENERATION_STOP_REASONS[reason]}')
+    assert got['rows'][0][3] == stage_words
+    assert run(client_modules, 'console.log(JSON.stringify(m.fairShareStopWords(a.fair_share_search.stop_reason)));',
+               result) == fair_words
+
+
 @pytest.mark.parametrize(('status', 'proven', 'words'), [
     ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
     ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])

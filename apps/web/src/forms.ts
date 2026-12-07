@@ -32,7 +32,7 @@ import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {BASELINE_SOURCES,GAPS_SHOWN,nearestGaps} from './draft_baseline.js';
 import {issueList,findingIssue} from './issue_marker.js';
-import {leadContext,leadState,leadNeed,type LeadState} from './planner_teams.js';
+import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -1097,7 +1097,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const lead={wrap:el('label',{class:'checkbox'},leadInput,el('span',{class:'check-text'},el('span',{},'Team lead'),leadWhy)),input:leadInput};
       const syncLead=()=>{const pid=person.input.value,st=leadNow,local=()=>leadBlock(ctx,typ.input.value,pid,start.input.value.slice(0,10));
         const me=st?.state==='ready'?st.context.people.find(x=>x.person_id===pid):undefined;
-        const block=!pid?'':st?.state==='ready'?(me&&!me.can_lead?'Cannot lead · '+[...new Set(me.failures.map(f=>f.code==='LEAD_NOT_ENABLED'?'no team lead at this time':'does not meet who may lead this duty'))].join(' · '):''):!st?local():st.state==='failed'?local():'';
+        const block=!pid?'':st?.state==='ready'?(me&&!me.can_lead?leadFailureText(me.failures):''):!st?local():st.state==='failed'?local():'';
         leadWhy.textContent=block||(!pid||!st?'':st.state==='pending'?'Checking who may lead…':st.state==='stale'?'The rota changed · saving checks who may lead':st.state==='failed'?'Couldn’t check who may lead · saving checks it':me?'':'Not checked yet');
         leadInput.disabled=Boolean(block)&&!leadInput.checked;};
       person.input.addEventListener('change',syncLeads);leadInput.addEventListener('change',syncLeads);leadSyncs.push(syncLead);leadInputs.push(leadInput);syncLeads();

@@ -15,7 +15,9 @@ def fair_share_search_notice(objective, seconds, status):
         return {**receipt, 'stop_reason': 'optimal', 'fairness_improving': False}, None
     if objective is None:
         return {**receipt, 'stop_reason': 'not_reached'}, 'Fair share optimization was not reached within the search allowance.'
-    if (objective or {}).get('stopped_without_improvement') and search.get('stop_reason', 'plateau') == 'plateau':
+    if objective.get('solver_inconsistency'):
+        return {**receipt, 'stop_reason': 'failed', 'fairness_improving': False}, None  # The stage already warns.
+    if objective.get('stopped_without_improvement') and search.get('stop_reason', 'plateau') == 'plateau':
         return {**receipt, 'stop_reason': 'plateau', 'fairness_improving': False}, (
             'Search stopped on the ordinary plateau; '
             + ('A better distribution may still exist.' if search.get('fairness_penalty') is None else
