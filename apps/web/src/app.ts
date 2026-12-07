@@ -5683,6 +5683,7 @@ function plannerScroll(){
   return ()=>{
     if(!view||key()!==view)return;
     const nodes=at().slice(0,kept.length),positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
+    const pending=new Set(nodes);
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
     let runs=0,measuring=false,owed=false;
     const geometry=(event:Event)=>{
@@ -5720,7 +5721,8 @@ function plannerScroll(){
         // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
         if(!afterMeasure)read();
         // A CSSOM write can abort native motion on both axes, even if it only restores the omitted one.
-        if(motion)return;
+        // After a fit, record the seen offsets so a clamp is not read as a new scroll intent later.
+        if(motion){if(afterMeasure){top.seen=node.scrollTop;left.seen=node.scrollLeft;}return;}
         if(node.scrollTop!==top.wanted||node.scrollLeft!==left.wanted){
           // Restoration owns this write. Only a caller's move can replace the wanted offset.
           Reflect.apply(Element.prototype.scrollTo,node,[{top:top.wanted,left:left.wanted,behavior:'instant'}]);
@@ -5758,20 +5760,20 @@ function plannerScroll(){
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
-      const sizes=boxes.map(box=>observeSize(box,()=>{
+      const sizes=boxes.map(box=>observeSize(box,(_el,size)=>{
         if(key()!==view)return end();
-        put();settle();
+        put();if(size.width||size.height)pending.delete(node);if(!pending.size)settle();
       },read));
       return ()=>{motion=undefined;sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);};
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
-    host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
+    host?.setAttribute('data-placing-scroll','');if(!pending.size||typeof ResizeObserver==='undefined')settle();scrollKept={view,positions};
     const plainFit=plannerPutBack.fit;
     plannerPutBack.fit=measure=>{
       if(measuring){measure();return;}
       positions.forEach(position=>position.put());
       measuring=true;
-      try{measure();}finally{measuring=false;if(!signal.aborted)positions.forEach(position=>position.put(true));}
+      try{measure();}finally{measuring=false;if(!signal.aborted){positions.forEach(position=>position.put(true));if(!pending.size)settle();}}
     };
     plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());positions.clear();host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
   };
