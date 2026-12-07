@@ -330,7 +330,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
         const x=await request<TimelinePreview>('/api/timeline/preview',{method:'POST',body:JSON.stringify(input(c))});
         return {ok:x.can_apply,lines:[...x.conflicts.map(f=>({text:f.message,tone:f.severity==='error'?'error' as const:'warn' as const})),
           ...(x.requires_approval?[{text:'Goes to your programme lead to approve',tone:'warn' as const}]:[])]};},
-      apply:async c=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
+      apply:async (c,saved)=>{try{const x=await command<TimelineRotationResult>('timeline.rotation',input(c) as unknown as Record<string,unknown>);notify(x.message);saved();await ctx.refresh();}  // said before the refresh (see notify, dom.ts): it claims its Undo however slow the read
         catch(e){reportError(e);}}};
   }
 

@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -75,12 +75,16 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
-let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>();
-function loadSentences(){
-  if(!dataNow)return;const k=keyOf(dataNow);if(saidKey===k)return;saidKey=k;said=null;conflicts=[];overlaps=new Map();
+let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
+function loadSentences(onLoad?:()=>void){
+  if(!dataNow)return;const k=keyOf(dataNow);
+  if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
+  saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);if(refill)refill();else if(pinned)drawPanel();},
-    ()=>{if(saidKey===k){saidKey='';  // the rows keep the client's sentence; the next draw asks again
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);
+    const done=onSentences;onSentences=null;
+    if(refill)refill();else if(pinned)drawPanel();done?.();},
+    ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
       if(dataNow&&keyOf(dataNow)===k&&ready())host?.querySelector(':scope>.rk-panel')?.removeAttribute('aria-busy');}});
 }
 /** A marker with its days as a set and its place in the map's order (every result keeps the server's order). */
@@ -358,8 +362,8 @@ export const addsToSelection=(e:MouseEvent|KeyboardEvent)=>e.ctrlKey||e.metaKey|
 /** A session added to (or taken from) the selection: a modifier-click on anything of it in a cell, or a tap in Select
  *  mode. A plain click still opens the session panel, where it is staffed. */
 const sessionTarget=(shift:Row):Target=>{const z=zone(),place=labelOf((ctxNow?.catalogues.locations||[]).find((x:Row)=>x.id===shift.location_id));
-  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${dayTitle(shiftDay(shift.id))}`,
-    sub:[`${formatTime(shift.start,z)}–${formatTime(shift.end,z)}`,place].filter(Boolean).join(' · ')};};
+  return {kind:'session',shift:shift.id,shifts:[shift.id],label:`${shift.type_snapshot.name} · ${formatDutyDays(shift.start,shift.end,z)}`,
+    sub:[formatDutySpan(shift.start,shift.end,z,{weekday:true,omitSameDayDate:true}),place].filter(Boolean).join(' · ')};};
 export function selectSession(shift:Row){
   if(!dataNow)return;
   pin(sessionTarget(shift),undefined,'',true);
@@ -673,8 +677,9 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
     {
       // One list (CONTRACT §10): what needs fixing, then what changed here, then the rest folded under one worded
       // toggle. A search shows every match unfolded.
-      // A rule whose lines overlap stays in view on the rota's list: its row is where the overlap is said.
-      const changedHere=(i:Item)=>changed(i.rule)||marked.has(i.rule.id)||!!i.rule.proposal||t.kind==='rota'&&!!overlapWords(said?.get(i.rule.id),overlaps.get(i.rule.id));
+      // A rule whose lines overlap stays in view on the rota's list and for each person they overlap for.
+      const personId=many?undefined:t.person;
+      const changedHere=(i:Item)=>changed(i.rule)||marked.has(i.rule.id)||!!i.rule.proposal||(t.kind==='rota'&&!!overlapWords(said?.get(i.rule.id),overlaps.get(i.rule.id)))||!!personBindingWords(said?.get(i.rule.id),personId);
       // DL-037: a rule the explainer could not word is never folded away, safety rules first (as the subtitle counts).
       const bad=shown.filter(i=>['breach','warning'].includes(i.state));
       const unexp=shown.filter(i=>!bad.includes(i)&&i.state!=='replaced'&&said?.get(i.rule.id)?.unexplained).sort((a,b)=>+b.rule.safety-+a.rule.safety);
@@ -826,10 +831,13 @@ const stop=(s:string)=>/[.!?…”]$/.test(s.trim())?s.trim():s.trim()+'.';
 /** shortcut: until the explainer serves a selection's rows (`target=` with `status.sentence` and `changed`, agreed with
  *  LEAD-RULES-CONFIG), the browser words the status from the rule map and its findings and picks the rule's sentence by
  *  its line; delete this with numberFor, stack and findingsFor when those fields land. */
-function wordsOf(i:Item,marked=false,rota=false):Words{
-  const r=i.rule,line=String(i.own?.id||''),told=said?.get(r.id),list=told?.sentences,p=hooksNow?.policy(r.id);
+function wordsOf(i:Item,marked=false,rota=false,personId?:string):Words{
+  const r=i.rule,told=said?.get(r.id),list=told?.sentences,p=hooksNow?.policy(r.id);
+  // A selected person with overlapping lines: the server's single resolved binding sentence and why it binds.
+  const bound=personBindingWords(told,personId);
   // The whole rota: overlapping lines of one rule are its row, with each line's number and why the strictest binds.
-  const lap=rota?overlapWords(told,overlaps.get(r.id)):null;
+  const lap=!bound&&rota?overlapWords(told,overlaps.get(r.id)):null;
+  const line=String(bound?.winning_line_id||i.own?.id||'');
   const byLine=list?.find(x=>!!line&&!!x.source_line_ids?.includes(line)),s=byLine||(!i.own&&list?.length===1?list[0]:undefined);
   // A person's own line without a line sentence (a template rule's per-person or rank table): the rule's sentence with
   // THEIR number, never the department's nor another line's sentence (the rule's only sentence may be someone else's row).
@@ -837,12 +845,21 @@ function wordsOf(i:Item,marked=false,rota=false):Words{
     ?hooksNow!.sentence({...p.definition.rule,[r.number.field]:i.number.value},p.definition):'';
   // The line's own sentence, else the rule's summary (live 235391b: 14 of 17 rows fell back to catalogue text). The
   // rule's own wording only while the explainer has not answered (or failed), never beside its answer.
-  const text=lap?lap.text:stop(own||s?.text||told?.summary_sentence||(p?hooksNow!.sentence(p.definition.rule,p.definition):r.name));
+  const text=bound?bound.text:lap?lap.text:stop(own||s?.text||told?.summary_sentence||(p?hooksNow!.sentence(p.definition.rule,p.definition):r.name));
   const state=i.state==='breach'?counted(i.errors,'Not met.','Not met # times.'):i.state==='warning'?counted(i.warnings,'Could be better.','Could be better in # places.')
     :i.state==='off'?'Switched off for this rota.':i.state==='replaced'?'A more specific rule decides here.':i.state==='unchecked'?'Not checked yet.':'Met.';
-  const notes=[lap?.why||'',bindsNote(i.number,bindsOf(r,i.own)),r.adjusted&&i.state!=='off'&&r.adjusted.applied!==false?'Changed for this rota.':'',marked?'An exception applies here.':'',
+  const notes=[bound?.why||lap?.why||'',bindsNote(i.number,bindsOf(r,i.own)),r.adjusted&&i.state!=='off'&&r.adjusted.applied!==false?'Changed for this rota.':'',marked?'An exception applies here.':'',
     r.proposal?'A change is waiting for approval.':'',i.of?`Applies to ${i.hits} of ${i.of}.`:''];
-  return {text,status:[state,...notes].filter(Boolean).join(' '),changed:changed(r)||marked||!!r.proposal||!!lap,unexplained:!!told?.unexplained};
+  return {text,status:[state,...notes].filter(Boolean).join(' '),changed:changed(r)||marked||!!r.proposal||!!bound||!!lap,unexplained:!!told?.unexplained};
+}
+/** A person's server-resolved binding value when overlapping lines of one rule apply to them: the server's winning
+ *  sentence and reason directly (the client never resolves rules itself); opened, which line numbers apply. */
+export function personBindingWords(told:ExplainedRule|undefined,personId:string|undefined){
+  const b=personId?told?.person_bindings?.[personId]:undefined;
+  if(!b)return null;
+  const refs=[...new Set(b.line_refs||[])].sort((a,b)=>a-b).map(n=>'#'+n);
+  const lines=refs.length?`Lines ${refs.length>1?refs.slice(0,-1).join(', ')+' and '+refs[refs.length-1]:refs[0]} apply here.`:'';
+  return {text:stop(b.sentence),why:stop(b.reason),number:b.number,lines,winning_line_id:b.winning_line_id};
 }
 /** One rule's overlapping lines (the server's conflicts naming the same rule twice, one per pair of lines): per rule,
  *  each line once with its department-wide number. They are that rule's row, never rows of their own. */
@@ -885,7 +902,7 @@ function conflictRow(c:Conflict,key:Legend,both:()=>void):HTMLElement{
 const lockMark=(key?:Legend)=>{const m=()=>el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyRuleProtection},icon('lock'));
   return key?key.mark(m(),'safety',el('span',{class:'rk-lockmark','aria-hidden':'true'},icon('lock')),TERMS.safetyRuleProtection):m();};
 function ruleRow(i:Item,t:Target,redraw:()=>void,key?:Legend,marked=false):HTMLElement{
-  const r=i.rule,[tone]=STATE[i.state],open=openRules.has(r.id),locked=lock?.rule===r.id,w=wordsOf(i,marked,t.kind==='rota');
+  const r=i.rule,[tone]=STATE[i.state],open=openRules.has(r.id),locked=lock?.rule===r.id,w=wordsOf(i,marked,t.kind==='rota',t.person);
   const head=el('button',{type:'button',class:'rk-row-head','aria-expanded':String(open),...(open?{'aria-controls':'rk-d-'+r.id}:{})},
     stateMark(i,key),el('span',{class:'rk-row-text'},el('span',{class:'rk-row-sentence'},w.unexplained?unexplainedLine():w.text),' ',el('span',{class:'rk-status'},w.status)),
     r.safety?lockMark(key):'');
@@ -924,7 +941,9 @@ function ruleDetail(i:Item,t:Target,redraw:()=>void):HTMLElement{
 /** shortcut: the opened row's sentences are worded here from the rule map and the explainer's who/where until it serves
  *  source_sentence, change_sentence and override_sentence (CONTRACT §10); delete with wordsOf. */
 function detailWords(i:Item,t:Target):string[]{
-  const r=i.rule,line=String(i.own?.id||''),list=said?.get(r.id)?.sentences;
+  const r=i.rule,told=said?.get(r.id),list=told?.sentences;
+  const bound=personBindingWords(told,t.person);
+  const line=String(bound?.winning_line_id||i.own?.id||'');
   const byLine=list?.find(x=>!!line&&!!x.source_line_ids?.includes(line)),s=byLine||(!i.own&&list?.length===1?list[0]:undefined);
   const dept=r.adjusted?.mode==='set'&&r.department_value!=null&&r.number?`: ${numBoth({...r.number,value:r.department_value,maximum:null},r.binding_value)}`:'';
   const source=r.workspace_only?'From a rule added for this rota only.'
@@ -936,7 +955,7 @@ function detailWords(i:Item,t:Target):string[]{
     return `${was==null?'Changed':now>was?'Raised':now<was?'Lowered':'Set'}${was!=null?' from '+numOne(was):''} to ${numOne(now)} for this rota${tail}`;});
   const marks=markersAt(t).filter(m=>m.rule_id===r.id&&m.kind!=='rota_adjustment').map(m=>`${markerWhat[m.kind]||'Exception'}: ${m.text}. ${markerWho(m)}`);
   const override=r.overrides.length?'This overrides a more general rule here.':i.binding?'It is the strictest rule of its kind here, so it decides.':i.looser?'A stricter rule of its kind decides here.':'';
-  const lap=t.kind==='rota'?overlapWords(said?.get(r.id),overlaps.get(r.id))?.lines??'':'';
+  const lap=bound?bound.lines:t.kind==='rota'?overlapWords(told,overlaps.get(r.id))?.lines??'':'';
   const stale=r.adjusted?.applied===false?'The department rule applies. The older adjustment is not applied.':'';
   return [source,lap,stale,...adjustments,adjustments.length?reviewState()[0]:'',...marks,r.proposal?`${proposalWords(r.proposal)}: a change waiting for approval`:'',override].filter(Boolean).map(stop);
 }
@@ -1080,6 +1099,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   const same=!!pinned&&!!old&&panelOf.get(old)===pinned&&pinned.workspace===data.workspace.id;
   const keep=!pending&&(ready()&&dataNow===data||typing)&&same?old:null;
   const focused=keep&&document.activeElement instanceof HTMLElement&&keep.contains(document.activeElement)?document.activeElement:null;
+  if(dataNow!==data)onSentences=null;
   ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
@@ -1114,6 +1134,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
 /** The "Why?" list for one person on one session, from the exact per-session check (shift_rules), with the same
  *  rows and change actions as the pinned panel. */
 export function assignmentRules(result:Row,shift:Row,personId:string,redraw:()=>void,key?:Legend):HTMLElement{
+  loadSentences(redraw);
   const mine=(result.people as Row[]).find(x=>x.person_id===personId),t:Target={kind:'assignment',label:'',person:personId,shift:shift.id};
   // Another person's or session's panel starts with its rows closed; a redraw of the same panel keeps them (D-057).
   const panelKey=`${shift.id}:${personId}`;if(openFor!==panelKey){openRules=new Set();openFor=panelKey;}
