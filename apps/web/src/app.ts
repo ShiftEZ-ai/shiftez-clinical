@@ -72,7 +72,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyDecision,applyCheckDelta,withoutOwnCheck,remoteEdit} from './edit_delta.js';
+import {applyEditDelta,applyDecision,applyCheckDelta,keepNewerDraft,withoutOwnCheck,remoteEdit} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -274,25 +274,33 @@ let drawFailure:{what:string;cause:unknown}|null=null;
 let replaceMisses=0,routePerson='',staffAllDuties=false;
 /** Draft saves that dropped the windows held: a window read across one is not kept (its reply may predate the save). */
 let windowCuts=0;
-const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();scheduleCache.source=null;scheduleEpoch++;};
 // A draft stays on its window until a feature needs the whole rota. A rota in review still loads the
 // whole detail when it opens. Windows are kept separately from whole drafts in the cache.
 let scheduleEpoch=0,windowOnScreen=false;
-const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean}>();
+const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean}>();
+const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();scheduleCache.source=null;leaveRead=null;
+  for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
+/** Invalidates any in-flight whole-rota read for `id` so a later reader never reuses a request begun before an edit
+ *  or completed check landed, and its delayed reply never replaces the newer copy held. */
+function forgetWholeRead(id:string){
+  const going=wholeReads.get(id);
+  if(going){going.stale=true;wholeReads.delete(id);}
+  forgetRotaRead(id);
+}
 /** The rota's whole detail, read once at a time and kept only if nothing was forgotten meanwhile (a live change). */
 /** `quiet`: read behind a drawn window (D59), never on the top bar. `seen`: false for a read that must leave the Planner
  *  drawing its window first (the Fix list page's). */
 function wholeRota(id:string,quiet=false,seen=true):Promise<WorkspaceData>{
   const epoch=scheduleEpoch,going=wholeReads.get(id);
-  if(going?.epoch===epoch){going.seen||=seen;return going.read;}
-  // A reply that started before an edit must not replace a newer copy already held.
+  if(going&&!going.stale&&going.epoch===epoch){going.seen||=seen;return going.read;}
+  // A reply that started before an edit or check must not replace a newer copy already held.
   const read:Promise<WorkspaceData>=rotaWhole(id,path=>get<WorkspaceData>(path,{quiet})).then(d=>{
     const held=scheduleCache.drafts.get(id);
-    const newest=held&&!held.partial&&Number(held.workspace.revision)>Number(d.workspace.revision)?held:d;
-    if(epoch===scheduleEpoch){if(entry.seen)wholeSeen.add(id);scheduleCache.drafts.set(id,newest);draftReadIn=schedView;}
+    const newest=keepNewerDraft(held,d);
+    if(epoch===scheduleEpoch&&!entry.stale){if(entry.seen)wholeSeen.add(id);scheduleCache.drafts.set(id,newest);draftReadIn=schedView;}
     return newest;
   }).finally(()=>{if(wholeReads.get(id)===entry)wholeReads.delete(id);});
-  const entry={epoch,read,seen};
+  const entry={epoch,read,seen,stale:false};
   wholeReads.set(id,entry);return read;
 }
 const partial=(d:WorkspaceData|null|undefined)=>!!d?.partial;
@@ -454,7 +462,7 @@ function patchDraft(r:Row,kind:string):boolean{
       }
       if(next.draft!==held||next.row!==row||next.window!==drawn||!held&&!row&&!drawn){
         forgetChanges(r.workspace.base_publication_id);
-        scheduleEpoch++;windowCuts++;
+        forgetWholeRead(id);scheduleEpoch++;windowCuts++;
         for(const path of scheduleCache.windows.keys()){
           if(path.includes(id)&&!(next.window&&path===plannerMemo?.windowKey))scheduleCache.windows.delete(path);
         }
@@ -482,6 +490,7 @@ function patchDraft(r:Row,kind:string):boolean{
   // other reply, a stale delta or a revision that does not follow on drops it and the draft is read whole (edit_delta.ts).
   const patched=applyEditDelta(held,r);
   if(patched)scheduleCache.drafts.set(id,patched);else scheduleCache.drafts.delete(id);
+  forgetWholeRead(id);
   if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}
   // Advance the drawn window only from this page's save receipt, not from a background read of a newer rota.
   if(plannerMemo?.window?.workspace.id===id){const window=plannerMemo.window;
@@ -2649,7 +2658,7 @@ async function runManualCheck(w:Row,buttonEl?:HTMLButtonElement):Promise<void>{
     const latest=scheduleCache.drafts.get(id)?.workspace||w;
     const reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Routine rota check'},latest.id,latest.revision);
     if(manualCheckRota===id)manualCheckRota='';
-    fixCache.delete(id);rotaWorkers.delete(id);rotaWorkerReads.delete(id);clearRotaWorkerTimer(id);forgetRotaRead(id);
+    fixCache.delete(id);rotaWorkers.delete(id);rotaWorkerReads.delete(id);clearRotaWorkerTimer(id);forgetWholeRead(id);
     await refresh();
     const v=(plannerRota?.id===id?plannerRota.validation:null)||reply?.validation||reply?.workspace?.validation||scheduleCache.drafts.get(id)?.workspace.validation||null;
     notify(v?(v.error_count?`Checked: ${v.error_count} must fix, ${v.warning_count} could improve.`:'Checked: nothing must be fixed.'):'Checked.',v?.error_count?'warning':'success');
@@ -2738,7 +2747,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     if(job?.id)checkSettled.set(String(job.id),Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched){scheduleCache.drafts.set(w.id,patched);forgetRotaRead(w.id);}else forgetSchedule();
+    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}else forgetSchedule();
     // Either way, never join a read begun before the check landed (kept replies are marked outdated above).
     readAfresh();
     // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
@@ -3598,13 +3607,15 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // A published session (or anything in the published-only schedule) opens read-only.
   // A session without the planner's panel beside it (a published session, or a draft's on the phone's day list): the
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
-  const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]})=>dockPanel({key:'session-details',width:384,
+  const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
     title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
     sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${labelOf(locations[s.location_id])}${s.context||!draftData?' · Published':''}`,
     labelWithSub:true,
     mark:`[data-session="${CSS.escape(String(s.id))}"]`,
     onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
     build:dock=>{const {body,close}=dock;
+      body.dataset.sessionDock=String(s.id);
+      if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
       const live=liveCheck?liveCheck.evaluation as unknown as Row:null;
@@ -3996,6 +4007,18 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   target.append(footerStatus(rotaHealth||publishedHealth,attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?plural(live.length,'session'):plural(live.length,'duty','duties'))+' in view'),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
+  // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
+  // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.
+  const openDockBody=mySerial===renderSerial?document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'):null;
+  if(openDockBody&&alive(openDockBody)&&!dockDirty()&&!openDockBody.closest('.dock-panel')?.querySelector('.pc-step,.side-step')&&!document.querySelector('dialog[open],.popover')){
+    const openId=openDockBody.dataset.sessionDock||'';
+    const updated=visibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId);
+    if(updated){
+      const held=focusIn(openDockBody);
+      sessionDock(updated,openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined,true);
+      held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+    }
+  }
 }
 // ---- Schedule helpers ----
 /** The Schedule's filter fields, in the Filter popover's order, with their choices (from the catalogues). */
@@ -4127,6 +4150,7 @@ function loadLiveCoverage(layer:ScheduleLayer){
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
   void Promise.all(layer.sources.map(liveOf)).then(results=>{
+    if(liveKey(lastScheduleLayer)!==key)return;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
     publishedLive={key,evaluation:{valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage}};
     if(view==='schedule'&&!workspaceId)void redraw();
@@ -5355,7 +5379,7 @@ const issueHooks=(serial:number):IssuesHooks=>({name,find,rows,zone,source:refer
       return found.length?[causeGroupIssue(data,g,found,done)]:[];}),{label:'Cause and fixes',done});},
   // The rota's job list is the Schedule's (read with its sessions); Resolve issues shows the proposal it holds.
   // Its draft read is the one the draft-edit guard (guardDraftEdits) asks about, as the Schedule's is.
-  proposal:data=>{if(serial===renderSerial)scheduleCache.drafts.set(data.workspace.id,data);return readJobs(data).then(()=>proposalNote(data));}});
+  proposal:data=>{if(serial===renderSerial)scheduleCache.drafts.set(data.workspace.id,keepNewerDraft(scheduleCache.drafts.get(data.workspace.id),data));return readJobs(data).then(()=>proposalNote(data));}});
 // Run results prefix older messages with the person and session, which the card already names.
 const runIssueWords=(f:Row)=>{const m=String(f.message),i=m.indexOf(': ');return f.protected&&!f.technical&&(f.shift_id||f.person_id)&&i>=0?m.slice(i+2):m;};
 function runIssueCard(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void,interactive=true):Issue{
@@ -5545,12 +5569,18 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();
 }
-/** The signed-in staff member's own absences (recorded or approved leave), read once per minute at most. */
+/** The signed-in staff member's own absences (recorded or approved leave), keyed by account and availability revision. */
 type Span={start:number;end:number};
-let leaveRead:{at:number;who:string;rows:Promise<Span[]>}|null=null;
+let leaveRead:{at:number;who:string;rev:number;rows:Promise<Span[]>}|null=null;
 function myLeave():Promise<Span[]>{
-  // Kept for one account only: another sign-in in this tab reads its own.
-  if(!leaveRead||leaveRead.who!==me!.identity_id||Date.now()-leaveRead.at>60000)leaveRead={at:Date.now(),who:me!.identity_id,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
+  // Kept for one account and availability revision only: another sign-in or live availability change reads afresh.
+  const rev=me!.organisation.availability_revision;
+  if(!leaveRead||leaveRead.who!==me!.identity_id||leaveRead.rev!==rev||Date.now()-leaveRead.at>60000){
+    const mine:{at:number;who:string;rev:number;rows:Promise<Span[]>}=
+      {at:Date.now(),who:me!.identity_id,rev,rows:get<{availability:Row[]}>('/api/availability').then(r=>r.availability.filter(a=>!a.retracted&&a.counts_as_unavailable!==false).map(a=>({start:Date.parse(a.start),end:Date.parse(a.end)})))};
+    mine.rows.catch(()=>{if(leaveRead===mine)leaveRead=null;});
+    leaveRead=mine;
+  }
   return leaveRead.rows;
 }
 /** The Schedule's scroll (the planner column and the view's own scroller, the week or month grid), read as a redraw

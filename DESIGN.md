@@ -198,7 +198,8 @@ Home is everyone's landing page (the approved coordinator and staff Home mockups
 and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
 a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
 **Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
-amber by sessions filled, today marked, Open / Start for that month) and **Today** (the shared table: a row per clinic, a
+amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
+outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
 column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
 people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
 as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
