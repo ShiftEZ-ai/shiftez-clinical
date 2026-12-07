@@ -871,7 +871,7 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
   validation?.scope==='command_changes'||!!summary?.checking||!!job&&['queued','running'].includes(String(job.status));
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
-  ||e.code==='UNEXPECTED_RESPONSE'||[502,503,504].includes(e.status));
+  ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.

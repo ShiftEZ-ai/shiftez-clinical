@@ -168,10 +168,11 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const summary=(w.validation||reply!.validation||{}) as Row;
   const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
   const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
+  const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current
-    :!!summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope?true:held.workspace.validation_current;
-  return {...held,workspace:{...held.workspace,...w,validation,validation_current:current},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
+    :Boolean(summary.fingerprint&&summary.fingerprint===d.current_fingerprint&&!summary.scope);
+  return {...held,workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
 }
 

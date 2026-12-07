@@ -432,6 +432,14 @@ const provisionalReply={
   delta:{base_revision:5,revision:6,current_fingerprint:'fp6'},
 };
 const provisional=applyEditDelta(complete,provisionalReply);
+const staleReply={
+  workspace:{id:'w',revision:6,validation:{fingerprint:'fp5',error_count:0}},
+  health:{open_places:0},
+  delta:{base_revision:5,revision:6,current_fingerprint:'fp6'},
+};
+const stale=applyEditDelta(complete,staleReply);
+const omittedBase={...base,workspace:{id:'w',revision:4,validation:{fingerprint:'old',error_count:0,findings:[],coverage:[]}}};
+const omitted=applyEditDelta(omittedBase,completeReply);
 console.log(JSON.stringify({
   complete:{
     scope:complete.workspace.validation.scope??null,
@@ -444,8 +452,12 @@ console.log(JSON.stringify({
     stale_since:provisional.workspace.validation.stale_since??null,
     current:provisional.workspace.validation_current,
   },
+  staleCurrent:stale.workspace.validation_current,
+  omittedHasCurrent:'validation_current' in omitted.workspace,
 }));""")
     assert got == {
         'complete': {'scope': None, 'stale_since': None, 'stale_shift_ids': None, 'current': True},
         'provisional': {'scope': 'command_changes', 'stale_since': '2026-10-04T08:00:06+00:00', 'current': False},
+        'staleCurrent': False,
+        'omittedHasCurrent': False,
     }, got
