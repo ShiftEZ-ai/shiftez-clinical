@@ -539,6 +539,7 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
 def defer_complete_check(db, actor, workspace, previous, result, data):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from .jobs import queue_validation, queue_current_validation
+    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, replace_session_coverage
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
     checked_scope = 'engine_version' in result
@@ -553,21 +554,24 @@ def defer_complete_check(db, actor, workspace, previous, result, data):
     findings = [f for f in previous.get('findings', []) if not checked_scope or (
         f.get('shift_id') not in scope['shifts'] and f.get('person_id') not in scope['people'] and issue_key(f) not in fresh_keys)]
     pending_reply = db.info.get('_assignment_reply')
-    refreshed = {row['shift_id'] for row in result['coverage']}
+    admitted_coverage = result['coverage']
+    refreshed = {row['shift_id'] for row in admitted_coverage}
     coverage = [row for row in previous.get('coverage', [])
                 if row['shift_id'] not in (refreshed if pending_reply else scope['shifts'])]
     # The complete result belongs to its old fingerprint; never represent a partial check as fresh evidence.
     held = {key: value for key, value in previous.items()
-            if key not in INTERNAL_CHECK_KEYS | {'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids'}}
+            if key not in INTERNAL_CHECK_KEYS | {
+                'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids', PENDING_ASSIGNMENT_COVERAGE}}
     held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''),
                 findings=previous.get('findings', []), coverage=previous.get('coverage', []))
-    result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + result['coverage']}
+    result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage}
     if pending_reply:
-        # Settle compares with the last complete evidence. Keep the admitted rows in the bounded edit reply only.
+        # Keep the last complete evidence for settlement and the admitted coverage for schedule reads.
+        pending_coverage = replace_session_coverage(previous.get(PENDING_ASSIGNMENT_COVERAGE, []), admitted_coverage)
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
-        stored = {**held, **pending, 'display_pending': True}
+        stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage}
         result.update(pending)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
@@ -872,7 +876,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     edit normally falls back to a full read. Applying a reviewed run includes
     the patch in the command reply so the grid can update from it.
     """
-    from packages.domain.coverage import coverage_rows
+    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows, replace_session_coverage
     from .issues import issue_key
 
     revision_from = int(before['workspace']['revision'])
@@ -911,10 +915,16 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
                 touched_people.add(finding['person_id'])
             touched_shifts.update((finding.get('detail') or {}).get('affected_shift_ids') or [])
 
-    old_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row
-                    for row in coverage_rows(previous_validation or {})}
-    new_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row
-                    for row in coverage_rows(validation or {})}
+    before_check = previous_validation or {}
+    pending = (validation or {}).get('checking') and validation.get('scope') == 'command_changes'
+    before_coverage = replace_session_coverage(coverage_rows(before_check),
+                                               before_check.get(PENDING_ASSIGNMENT_COVERAGE, []))
+    all_coverage = coverage_rows(validation or {})
+    if pending:
+        all_coverage = replace_session_coverage(all_coverage,
+                                                (workspace.validation or {}).get(PENDING_ASSIGNMENT_COVERAGE, []))
+    old_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in before_coverage}
+    new_coverage = {repr((row.get('shift_id'), row.get('start'), row.get('end'))): row for row in all_coverage}
     for key in set(old_coverage) | set(new_coverage):
         if old_coverage.get(key) == new_coverage.get(key):
             continue
@@ -930,8 +940,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
 
     findings = [row for key, row in new_findings.items()
                 if finding_touched(row)]
-    coverage = [row for row in coverage_rows(validation or {})
-                if row.get('shift_id') in touched_shifts]
+    coverage = [row for row in all_coverage if row.get('shift_id') in touched_shifts]
     limits = s.EDIT_DELTA_LIMITS
     # Apply and its Undo already return the changed sessions, so include their check data.
     # Live changes validate against DraftEditDelta and fall back to a read above those limits.
@@ -946,13 +955,12 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
              'coverage': {'shift_ids': sorted(touched_shifts), 'person_ids': sorted(touched_people), 'items': coverage},
              'current_fingerprint': current_fingerprint, 'current_input_revision': current_input_revision,
              'current_availability_revision': current_availability_revision, 'stale': False}
-    if (validation or {}).get('checking') and validation.get('scope') == 'command_changes':
+    if pending:
         return delta
 
     # Coverage rows are intervals.  Summary counts use the same strongest
     # bounds as coverage_places, taking each session's peak once rather than
     # summing overlapping intervals.
-    all_coverage = coverage_rows(validation or {})
     by_shift = {}
     for row in all_coverage:
         if row.get('shift_id') not in by_shift:

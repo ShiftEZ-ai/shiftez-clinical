@@ -281,6 +281,7 @@ def test_an_older_check_failed_by_the_next_edit_never_draws_stopped_before_the_n
         older_reads_running(page, older_id, released)
         expect(page.locator('.app-footer [data-check-line]')).to_contain_text(RUNNING, timeout=20000)
         held_for_check(page)
+        expect(page.locator('.pchip.gap')).to_have_count(1, timeout=20000)
         # From the second edit on, the page's whole reads of the rota wait (parked), as a slow read does at scale.
         parked, holding = [], [True]
         whole_read = re.compile(r'.*/api/workspaces/' + re.escape(w['id']) + r'\?view=schedule$')

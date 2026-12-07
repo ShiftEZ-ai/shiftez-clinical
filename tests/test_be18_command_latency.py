@@ -127,6 +127,49 @@ def test_edit_queues_coalesced_check_and_worker_stores_exact_complete_result(h, 
         assert db.get(m.Job, job_id).status == 'succeeded'
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_pending_assignment_coverage_matches_reply_on_schedule_read(h):
+    w = h.workspace()
+    for day in (5, 6):
+        w = h.shift(w, f'2026-10-0{day}T08:00:00Z', f'2026-10-0{day}T12:00:00Z', people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    path = f'/api/workspaces/{w["id"]}?view=schedule'
+    before = h.get('coordinator', path)
+    shifts = before['shifts']
+    settled = before['workspace']['validation']
+
+    def open_places(rows):
+        return {row['shift_id']: row['places_open'] for row in rows}
+
+    expected = {shift['id']: 1 for shift in shifts}
+    assert open_places(settled['coverage']) == expected
+    worker_up(h)
+    for shift in shifts:
+        participant = {'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}
+        saved = edit(h, w, shift, [participant])
+        w = saved['workspace']
+        expected[shift['id']] = 0
+        delta = open_places(saved['delta']['coverage']['items'])
+        assert delta[shift['id']] == 0
+        assert delta == {shift_id: expected[shift_id] for shift_id in delta}
+        current = h.get('coordinator', path)
+        pending = current['workspace']['validation']
+        assert open_places(pending['coverage']) == expected
+        assert pending['findings'] == settled['findings']
+        assert pending['fingerprint'] == settled['fingerprint']
+        assert pending['scope'] == 'command_changes' and 'score' not in pending
+        assert current['workspace']['validation_current'] is False
+
+    with transaction(h.app.state.engine) as db:
+        held = db.get(m.Workspace, w['id']).validation
+        assert open_places(held['coverage']) == open_places(settled['coverage'])
+    assert process_one(h.app.state.engine)
+    final = h.get('coordinator', path)['workspace']
+    assert final['validation_current'] is True
+    assert open_places(final['validation']['coverage']) == expected
+    assert not final['validation'].get('scope')
+
+
 def test_new_edit_supersedes_obsolete_check_and_old_claim_cannot_store(h):
     w = h.workspace()
     typ = optional_type(h)
