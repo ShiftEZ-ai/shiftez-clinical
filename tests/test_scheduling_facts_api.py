@@ -271,6 +271,69 @@ def test_native_fact_checked_activation_api_accepts_non_orm_policy_adapter(h):
     assert activated["fact"]["status"] == "active"
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('proposed_solver_status', ['INFEASIBLE', 'UNKNOWN'])
+def test_infeasible_rota_fact_review_returns_new_mandatory_findings(h, monkeypatch, proposed_solver_status):
+    from dataclasses import replace
+    from apps.api.main import create_app
+    from packages.domain import feasibility
+
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    duty_type = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2026-01-01',
+        'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']
+    workspace = h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace']
+    assigned = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    workspace = assigned['workspace']
+    fact = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': h.seed['people'][0],
+        'line': {'id': str(uuid.uuid4()), 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Synthetic protection for an assigned person',
+    })['fact']
+
+    if proposed_solver_status == 'UNKNOWN':
+        generate = feasibility.generate
+
+        def proposed_timeout(data, *args, **kwargs):
+            if any(row['id'] == fact['id'] for row in data['scheduling_facts']):
+                return {'status': 'unknown_time_limit', 'solver_status': 'UNKNOWN'}
+            return generate(data, *args, **kwargs)
+
+        monkeypatch.setattr(feasibility, 'generate', proposed_timeout)
+
+    before = h.snapshot(workspace)
+    job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': fact['id'], 'expected_revision': fact['revision']}]},
+        revision=workspace['revision'])['job']
+    assert process_one(h.app.state.engine)
+    checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+    assert checked['status'] == 'succeeded' and not checked['check_stale']
+    result = checked['result']
+    assert result['checks']['baseline']['solver_status'] == 'INFEASIBLE'
+    assert result['checks']['proposed']['solver_status'] == proposed_solver_status
+    assert result['pre_existing_conflict'] and not result['newly_introduced_contradiction']
+    assert not result['full_feasibility_established'] and not result['comparison_complete'] and not result['no_new_problems']
+    findings = result['new_or_worse_findings']
+    assert {(f['code'], f['severity'], f['change'], f['shift_id']) for f in findings} == {
+        ('RESTRICTION', 'error', 'new', assigned['shift_id']),
+        ('COVERAGE_GAP', 'error', 'new', assigned['shift_id']),
+    }
+    restriction = next(f for f in findings if f['code'] == 'RESTRICTION')
+    assert restriction['rule_id'] == fact['id'] and restriction['person_id'] == fact['person_id']
+
+    decision = {'reason': 'Independent review of the unresolved rota', 'check_job_ids': [job['id']]}
+    refused = h.command('approver', 'calendar.protection.activate', decision, fact['id'], fact['revision'], status=409)['error']
+    assert refused['code'] == 'RULE_CHECK_UNRESOLVED'
+    assert refused['details']['findings'] == [{key: finding[key] for key in
+        ('code', 'key', 'rule_id', 'shift_id', 'person_id', 'severity') if key in finding} for finding in findings]
+    assert h.snapshot(workspace) == before
+    approval = h.command('approver', 'calendar.protection.activate', {**decision, 'acknowledge_unresolved': True},
+        fact['id'], fact['revision'])
+    assert approval['fact']['status'] == 'active'
+    assert approval['context_check_evidence'] == [{'workspace_id': workspace['id'], 'check_job_id': job['id'],
+        'full_feasibility_established': False}]
+
+
 @pytest.mark.parametrize('changed_before_check', [False, True])
 def test_proposed_protection_checks_current_scope_and_binds_selector_currency(h, changed_before_check):
     from packages.domain.validation import evaluate, finding_observations

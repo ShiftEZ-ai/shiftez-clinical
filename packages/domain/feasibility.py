@@ -415,6 +415,14 @@ def check(snapshot, *, progress=None, cancelled=None):
             repair = _repair_evidence(snapshot, baseline_check, results['proposed'], comparison)
             if repair is None:
                 comparison.update(comparison_complete=False, no_new_problems=False)
+    elif ({baseline, proposed} <= {'candidate_feasible', 'requirements_conflict', 'unknown_time_limit'}
+          and (baseline != 'candidate_feasible' or proposed != 'candidate_feasible')):
+        # Fact approval still needs the mandatory findings on the saved assignments when search
+        # cannot establish feasibility. Solver diagnostics and candidate pools are separate evidence.
+        for phase, result in results.items():
+            result['findings'] = evaluate(copy.deepcopy(snapshot[phase]))['findings']
+        comparison = compare_findings({'findings': results['baseline']['findings']},
+                                      {'findings': results['proposed']['findings']})
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []
