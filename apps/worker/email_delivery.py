@@ -13,12 +13,13 @@ import ssl
 from types import SimpleNamespace
 
 import httpx
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles
+from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes
+from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.independence import today
 from apps.api.settings import secret_from_env
 from packages.contracts import schemas as s
@@ -187,6 +188,11 @@ def queue_notifications(db, parent):
     prefs = pwa.preference_rows(db, parent.department_id, [identity.id for _, identity, _, _ in contacts])
     policy = pwa.policy(db, parent.department_id)[0]
     roles = department_roles(db, parent.department_id)
+    sender_id = parent.payload.get('actor_id')
+    if parent.kind == s.COVER_ALERT_EVENT_ID and config.default_sender == 'microsoft':
+        # Delegated mail still requires the publisher's connected mailbox in this department.
+        sender_id = db.scalar(select(m.Publication.published_by).where(
+            m.Publication.id == parent.payload['publication_id'], m.Publication.department_id == parent.department_id))
     done = set(db.scalars(select(m.EmailDelivery.identity_id).where(m.EmailDelivery.source_outbox_id == parent.id)))
     count = 0
     for note, identity, person, account in contacts:
@@ -200,7 +206,7 @@ def queue_notifications(db, parent):
                          payload={'notification_id': note.id, 'event_id': event_id})
         db.add(child); db.flush()
         db.add(m.EmailDelivery(department_id=parent.department_id, outbox_id=child.id, source_outbox_id=parent.id,
-            identity_id=identity.id, person_id=identity.person_id, sender_identity_id=parent.payload.get('actor_id'),
+            identity_id=identity.id, person_id=identity.person_id, sender_identity_id=sender_id,
             sender_mode=config.default_sender, address=email_messages._address(identity, person, account), state='queued'))
         count += 1
     return count
@@ -208,12 +214,17 @@ def queue_notifications(db, parent):
 
 def _eligible_notification(db, delivery, parent, child):
     identity = db.get(m.Identity, delivery.identity_id)
-    if parent is None or parent.state not in ('available_in_app', 'queued', 'retry') or not identity or identity.disabled:
+    if (parent is None or parent.state not in ('available_in_app', 'queued', 'retry')
+            or parent.department_id != child.department_id or parent.department_id != delivery.department_id
+            or not identity or identity.disabled):
         raise DeliveryError('EMAIL_ACCESS_ENDED')
     note = db.get(m.Notification, child.payload['notification_id'])
-    if not pwa.notification_reaches(db, note) or not pwa.channel_allowed(db, parent.department_id,
-            identity.id, child.payload['event_id'], 'email'):
+    if (note is None or note.outbox_id != parent.id or note.identity_id != identity.id
+            or not pwa.notification_reaches(db, note) or not pwa.channel_allowed(db, parent.department_id,
+                identity.id, child.payload['event_id'], 'email')):
         raise DeliveryError('EMAIL_ACCESS_ENDED')
+    if parent.kind == published_cover_alerts.KIND and not published_cover_alerts.still_short(db, parent):
+        raise DeliveryError('STALE_EMAIL_SOURCE')
     return identity, None
 
 
@@ -400,14 +411,47 @@ def _sender_available(db, delivery):
     return db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key})
 
 
-def dispatch(db, settings, limit=200, department_id=None):
-    """Lock due children so concurrent workers cannot send the same pending recipient."""
+def _pending_children(department_id):
     query = select(m.Outbox).where(m.Outbox.kind == "email", m.Outbox.state.in_(["queued", "retry"]),
         m.Outbox.next_attempt_at <= m.now())
     if department_id is not None:
         query = query.where(m.Outbox.department_id == department_id)
-    query = query.order_by(m.Outbox.created_at, m.Outbox.id).limit(limit).with_for_update(skip_locked=True)
-    children = list(db.scalars(query))
+    return query.order_by(m.Outbox.created_at, m.Outbox.id)
+
+
+def dispatch_one(engine, settings, department_id):
+    """Commit the cover send fence before SMTP or Graph can accept a message."""
+    with transaction(engine) as db:
+        child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
+        if child is None:
+            return set()
+        if child.payload.get('event_id') != s.COVER_ALERT_EVENT_ID:
+            return dispatch(db, settings, children=[child])
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
+        if delivery is None:
+            return dispatch(db, settings, children=[child])
+        event_id = db.scalar(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
+            .values(state='failed', last_error=published_cover_alerts.UNCONFIRMED,
+                    revision=m.Outbox.revision + 1).returning(m.Outbox.id))
+        if event_id is None:
+            return set()
+        delivery.state, delivery.error_code = 'failed', published_cover_alerts.UNCONFIRMED
+        delivery.revision += 1
+    with transaction(engine) as db:
+        child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id).with_for_update())
+        delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == event_id))
+        # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
+        child.state, child.last_error = 'queued', None
+        delivery.state, delivery.error_code = 'queued', None
+        return dispatch(db, settings, children=[child])
+
+
+def dispatch(db, settings, limit=200, department_id=None, *, children=None):
+    """Lock due children so concurrent workers cannot send the same pending recipient."""
+    if children is None:
+        query = _pending_children(department_id).where(
+            m.Outbox.payload['event_id'].as_string().is_distinct_from(s.COVER_ALERT_EVENT_ID))
+        children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
     deliveries = {delivery.outbox_id: delivery for delivery in db.scalars(select(m.EmailDelivery).where(
         m.EmailDelivery.outbox_id.in_([child.id for child in children])))} if children else {}
     identity_ids = {}
@@ -480,18 +524,21 @@ def dispatch(db, settings, limit=200, department_id=None):
                 error = DeliveryError(exc.code, draft=True)
             else:
                 error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
-            if error.retry and not attempted:
+            retry = error.retry and (child.payload.get('event_id') != s.COVER_ALERT_EVENT_ID
+                                     or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
+            if retry and not attempted:
                 child.attempts += 1
-            if error.retry:
+            if retry:
                 delay = min(config.retry_max_seconds, config.retry_base_seconds * 2 ** max(0, child.attempts - 1))
                 child.next_attempt_at = m.now() + timedelta(seconds=max(delay, error.retry_after))
-            if error.retry and child.attempts < config.max_attempts:
+            if retry and child.attempts < config.max_attempts:
                 child.state, delivery.state = "retry", "queued"
             else:
                 child.state = ("available_in_app" if error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
                     "EMAIL_NO_LONGER_PENDING", "EMAIL_DISABLED"} else "failed")
                 delivery.state = "draft" if error.draft else "failed"
-            child.last_error = delivery.error_code = error.code
+            child.last_error = delivery.error_code = (published_cover_alerts.UNCONFIRMED
+                if error.retry and not retry else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,
                         "attempts": child.attempts, "state": child.state})
         child.revision += 1

@@ -18,10 +18,16 @@ from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
-from apps.api.services import branding, pwa
+from apps.api.services import branding, published_cover_alerts, pwa
 from apps.api.services import pwa_transport as transport
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
+
+def _sendable(event, delivery):
+    return event.state in ('queued', 'retry') or (
+        delivery.event_id == published_cover_alerts.KIND
+        and event.state == 'failed' and event.last_error == published_cover_alerts.UNCONFIRMED)
 
 
 def _cancel(event, delivery, reason):
@@ -33,7 +39,8 @@ def _allowed(db, delivery, subscription, install, settings):
     if pwa.readiness(db, delivery.department_id, settings) != 'ready':
         return 'PUSH_DISABLED'
     identity = db.get(m.Identity, delivery.identity_id)
-    if identity is None or identity.disabled or not current_roles(db, identity.id, delivery.department_id):
+    roles = current_roles(db, identity.id, delivery.department_id) if identity and not identity.disabled else ()
+    if not roles:
         return 'PUSH_ACCESS_ENDED'
     if subscription.state != 'active' or install.state != 'enabled' or not db.scalar(select(m.PushEnrollment.id).where(
             m.PushEnrollment.installation_id == install.id, m.PushEnrollment.department_id == delivery.department_id)):
@@ -45,11 +52,15 @@ def _allowed(db, delivery, subscription, install, settings):
     if delivery.event_id == 'test':
         return None
     source = db.get(m.Outbox, delivery.source_outbox_id)
-    if source is not None and pwa.classify_event(source, identity, current_roles(db, identity.id, delivery.department_id)) != delivery.event_id:
+    if source is None or source.department_id != delivery.department_id:
+        return 'PUSH_ACCESS_ENDED'
+    if pwa.classify_event(source, identity, roles) != delivery.event_id:
         return 'PUSH_EVENT_AUDIENCE_CHANGED'
     if not pwa.channel_allowed(db, delivery.department_id, identity.id, delivery.event_id, 'push'):
         return 'PUSH_OPTED_OUT'
     note = db.get(m.Notification, delivery.notification_id)
+    if note is None or note.outbox_id != source.id or note.identity_id != identity.id:
+        return 'PUSH_ACCESS_ENDED'
     return None if pwa.notification_reaches(db, note) else 'PUSH_ACCESS_ENDED'
 
 
@@ -59,6 +70,8 @@ def _date_text(db, delivery):
     identity = db.get(m.Identity, delivery.identity_id)
     if not source or not identity:
         return None
+    if source.kind == published_cover_alerts.KIND:
+        return source.payload['duty_date']
     structured = None
     if source.kind == 'request' and source.payload.get('request_id'):
         row = db.get(m.RequestRecord, source.payload['request_id'])
@@ -102,7 +115,8 @@ def payload(db, delivery):
         title = pwa.CATALOGUE[delivery.event_id]['label']
         date = _date_text(db, delivery) if detail == 'event_date' else None
         body = (date + ' · ' if date else '') + policy['generic_message']
-    actor = SimpleNamespace(identity_id=delivery.identity_id, department_id=delivery.department_id)
+    actor = SimpleNamespace(identity_id=delivery.identity_id, department_id=delivery.department_id,
+                            roles=current_roles(db, delivery.identity_id, delivery.department_id))
     return json.dumps({'v': 1, 'notification_id': delivery.notification_id, 'delivery_id': delivery.id,
         'title': title, 'body': body, 'url': '/n/' + delivery.notification_id if delivery.notification_id else '/#inbox',
         'tag': delivery.notification_id or delivery.id, 'unread': pwa.unread(db, actor)}, separators=(',', ':')).encode()
@@ -180,6 +194,9 @@ def claim_batch(db, settings):
         else:
             lease.owner, lease.generation, lease.until = m.uid(), lease.generation + 1, m.now() + timedelta(seconds=config.lease_seconds)
         event.attempts += 1; event.revision += 1
+        if delivery.event_id == published_cover_alerts.KIND:
+            # An expired lease cannot replay a cover alert after uncertain provider acceptance.
+            event.state, event.last_error = 'failed', published_cover_alerts.UNCONFIRMED
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'owner': lease.owner, 'authorization': authorization,
@@ -208,7 +225,7 @@ def finish(db, claim, status, retry_after, duration_ms):
     delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
     subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)
     lease.until = m.now()
-    if event.state not in ('queued', 'retry'):
+    if not _sendable(event, delivery):
         outcome = 'cancelled_in_flight'
     elif status is not None and 200 <= status < 300:
         event.state, event.last_error = 'sent', None
@@ -226,6 +243,10 @@ def finish(db, claim, status, retry_after, duration_ms):
             .values(state='superseded', last_error='PUSH_SUBSCRIPTION_EXPIRED'))
         event.state, event.last_error = 'failed', 'PUSH_SUBSCRIPTION_EXPIRED'
         outcome = 'subscription_expired'
+    elif delivery.event_id == published_cover_alerts.KIND and (status is None or status >= 500):
+        event.state, event.last_error = 'failed', published_cover_alerts.UNCONFIRMED
+        outcome = 'unconfirmed'
+        subscription.consecutive_failures += 1
     elif status is None or status == 429 or status >= 500:
         policy = pwa.policy(db, delivery.department_id)[0]
         retry = policy['retry']
@@ -269,12 +290,19 @@ def _send(engine, settings, claim):
         subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)
         install = db.get(m.PushInstallation, subscription.installation_id)
         denied = _allowed(db, delivery, subscription, install, settings)
-        if event.state not in ('queued', 'retry') or aware(delivery.expires_at) <= m.now():
+        if not _sendable(event, delivery) or aware(delivery.expires_at) <= m.now():
             denied = 'PUSH_EXPIRED_OR_CANCELLED'
         provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
         if provider and (provider.paused or provider.cooldown_until and aware(provider.cooldown_until) > m.now()):
             # Release the lease without consuming a network attempt; shared cooldown owns the next claim.
             denied = 'PUSH_PROVIDER_COOLDOWN'
+        if not denied and delivery.event_id == published_cover_alerts.KIND:
+            try:
+                source = db.get(m.Outbox, delivery.source_outbox_id)
+                if not published_cover_alerts.still_short(db, source):
+                    denied = 'PUSH_COVER_NO_LONGER_SHORT'
+            except Exception:
+                denied = 'PUSH_COVER_CHECK_UNAVAILABLE'
         if not denied:
             try:
                 config = pwa.system(db)[0]
@@ -304,6 +332,9 @@ def _send(engine, settings, claim):
                 live.signal(db, event.department_id, scope='inbox', id=event.id)
             else:
                 event.attempts -= 1
+                if delivery.event_id == published_cover_alerts.KIND:
+                    event.state, event.last_error = 'retry', denied
+                    event.revision += 1
             lease.until = m.now()
         retry_write(engine, cancel)
         return claim['department_id']

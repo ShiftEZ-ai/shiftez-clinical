@@ -6,7 +6,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
-from . import audiences, event_delivery
+from . import audiences, event_delivery, published_cover_alerts
 from .common import expected
 
 
@@ -14,13 +14,14 @@ def _scope(db, actor):
     from .notification_audience import source_visibility
     content_id = m.Outbox.payload["content_id"].as_string()
     roles = getattr(actor, 'roles', None)
-    generation = (m.Outbox.kind != 'generation_finished',) if roles is not None and 'coordinator' not in roles else ()
+    coordinator_only = (m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),) if (
+        roles is not None and 'coordinator' not in roles) else ()
     # Legacy announcement envelopes without a source ID must still fail closed.
     return (m.Notification.identity_id == actor.identity_id, m.Outbox.department_id == actor.department_id,
         ((m.Outbox.kind != "announcement") & content_id.is_(None))
             | source_visibility(db, actor, m.DepartmentContent, content_id),
         (m.Outbox.kind != "event") | source_visibility(db, actor, m.Event, m.Outbox.payload["event_id"].as_string()),
-        *generation)
+        *coordinator_only)
 
 
 def _kind():
@@ -54,7 +55,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         'duty_changes': ((payload or {}).get('person_changes') or {}).get(actor.person_id),
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
-        "link": {key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
+        "link": {key: (payload or {}).get(key) for key in
+            (links + ('shift_id', 'duty_date') if kind == published_cover_alerts.KIND else links) if (payload or {}).get(key)
             and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                 and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
                          and actor.person_id in {proposer, recipient}))}}

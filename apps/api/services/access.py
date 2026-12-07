@@ -205,6 +205,9 @@ def department_settings(db, actor, command, settings):
                       if key in value.model_fields_set}
     require(all(val is not None for val in event_settings.values()), 'VALUE_INVALID', 'Event windows cannot be empty')
     changed_events = any(getattr(department, key) != val for key, val in event_settings.items())
+    cover_alert_hours = (value.cover_alert_lead_hours if 'cover_alert_lead_hours' in value.model_fields_set
+                         else department.cover_alert_lead_hours)
+    changed_cover_alerts = department.cover_alert_lead_hours != cover_alert_hours
     swap_settings = {key: getattr(value, key) if key in value.model_fields_set else getattr(department, key)
                      for key in ('swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish')}
     swap_settings.update({key: getattr(value, key) if getattr(value, key) is not None else getattr(department, key)
@@ -249,6 +252,7 @@ def department_settings(db, actor, command, settings):
                 'announcement_reminder_interval_hours': department.announcement_reminder_interval_hours,
                 'event_horizon_days': department.event_horizon_days,
                 'event_receipt_window_days': department.event_receipt_window_days,
+                'cover_alert_lead_hours': department.cover_alert_lead_hours,
                 'policy_retire_approvals_required': department.policy_retire_approvals_required,
                 **{key: getattr(department, key) for key in swap_settings}}
     if value.generation_defaults is not None or changed_generation:
@@ -271,7 +275,7 @@ def department_settings(db, actor, command, settings):
                 'ORGANISATION_ADMIN_REQUIRED', 'Organisation-wide settings require admin access to every affected department', 403)
         organisation.name, organisation.timezone, organisation.week_start = value.organisation_name, value.timezone, value.week_start
         organisation.revision += 1
-    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_score_check or changed_agent_access:
+    if changed_department or changed_calendar or changed_generation or changed_display or changed_announcements or changed_events or changed_cover_alerts or changed_swaps or changed_bulk or changed_policy_approvals or changed_animation or changed_controls or changed_score_check or changed_agent_access:
         department.score_check_enabled = score_check_enabled
         department.agent_access_enabled = agent_access_enabled
         department.name = value.department_name
@@ -291,6 +295,7 @@ def department_settings(db, actor, command, settings):
                 **({'generation_controls': controls} if changed_controls else {})}, value.reason)
         department.swap_kinds_allowed = swap_kinds
         department.swap_open_offers = swap_open
+        department.cover_alert_lead_hours = cover_alert_hours
         for key, val in (announcement_settings | event_settings | swap_settings).items():
             setattr(department, key, val)
         department.revision += 1

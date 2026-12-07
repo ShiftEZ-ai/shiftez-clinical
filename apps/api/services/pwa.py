@@ -345,6 +345,9 @@ def queue_for_event(db, event):
     count, children, deliveries = 0, [], []
     from apps.api.auth import department_roles
     roles = department_roles(db, event.department_id)
+    expires = aware(event.created_at) + timedelta(seconds=value['delivery']['ttl_seconds'])
+    if event.kind == s.COVER_ALERT_EVENT_ID:
+        expires = min(expires, aware(event.payload['duty_start']))
     for note in notes:
         identity = identities[note.identity_id]
         event_id = classify_event(event, identity, roles.get(identity.id, ()))
@@ -364,7 +367,7 @@ def queue_for_event(db, event):
                 notification_id=note.id, identity_id=identity.id, subscription_id=sub.id, event_id=event_id,
                 policy_revision=policy_row.revision if policy_row else 1,
                 preference_revision=pref_row.revision if pref_row else None, detail_cap=detail_cap(value, pref),
-                expires_at=aware(event.created_at) + timedelta(seconds=value['delivery']['ttl_seconds'])))
+                expires_at=expires))
             count += 1
     db.add_all(children); db.flush()
     db.add_all(deliveries); db.flush()
@@ -571,6 +574,9 @@ def notification_reaches(db, note):
     roles = current_roles(db, identity.id, source.department_id)
     if not roles:
         return False
+    from . import published_cover_alerts
+    if source.kind == published_cover_alerts.KIND:
+        return 'coordinator' in roles and published_cover_alerts.current_duty(db, source) is not None
     if source.payload.get('workspace_id') and source.kind != 'generation_finished':
         workspace = db.get(m.Workspace, source.payload['workspace_id'])
         if workspace:
