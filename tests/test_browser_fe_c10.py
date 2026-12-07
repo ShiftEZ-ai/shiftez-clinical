@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, route_fetch, save_dialog  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, route_fetch, save_dialog, wait_held, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
@@ -154,6 +154,114 @@ def test_a_self_activation_offers_check_and_stop_and_decides_once_stopped(browse
         expect(effect).to_contain_text('Waiting to check · ')
         expect(approve).to_be_disabled()
     finally:
+        context.close()
+
+
+def test_check_again_stays_waiting_and_polling_when_an_older_review_read_arrives_late(browser, live_server, h):
+    """Issue 2542: a review poll started while Stop is in flight must not be shared with Stop's re-read, and a stale
+    cancelled review answer arriving after Check again must not revert the effect to 'Check stopped' or end polling."""
+    from .test_browser_dev_findings import solo
+    from .test_browser_rule_catalogue import flag, line
+    flag(h)
+    who = solo(h)
+    workspace = h.shift(h.workspace('Check again race draft'))['workspace']
+    h.command(who, 'rule.propose', {'catalogue_id': 'duties_per_week', 'reason': 'Own proposal',
+                                    'lines': [line({'max': {'value': 5, 'level': 'mandatory'}})]})
+    context, page = sign_in(browser, live_server, who, DESKTOP)
+    held_cancel, held_poll, post_recheck_polls = [], [], []
+    phase = ['open']
+    try:
+        navigate(page, 'rules/duties_per_week')
+        page.locator('.rc-waiting').get_by_role('button', name='Review and approve', exact=True).click()
+        review = page.get_by_role('region', name='Add a line for everyone · turns the rule on', exact=True)
+        effect = review.locator('.rc-effect')
+        approve = review.get_by_role('button', name='Approve and activate', exact=True)
+        expect(effect.get_by_text(workspace['name'], exact=True)).to_be_visible()
+        expect(effect).to_contain_text('Waiting to check · ')
+        expect(approve).to_be_disabled()
+        stop_btn = review.get_by_role('button', name='Stop', exact=True)
+        expect(stop_btn).to_be_visible()
+
+        def review_route(route):
+            if route.request.method != 'GET':
+                route.continue_()
+                return
+            stage = phase[0]
+            if stage in ('fail', 'hold_cancel'):
+                route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'The service is busy.'}})
+            elif stage == 'hold_poll':
+                phase[0] = 'pass'
+                held_poll.append(route)
+            elif stage == 'watch_post_recheck':
+                post_recheck_polls.append(route.request.url)
+                route.continue_()
+            else:
+                route.continue_()
+
+        def command_route(route):
+            if route.request.method == 'POST' and phase[0] == 'hold_cancel':
+                body = route.request.post_data_json or {}
+                if body.get('kind') == 'bulk.apply':
+                    held_cancel.append((route, route_fetch(route)))
+                    return
+            route.continue_()
+
+        # Keep review polls failing until Retry starts the held read so Retry stays visible while Stop starts.
+        phase[0] = 'fail'
+        page.route('**/api/policies/*/review', review_route)
+        page.route('**/api/commands', command_route)
+        expect(review.get_by_text("Couldn't check · The service is busy.")).to_be_visible()
+        retry = review.get_by_role('button', name='Retry', exact=True)
+        expect(retry).to_be_visible()
+
+        # Start Stop and hold its cancel write in flight.
+        phase[0] = 'hold_cancel'
+        stop_btn.click()
+        wait_held(page, held_cancel)
+
+        # While Stop's write is in flight, start a review poll via Retry and hold it in api.ts inflight.
+        phase[0] = 'hold_poll'
+        retry.click()
+        wait_held(page, held_poll)
+
+        # Settle Stop's write: Stop's re-read must start anew rather than joining held_poll.
+        cancel_route, cancel_response = held_cancel.pop()
+        cancel_route.fulfill(response=cancel_response)
+        expect(effect).to_contain_text('Check stopped')
+        expect(review.get_by_role('button', name='Check again', exact=True)).to_be_visible()
+        expect(review.get_by_text("Couldn't check")).to_have_count(0)
+
+        # Fetch a real 'cancelled' server response for held_poll now, while keeping held_poll pending.
+        stale_poll_route = held_poll.pop()
+        stale_headers = {k: v for k, v in stale_poll_route.request.headers.items() if k.lower() != 'if-none-match'}
+        stale_poll_response = route_fetch(stale_poll_route, headers=stale_headers)
+        assert stale_poll_response.status == 200
+        assert stale_poll_response.json()['effect'][0]['status'] == 'cancelled'
+
+        # Check again queues a new check and shows Waiting to check.
+        review.get_by_role('button', name='Check again', exact=True).click()
+        expect(effect).to_contain_text('Waiting to check · ')
+        expect(approve).to_be_disabled()
+
+        # Deliver the older 'cancelled' poll response late: it must not revert the UI or stop polling.
+        phase[0] = 'watch_post_recheck'
+        with page.expect_response(lambda r: '/review' in r.url and r.request.method == 'GET') as stale_done:
+            stale_poll_route.fulfill(response=stale_poll_response)
+        stale_done.value.finished()
+        page.evaluate("() => Promise.resolve().then(() => Promise.resolve())")
+        expect(effect).to_contain_text('Waiting to check · ')
+        expect(effect).not_to_contain_text('Check stopped')
+        expect(approve).to_be_disabled()
+        wait_until(page, lambda: len(post_recheck_polls) >= 1,
+                   'panel stopped polling after an older cancelled review answer arrived late')
+        expect(effect).to_contain_text('Waiting to check · ')
+        expect(approve).to_be_disabled()
+    finally:
+        for route, _ in held_cancel:
+            route.abort()
+        for route in held_poll:
+            route.abort()
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 
