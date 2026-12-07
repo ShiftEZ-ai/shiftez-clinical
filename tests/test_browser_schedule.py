@@ -658,7 +658,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(browser, live_server, h, role, scheme):
     if role not in ('credentialer', 'operator', 'installation_admin'):
-        october(h)
+        _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
     for viewport in ({'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}):
@@ -679,9 +679,17 @@ def test_every_role_opens_the_schedule_on_desktop_and_phone_in_light_and_dark(br
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
-            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if role in ('coordinator', 'admin') else 0)
+            drafts = role in ('coordinator', 'admin')
+            expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(1 if drafts else 0)
             if role != 'staff':
-                expect(page.locator('.topbar h1')).to_have_text('Mid-October draft')
+                # A dated link opens a draft only for those who act on it (schedule.ts defaultRota); reviewers land on
+                # the published layer and open the draft from its own link.
+                expect(page.locator('.topbar h1')).to_have_text('Mid-October draft' if drafts else 'Schedule')
+                if not drafts and viewport['width'] == 1440:
+                    show(page, f"schedule/week/2026-10-12?edit={draft['id']}")
+                    expect(page.locator('.topbar h1')).to_have_text('Mid-October draft')
+                    expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+                    expect(page.locator('#main [role=alert]')).to_have_count(0)
             if viewport['width'] == 390:
                 expect(page.get_by_role('button', name='Menu', exact=True)).to_be_visible()
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 2')
