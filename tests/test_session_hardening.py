@@ -842,11 +842,12 @@ def set_session_policy(h, **values):
 def test_only_login_and_refresh_set_cookies_for_absolute_deadline_and_unlimited_transport_cap(
         request, database, unlimited, monkeypatch):
     from apps.api import auth
+    from .conftest import TEST_PASSWORD
     h = request.getfixturevalue(database)
     set_session_policy(h, idle_minutes=5, max_hours=1, idle_unlimited=unlimited, max_unlimited=unlimited)
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         client.headers["origin"] = h.settings.public_origin
-        response = client.post("/auth/login", json={"username": "staff", "password": "test-password-not-a-secret-0001"})
+        response = client.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD})
         assert response.status_code == 200
         ages = cookie_ages(response)
         assert len(ages) == 2
@@ -943,6 +944,7 @@ def test_each_unlimited_choice_has_real_deadline_semantics(request, database, id
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])
 def test_policy_transitions_and_undo_never_revive_an_ended_session(request, database, monkeypatch):
     from apps.api import auth
+    from .conftest import TEST_PASSWORD
     h = request.getfixturevalue(database)
     set_session_policy(h, idle_minutes=5, max_hours=24, idle_unlimited=True, max_unlimited=True)
     staff = h.client("staff")
@@ -970,7 +972,7 @@ def test_policy_transitions_and_undo_never_revive_an_ended_session(request, data
     # A fresh session is genuinely unlimited, and the API has no fabricated expiry date.
     with TestClient(h.app, base_url=h.settings.public_origin) as fresh:
         fresh.headers["origin"] = h.settings.public_origin
-        response = fresh.post("/auth/login", json={"username": "staff", "password": "test-password-not-a-secret-0001"})
+        response = fresh.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD})
         assert response.status_code == 200 and response.json()["expires_at"] is None
         fresh.headers["x-csrf-token"] = fresh.cookies["rota_csrf"]
         fresh_token = digest(fresh.cookies["rota_session"])

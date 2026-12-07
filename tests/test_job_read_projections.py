@@ -3,6 +3,7 @@ import copy
 from datetime import timedelta
 import json
 import re
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import Text, cast, event, insert, null, select, update
@@ -174,6 +175,58 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
         assert detail['result']['conflict'] == full['result']['conflict'] == raw['conflict']
     evidence = h.get('coordinator', path + '/evidence')
     assert evidence['total'] == 0 and not evidence['candidates']
+
+
+@pytest.mark.parametrize('invalid', [False, True], ids=['valid', 'malformed-off-page'])
+def test_generation_reconciliation_validity_across_reads(both, invalid):
+    h = both
+    workspace = h.workspace()
+    facts = [{'id': f'fact-{index}', 'kind': 'wishes', 'change': 'added'} for index in range(101)]
+    conflict = {'bundle_id': 'bundle', 'shift_id': str(uuid4()), 'addition_indexes': [0],
+                'removal_indexes': [], 'code': 'UNAVAILABLE'}
+    receipt = {'id': 'receipt', 'status': 'ready', 'changed_facts': facts, 'changed_fact_count': len(facts),
+               'conflicting_placements': [conflict], 'conflicting_placement_count': 1}
+    raw = {'status': 'candidate_feasible', 'reconciliation': receipt}
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot={}, result=raw)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+        if invalid:
+            # Simulate a retained receipt whose compact projections look valid.
+            bad_receipt = {**receipt, 'changed_facts': facts[:-1] + [{'id': 'incomplete'}]}
+            db.execute(update(m.Job).where(m.Job.id == job_id).values(result={**raw, 'reconciliation': bad_receipt}))
+
+    path = f'/api/jobs/{job_id}'
+    first = h.get('coordinator', path + '/reconciliation?limit=1')
+    last = h.get('coordinator', path + '/reconciliation?offset=100&limit=1')
+    conflicts = h.get('coordinator', path + '/reconciliation?section=conflicting_placements')
+    compact = h.get('coordinator', path)['job']
+    full = h.get('coordinator', path + '?full=true')['job']
+    status = h.get('coordinator', path + '/status')['job']
+    history, = h.get('coordinator', f"/api/jobs?workspace_id={workspace['id']}")['jobs']
+    home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+    proposal = next(row['proposal'] for row in home if row['id'] == workspace['id'])
+    assert 'reconciliation' not in status['result']
+    assert all(view['result']['status'] == 'candidate_feasible' for view in (compact, full, history, status))
+    if invalid:
+        assert first == {'receipt_id': None, 'changed_facts': [], 'total': 0, 'offset': 0, 'limit': 1,
+                         'has_more': False}
+        assert last == {**first, 'offset': 100}
+        assert conflicts == {'receipt_id': None, 'conflicting_placements': [], 'total': 0, 'offset': 0, 'limit': 100,
+                             'has_more': False}
+        assert all('reconciliation' not in view['result'] for view in (compact, full, history))
+        assert compact['reconciliation'] is full['reconciliation'] is proposal['reconciliation'] is None
+    else:
+        assert first == {'receipt_id': 'receipt', 'changed_facts': facts[:1], 'total': len(facts), 'offset': 0,
+                         'limit': 1, 'has_more': True}
+        assert last == {**first, 'changed_facts': facts[-1:], 'offset': 100, 'has_more': False}
+        assert conflicts['receipt_id'] == 'receipt' and conflicts['total'] == 1
+        assert conflicts['conflicting_placements'] == [conflict]
+        assert all(view['result']['reconciliation']['id'] == 'receipt' for view in (compact, full, history))
+        assert compact['reconciliation']['id'] == full['reconciliation']['id'] == proposal['reconciliation']['id'] == 'receipt'
 
 
 def test_evidence_sql_page_matches_python_filters_counts_and_reason_deduplication(both):

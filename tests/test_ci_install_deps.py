@@ -17,6 +17,29 @@ INSTALL = "timeout --kill-after=30 600 python -m playwright install-deps chromiu
 STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
 
+# These harnesses parse fixture JSON even when ci-core has no jq binary.
+JQ_STUB = '''
+jq() {
+    python -I -c '
+import json
+from pathlib import Path
+import sys
+
+flags, query, *files = sys.argv[1:]
+assert flags == "-er"
+group, key = {
+    (".scanner.url | strings", 1): ("scanner", "url"),
+    (".scanner.sha256 | strings", 1): ("scanner", "sha256"),
+    (".config.digest", 0): ("config", "digest"),
+}[query, len(files)]
+data = json.loads(Path(files[0]).read_bytes()) if files else json.load(sys.stdin)
+value = data[group][key]
+assert isinstance(value, str)
+print(value)
+' "$@"
+}
+'''
+
 
 def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
     workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
@@ -145,7 +168,7 @@ exit {scan_status}
     output = tmp_path / "output"
     scan_args = tmp_path / "scan-args"
     script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
-    stubs = '''
+    stubs = JQ_STUB + '''
 manifest=$1 context=$2 fixture=$3 GITHUB_OUTPUT=$4 lock_digest=test-lock
 export SCAN_ARGS=$5
 tag_moved=$6
@@ -191,7 +214,7 @@ def test_toolchain_publishes_only_the_scanned_image(tmp_path, config_matches):
         "GITHUB_SHA": "3" * 40, "GITHUB_REPOSITORY": "example/repo", "LOCK_DIGEST": "4" * 64,
         "IMAGE_ID": image_id, "PUSHED_DIGEST": digest, "CONFIG_DIGEST": image_id if config_matches else digest,
     }
-    stubs = '''
+    stubs = JQ_STUB + '''
 docker() {
     case "$1" in
         tag) test "$2" = "$IMAGE_ID" && test "$3" = "$image:$tag" ;;
