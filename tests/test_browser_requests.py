@@ -2113,3 +2113,97 @@ def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, 
         no_horizontal_scroll(page)
     finally:
         context.close()
+
+
+def _pick_leave_day(page, dialog, iso_day, is_phone):
+    if is_phone:
+        dialog.get_by_role('button', name='Choose dates', exact=True).click()
+        pop = page.locator('.date-pop')
+        expect(pop).to_be_visible()
+        target = pop.locator(f'.dp-day[data-day="{iso_day}"]')
+        target.click()
+        target.click()
+        pop.get_by_role('button', name=re.compile('^Use')).click()
+        expect(pop).to_have_count(0)
+    else:
+        dialog.get_by_label('First day', exact=True).fill(iso_day)
+        dialog.get_by_label('Last day', exact=True).fill(iso_day)
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, PHONE], ids=['desktop', 'phone'])
+def test_leave_form_hint_names_published_duty_on_phone_and_desktop(browser, live_server, h, viewport):
+    """Leave request form hint matches the Requests list's published-duty overlap on open, on date changes,
+    and after submission at both desktop 1440px and phone 390px light."""
+    from sqlalchemy import delete
+    staff_id = h.seed['people'][0]
+    today_iso = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date().isoformat()
+    w = h.workspace('Published duties rota', today_iso, day(7))
+    w = h.shift(w, f'{today_iso}T12:00:00+02:00', f'{today_iso}T16:00:00+02:00', people=[staff_id])['workspace']
+    w = h.shift(w, f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[staff_id])['workspace']
+    h.publish(w)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.Membership).where(m.Membership.person_id == staff_id))
+    is_phone = viewport['width'] <= 720
+    context, page = _sign_in_themed(browser, live_server, 'staff', viewport, 'light')
+    try:
+        navigate(page, 'requests')
+        dialog = new_request(page, 'Leave')
+        clash = dialog.locator('.request-clash')
+        # Initial default date (today) immediately names the published duty instead of saying no duty.
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Switching to a day without a duty cleanly updates to the empty-duty hint.
+        _pick_leave_day(page, dialog, day(2), is_phone)
+        expect(clash).to_contain_text('No duty of yours on these dates.')
+        # Switching back to a day with a published duty names the duty again.
+        _pick_leave_day(page, dialog, day(), is_phone)
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Submitting produces a request whose list row agrees ("You're on duty").
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Family matter')
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.locator('#main')).to_contain_text("You're on duty")
+    finally:
+        context.close()
+
+
+def test_leave_form_hint_names_overnight_duty_crossing_rota_end(browser, live_server, h):
+    """An overnight duty starting the night before a rota replacement date (effective_until == leave day) is named by
+    the Leave form hint for both all-day and timed leave, matching the Requests list's "You're on duty"."""
+    staff_id, other_id = h.seed['people'][0], h.seed['people'][1]
+    w = h.workspace('Overnight boundary rota', day(), day(7))
+    w = h.shift(w, f'{day()}T20:00:00+02:00', f'{day(1)}T08:00:00+02:00', people=[staff_id])['workspace']
+    first_pub = h.publish(w)['publication_id']
+    replacement = h.command('coordinator', 'workspace.create', {
+        'name': 'Replacement rota',
+        'starts_on': day(1),
+        'ends_on': day(7),
+        'replaces_publication_id': first_pub,
+    })['workspace']
+    replacement = h.shift(replacement, f'{day(3)}T08:00:00+02:00', f'{day(3)}T12:00:00+02:00', people=[other_id])['workspace']
+    h.publish(replacement)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        dialog = new_request(page, 'Leave')
+        clash = dialog.locator('.request-clash')
+        dialog.get_by_label('First day', exact=True).fill(day(1))
+        dialog.get_by_label('Last day', exact=True).fill(day(1))
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        expect(clash).not_to_contain_text('No duty of yours on these dates.')
+        # Switching to timed leave overlapping the morning tail of the overnight duty still names it.
+        dialog.get_by_label('All day').uncheck()
+        dialog.get_by_label('Request from', exact=True).fill(f'{day(1)}T00:00')
+        dialog.get_by_label('Request until', exact=True).fill(f'{day(1)}T08:00')
+        dialog.get_by_label('Request until', exact=True).blur()
+        expect(clash).to_contain_text('On these dates you have 1 duty')
+        # Moving to a day with no duty clears back to the no-duty hint.
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day(2))
+        dialog.get_by_label('Last day', exact=True).fill(day(2))
+        expect(clash).to_contain_text('No duty of yours on these dates.')
+    finally:
+        context.close()
+
