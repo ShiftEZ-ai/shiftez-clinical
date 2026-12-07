@@ -104,6 +104,17 @@ def test_legacy_safety_rules_keep_classification_mandatory(browser, live_server,
         expect(classification).to_be_disabled()
         form.get_by_role('radio', name='Maximum number of duties', exact=True).check()
         expect(classification).to_be_enabled()
+        form.get_by_role('radio', name='Duty types in a row', exact=True).check()
+        expect(classification).to_have_value('mandatory')
+        expect(classification).to_be_disabled()
+        expect(form.get_by_role('spinbutton', name='Maximum days in a row', exact=True)).to_be_visible()
+        expect(form.get_by_role('group', name='Duty types in the run', exact=True)).to_be_visible()
+        form.get_by_role('radio', name='Hours off after a duty run', exact=True).check()
+        expect(classification).to_have_value('mandatory')
+        expect(classification).to_be_disabled()
+        expect(form.get_by_role('spinbutton', name='Minimum days in the run', exact=True)).to_be_visible()
+        expect(form.get_by_role('spinbutton', name='Minimum rest hours', exact=True)).to_be_visible()
+        expect(form.get_by_role('group', name='Duty types in the run', exact=True)).to_be_visible()
     finally:
         context.close()
 

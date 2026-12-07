@@ -558,15 +558,16 @@ def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
 
 
 def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(browser, live_server, h):
-    """SW3-D-24: Operations showed "2 failed" jobs that could not be opened, raw event keys ("Absence_approved") and
-    "100 events" beside "1–100 of 148". The failed count opens those jobs with their run details, events read in
-    words, and the count is the server's total."""
+    """Operations opens failed jobs with details for a reader who also coordinates, names events in words and counts
+    the full outbox."""
     import json
     from datetime import datetime, timezone
     from sqlalchemy import insert
     from apps.api import models as m
     from apps.api.db import transaction
+    from .governance_support import identity
     from .test_browser import route_fetch
+    identity(h, 'scheduling-operator', ['operator', 'coordinator'])
     w = h.workspace('Failed run rota')
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Job), [{'id': 'ops-failed-run', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
@@ -580,7 +581,7 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
         body['outbox'] = [{**body['outbox'][0], 'kind': 'absence_approved'}, *body['outbox'][1:]] if body['outbox'] else [
             {'id': 'ev-1', 'revision': 1, 'kind': 'absence_approved', 'state': 'queued', 'attempts': 0, 'last_error': None}]
         route.fulfill(response=response, body=json.dumps(body))
-    context, page = sign_in(browser, live_server, 'operator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'scheduling-operator', DESKTOP)
     try:
         page.route('**/api/operations?*', more)
         navigate(page, 'system/operations')

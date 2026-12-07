@@ -925,6 +925,124 @@ def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
+def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, live_server, h, width, scheme):
+    """Discarding kept rule changes closes any open line side panel so neither edited in-force lines nor newly drafted
+    lines retain discarded values or can be re-kept."""
+    flag(h)
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default')])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    try:
+        page.emulate_media(color_scheme=scheme)
+        navigate(page, 'rules/duties_per_week')
+        main, topbar, panel = page.locator('#main'), page.locator('.topbar'), page.locator('.rc-line-panel')
+
+        def discard_all():
+            topbar.get_by_role('button', name='Discard changes').click()
+            topbar.get_by_role('button', name='Discard all?').click()
+            expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+            expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
+
+        def open_existing():
+            row = main.locator('[data-row]').filter(has_text='Department default')
+            if width > 720:
+                row.locator('td[data-col="who"]').click()
+            else:
+                row.click()
+            expect(panel).to_be_visible()
+
+        # 1. Existing line edited -> Keep change -> Discard changes (panel stays open on desktop, sheet closes first on phone).
+        open_existing()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+        panel.get_by_label('Maximum', exact=True).fill('7')
+        panel.get_by_label('Note', exact=True).fill('Draft cap')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('7')
+        if width > 720:
+            expect(topbar.get_by_role('button', name='Propose 1 change', exact=True)).to_be_enabled()
+        else:
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+            expect(topbar.get_by_role('button', name='Propose 1 change', exact=True)).to_be_enabled()
+        discard_all()
+        expect(panel).to_have_count(0)
+        expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
+        # Reopening shows the in-force values and keeping without edits creates no draft change.
+        open_existing()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+        expect(panel.get_by_label('Note', exact=True)).to_have_value('Department default')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+        expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
+
+        # 1b. Desktop: an open panel that also holds a further unkept edit closes cleanly on Discard all?.
+        if width > 720:
+            open_existing()
+            panel.get_by_label('Maximum', exact=True).fill('8')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            panel.get_by_label('Maximum', exact=True).fill('9')
+            discard_all()
+            expect(panel).to_have_count(0)
+            open_existing()
+            expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+
+        # 2. Newly drafted line -> Keep change -> Discard changes closes cleanly and removes the drafted line.
+        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
+        page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
+        expect(panel).to_be_visible()
+        panel.get_by_label('Maximum', exact=True).fill('4')
+        panel.get_by_role('button', name='Keep change', exact=True).click()
+        if width <= 720:
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(panel).to_have_count(0)
+        expect(main.locator('[data-row]')).to_have_count(2)
+        discard_all()
+        expect(panel).to_have_count(0)
+        expect(main.locator('[data-row]')).to_have_count(1)
+        expect(main).not_to_contain_text('Continuity clinic')
+
+        # 3. Deep-linked existing and newly drafted lines from the Rules list clear their line route on discard.
+        if width > 720:
+            navigate(page, 'rules')
+            main.get_by_role('button', name='Duties per week lines').click()
+            main.get_by_role('button', name='Open line 1 of Duties per week', exact=True).click()
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week/[0-9a-f-]{36}$'))
+            expect(panel).to_be_visible()
+            panel.get_by_label('Maximum', exact=True).fill('6')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            discard_all()
+            expect(panel).to_have_count(0)
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
+            open_existing()
+            expect(panel.get_by_label('Maximum', exact=True)).to_have_value('5')
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+
+            navigate(page, 'rules')
+            main.get_by_role('button', name='+ New line in Duties per week', exact=True).click()
+            page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
+            page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week/[0-9a-f-]{36}$'))
+            expect(panel).to_be_visible()
+            panel.get_by_label('Maximum', exact=True).fill('4')
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            expect(main.locator('[data-row]')).to_have_count(2)
+            discard_all()
+            expect(panel).to_have_count(0)
+            expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
+            expect(main).not_to_contain_text('This line is not available')
+            expect(main.locator('[data-row]')).to_have_count(1)
+    finally:
+        context.close()
+    assert not errors
+
+
 def test_a_rules_pack_read_that_fails_offers_retry_and_reads_again(browser, live_server, h):
     """#2378: a failed rules read in Print or export is an error with Retry inside it (readFailed), and Retry reads again
     (the failed read is not kept)."""

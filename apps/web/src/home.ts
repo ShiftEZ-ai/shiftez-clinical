@@ -46,6 +46,8 @@ export interface HomeHooks {
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
+  /** Syncs the shell's setup count with Home's once rotas and deferred counts arrive. */
+  setupProgress?:(rotas:number|null,counts:Record<string,number>)=>void;
 }
 
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
@@ -114,7 +116,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   void reading.then(data=>{
     if(data instanceof Error)return;
     // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
-    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
+    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
   });
   const rota=planner?rotaStrip(ctx,today,say):null;
   if(rota)main.append(rota.node);
@@ -553,11 +555,46 @@ function todayTable(ctx:Context,today:string,phone=false){
       return el('div',{class:'home-chips'},...list.map(openChip).filter((x):x is HTMLSpanElement=>!!x),said('home-filled mono',String(on),`${on} on duty`));};
     if(phone){const now=new Date().toISOString();
       const groups=[...rows].flatMap(([name,cells])=>cells.filter(l=>l.length).map(list=>({name,list,start:String(list[0].start),end:String(list[0].end),
-        open:list.reduce((n,s)=>n+short(s),0),short:list.some(isShort)})));
-      const gaps=groups.filter(g=>g.short&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.short&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
+        open:list.reduce((n,s)=>n+short(s),0),shortList:list.filter(isShort)})));
+      const gaps=groups.filter(g=>g.shortList.length&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.shortList.length&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
       const rest=new Set(groups.filter(g=>!shown.some(x=>x.name===g.name)).map(g=>g.name)).size;
-      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},part(g.list[0]).split('–')[0]),
-        g.open?el('span',{class:'rp open'},`${g.open} open`):g.short?openChip(g.list.find(isShort)!)!:el('span',{class:'muted'},`${heads(g.list)} on duty`))),
+      // Tapping a short row opens that published duty directly when one duty is short, or opens that day, time and
+      // service on the published Schedule with every short duty in the group marked.
+      const openShort=(g:typeof groups[number])=>{
+        const first=g.shortList[0],day=toLocal(first.start,zone).slice(0,10);
+        if(g.shortList.length===1){
+          ctx.navigate(`schedule/day/${day}?edit=none&shift=${encodeURIComponent(String(first.id))}&panel=session`);
+          return;
+        }
+        const q=new URLSearchParams({edit:'none'});
+        const services=[...new Set(g.shortList.flatMap(s=>(s.service_ids as string[])||[]))];
+        if(services.length)q.set('service',services.join(','));
+        else{
+          const locations=[...new Set(g.shortList.map(s=>String(s.location_id||'')).filter(Boolean))];
+          if(locations.length===1)q.set('location',locations[0]);
+          else{
+            const types=[...new Set(g.shortList.map(s=>String(s.assignment_type_id||'')).filter(Boolean))];
+            if(types.length===1)q.set('type',types[0]);
+          }
+        }
+        q.set('shifts',g.shortList.map(s=>String(s.id)).join(','));
+        q.set('time',`${formatTime(first.start,zone)}–${formatTime(first.end,zone)}`);
+        ctx.navigate(`schedule/day/${day}?${q.toString()}`);
+      };
+      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
+        const startLabel=part(g.list[0]).split('–')[0];
+        const statusNode=g.open?el('span',{class:'rp open'},`${g.open} open`):g.shortList.length?openChip(g.shortList[0])!:el('span',{class:'muted'},`${heads(g.list)} on duty`);
+        if(!g.shortList.length)return el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode);
+        const gapWords=statusNode.textContent||'Open place';
+        const label=g.shortList.length===1
+          ?`Open ${g.name}, ${part(g.list[0])}, ${gapWords}`
+          :`Open ${g.name}, ${part(g.list[0])}, ${gapWords}, ${plural(g.shortList.length,'short session')}`;
+        const rowButton=el('button',{type:'button',class:'home-today-row','aria-label':label},
+          el('span',{class:'home-today-main'},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode),
+          icon('chevronRight'));
+        rowButton.addEventListener('click',()=>openShort(g));
+        return el('li',{class:'home-today-short'},rowButton);
+      }),
         rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
     const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
       ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`)),
@@ -866,7 +903,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   const zone=ctx.me.organisation.timezone;
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
-      el('span',{class:'home-aside home-links'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`,link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
+      el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
     el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh()):null))));

@@ -2,6 +2,8 @@
 import json
 import pytest
 from .test_be18_command_latency import edit, worker_up
+from .test_be_wave4_draft_actions import edit_command, post
+from apps.worker.main import process_one
 
 pytestmark = pytest.mark.postgres
 
@@ -67,9 +69,11 @@ def test_edit_allows_existing_blockers_but_refuses_new_overlap(pg, worker):
 def test_background_reply_can_remove_required_cover_in_draft(pg):
     w = pg.shift(pg.workspace())['workspace']
     worker_up(pg)
-    result = edit(pg, w, pg.detail(w)['shifts'][0], [])
-    assert any(row['code'] == 'COVERAGE_GAP' for row in result['validation']['findings'])
+    result = post(pg, edit_command(w, pg.detail(w)['shifts'][0], []))
+    assert any(row['code'] == 'COVERAGE_GAP' for row in result['delta']['findings']['items'])
     assert pg.detail(w)['shifts'][0]['participants'] == []
+    assert process_one(pg.app.state.engine)
+    assert any(row['code'] == 'COVERAGE_GAP' for row in pg.detail(w)['workspace']['validation']['findings'])
 
 
 def test_edit_can_worsen_person_minimum_but_keeps_must_fix_submission_gate(pg):

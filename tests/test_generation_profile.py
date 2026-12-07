@@ -88,6 +88,7 @@ def profile_worker(job_id):
 @pytest.mark.postgres
 def test_generation_profile_at_department_scale(pg, request, tmp_path):
     harness = pg
+    # PostgreSQL stores 1,001 rule versions. The reachable snapshot carries the 12 active rules.
     data, rule_versions = seed_department_preparation(harness)
     for client in harness.clients.values():
         client.close()
