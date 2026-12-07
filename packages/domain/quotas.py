@@ -17,7 +17,7 @@ import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
-                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree)
+                                        WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, _canonical_tree, line_rule)
 from .patterns import presence_weekends
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import inactive
@@ -353,6 +353,39 @@ def quota_context_bounds(policy, zone, *, effective=None):
             first, last = (date.fromisoformat(day) for day in full)
             return local_stamp(first, '00:00', zone), local_stamp(last, '00:00', zone)
     return effective or period_bounds(policy, zone)
+
+
+def _period_days(rule):
+    """The longest single period `applicable_policies` counts this rule over, in days."""
+    window = rule.get('window_days')
+    if window is not None and (isinstance(window, bool) or not isinstance(window, int) or window < 1):
+        raise ValueError('window_days')
+    starts_on = date.fromisoformat(rule['starts_on'])
+    alignment = rule.get('window_alignment', 'rolling')
+    if rule.get('prorate_department_days') or alignment not in ('fixed', 'calendar_week', 'calendar_month') and not window:
+        span = (date.fromisoformat(rule['ends_on']) - starts_on).days  # The whole block is one period.
+        if span < 1:
+            raise ValueError('empty block')
+        return max(span, window or 0)
+    if rule.get('ends_on') is not None:
+        date.fromisoformat(rule['ends_on'])
+    if alignment in ('calendar_week', 'calendar_month'):
+        return max(7 if alignment == 'calendar_week' else 31, window or 0)
+    if not window:
+        raise ValueError('fixed periods need window_days')
+    return window
+
+
+def stored_quota_reach_days(definition):
+    """The longest period a stored direct quota rule or any of its person lines counts over, in days; None when the
+    stored values cannot prove a finite period. Authoring bounds a quota to BLOCK_QUOTA_MAX_DAYS, but a direct rule is
+    read at its stored width (catalogue and fact quotas are revalidated on read). Never changes `definition`."""
+    try:
+        rule = definition['rule']
+        rows = definition.get('per_person') or []
+        return max(_period_days(r) for r in [rule, *(line_rule(rule, row, None) for row in rows)])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def membership_overlaps(row, start, end):
