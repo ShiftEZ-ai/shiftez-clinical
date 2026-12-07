@@ -62,7 +62,7 @@ def test_cover_alert_link_opens_the_published_duty_amendment_panel(browser, live
         page.goto(live_server + '/n/' + note['id'])
         expect(page).to_have_url(re.compile(r'[#]schedule/week/'))
         assert note['link']['shift_id'] == duty
-        panel = page.locator('.wk-panel')
+        panel = page.locator('aside.side-panel.dock-panel')
         expect(panel).to_be_visible()
         expect(panel.get_by_role('button', name='Add a person', exact=True)).to_be_visible()
     finally:
