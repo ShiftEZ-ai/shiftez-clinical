@@ -1841,7 +1841,7 @@ def _quota_window(lo, hi, policies, zone):
     return lo, hi
 
 
-def line_trial_snapshot(before, workspace, policy, zone, current):
+def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_publication_intervals):
     """Share acquired duties for a plain line trial with an unchanged source window."""
     from packages.domain.conditions import active_rules
     from packages.domain.quotas import MAX_ROWS, MAX_SHIFTS, applicable_policies
@@ -1879,7 +1879,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current):
             return None  # The normal builder limits the acquisition and records publication sources.
         after['quota_context'] = {**(old_context or {}), 'start': lo.isoformat(), 'end': hi.isoformat(), 'complete': True,
                                   'limit_exceeded': len({p['id'] for p in quota}) > after['quota_policy_limit']
-                                  or len(quota) > MAX_ROWS, 'publications': (old_context or {}).get('publications', [])}
+                                  or len(quota) > MAX_ROWS, 'publications': (old_context or {}).get('publications', []),
+                                  'planned_publication_intervals': list(planned_publication_intervals)}
     else:
         after.pop('quota_context', None)
     after.pop('fingerprint', None)
@@ -1952,7 +1953,9 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     include_objectives: bool = True, include_fairness_history: bool = True,
                     rule_map_bindings: bool = False, include_manifest: bool = True,
                     include_manifest_sources: bool = True,
-                    fairness_goals_out: list[dict] | None = None, _event_currency=None, _edit_sources=None,
+                    fairness_goals_out: list[dict] | None = None,
+                    planned_publication_intervals_out: list[tuple[str, str]] | None = None,
+                    _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
@@ -2107,19 +2110,24 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         [row for row in result['shifts'] if row['id'] in focus], own_publication) if include_objectives else None)
     if baseline is not None:
         result['score_baseline'] = baseline
-    if quota_policies:
-        used = {row["workspace_id"] for row in external}
-        result["quota_context"]["limit_exceeded"] |= len(result["shifts"]) > MAX_SHIFTS
-        own_department = [p for p in publications if p.department_id == workspace.department_id]
-        result["quota_context"]["publications"] = [
-            {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
-            for p in own_department if p.workspace_id in used]
+    # A line trial may add the first quota while reusing this schedule read.
+    if quota_policies or planned_publication_intervals_out is not None:
         from .services.schedule import planned_publication_interval
-        result["quota_context"]["planned_publication_intervals"] = [
+        own_department = [p for p in publications if p.department_id == workspace.department_id]
+        planned_intervals = [
             planned_publication_interval(p, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
             for p in own_department]
         if context := result.get('context_draft'):
-            result["quota_context"]["planned_publication_intervals"].append((context['starts_on'], context['ends_on']))
+            planned_intervals.append((context['starts_on'], context['ends_on']))
+        if planned_publication_intervals_out is not None:
+            planned_publication_intervals_out.extend(planned_intervals)
+        if quota_policies:
+            used = {row["workspace_id"] for row in external}
+            result["quota_context"]["limit_exceeded"] |= len(result["shifts"]) > MAX_SHIFTS
+            result["quota_context"]["publications"] = [
+                {"publication_id": p.id, "sequence": p.sequence, "workspace_id": p.workspace_id}
+                for p in own_department if p.workspace_id in used]
+            result["quota_context"]["planned_publication_intervals"] = planned_intervals
     from .services.planning_population import applied_population
     population = applied_population(db, workspace, result) if coverage_window is None else ...
     if population is not ...:

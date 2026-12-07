@@ -190,11 +190,14 @@ def draft_line_effect(db, actor, catalogue_id, value):
     organisation = db.get(m.Organisation, department.organisation_id)
     shared = snapshot_inputs(db, organisation)
     for workspace in workspaces:
-        before = domain_snapshot(db, workspace, mandatory_rules=False, shared_inputs=shared)
+        planned_intervals = []
+        before = domain_snapshot(db, workspace, mandatory_rules=False, shared_inputs=shared,
+                                 planned_publication_intervals_out=planned_intervals)
         previous = workspace.validation
         if not complete_check(previous, before, before['department'].get('generation_defaults')):
             previous = evaluate(before, session_parts=True)
-        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared)
+        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared,
+                                    planned_publication_intervals=planned_intervals)
         if after is None:
             after = domain_snapshot(db, workspace, policy_overrides=[proposed_policy], mandatory_rules=False,
                                     include_manifest=False, shared_inputs=shared)
