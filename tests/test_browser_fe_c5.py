@@ -473,9 +473,18 @@ def test_month_week_labels_start_at_one_edge(browser, live_server, h):
         expect(corners.first).to_be_visible()
         lefts = corners.evaluate_all("cs => cs.map(c => Math.round(c.firstChild.nodeType === 3 ? (()=>{const r=document.createRange();r.selectNodeContents(c.firstChild);return r.getBoundingClientRect().left;})() : c.firstElementChild.getBoundingClientRect().left))")
         assert len(set(lefts)) == 1, lefts  # every "Wk n · …" starts at the same edge, short or long
-        head = page.locator('#schedule-view .wk-rowhead').first
-        dot, name = head.locator('.wk-swatch'), head.locator('.clamp-2')
-        assert abs(dot.bounding_box()['y'] - name.bounding_box()['y']) < 12  # the dot stays on the name's first line
+        row = page.locator('#schedule-view .wk-rowhead').first
+        # Read both positions in the same frame while the month view can move.
+        swatch, name = row.evaluate("""row => ['.wk-swatch', '.clamp-2'].map(selector => {
+            const element = row.querySelector(selector);
+            if (!element?.checkVisibility({visibilityProperty: true})) return null;
+            const {y, width, height} = element.getBoundingClientRect();
+            return {y, width, height};
+        })""")
+        assert swatch is not None and swatch['width'] > 0 and swatch['height'] > 0, 'Month row swatch must be visible'
+        assert name is not None and name['width'] > 0 and name['height'] > 0, 'Month row name must be visible'
+        offset = abs(swatch['y'] - name['y'])
+        assert offset < 12, f'Month row swatch is {offset:.3f} px from the top of the row name'
         shot(page, 'SX-14-month-labels')
     finally:
         context.close()
