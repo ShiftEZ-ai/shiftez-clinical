@@ -74,6 +74,58 @@ def test_group_queue_rechecks_moved_inputs_off_writer(h, snapshot_builds, monkey
     assert snapshot_builds == [False, False]
 
 
+@pytest.mark.parametrize('h', DATABASES, indirect=True)
+@pytest.mark.parametrize('kind', ['job.continue', 'job.create'], ids=['group_continue', 'inferred_group_queue'])
+@pytest.mark.parametrize('change', ['none', 'authority', 'inputs'])
+def test_generation_prepares_implicit_admission_before_first_writer(h, snapshot_builds, monkeypatch, kind, change):
+    h.app.state.engine.dispose()
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings)
+    people = h.seed['people']
+    workspace, _, selected = integrated(h, membership=tree(*people))
+    settings(h, group_lookahead='none')
+    engine = h.app.state.engine
+    payload = {'workspace_id': workspace['id'], 'kind': 'generation'}
+    previous_id = None
+    if kind == 'job.continue':
+        previous = h.command('coordinator', 'job.create', {**payload, 'planning_group_version_id': selected['id']},
+                             revision=workspace['revision'])['job']
+        assert process_one(engine, settings=h.settings, scheduler=lambda *_args, **_kwargs: {'status': 'needs_more_time'})
+        previous_id = previous['id']
+
+    snapshot_builds.clear()
+    writer_entries = []
+    write = commands.retry_write
+
+    def open_writer(engine, operation, **kwargs):
+        if kwargs.get('context', {}).get('command_kind') == kind:
+            writer_entries.append(len(snapshot_builds))
+            if change == 'authority' and len(writer_entries) == 1:
+                group(h, people=people, owner='admin', primary_priority=5)
+            elif change == 'inputs':
+                with transaction(engine, write=True) as db:
+                    db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        return write(engine, operation, **kwargs)
+
+    monkeypatch.setattr(commands, 'retry_write', open_writer)
+    status = {'none': 200, 'authority': 403, 'inputs': 409}[change]
+    if previous_id is None:
+        reply = h.command('coordinator', kind, payload, revision=workspace['revision'], status=status)
+    else:
+        reply = h.command('coordinator', kind, {'reason': REASON}, previous_id, status=status)
+
+    assert writer_entries == {'none': [1], 'authority': [1, 2], 'inputs': [1, 2, 3]}[change]
+    assert snapshot_builds == [False] * len(writer_entries)
+    expected_ids = {previous_id} if previous_id else set()
+    if change == 'none':
+        assert reply['job']['status'] == 'queued'
+        expected_ids.add(reply['job']['id'])
+    else:
+        assert reply['error']['code'] == {'authority': 'GROUP_GENERATION_SCOPE', 'inputs': 'STALE_INPUTS'}[change]
+    with transaction(engine) as db:
+        assert set(db.scalars(select(m.Job.id).where(m.Job.workspace_id == workspace['id'],
+                                                    m.Job.kind == 'generation'))) == expected_ids
+
 
 @pytest.mark.parametrize('h', DATABASES, indirect=True)
 def test_unscoped_queue_does_not_load_shifts(h):

@@ -2,31 +2,43 @@
 from io import BytesIO
 import re
 import subprocess
+from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
+from zlib import error as ZipDataError
 
+from ci_artifacts import GitHubAPI, ID, LIST_MAX_BYTES, list_rows, pages
 import working_policy as policy
 from make_known_failures import SAFE_NODE
 
 WORKFLOW = ".github/workflows/ci.yml"
+REQUEST_SECONDS = 60
+LOG_MAX_BYTES = 32_000_000
+ARTIFACT_MAX_BYTES = 128_000_000
+STALE_REPORT_MAX_BYTES = 8_000_000
+RESOURCE = re.compile(rf"workflows/ci\.yml/runs|runs/{ID.pattern}(?:/artifacts|/attempts/{ID.pattern}/jobs)?"
+                      rf"|artifacts/{ID.pattern}/zip|jobs/{ID.pattern}/logs")
 
 
 def github_get(repository, resource, *, raw=False):
-    flags = ["--allow-escape-sequences"] if raw else []
-    return subprocess.check_output(
-        ["gh", "api", "--hostname", "github.com", "--method", "GET", *flags, f"repos/{repository}/actions/{resource}"],
-        stderr=subprocess.PIPE,
-        timeout=60,
-    )
+    api = GitHubAPI(repository)
+    path = resource.partition("?")[0]
+    if resource.startswith("https://"):
+        url = resource
+    elif RESOURCE.fullmatch(path):
+        url = api.actions + resource
+    else:
+        raise ValueError("Invalid GitHub Actions API resource")
+    limit = ARTIFACT_MAX_BYTES if path.endswith("/zip") else LOG_MAX_BYTES if raw else LIST_MAX_BYTES
+    return api.read(url, seconds=REQUEST_SECONDS, max_bytes=limit)
 
 
-def workflow_runs(repository, event, default, page=1):
-    branch = f"&branch={default}" if event == "schedule" else ""
-    response = policy.decode(github_get(repository, f"workflows/ci.yml/runs?event={event}&status=completed"
-                                                     f"{branch}&per_page=100&page={page}"))
-    rows = response["workflow_runs"]
-    if not isinstance(rows, list):
-        raise ValueError("Invalid workflow run list")
-    return rows
+def workflow_runs(repository, event, default):
+    filters = {"event": event, "status": "completed"}
+    if event == "schedule":
+        filters["branch"] = default
+    query = urlencode({**filters, "per_page": 100, "page": 1})
+    for page in pages(f"workflows/ci.yml/runs?{query}", lambda url: github_get(repository, url)):
+        yield list_rows(page, "workflow_runs", policy.decode)
 
 
 def ancestor(git, older, newer):
@@ -56,15 +68,11 @@ def dev_run(run, event, git, tip, base, default):
 
 
 def run_artifacts(repository, run):
-    page = 1
-    while True:
-        rows = policy.decode(github_get(repository, f"runs/{run['id']}/artifacts?per_page=100&page={page}"))["artifacts"]
-        if not isinstance(rows, list) or len(rows) > 100:
-            raise ValueError("Invalid run artifact list")
-        yield from rows
-        if len(rows) < 100:
-            return
-        page += 1
+    run_id = run["id"]
+    if type(run_id) is not int or run_id < 1:
+        raise ValueError("Invalid GitHub run ID")
+    for page in pages(f"runs/{run_id}/artifacts?per_page=100&page=1", lambda url: github_get(repository, url)):
+        yield from list_rows(page, "artifacts", policy.decode)
 
 
 def artifact_bytes(repository, run, artifact):
@@ -79,9 +87,10 @@ def artifact_bytes(repository, run, artifact):
 
 def read_stale_report(archive, run):
     name = "stale-report.json"
-    if archive.namelist().count(name) != 1:
+    matches = [member for member in archive.infolist() if member.filename == name]
+    if len(matches) != 1 or matches[0].file_size > STALE_REPORT_MAX_BYTES:
         raise ValueError("Expected one stale report")
-    report = policy.decode(archive.read(name))
+    report = policy.decode(archive.read(matches[0]))
     if (set(report) != {"run_id", "sha", "nodes"} or report["run_id"] != str(run["id"])
             or report["sha"] != run["head_sha"]):
         raise ValueError("Stale report binding differs from its dev run")
@@ -106,11 +115,14 @@ def confirmed_nodes(repository, git, tip, base, nodes, default):
         policy.commit(base)
         if not ancestor(git, base, tip):
             return {}
-        # ponytail: one page per event bounds the PR lookup; older retained evidence can use pagination if needed.
+        runs = []
         for event in ("merge_group", "schedule"):
-            runs = [run for run in workflow_runs(repository, event, default)
-                    if dev_run(run, event, git, tip, base, default)
-                    and (run["conclusion"] == "success" or event == "schedule" and run["conclusion"] == "failure")]
+            # GitHub returns runs newest first. Read more pages only when the newer page has no bound evidence.
+            for page in workflow_runs(repository, event, default):
+                runs = [run for run in page if dev_run(run, event, git, tip, base, default)
+                        and (run["conclusion"] == "success" or event == "schedule" and run["conclusion"] == "failure")]
+                if runs:
+                    break
             if runs:
                 break
         if not runs:
@@ -121,5 +133,5 @@ def confirmed_nodes(repository, git, tip, base, nodes, default):
         run = max(runs, key=lambda row: (row["created_at"], row["id"]))
         with qualification_archive(repository, run, run_artifacts(repository, run)) as archive:
             return dict.fromkeys(nodes & read_stale_report(archive, run), str(run["id"]))
-    except (BadZipFile, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+    except (BadZipFile, ZipDataError, KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
         return {}

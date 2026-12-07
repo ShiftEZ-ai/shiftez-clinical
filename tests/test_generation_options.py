@@ -238,7 +238,8 @@ def test_apply_reply_keeps_the_compact_check_for_either_plan_scope(h, monkeypatc
 def test_department_defaults_and_run_override_are_snapshotted(h):
     me = h.get('admin', '/api/me')
     dept, org = me['department'], me['organisation']
-    defaults = GenerationOptions(mode='fill_gaps', search_seconds=600, fill_tier_time_share=0.25).model_dump(mode='json')
+    defaults = GenerationOptions(mode='fill_gaps', search_seconds=600, fill_tier_time_share=0.25,
+                                 first_round_fill_time_share=0.25).model_dump(mode='json')
     h.command('admin', 'department.settings', {
         'department_name': dept['name'], 'department_revision': dept['revision'],
         'organisation_name': org['name'], 'timezone': org['timezone'],
@@ -263,12 +264,12 @@ def test_department_defaults_and_run_override_are_snapshotted(h):
     assert detail['effective_options'] == defaults
     assert detail['compiler_version'] == result['algorithm_version']
     assert 'input_snapshot' not in detail
-    override = {'search_seconds': 300}
+    override = {'search_seconds': 300, 'first_round_fill_time_share': 0.5}
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
         'generation_options': override}, revision=w['revision'])['job']
     with transaction(h.app.state.engine) as db:
         snapshot = db.get(m.Job, job['id']).input_snapshot
-        assert snapshot['generation_options'] == {**defaults, 'search_minutes': 5}
+        assert snapshot['generation_options'] == {**defaults, 'search_minutes': 5, 'first_round_fill_time_share': 0.5}
         assert snapshot['generation_defaults'] == defaults
         assert snapshot['generation_options_overridden']
         assert db.get(m.Department, dept['id']).generation_defaults == defaults

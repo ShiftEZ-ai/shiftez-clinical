@@ -23,6 +23,8 @@ SAFETY_KINDS = sorted(s.NEVER_OVERRIDDEN)
 def safety_settings(h):
     return {'restriction': {}, 'min_rest': {'hours': 12},
                 'forbidden_transition': {'from_type_ids': [h.seed['type']], 'to_type_ids': [h.seed['type']]},
+                'max_consecutive_duty_days': {'assignment_type_ids': [h.seed['type']], 'maximum': 2},
+                'rest_after_duty_run': {'assignment_type_ids': [h.seed['type']], 'run_days': 2, 'hours': 12},
                 'supervision_limit': {'mode': 'capacity', 'maximum': 2},
                 'minimum_cover': {'minimum': 2}, 'maximum_participants': {'maximum': 2},
                 'team_lead_requirement': {'minimum': 1, 'maximum': 1},

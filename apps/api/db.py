@@ -340,6 +340,7 @@ def isolated_publication(session, workspace, inputs):
     from .snapshots import SNAPSHOT_WINDOW_PADDING, snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
+    from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
@@ -357,8 +358,10 @@ def isolated_publication(session, workspace, inputs):
         return workspace.starts_on < last and first < workspace.ends_on
 
     quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
+    # A reader's frozen rules can extend its window beyond the standard padding.
+    padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
     # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-    reach = timedelta(days=(SNAPSHOT_WINDOW_PADDING + quota_reach + MAX_DUTY_DURATION).days + 3)
+    reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
     quota_readers = set()
     try:
         # The access-filtered workspace view omits private and archived readers.
@@ -368,7 +371,7 @@ def isolated_publication(session, workspace, inputs):
         if not readers:
             return True
         for reader in readers:
-            lo, hi = snapshot_window(reader, organisation.timezone)
+            lo, hi = snapshot_window(reader, organisation.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
             if reaches_publication(lo, hi):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):

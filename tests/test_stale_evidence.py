@@ -1,4 +1,5 @@
 """The dev PR verdict only reports stale entries backed by bound dev evidence."""
+from email.message import Message
 from functools import partial
 from io import BytesIO
 import json
@@ -6,12 +7,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.response import addinfourl
 from zipfile import ZipFile
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / ".github/scripts"), str(ROOT / "ci")]
+import ci_artifacts
 import make_known_failures as maker
 import stale_evidence
 import trusted_verdict as verdict
@@ -40,23 +45,33 @@ def evidence(tmp_path, monkeypatch):
         "downloads": [],
         "run_queries": [],
         "other_runs": [],
+        "links": {},
+        "pages": {},
     }
 
-    def api(command, *, stderr, timeout):
-        assert command[:-1] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
-        assert stderr == subprocess.PIPE
-        assert timeout == 60
+    def api(req, *, timeout):
+        assert req.get_method() == "GET" and timeout == stale_evidence.REQUEST_SECONDS
+        assert req.get_header("Authorization") == "Bearer unused"
+        prefix = f"https://api.github.com/repos/{REPOSITORY}/actions/"
+        assert req.full_url.startswith(prefix)
+        resource = req.full_url.removeprefix(prefix)
+        headers = Message()
+        if resource in packet["links"]:
+            headers["Link"] = f'<{prefix}{packet["links"][resource]}>; rel="next"'
+        return addinfourl(BytesIO(api_body(resource)), headers, req.full_url, 200)
+
+    def api_body(resource):
         api_error = packet.get("api_error")
         if isinstance(api_error, Exception):
             raise api_error
         if api_error is not None:
             return api_error
-        prefix = f"repos/{REPOSITORY}/actions/"
-        assert command[-1].startswith(prefix)
-        resource = command[-1].removeprefix(prefix)
         runs = [packet["run"], *packet["other_runs"]]
         if resource.startswith("workflows/ci.yml/runs?event="):
             packet["run_queries"].append(resource)
+        if resource in packet["pages"]:
+            return json.dumps(packet["pages"][resource]).encode()
+        if resource.startswith("workflows/ci.yml/runs?event="):
             rows = [run for run in runs if f"event={run['event']}&" in resource]
             return json.dumps({"workflow_runs": rows}).encode()
         for run in runs:
@@ -95,10 +110,13 @@ def evidence(tmp_path, monkeypatch):
             return b""
         raise subprocess.CalledProcessError(1, args)
 
-    monkeypatch.setattr(subprocess, "check_output", api)
+    monkeypatch.setattr(ci_artifacts.request, "build_opener", lambda handler: SimpleNamespace(open=api))
+    monkeypatch.setattr(ci_artifacts, "sleep", lambda _: None)
     monkeypatch.setattr(verdict, "git", git)
     monkeypatch.setattr(policy, "fetch", lambda ref: DEV if ref == "refs/heads/dev" else pytest.fail(ref))
     monkeypatch.setenv("GH_TOKEN", "unused")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_API_URL", raising=False)
     monkeypatch.setenv("GITHUB_RUN_ID", "789")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
     return packet
@@ -311,12 +329,32 @@ def test_missing_gh_token_is_refused(tmp_path, monkeypatch, evidence):
 
 
 @pytest.mark.parametrize("api_error", [
-    subprocess.CalledProcessError(1, ["gh"]), subprocess.TimeoutExpired(["gh"], 60), b"{",
+    HTTPError("https://example.test", 403, "denied", None, None), TimeoutError(), b"{",
 ], ids=["failed-command", "timeout", "invalid-json"])
 def test_api_error_is_refused(tmp_path, monkeypatch, evidence, api_error):
     evidence["api_error"] = api_error
     refused(tmp_path, monkeypatch)
     assert not evidence["downloads"]
+
+
+def test_stale_lookup_follows_run_and_artifact_next_links(tmp_path, monkeypatch, evidence):
+    first_run = "workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100&page=1"
+    next_run = "workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100&page=2"
+    first_artifact = "runs/123/artifacts?per_page=100&page=1"
+    next_artifact = "runs/123/artifacts?per_page=100&page=3"
+    evidence["links"].update({first_run: next_run, first_artifact: next_artifact})
+    run = evidence["run"]
+    source = {"id": run["id"], "head_branch": run["head_branch"], "head_sha": run["head_sha"],
+              "repository_id": policy.REPOSITORY, "head_repository_id": policy.REPOSITORY}
+    evidence["pages"].update({
+        first_run: {"workflow_runs": []},
+        first_artifact: {"artifacts": []},
+        next_artifact: {"artifacts": [{"id": 456, "name": "known-failures-candidate-1",
+                                      "expired": False, "workflow_run": source}]},
+    })
+    assert evaluate(tmp_path, monkeypatch)
+    assert evidence["run_queries"] == [first_run, next_run]
+    assert evidence["downloads"] == ["artifacts/456/zip"]
 
 
 def test_touched_test_file_is_refused(tmp_path, monkeypatch, evidence):

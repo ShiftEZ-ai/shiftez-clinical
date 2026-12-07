@@ -190,11 +190,14 @@ def draft_line_effect(db, actor, catalogue_id, value):
     organisation = db.get(m.Organisation, department.organisation_id)
     shared = snapshot_inputs(db, organisation)
     for workspace in workspaces:
-        before = domain_snapshot(db, workspace, mandatory_rules=False, shared_inputs=shared)
+        planned_intervals = []
+        before = domain_snapshot(db, workspace, mandatory_rules=False, shared_inputs=shared,
+                                 planned_publication_intervals_out=planned_intervals)
         previous = workspace.validation
         if not complete_check(previous, before, before['department'].get('generation_defaults')):
             previous = evaluate(before, session_parts=True)
-        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared)
+        after = line_trial_snapshot(before, workspace, proposed_policy, organisation.timezone, shared,
+                                    planned_publication_intervals=planned_intervals)
         if after is None:
             after = domain_snapshot(db, workspace, policy_overrides=[proposed_policy], mandatory_rules=False,
                                     include_manifest=False, shared_inputs=shared)
@@ -316,6 +319,8 @@ def touches_safety_rules(db, actor, policies, *, predecessors=None, replaces_ids
 
 
 def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
+    from packages.domain.duty_runs import REST, rest_tail_days
+
     if predecessors is None:
         predecessors = predecessor_rows(db, actor, policies)
     by_id = {p.id: p for p in predecessors}
@@ -350,6 +355,10 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                 first = max(p.starts_on, date.fromisoformat(str(first)) if first else p.starts_on)
                 last = min([d for d in (p.ends_on, date.fromisoformat(str(last)) if last else None) if d is not None], default=None)
                 if last is None or first < last:
+                    if last is not None and (rule['kind'] == REST or rule.get('id') == REST):
+                        hours = (line.get('numbers', {}).get('min', {}).get('value') if line else rule.get('hours'))
+                        if hours:
+                            last += timedelta(days=rest_tail_days(hours))
                     periods.append((first, last, p.definition.get('workspace_id')))
                     people = (named_people(line) if comparable and unconditional_people(line)
                               and not line.get('source_bindings') and not line.get('source_default') else [])

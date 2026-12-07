@@ -73,11 +73,16 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
     browse = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05&include_colleagues=true'
     [duty] = h.get('staff', browse)['shifts']
     assert next(p for p in duty['participants'] if p['person_id'] == trainee)['supervisor_person_id'] == supervisor
-    # All export formats use the issued relationship; staff see only their own pair (their supervisor), no other colleague.
+    # Export formats use the issued relationship: assignments/print show a trainee's own supervisor (no other colleague),
+    # while personal ICS exports omit paired people (personal_calendar_description, test_supervision_team_reports.py).
     import csv
     import io
     url = '/api/reports/' + published['publication_id']
-    supervisor_name = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']['people'][supervisor]['display_name']
+    snapshot = h.get('coordinator', '/api/publications/' + published['publication_id'])['snapshot']
+    supervisor_name = snapshot['people'][supervisor]['display_name']
+    trainee_name = snapshot['people'][trainee]['display_name']
+    issued_duty = snapshot['shifts'][0]
+    ics_values = (issued_duty['type_snapshot']['name'], snapshot['locations'][issued_duty['location_id']]['name'], 'DTSTART:', 'DTEND:')
     exported = list(csv.DictReader(io.StringIO(h.client('coordinator').get(url + '?format=assignments').text)))
     assert next(r for r in exported if r['participation'] == 'trainee')['supervisor'] == supervisor_name
     assert next(r for r in exported if r['participation'] == 'supervisor')['team_lead'] == 'true'
@@ -86,7 +91,11 @@ def test_named_supervision_requires_present_qualified_person_and_survives_amendm
             response = h.client(role).get(url + '?format=' + format + ('&person_id=' + trainee if format == 'ics' else ''))
             assert response.status_code == 200
             text = response.text.replace('\r\n ', '')  # Unfold iCalendar lines.
-            assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            if format in ('assignments', 'print'):
+                assert supervisor_name in text  # staff (the trainee here) see who supervises them
+            else:
+                assert supervisor_name not in text and trainee_name not in text
+                assert all(value in text for value in ics_values)
     amended = h.workspace(name='Paired amendment', base=published['publication_id'])
     participants = h.detail(amended)['shifts'][0]['participants']
     assert next(p for p in participants if p['person_id'] == trainee)['supervisor_person_id'] == supervisor

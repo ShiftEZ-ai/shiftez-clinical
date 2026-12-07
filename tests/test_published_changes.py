@@ -2,6 +2,7 @@
 import copy
 from datetime import date, timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event as sql_event, insert, select
@@ -16,22 +17,38 @@ from .governance_support import identity
 from .test_email_delivery import configuration
 from .test_pwa_push import ready
 from .test_timestamp_contract import assert_same_instant
+from .unit_seed import PgTemplatePool, fast_publish, fast_shift, fast_workspace, restore_scenario
 
 pytestmark = pytest.mark.postgres
 
 
+@pytest.fixture(scope="module")
+def _w2a_pub_pg_pool(postgres_worker_url, postgres_template):
+    template_url, seed = postgres_template
+    pool = PgTemplatePool(postgres_worker_url, template_url, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
 @pytest.fixture
-def h(pg):
-    return pg
+def h(_w2a_pub_pg_pool):
+    with _w2a_pub_pg_pool.test_harness() as harness:
+        yield harness
+
+
+def _build_issued(h):
+    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
+    w = fast_shift(h, fast_workspace(h))["workspace"]
+    w = fast_shift(h, w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+    return pub, shifts
 
 
 def issued(h):
-    identity(h, 'staff_two', ['staff'], h.seed['people'][1])
-    w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
-    pub = h.publish(w)['publication_id']
-    shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
-    return pub, shifts
+    return restore_scenario(h, 'issued', _build_issued)
 
 
 def leave_display(h, mode):
@@ -131,8 +148,8 @@ def test_pending_change_reach_checks_email_opt_out_and_push_freshness(ready):
 
 
 def test_pending_change_reach_uses_the_net_effect_of_changes_that_must_be_sent_together(h):
-    identity(h, 'cover_fixture', ['staff'], h.seed['people'][2])
     pub, shifts = issued(h)
+    identity(h, 'cover_fixture', ['staff'], h.seed['people'][2])
     replacement = change(h, pub, shifts[0])
     before = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['changes']
     assert [row['reach']['inbox_only'] for row in before] == [4]
@@ -342,8 +359,8 @@ def test_absence_document_setting_and_ownership(h):
 
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_published_commands_permissions_for_authoritative_roles(h, role):
-    identity(h, 'only_' + role, [role], h.seed['people'][0] if role == 'staff' else None)
     pub, shifts = issued(h)
+    identity(h, 'only_' + role, [role], h.seed['people'][0] if role == 'staff' else None)
     response = h.client('only_' + role).post('/api/commands', headers={'idempotency-key': m.uid()}, json={
         'kind': 'publication.change', 'target_id': pub, 'payload': {'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'Explicit session cancellation'}})
     assert response.status_code == (200 if role in {'admin', 'coordinator'} else 403), response.text
@@ -386,8 +403,8 @@ def configure_urgent(h):
 
 
 def test_urgent_subset_keeps_unsent_change_for_successor_publication(h):
-    configure_urgent(h)
     pub, shifts = issued(h)
+    configure_urgent(h)
     one, two = change(h, pub, shifts[0]), change(h, pub, shifts[1])
     sent = h.command('coordinator', 'publication.changes.submit', {'change_ids': [one['change']['id']], 'urgency': 'urgent',
         'reason': 'Urgent cover for the first duty'}, target=pub, revision=two['workspace']['revision'])
@@ -464,7 +481,8 @@ def test_fill_options_counts_focus_instead_of_1054_context_duties(h, monkeypatch
     peer = source['shifts'][0]
     context = [{**peer, 'id': m.uid(), 'workspace_id': m.uid(), 'participants': [],
                 'start': '2026-09-01T08:00:00+02:00', 'end': '2026-09-01T12:00:00+02:00'} for _ in range(1054)]
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: {**copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kwargs: {
+        **copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
     sid, aid = peer['id'], peer['participants'][0]['id']
     result = h.client('coordinator').post('/api/planner/fill-options', json={'workspace_id': draft['id'], 'expected_revision': draft['revision'], 'shift_id': sid, 'replace_assignment_id': aid})
     assert result.status_code == 200, result.text
@@ -738,7 +756,6 @@ def test_scoped_checks_retain_unaffected_people_quota_evidence(h):
 
 
 def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
-    from apps.api.services.planning import revalidate
     from packages.domain import quotas
 
     h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
@@ -751,18 +768,21 @@ def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
     w = result['workspace']
 
     monkeypatch.setattr(quotas, 'MAX_ROWS', 2)
+    # A new checker version expires the saved result from before the limit changed.
+    check_version = published_changes.PUBLISHED_CHECK_VERSION + 1
+    monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', check_version)
     source = h.snapshot(w)
     assert source['quota_context']['limit_exceeded']
     prefix = quotas.applicable_policies(source)
     assert prefix and all(row['definition']['rule']['starts_on'] > '2026-10-04' for row in prefix)
-    with transaction(h.app.state.engine, write=True) as db:
-        checked = revalidate(db, db.get(m.Workspace, w['id']))
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    checked = pending['workspace']['validation']
     assert checked['scope'] == 'published_changes'
+    assert checked['published_check_version'] == check_version
     assert not checked['quota_report']['context_complete']
     assert not checked['valid'] and checked['error_count'] == 1
     assert [(f['code'], f['severity'], f['person_id'], f['shift_id']) for f in checked['change_findings']] == [
         ('QUOTA_SCOPE_LIMIT', 'error', None, None)]
-    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
     [amendment] = pending['changes']
     assert [f['code'] for f in amendment['must_fix']] == ['QUOTA_SCOPE_LIMIT']
     failed = h.command('coordinator', 'publication.changes.submit', {'reason': 'Check incomplete quota evidence'},
@@ -850,8 +870,8 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
 
 
 def test_remaining_absence_rebinds_ids_checks_and_followup_cover_after_urgent_publish(h):
-    configure_urgent(h)
     pub, shifts = issued(h)
+    configure_urgent(h)
     first = change(h, pub, shifts[0])
     second = change(h, pub, shifts[1], kind='absence', person_id=None)
     sent = h.command('coordinator', 'publication.changes.submit', {'change_ids': [first['change']['id']],
@@ -919,6 +939,283 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
     assert leave_wording(department, operator, row) == {}
     coordinator = SimpleNamespace(person_id='other', permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, coordinator, row) == {'absence_reason': 'Legacy private reason', 'note': 'Legacy note'}
+
+
+@pytest.mark.parametrize('mode', ['none', 'type', 'details'])
+def test_bulk_absence_decision_undo_and_receipts_follow_current_leave_display(h, mode):
+    from .test_bulk import preview
+
+    pub, shifts = issued(h)
+    leave_display(h, mode)
+    note, document = 'Confidential bulk absence wording', 'Confidential bulk document reference'
+    report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'category': 'sick',
+        'note': note, 'document_reference': document, 'reason': 'Synthetic absence report'})['record']
+    change = {'item_kind': 'request.decide', 'reason': 'Approve the reported absence',
+        'items': [{'target_id': report['id'], 'expected_revision': report['revision'],
+                   'payload': {'decision': 'approve'}}]}
+    private_fields = {'reporter_category', 'absence_reason', 'note', 'document_reference'}
+
+    def assert_wording(reply, status, display):
+        assert (note in str(reply)) == (display == 'details')
+        assert (document in str(reply)) == (display == 'details')
+        assert 'reporter_category' not in str(reply)
+        reference = h.get('approver', '/api/requests/all?id=' + report['id'])['item']['details']
+        expected = {key: value for key, value in reference.items() if key in private_fields}
+        item = reply['items'][0]
+        for row in (item['record'], item['results'][0]['record']):
+            assert row['id'] == report['id'] and row['status'] == status
+            assert {key: value for key, value in row['details'].items() if key in private_fields} == expected
+
+    def assert_denied(reply):
+        assert note not in str(reply) and document not in str(reply)
+
+    def read(role, key, status=200):
+        return h.get(role, '/api/commands/' + key, status=status)
+
+    checked = preview(h, 'approver', change)
+    assert checked['counts']['ready'] == 1, checked
+    assert_wording(checked, 'approved', mode)
+    refused = preview(h, 'auditor', change)
+    assert refused['items'][0]['issues'][0]['code'] == 'FORBIDDEN'
+    assert_denied(refused)
+    assert_denied(h.command('auditor', 'bulk.apply', change, status=403))
+
+    apply_key, undo_key = str(uuid4()), str(uuid4())
+    applied = h.command('approver', 'bulk.apply', change, key=apply_key)
+    assert_wording(applied, 'approved', mode)
+    assert_wording(read('approver', apply_key)['result'], 'approved', mode)
+    inverse = applied['undo']['payload']
+    assert_wording(preview(h, 'approver', inverse), 'submitted', mode)
+    refused = h.client('auditor').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': inverse})
+    assert refused.status_code == 403, refused.text
+    assert_denied(refused.json())
+    assert_denied(h.command('auditor', 'bulk.apply', inverse, status=403))
+
+    undone = h.command('approver', 'bulk.apply', inverse, key=undo_key)
+    assert_wording(undone, 'submitted', mode)
+    assert_wording(read('approver', undo_key)['result'], 'submitted', mode)
+    for key in (apply_key, undo_key):
+        assert_denied(read('auditor', key, status=404))
+
+    if mode == 'details':
+        legacy_id, legacy_key = str(uuid4()), str(uuid4())
+        with transaction(h.app.state.engine, write=True) as db:
+            receipt = db.get(m.CommandReceipt, applied['receipt_id'])
+            legacy = copy.deepcopy(receipt.result)
+            legacy['receipt_id'] = legacy_id
+            raw = db.get(m.RequestRecord, report['id']).details
+            assert raw['note'] == note and raw['document_reference'] == document
+            for row in (legacy['items'][0], legacy['rows'][0]):
+                row['record']['details'] = raw
+                row['before']['details'] = raw
+                row['after']['details'] = raw
+            # This old mirror kept report fields but lost their request binding.
+            unbound = {'kind': 'absence_report', 'details': raw, 'private_reason': note}
+            legacy['rows'][0]['record'] = unbound
+            legacy['rows'][0]['results'] = [{'record': unbound}]
+            # Seed the old receipt as new evidence because committed receipts are immutable.
+            db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
+                                    private_owner_id=receipt.private_owner_id, command_kind=receipt.command_kind,
+                                    required_roles=receipt.required_roles, key=legacy_key,
+                                    payload_hash=receipt.payload_hash, result=legacy))
+        result = read('approver', legacy_key)['result']
+        assert_wording(result, 'approved', 'details')
+        mirror = result['rows'][0]
+        for node in (mirror['record'], mirror['results'][0]['record'], mirror['before'], mirror['after']):
+            assert private_fields.isdisjoint(node['details'])
+            assert 'private_reason' not in node
+
+    current_mode = 'none' if mode == 'details' else 'details'
+    leave_display(h, current_mode)
+    assert_wording(read('approver', apply_key)['result'], 'approved', current_mode)
+    assert_wording(read('approver', undo_key)['result'], 'submitted', current_mode)
+    assert_wording(h.command('approver', 'bulk.apply', change, key=apply_key), 'approved', current_mode)
+    if mode == 'details':
+        recovered = read('approver', legacy_key)['result']
+        retried = h.command('approver', 'bulk.apply', change, key=legacy_key)
+        for result in (recovered, retried):
+            assert result['receipt_id'] == legacy_id
+            assert_wording(result, 'approved', current_mode)
+        assert_denied(read('auditor', legacy_key, status=404))
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.CommandReceipt, legacy_id).result == legacy
+
+
+def test_bulk_edit_projects_findings_and_preserves_shift_fields(h):
+    from .test_bulk import preview
+
+    leave_display(h, 'details')
+    attributes = {'code': 'UNAVAILABLE', 'availability_id': 'Department reference', 'label': 'Department wording'}
+    typ = h.configure('assignment_types', {'name': 'Duty with configured fields', 'starts_on': '2020-01-01',
+        'definition': {'fields': [{'key': key, 'label': key, 'kind': 'text'} for key in attributes]}})['record']
+    person = h.seed['people'][0]
+    draft = h.shift(h.workspace(), typ=typ['id'], attributes=attributes, people=[])['workspace']
+    shift, = h.detail(draft)['shifts']
+    note = 'Synthetic unavailability note'
+    h.command('coordinator', 'availability.record', {'person_id': person, 'start': shift['start'], 'end': shift['end'],
+        'kind': 'actual_absence', 'private_reason': note})
+    payload = {key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}
+    payload.update(workspace_id=draft['id'], shift_id=shift['id'],
+                   participants=[{'person_id': person, 'start': shift['start'], 'end': shift['end']}])
+    change = {'reason': 'Plan synthetic cover', 'items': [{'item_kind': 'shift.update', 'target_id': draft['id'],
+        'expected_revision': draft['revision'], 'payload': payload}]}
+
+    def check_shifts(result, show_note):
+        merged = next(row for row in result['delta']['shifts'] if row['id'] == shift['id'])
+        assert merged['attributes'] == attributes
+        for name in ('items', 'rows'):
+            child = result[name][0]['results'][0]
+            written = next(row for row in child['shifts'] if row['id'] == shift['id'])
+            delta = next(row for row in child['delta']['shifts'] if row['id'] == shift['id'])
+            assert written['attributes'] == delta['attributes'] == attributes
+            for row in (written, delta):
+                flag = next(f for f in row['double_booking_conflicts'] if f['code'] == 'UNAVAILABLE')
+                assert (note in flag['label']) == show_note
+            added = next(f for f in child['issues']['added'] if f['code'] == 'UNAVAILABLE')
+            checked = next(f for f in child['validation']['findings'] if f['code'] == 'UNAVAILABLE')
+            assert added == checked
+            if overlap := (added.get('detail') or {}).get('overlap'):
+                assert (note in overlap['label']) == show_note
+
+    assert preview(h, 'coordinator', change)['counts']['ready'] == 1
+    key = str(uuid4())
+    applied = h.command('coordinator', 'bulk.apply', change, key=key)
+    check_shifts(applied, True)
+    check_shifts(h.committed('coordinator', key), True)
+
+    legacy_key, legacy_id = str(uuid4()), str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        receipt = db.get(m.CommandReceipt, applied['receipt_id'])
+        legacy = copy.deepcopy(receipt.result)
+        # Saved findings can carry an overlap under detail. Use the actual conflict and issue emitted by this edit.
+        for name in ('items', 'rows'):
+            child = legacy[name][0]['results'][0]
+            flag = next(f for f in child['shifts'][0]['double_booking_conflicts'] if f['code'] == 'UNAVAILABLE')
+            for findings in (child['validation']['findings'], child['issues']['added'], child['delta']['findings']['items']):
+                finding = next(f for f in findings if f['code'] == 'UNAVAILABLE')
+                finding['detail'] = {**(finding.get('detail') or {}), 'overlap': flag}
+        db.add(m.CommandReceipt(id=legacy_id, department_id=receipt.department_id, actor_id=receipt.actor_id,
+            command_kind=receipt.command_kind, required_roles=receipt.required_roles, private_owner_id=receipt.private_owner_id,
+            key=legacy_key, payload_hash=receipt.payload_hash, result={**legacy, 'receipt_id': legacy_id}))
+    check_shifts(h.committed('coordinator', legacy_key), True)
+    leave_display(h, 'none')
+    check_shifts(h.committed('coordinator', key), False)
+    check_shifts(h.committed('coordinator', legacy_key), False)
+    check_shifts(h.command('coordinator', 'bulk.apply', change, key=legacy_key), False)
+
+
+def test_partial_absence_receipt_keeps_report_wording_within_current_request_scope(h):
+    from datetime import date
+    from .governance_support import second_department
+    from .test_bulk import preview
+    from packages.domain.time import aware
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    staff_identity = h.seed['identities']['staff']
+    other_department = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=staff_identity, department_id=h.seed['department_id'],
+                             role='programme_lead', starts_on=date(2020, 1, 1)))
+        outside = m.RequestRecord(department_id=other_department, person_id=h.seed['people'][1],
+            kind='absence_report', created_by=h.seed['identities']['separate-staff'],
+            start=aware(shifts[1]['start']), end=aware(shifts[1]['end']),
+            private_reason='Synthetic report', details={'note': 'Separate department wording',
+                                                        'document_reference': 'Separate department reference'})
+        db.add(outside)
+        db.flush()
+        outside_id, outside_revision = outside.id, outside.revision
+
+    def create(role, shift, note, document):
+        return h.command(role, 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+            'assignment_id': shift['participants'][0]['id'], 'category': 'sick', 'reason': 'Synthetic absence',
+            'note': note, 'document_reference': document})['record']
+
+    note, document = 'Own receipt wording', 'Own receipt reference'
+    own = create('staff', shifts[0], note, document)
+    other = create('staff_two', shifts[1], 'Other report wording', 'Other report reference')
+    other = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Confirm the reported absence'},
+                      other['id'], other['revision'])['record']
+    with transaction(h.app.state.engine) as db:
+        absence = db.scalar(select(m.Availability).where(m.Availability.request_id == other['id']))
+        submitted = {'code': 'UNAVAILABLE', 'availability_id': absence.id, 'person_id': absence.person_id,
+                     'start': aware(absence.start).isoformat(), 'end': aware(absence.end).isoformat()}
+    controls = [other['id'], outside_id]
+    change = {'item_kind': 'request.decide', 'reason': 'Synthetic withdrawal', 'only': [0],
+        'items': [{'target_id': ident, 'expected_revision': revision, 'payload': {'decision': 'withdraw',
+                    **(submitted if ident == other['id'] else {})}}
+                  for ident, revision in [(own['id'], own['revision']), (other['id'], other['revision']),
+                                          (outside_id, outside_revision)]]}
+    key = str(uuid4())
+    applied = h.command('staff', 'bulk.apply', change, key=key)
+    assert applied['count'] == 1 and applied['staged_count'] == 2
+    assert applied['staged']['payload']['items'][0]['payload'] == change['items'][1]['payload']
+    assert 'Other report wording' not in str(applied)
+    receipt_id = applied['receipt_id']
+    with transaction(h.app.state.engine) as db:
+        saved = copy.deepcopy(db.get(m.CommandReceipt, receipt_id).result)
+
+    def check_reads(visible):
+        recovered = h.get('staff', '/api/commands/' + key)['result']
+        replayed = h.command('staff', 'bulk.apply', change, key=key)
+        for result in (recovered, replayed):
+            assert result['receipt_id'] == receipt_id
+            assert [item['target_id'] for item in result['staged']['payload']['items']] == controls
+            assert result['staged']['payload']['items'][0]['payload'] == change['items'][1]['payload']
+            child = result['items'][0]['results'][0]['record']
+            assert child['id'] == own['id']
+            assert (child['details'].get('note'), child['details'].get('document_reference')) == (
+                (note, document) if visible else (None, None))
+            assert all(text not in str(result) for text in ('Other report wording', 'Other report reference',
+                'Separate department wording', 'Separate department reference'))
+
+    h.get('staff_two', '/api/commands/' + key, status=404)
+    for ident in controls:
+        h.get('staff', '/api/requests/all?id=' + ident, status=404)
+    check_reads(visible=True)
+    # The historical submitter keeps receipt access after relinking. Request visibility
+    # follows the current person link and the programme's scope.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Identity, staff_identity).person_id = h.seed['people'][2]
+    h.get('staff', '/api/requests/all?id=' + own['id'], status=404)
+    check_reads(visible=False)
+    inverse = applied['undo']['payload']
+    before_undo = preview(h, 'staff', inverse)
+    assert before_undo['counts']['ready'] == 1, before_undo
+    restored = h.command('staff', 'bulk.apply', inverse)
+    assert restored['items'][0]['results'][0]['record']['status'] == 'submitted'
+    for reply in (before_undo, restored):
+        assert all(text not in str(reply) for text in (note, document, 'Other report wording'))
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.CommandReceipt, receipt_id).result == saved
+
+
+def test_bulk_request_batch_source_must_be_an_executed_request(h):
+    from .test_bulk import preview
+
+    pub, shifts = issued(h)
+    leave_display(h, 'details')
+    notes = ['Synthetic selected report wording', 'Synthetic unrelated report wording']
+    selected, unrelated = [h.command(role, 'request.create', {'kind': 'absence_report', 'publication_id': pub,
+        'assignment_id': shift['participants'][0]['id'], 'category': 'sick', 'note': note,
+        'reason': 'Synthetic absence report'})['record']
+        for role, shift, note in zip(('staff', 'staff_two'), shifts[:2], notes, strict=True)]
+    child = {'decision': 'approve', 'items': [{'id': selected['id'], 'expected_revision': selected['revision']}]}
+
+    def change(source):
+        return {'item_kind': 'request.decide_many', 'reason': 'Confirm the reported absence',
+                'items': [{'target_id': source['id'], 'expected_revision': source['revision'], 'payload': child}]}
+
+    rejected = preview(h, 'approver', change(unrelated))
+    assert rejected['items'][0]['issues'][0]['code'] == 'BULK_TARGET_MISMATCH'
+    assert notes[1] not in str(rejected)
+    h.command('approver', 'bulk.apply', change(unrelated), status=409)
+    for reply in (preview(h, 'approver', change(selected)), h.command('approver', 'bulk.apply', change(selected))):
+        rows = reply['items'][0]['results'][0]['records']
+        assert [(row['id'], row['status'], row['details']['note']) for row in rows] == [
+            (selected['id'], 'approved', notes[0])]
+        assert notes[1] not in str(reply)
 
 
 @pytest.mark.parametrize(('mode', 'reason', 'expected'), [

@@ -15,6 +15,7 @@ from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope
 # The one number each rule kind has: (field, unit, which way is stricter). A rota may change these numbers.
 NUMBERS = {'min_rest': ('hours', 'hours', None), 'max_hours': ('hours', 'hours', 'lower'),
            'max_duties': ('maximum', 'duties', 'lower'), 'max_consecutive_days': ('maximum', 'days', 'lower'),
+           'max_consecutive_duty_days': ('maximum', 'days', None), 'rest_after_duty_run': ('hours', 'hours', None),
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
            'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower')}
