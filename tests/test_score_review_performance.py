@@ -27,9 +27,7 @@ def _retire_history(h):
             for index in range(RETIRED_RULES)])
 
 
-@pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def department_score_review_measurement(request, scale_harness, monkeypatch):
-    h = scale_harness(request.param)
+def _measure_department_score_review(h, database, monkeypatch):
     workspace, _, _, _ = scale_department(h, assigned=True)
     _retire_history(h)
     workspace = h.command('coordinator', 'workspace.validate',
@@ -63,12 +61,21 @@ def department_score_review_measurement(request, scale_harness, monkeypatch):
         return response.json(), Counter(calls), statements, elapsed, wall
 
     cold = measure('coordinator')
-    return request.param, cold, [measure(role) for role in ('coordinator', 'admin')]
+    return database, cold, [measure(role) for role in ('coordinator', 'admin')]
 
 
-def test_department_score_review_reuses_current_validation_and_bounds_queries(department_score_review_measurement,
-                                                                              record_property):
-    database, (cold_body, cold_calls, cold_statements, _, cold_wall), warm = department_score_review_measurement
+@pytest.fixture
+def department_score_review_measurement(scale_harness, monkeypatch):
+    return _measure_department_score_review(scale_harness('h'), 'h', monkeypatch)
+
+
+@pytest.fixture
+def department_score_review_postgres_measurement(scale_harness, monkeypatch):
+    return _measure_department_score_review(scale_harness('pg'), 'pg', monkeypatch)
+
+
+def _assert_department_score_review_reuses_current_validation_and_bounds_queries(measurement, record_property):
+    database, (cold_body, cold_calls, cold_statements, _, cold_wall), warm = measurement
     assert cold_calls == {'domain_snapshot': 1, 'score_review_lines': 1}, cold_calls
     # PostgreSQL stores the projection behind a lock timeout and a row-lock read: two SELECTs beyond SQLite.
     store = 2 if database == 'pg' else 0
@@ -80,6 +87,19 @@ def test_department_score_review_reuses_current_validation_and_bounds_queries(de
         assert not calls, calls
         assert statements['SELECT'] <= 12, statements
         record_property('warm_wall_s', wall)
+
+
+def test_department_score_review_reuses_current_validation_and_bounds_queries(department_score_review_measurement,
+                                                                              record_property):
+    _assert_department_score_review_reuses_current_validation_and_bounds_queries(
+        department_score_review_measurement, record_property)
+
+
+@pytest.mark.postgres
+def test_department_score_review_reuses_current_validation_and_bounds_queries_postgres(
+        department_score_review_postgres_measurement, record_property):
+    _assert_department_score_review_reuses_current_validation_and_bounds_queries(
+        department_score_review_postgres_measurement, record_property)
 
 
 @pytest.mark.cpu_budget
