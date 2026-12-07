@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,plural,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -949,6 +949,8 @@ export function openTableState(id:string,state:{filters?:Record<string,string[]>
  *  drawn, they wait for that draw, so its other defaults (sort) stay. */
 export type TableColumns={hidden:string[];order:string[];wrap:string[];widths?:Record<string,number>};
 const pendingColumns=new Map<string,TableColumns>();
+/** Saved views control focus carried across a full table rebuild triggered by "Open <view>" after a Retry. */
+const pendingSavedFocus=new Map<string,{hash:string;session:number}>();
 // Widths by key name: a saved definition comes back from the server with its keys reordered.
 const columnsOf=(id:string,c:Partial<TableColumns>|undefined):TableColumns=>{const w=viewWidths(id,c?.widths);
   return {hidden:[...c?.hidden||[]],order:[...c?.order||[]],wrap:[...c?.wrap||[]],...(w?{widths:Object.fromEntries(Object.entries(w).sort(([a],[b])=>a<b?-1:1))}:{})};};
@@ -957,7 +959,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();pendingFilters.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();pendingFilters.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
@@ -1599,7 +1601,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const {layout,groupKey}=layoutNow();
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
-    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.sort,v.then_sort,v.page,layout,groupKey,v.then]),keepTop=!resetScroll&&scope===v.scroll?.scope;
+    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then]),keepTop=!resetScroll&&scope===v.scroll?.scope;
     v.scroll={scope,left,top:keepTop?top:0};
     // shortcut: a calendar shows every matching row (no pages), so a group is never split across pages; page it when
     // one list's calendar outgrows a few hundred rows.
@@ -1707,6 +1709,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],
       page:0,viewId:id,chosen:!!id});
     save(stateId,v);if(bar.search)bar.search.value=v.q;if(!took)draw();  // a list that reads its rows for the day draws once they are read
+    return took;
   }
   tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));
   // A list draws once with the view it opens on (issue 2414): drawn first and again on the views' arrival, a dated view
@@ -1726,10 +1729,12 @@ export function dataTable<T>(spec:TableSpec<T>){
   const savedControl=()=>bar.root.querySelector<HTMLElement>('.dt-saved');
   const viewsMissed=()=>{v.hydrated=true;openedLists.add(spec.id);missedViews.delete(spec.id);  // the answer is taken
     const n=note(couldntLoad('saved views'),'warning');n.append(' ',button('Retry',()=>{const had=n.contains(document.activeElement);
-      return fetchViews<Definition>(spec.id).then(r=>{saved=r;
+      return fetchViews<Definition>(spec.id).then(r=>{if(!alive(root))return;saved=r;
       const d=defaultView(spec.id,r),back=d!==undefined?d:r.find(x=>x.id===v.viewId);let next:HTMLElement|null|undefined;
-      if(back){const b=note('Saved views are back.','info');next=button('Open '+back.name,()=>{const mine=b.contains(document.activeElement);b.remove();apply(back.definition,back.id);
-        if(mine&&document.activeElement===document.body)savedControl()?.focus({preventScroll:true});},'secondary small');b.append(' ',next);n.replaceWith(b);}
+      if(back){const b=note('Saved views are back.','info');next=button('Open '+back.name,()=>{const mine=b.contains(document.activeElement);b.remove();
+        if(mine)pendingSavedFocus.set(stateId,{hash:location.hash,session:sessionKey()});
+        const rebuilt=apply(back.definition,back.id);
+        if(!rebuilt){pendingSavedFocus.delete(stateId);if(mine&&document.activeElement===document.body)savedControl()?.focus({preventScroll:true});}},'secondary small');b.append(' ',next);n.replaceWith(b);}
       else{n.remove();next=savedControl();}
       bar.sync();say('Saved views are back.');
       if(had&&document.activeElement===document.body)next?.focus({preventScroll:true});},()=>undefined);},'secondary small'));body.before(n);};
@@ -1738,6 +1743,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   let stilled:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement)[]=[];
   const still=(on:boolean)=>{if(on){stilled=[...bar.root.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('button,input,select,textarea')].filter(c=>!c.disabled);for(const c of stilled)c.disabled=true;}
     else{for(const c of stilled)c.disabled=false;stilled=[];}};
+  const endWait=()=>{if(!waiting)return false;waiting=false;still(false);body.querySelector(':scope>.loading')?.removeAttribute('aria-busy');unsay(WAIT_WORDS.savedViews);return true;};
   let waiting=own&&!missed&&(!!v.viewId&&!v.hydrated||!preset&&!givenDay&&awaitsViews(spec.id,v));const ready=own&&(waiting||!openedLists.has(spec.id))?viewsIn(spec.id):undefined;
   if(ready){waiting=false;saved=ready;reportedSearch=searchKey();const open=opening(spec.id,ready,v,!!preset||givenDay);openedLists.add(spec.id);
     if(open!==undefined&&(open?.id||'')!==v.viewId){v.hydrated=true;const d=open?open.definition:defaultDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
@@ -1745,15 +1751,20 @@ export function dataTable<T>(spec:TableSpec<T>){
       else if(open){if(!v.q&&!normalSearch(v.search_options)){v.q=open.definition.q||'';v.search_options=normalSearch(open.definition.search_options);}
         if(!givenDay)v.as_of=open.definition.as_of||'';if(bar.search)bar.search.value=v.q;}
       v.hydrated=true;draw();}}
-  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));}
+  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));
+    whenPageMounts(root,()=>{if(!waiting||!alive(root))return;const sk=body.querySelector<HTMLElement>(':scope>.loading');if(sk&&!sk.classList.contains('sk-wait'))say(WAIT_WORDS.savedViews);});}
   else{if(missed)viewsMissed();draw();}
+  const savedFocus=pendingSavedFocus.get(stateId);
+  if(savedFocus){pendingSavedFocus.delete(stateId);
+    if(savedFocus.session===sessionKey()&&savedFocus.hash===location.hash)
+      whenPageMounts(root,()=>{if(!document.activeElement||document.activeElement===document.body)savedControl()?.focus({preventScroll:true});});}
   // Saved views come from the server; a list with no named view to take works at once and picks them up when they arrive.
   // The rows do not depend on them: only the toolbar updates, unless the remembered view no longer exists (then the
   // table redraws with its defaults). Redrawing every row here replaced what the person was reading or about to click.
   // A named view keeps the search it was saved with (the person chose to save it); a typed search alone is never kept.
   // The view state is shared by every table of this list: an earlier render (replaced before the views arrived) may have
   // taken the search already, so this table compares with the search it last reported, not with an empty `v.q`.
-  if(own&&!missed)void fetchViews<Definition>(spec.id).then(r=>{saved=r;const was=waiting;if(was){waiting=false;still(false);}
+  if(own&&!missed)void fetchViews<Definition>(spec.id).then(r=>{saved=r;const was=endWait();if(!alive(root))return;
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
     if(open!==undefined&&!preset&&!givenDay&&(open?.id||'')!==v.viewId){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
@@ -1771,7 +1782,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // The toolbar already owns the pending input's redraw.
     if(was||!typing&&searchKey()!==reportedSearch){if(bar.search)bar.search.value=v.q;draw();}else bar.sync();})
     // No views: today's list, with the notice.
-    .catch(()=>{if(!waiting)return;waiting=false;still(false);viewsMissed();draw();});
+    .catch(()=>{if(!endWait()||!alive(root))return;viewsMissed();draw();});
   /** `parts` lets another toolbar (the planner's) offer this table's Group and Sort. */
   /** Every row's id in the order drawn, over all pages (not just the rows on screen), and one row's place in it. */
   const ids=()=>drawnOrder().map(x=>spec.rowId(x.r));
