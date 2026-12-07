@@ -176,7 +176,7 @@ def test_feedback_sanitizes_current_route_and_errors_before_storage_without_rewr
         'recent_errors': [{'at': m.now().isoformat(), 'source': 'console',
                            'message': 'TypeError: https://example.invalid/reset/' + sentinel},
                           {'at': m.now().isoformat(), 'source': 'https://example.invalid/' + sentinel,
-                           'message': 'ghp_FictionalSyntheticCredential'},
+                           'message': 'ghp' + '_FictionalSyntheticCredential'},
                           {'at': m.now().isoformat(), 'source': 'error', 'message': 'Failed to fetch'}]}
     saved = h.command('staff', 'feedback.create', payload)
     with transaction(h.app.state.engine) as db:

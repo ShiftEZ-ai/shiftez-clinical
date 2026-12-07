@@ -94,6 +94,9 @@ const iconPaths = {
   target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
   camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
   external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
 } as const;
 export type IconName=keyof typeof iconPaths;
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */
@@ -1578,6 +1581,7 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   },delay);
 }
 let tooltipsInstalled=false;
+let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
@@ -1606,7 +1610,7 @@ export function enhanceTooltips(){
   // popover closed by a tap: SW3-C-16), so the last input must have been a key.
   let keyed=false;
   document.addEventListener('keydown',()=>{keyed=true;},true);document.addEventListener('pointerdown',()=>{keyed=false;},true);
-  document.addEventListener('focusin',e=>{const content=keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
+  document.addEventListener('focusin',e=>{const content=!returningFocus&&keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
   document.addEventListener('focusout',e=>{if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;leave();});
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
@@ -1768,22 +1772,31 @@ function stackToasts(tray:Element){
     const r=bar.getBoundingClientRect();
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
-  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
-  // over the page column, never over the panel's controls. A phone's full-width sheet starts at the left edge: not beside.
+  // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
+  // tray above it so toasts never cover the open panel.
   let left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
-    const l=p.getBoundingClientRect().left;if(!p.closest('dialog')&&p.getClientRects().length&&l>innerWidth/3)left=Math.min(left,l);}
+    if(p.closest('dialog')||!p.getClientRects().length)continue;
+    const r=p.getBoundingClientRect();
+    if(r.left>innerWidth/3)left=Math.min(left,r.left);
+    else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
+  }
+  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
 }
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
+let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
   if(layoutWatch)return;let queued=false;
-  layoutWatch=new MutationObserver(()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
-    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;return;}stackToasts(tray);});});
-  // A page's own panel opens by losing its hidden attribute, not by being added.
-  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
+    stackToasts(tray);});};
+  layoutWatch=new MutationObserver(schedule);
+  // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
+  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
+  layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
 }
 /** Ctrl/⌘ Z outside a text field undoes the newest change that offers Undo (its message's own button), as in any editor
  *  (owner decision OD-8); Ctrl/⌘ Shift Z and Ctrl Y redo (SW3-A-06): the newest message's Redo, else the page's Redo
@@ -2628,7 +2641,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+function focusBack(n:HTMLElement){returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */

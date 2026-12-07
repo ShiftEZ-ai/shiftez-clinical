@@ -160,7 +160,7 @@ def test_preparation_validation_and_summary_do_not_spend_search_budget(h, monkey
     assert any(row['stage'] == 'summarizing' and 'phase_timings' in row for row in stages)
 
 
-def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch):
+def _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, first_round_share=None):
     data, saved = snapshot(h), []
     original = SolverControl.solve
     monkeypatch.setattr(SolverControl, 'solve', lambda *args: cp_model.UNKNOWN)
@@ -171,11 +171,23 @@ def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch):
 
     monkeypatch.setattr(SolverControl, 'solve', original)
     monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Continuation rebuilt its prepared model'))
+    if first_round_share is not None:
+        data['generation_options']['first_round_fill_time_share'] = first_round_share
+        data['generation_defaults'] = {'first_round_fill_time_share': first_round_share}
     result = cp_sat.generate(data, 3, workers=2, resume_state=saved[0], checkpoint=store_checkpoints(saved))
     assert result['status'] == 'candidate_feasible', result
     assert result['preparation_reused'] and result['validation']['valid']
+    assert result['effective_options']['first_round_fill_time_share'] == (first_round_share or 0)
     assert result['solver_workers'] == 2
     assert saved[0]['result']['status'] == 'candidate_feasible'
+
+
+def test_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch):
+    _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch)
+
+
+def test_no_solution_is_resumable_with_first_round_fill_time_share(h, monkeypatch):
+    _assert_no_solution_is_resumable_and_reuses_prepared_model(h, monkeypatch, first_round_share=0.5)
 
 
 def test_retry_keeps_spent_search_budget_but_continue_starts_fresh(h, monkeypatch):

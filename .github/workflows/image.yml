@@ -133,6 +133,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      security-events: read
     steps:
     - name: Require GitHub-hosted execution
       env:
@@ -155,12 +156,19 @@ jobs:
         import subprocess
         from datetime import UTC, datetime
         from pathlib import Path
+        from urllib.parse import quote
 
         def gh(*args):
             return subprocess.check_output(["gh", *args], text=True, timeout=30)
 
         def api(path, *args):
             return json.loads(gh("api", f"repos/{repository}/{path}", *args))
+
+        def codeql_page(branch_ref, page):
+            rows = api(f"code-scanning/analyses?tool_name=CodeQL&ref={quote(branch_ref, safe='')}&per_page=100&page={page}")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise SystemExit("Invalid paginated code-scanning response")
+            return [row for row in rows if (row.get("tool") or {}).get("name") == "CodeQL"], len(rows) < 100
 
         env = os.environ
         repository = env["GITHUB_REPOSITORY"]
@@ -190,7 +198,7 @@ jobs:
         branches = {env["DEFAULT_BRANCH"], f"release/v{candidate[1]}"}
         pages = api(f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100", "--paginate", "--slurp")
         runs = [run for page in pages for run in page["workflow_runs"]
-                if run["event"] in {"push", "workflow_dispatch"}
+                if run["event"] in {"push", "workflow_dispatch", "schedule"}
                 and run["head_sha"] == commit and run["head_branch"] in branches
                 and run["head_repository"]["full_name"] == repository]
         if not runs:
@@ -207,9 +215,64 @@ jobs:
             raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
         steps = {step["name"]: step["conclusion"] for step in gates[0].get("steps", [])}
         if (steps.get("Trusted source/node/canary/allowance verdict") != "success"
-                or steps.get("Verify reused merge-group reports") != "skipped"):
+                or steps.get("Verify reused merge-group reports") not in (None, "skipped")):
             raise SystemExit("The candidate needs a full-suite CI run at the exact tag commit. "
                              "Run CI on its protected branch before tagging.")
+
+        ci_ref = f"refs/heads/{ci['head_branch']}"
+        analyses_by_commit = {}
+        for page in range(1, 11):
+            analyses, exhausted = codeql_page(ci_ref, page)
+            for analysis in analyses:
+                analyses_by_commit.setdefault(analysis["commit_sha"], []).append(analysis)
+            # GitHub lists analyses newest first. A second older commit bounds the predecessor's results.
+            commits = list(analyses_by_commit)
+            older_commits = commits[commits.index(commit) + 1:] if commit in analyses_by_commit else []
+            if exhausted or len(older_commits) >= 2:
+                break
+        else:
+            raise SystemExit("CodeQL analysis history exceeds the promotion lookup limit")
+
+        commit_analyses = analyses_by_commit.get(commit, [])
+        if not commit_analyses:
+            raise SystemExit("No CodeQL analysis at the candidate commit")
+
+        latest_by_category = {
+            analysis["category"]: analysis
+            for analysis in sorted(commit_analyses, key=lambda row: (row.get("created_at") or "", row.get("id") or 0))
+            if analysis.get("category")
+        }
+        required_analyses = list(latest_by_category.values())
+        required_analyses.extend(analysis for analysis in commit_analyses if not analysis.get("category"))
+        if any(analysis.get("error") for analysis in required_analyses):
+            raise SystemExit("CodeQL analysis reported an error at the candidate commit")
+
+        recent_analyses = list(analyses_by_commit[commits[0]])
+        if older_commits:
+            recent_analyses.extend(analyses_by_commit[older_commits[0]])
+        elif ci["head_branch"] != env["DEFAULT_BRANCH"]:
+            default_analyses, _ = codeql_page(f"refs/heads/{env['DEFAULT_BRANCH']}", 1)
+            if not default_analyses:
+                raise SystemExit("No CodeQL analysis on the default branch for release category coverage")
+            latest_default_commit = default_analyses[0]["commit_sha"]
+            recent_analyses.extend(analysis for analysis in default_analyses
+                                   if analysis["commit_sha"] == latest_default_commit)
+        categories = {analysis["category"] for analysis in recent_analyses if analysis.get("category")}
+        if not categories.issubset(latest_by_category):
+            raise SystemExit("CodeQL analysis is missing categories at the candidate commit")
+
+        alert_query = f"code-scanning/alerts?state=open&ref={quote(ci_ref, safe='')}&per_page=100"
+        pages = api(alert_query, "--paginate", "--slurp")
+        if not isinstance(pages, list) or not pages or any(
+            not isinstance(page, list) or any(not isinstance(alert, dict) for alert in page) for page in pages
+        ):
+            raise SystemExit("Invalid paginated code-scanning response")
+        for page in pages:
+            for alert in page:
+                rule = alert.get("rule") or {}
+                severity = (rule.get("security_severity_level") or "").lower()
+                if severity in {"high", "critical"} or (not severity and (rule.get("severity") or "").lower() == "error"):
+                    raise SystemExit("Open high or critical code-scanning alert on the candidate branch")
 
         identity = {
             "schema_version": 1,
@@ -227,7 +290,10 @@ jobs:
             **identity,
             "run_attempt": attempt,
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "gate": {"job_id": gates[0]["id"], "run_id": ci_id, "run_attempt": ci_attempt},
+            "gate": {
+                "job_id": gates[0]["id"], "run_id": ci_id, "run_attempt": ci_attempt,
+                "code_scanning": {"ref": ci_ref, "analyses": len(commit_analyses), "open_high_or_critical": 0},
+            },
         }
         asset = Path(env["RUNNER_TEMP"]) / "handoff.json"
         view = subprocess.run(

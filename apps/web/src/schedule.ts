@@ -21,7 +21,7 @@ import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
 import type {Me,PlannerSession,Row,WorkspaceData,Evaluation,DutyRevisions} from './types.js';
 import {dateInput,lastIncludedDate} from './date_picker.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 
 export type SchedView='year'|'month'|'week'|'day'|'timeline'|'people'|'coverage'|'list';
@@ -299,7 +299,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     const draftId=draftOn(list);
     const openWeek=el('button',{type:'button',class:'link-button'},'Open in Week',icon('chevronRight'));openWeek.addEventListener('click',()=>o.open(selected,'week',draftId));
     const openDay=el('button',{type:'button',class:'link-button'},'Open day',icon('chevronRight'));openDay.addEventListener('click',()=>o.open(selected,'day',draftId));
-    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('h2',{},long),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
+    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('div',{class:'rc-panel-head-row'},el('h2',{},long),panelResizeButton()),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
       list.length?el('div',{class:'rc-panel-body'},el('ul',{class:'rc-issues'},...list.map(e=>{const s=sources.get(e.source)!;
         const tone=e.errors?'err':e.open?'warn':'',state=s.kind==='draft'?'draft':'';
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},

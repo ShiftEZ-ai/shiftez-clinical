@@ -1,4 +1,4 @@
-"""Public-pattern privacy check: secret shapes and host shapes in new lines, new file names, commit messages and PR text.
+"""Public-pattern privacy check for new lines, file names, commit identities, commit messages and PR text.
 
 Usage:
   python scripts/privacy_check.py <base> <head> [--event PATH] [--text FILE ...]
@@ -176,15 +176,15 @@ def git(*args):
     return subprocess.run(["git", "-c", "core.quotepath=off", *args], check=True, capture_output=True).stdout
 
 
-def blobs(shas):
-    """Yield the raw bytes of each blob in order through one `git cat-file --batch`: no filter, no attribute."""
+def objects(shas):
+    """Yield the raw bytes of each object in order through one `git cat-file --batch`."""
     with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
         for sha in shas:
             batch.stdin.write(sha.encode() + b"\n")
             batch.stdin.flush()
             header = batch.stdout.readline().split()
             if len(header) != 3:
-                raise SystemExit(f"git cat-file: no blob {sha}")
+                raise SystemExit(f"git cat-file: no object {sha}")
             yield batch.stdout.read(int(header[2]))
             batch.stdout.read(1)
         batch.stdin.close()
@@ -227,50 +227,169 @@ def scan_commit(sha, parents, hits):
         if status in ("A", "M", "T") and new_mode != "160000":  # a submodule entry names a commit, not a blob
             old = [old_sha] if status != "A" and old_mode != "160000" else []
             changes.append((where, old + [other[path] for other in others if path in other], new_sha))
-    contents = blobs([s for _, olds, new in changes for s in (*olds, new)])
+    contents = objects([s for _, olds, new in changes for s in (*olds, new)])
     for where, olds, _ in changes:
         old_content = b"\n".join(next(contents) for _ in olds)
         scan_blob(where, next(contents), hits, old_content)
     next(contents, None)  # run the reader to its end so its exit status is checked
 
 
-def scan_diff(base, head, hits):
-    """Every commit in base..head on its own: a value added in one commit and removed in the next still hits.
-    Each commit's author, committer and message are scanned too."""
-    for line in git("rev-list", "--reverse", "--topo-order", "--parents", f"{base}..{head}").decode().split("\n"):
-        if line:
-            sha, *parents = line.split()
-            scan_commit(sha, parents, hits)
-    log = git("log", "-z", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B", f"{base}..{head}").split(b"\0")
-    for entry in filter(None, log):
-        sha, author, committer, message = (entry.decode("utf-8", "replace") + "\n").split("\n", 3)
-        scan_text(f"commit {sha[:12]} author", author, hits)
-        scan_text(f"commit {sha[:12]} committer", committer, hits)
-        scan_text("commit " + sha[:12], message, hits)
+POLICY_DIR = Path(__file__).resolve().parents[1] / ".github"
+IDENTITIES_FILE = "privacy-identities.json"
+BOT_LOGIN = re.compile(r"[a-z0-9]+(?:-+[a-z0-9]+)*\[bot\]")
+DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+DOMAIN = re.compile(rf"(?:{DOMAIN_LABEL}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?")
+MAILBOX = re.compile(r"[a-z0-9][a-z0-9_.+-]*(?:\[bot\])?")
+IDENTITY = r"([^<>\x00\r\n]+) <([^<>\s\x00]+)>"
+COMMIT_IDENT = re.compile(rf"{IDENTITY} [0-9]+ ([+-][0-9]{{4}})")
+TRAILER_IDENT = re.compile(IDENTITY)
+TRAILER = re.compile(r"^([^:\s]+)[ \t]*:[ \t]*([^\n]*(?:\n[ \t][^\n]*)*)", re.MULTILINE)
+ADDRESS = re.compile(r"<[^<>@]*@[^<>]*>")
+PR_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def load_identities(hits):
+    """Load names and no-reply mailboxes from the checker's trusted checkout."""
+    def unique_fields(fields):
+        row = dict(fields)
+        return row if len(row) == len(fields) else None
+
+    where = f".github/{IDENTITIES_FILE}"
+    try:
+        rows = json.loads((POLICY_DIR / IDENTITIES_FILE).read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+    except (OSError, ValueError):
+        rows = None
+    if not isinstance(rows, list) or not rows:
+        hits.append(f"{where}:1: missing-or-invalid-commit-identity-policy")
+        return None
+
+    identities = {}
+    required = {"domain", "mailbox", "names"}
+    for number, row in enumerate(rows, 1):
+        finding = f"{where}:1: invalid-commit-identity-row (row {number})"
+        if not isinstance(row, dict) or not required <= row.keys() <= required | {"github_app"}:
+            hits.append(finding)
+            return None
+        domain, mailbox, names = (row[field] for field in ("domain", "mailbox", "names"))
+        github_app = row.get("github_app", False)
+        if (not isinstance(domain, str) or len(domain) > 253 or not DOMAIN.fullmatch(domain)
+                or not isinstance(mailbox, str) or not MAILBOX.fullmatch(mailbox)
+                or type(github_app) is not bool or (github_app and not BOT_LOGIN.fullmatch(mailbox))
+                or not isinstance(names, list) or not names
+                or any(not isinstance(name, str) or not re.fullmatch(r"[ -~]+", name)
+                       or name != name.strip() or any(char in name for char in "<>@") for name in names)
+                or (domain, mailbox) in identities):
+            hits.append(finding)
+            return None
+        identities[domain, mailbox] = (names, github_app)
+    return identities
+
+
+def allowed_identity(name, email, identities):
+    mailbox, _, domain = email.rpartition("@")
+    domain = domain.lower()
+    names, _ = identities.get((domain, mailbox), ((), False))
+    if name in names:
+        return True
+    account_id, _, login = mailbox.partition("+")
+    names, github_app = identities.get((domain, login), ((), False))
+    return github_app and bool(re.fullmatch(r"[1-9][0-9]*", account_id)) and name in names
+
+
+def scan_trailers(where, message, identities, hits):
+    # Check identity-shaped lines anywhere the host could copy into a squash message, including folded values.
+    line, previous = 1, 0
+    for trailer in TRAILER.finditer(message):
+        token, value = trailer.groups()
+        if token.lower() not in {"co-authored-by", "signed-off-by"} and not ADDRESS.search(value):
+            continue
+        identity = TRAILER_IDENT.fullmatch(" ".join(value.split()))
+        if not identity or not allowed_identity(*identity.groups(), identities):
+            line += message.count("\n", previous, trailer.start())
+            previous = trailer.start()
+            hits.append(f"{where}:{line}: unapproved-trailer-identity")
+
+
+def scan_commit_metadata(sha, headers, message, identities, hits):
+    where = f"commit {sha[:12]}"
+    for role in ("author", "committer"):
+        values = [header[len(role) + 1:] for header in headers if header.startswith(role + " ")]
+        identity = COMMIT_IDENT.fullmatch(values[0]) if len(values) == 1 else None
+        location = f"{where} {role}"
+        if not identity or not allowed_identity(identity[1], identity[2], identities):
+            hits.append(f"{location}:1: unapproved-commit-identity")
+        if not identity or identity[3] != "+0000":
+            hits.append(f"{location}:1: non-utc-commit-offset")
+        for value in values:
+            scan_text(location, value, hits)
+    scan_text(where, message, hits)
+    scan_trailers(where, message, identities, hits)
+
+
+def scan_commits(commits, identities, hits):
+    # Read raw headers so shallow push checkouts still report all parents and offsets are never normalized.
+    for raw, sha in zip(objects(commits), commits):
+        metadata, separator, message = raw.partition(b"\n\n")
+        if not separator:
+            raise SystemExit(f"Privacy check could not read commit {sha[:12]}")
+        headers = metadata.decode("utf-8", "replace").split("\n")
+        parents = [header[7:] for header in headers if header.startswith("parent ")]
+        scan_commit(sha, parents, hits)
+        scan_commit_metadata(sha, headers, message.decode("utf-8", "replace"), identities, hits)
+
+
+def scan_diff(base, head, identities, hits):
+    """Scan each commit in base..head, including changes that a later commit removes."""
+    commits = git("rev-list", "--reverse", "--topo-order", f"{base}..{head}", "--").decode("ascii").splitlines()
+    scan_commits(commits, identities, hits)
 
 
 def scan_all(hits):
     entries = [e.decode("utf-8", "replace") for e in git("ls-tree", "-r", "-z", "HEAD").split(b"\0") if e]
     files = [(meta.split()[2], path) for meta, path in (e.split("\t", 1) for e in entries) if meta.split()[1] == "blob"]
-    for content, (_, path) in zip(blobs([sha for sha, _ in files]), files):  # reader first: zip runs it to its end
+    for content, (_, path) in zip(objects([sha for sha, _ in files]), files):  # reader first: zip runs it to its end
         scan_text(path, path, hits, first=0)
         scan_blob(path, content, hits)
 
 
 def scan_pr_opener(user, hits):
     # CI runs this script from the trusted checkout while scanning the candidate.
-    policy = Path(__file__).resolve().parents[1] / ".github" / "privacy-pr-openers.json"
     try:
-        allowed = json.loads(policy.read_text(encoding="utf-8"))
+        allowed = json.loads((POLICY_DIR / "privacy-pr-openers.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         allowed = None
     if not isinstance(allowed, list) or not allowed or any(
-        not isinstance(login, str) or not re.fullmatch(r"[a-z0-9]+(?:-+[a-z0-9]+)*\[bot\]", login)
+        not isinstance(login, str) or not BOT_LOGIN.fullmatch(login)
         for login in allowed
     ):
         hits.append("pull_request.user.login:1: invalid-pr-opener-allowlist")
     elif not isinstance(user, dict) or user.get("type") != "Bot" or user.get("login") not in allowed:
         hits.append("pull_request.user:1: unapproved-pr-opener")
+    else:
+        return True
+    return False
+
+
+def scan_squash_opener(user, identities, hits):
+    login, account_id = user["login"], user.get("id")
+    if (type(account_id) is not int or account_id <= 0
+            or not any(mailbox == login and github_app and login in names
+                       for (_, mailbox), (names, github_app) in identities.items())):
+        hits.append("pull_request.user:1: unapproved-squash-opener-identity")
+
+
+def scan_squash_range(pull_request, base, head, hits):
+    # The scanned head may be a synthetic test merge. Its history must cover the actual PR commits.
+    try:
+        event_base = pull_request["base"]["sha"]
+        event_head = pull_request["head"]["sha"]
+        if (PR_SHA.fullmatch(event_base) and PR_SHA.fullmatch(event_head)
+                and event_base == git("rev-parse", "--verify", f"{base}^{{commit}}").decode("ascii").strip()):
+            git("merge-base", "--is-ancestor", event_head, head)
+            return
+    except (KeyError, TypeError, subprocess.CalledProcessError):
+        pass
+    hits.append("pull_request.head:1: unverified-squash-commit-range")
 
 
 def main(argv=None):
@@ -284,8 +403,9 @@ def main(argv=None):
     if len(args.revisions) not in (0, 2) or (args.all and args.revisions) or not (args.revisions or args.all or args.text or args.event):
         parser.error("give <base> <head>, --all, --text or --event")
     hits = []
-    if args.revisions:
-        scan_diff(*args.revisions, hits)
+    identities = load_identities(hits) if args.revisions else None
+    if args.revisions and identities is not None:
+        scan_diff(*args.revisions, identities, hits)
     if args.all:
         scan_all(hits)
     for name in args.text:
@@ -296,11 +416,22 @@ def main(argv=None):
             event = json.load(handle)
         pull_request = event.get("pull_request")
         event_name = os.environ.get("GITHUB_EVENT_NAME")
-        if event_name == "pull_request" or (not event_name and "pull_request" in event):
-            scan_pr_opener(pull_request.get("user") if isinstance(pull_request, dict) else None, hits)
+        is_pr = event_name == "pull_request" or (not event_name and "pull_request" in event)
+        if is_pr:
+            user = pull_request.get("user") if isinstance(pull_request, dict) else None
+            if scan_pr_opener(user, hits):
+                if not args.revisions:
+                    identities = load_identities(hits)
+                if identities is not None:
+                    scan_squash_opener(user, identities, hits)
+            if args.revisions:
+                scan_squash_range(pull_request, *args.revisions, hits)
         if isinstance(pull_request, dict):
             for field in ("title", "body"):
-                scan_text("pull_request." + field, pull_request.get(field) or "", hits)
+                where, message = "pull_request." + field, pull_request.get(field) or ""
+                scan_text(where, message, hits)
+                if is_pr and identities is not None:
+                    scan_trailers(where, message, identities, hits)
     for hit in hits:
         print(hit)
     print(f"privacy check: {len(hits)} hit(s)", file=sys.stderr)

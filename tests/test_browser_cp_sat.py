@@ -18,6 +18,14 @@ APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
 pytestmark = pytest.mark.browser
 
 
+def _process_and_poll(page, h, **kw):
+    """Run one queued worker pass in-process and advance the page's 3 s poll timer on SQLite."""
+    ran = process_one(h.app.state.engine, **kw)
+    # Forked SQLite live_server has no cross-process NOTIFY to wake SSE, so fire the panel's 3 s poll immediately.
+    page.clock.fast_forward(3_500)
+    return ran
+
+
 @pytest.fixture
 def cp_server(h, monkeypatch, request):
     monkeypatch.setenv('ROTA_GENERATION_ENGINE', 'cp_sat')
@@ -111,7 +119,7 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     # The run names its preset; the server resolves the weights (raw per-run weights stay refused).
     assert job['effective_options'].get('weight_preset') == 'fairness_first'
     assert 'objective_order' not in job['effective_options']
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(page.get_by_role('button', name='Review latest result', exact=True)).to_be_visible(timeout=15000)
     # The proposal's actions fit the side panel: whole labels, nothing past its edge.
     expect(page.locator('.auto-foot')).to_be_visible()
@@ -281,7 +289,7 @@ def test_queued_generation_survives_a_planner_view_change_and_applies(queued_gen
     assert job['status'] == 'queued' and job['generation_engine'] == 'cp_sat'
     assert not h.detail(workspace)['shifts'][0]['participants']
 
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(panel.get_by_role('button', name='Review latest result', exact=True)).to_be_visible(timeout=15000)
     completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     _change_tile(panel.get_by_role('region', name='Review'), completed['result'])  # the queued run's own result
@@ -330,7 +338,7 @@ def test_planner_groups_location_conflicts_with_capacity(browser, cp_server, h):
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()  # drawn as soon as Run is pressed
     wait_run_created(page)  # the worker can only take the run once job.create has answered
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     page.get_by_role('button', name='Review latest result', exact=True).click()
     review = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
     # Shown as a labelled table, not behind a closed disclosure.
@@ -365,7 +373,7 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
     expect(page.get_by_text('Change check waiting', exact=True)).to_be_visible()
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['checked_rules'] == [{'policy_id': policy['id'], 'temporary_change': True}]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     expect(page.get_by_text('Change check complete', exact=True)).to_be_visible(timeout=15000)
     page.get_by_role('button', name='View change check', exact=True).click()
     expect(page.get_by_text('A valid schedule was found with the proposed limits.', exact=True)).to_be_visible()
@@ -383,7 +391,7 @@ def test_planner_explains_workload_and_clinic_conflict(browser, cp_server, h):
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)  # nobody can be filled: the person chooses Fill everything else; it says what needs you
     panel = page.locator('#auto-panel')
     review = panel.get_by_role('region', name='Review')
@@ -414,7 +422,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     expect(page.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['checked_rules'] == [{'policy_id': policy['id'], 'temporary_change': False}]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
     outcome = ('This rule introduces a conflict' if blocks else
                no_new_label(result))
@@ -427,7 +435,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
         page.get_by_role('button', name='Check rota', exact=True).click()
         expect(page.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
         job = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
         assert result['no_new_problems']
         outcome = no_new_label(result)
@@ -480,7 +488,7 @@ def test_activation_says_a_fresh_check_is_needed_before_the_click(browser, cp_se
     expect(dialog.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
     expect(gate).to_have_text('Checking FM unchecked rota. Activate when it finishes.')
     job = h.get('approver', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     assert result['no_new_problems']
     expect(dialog.get_by_role('cell',
@@ -502,13 +510,12 @@ def test_planner_explicit_incomplete_proposal_cannot_pass_review(browser, cp_ser
         'definition': {'requirements': [{'minimum': 10}]}})['record']['id']
     workspace = h.shift(h.workspace('FM staffing shortage'), typ=typ, people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
-    navigate(page, 'planner')
-    open_scheduling(page)
     open_rota(page, workspace['id'])
+    open_scheduling(page)
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)  # the person chooses Fill everything else when the run hit a conflict
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
     assert job['diagnostic_proposal']
@@ -539,7 +546,7 @@ def test_shortage_review_keeps_interval_and_does_not_claim_zero_blockers(browser
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)
     expect(page.locator('#auto-panel .auto-review').get_by_role('status').first).to_contain_text('1 place stays open', timeout=15000)
     expect(page.get_by_text('0 assignments to add; 0 assignments to remove · No candidate validation available', exact=True)).to_have_count(0)
@@ -580,7 +587,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     page.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(page.locator('#auto-panel').get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     page.get_by_role('button', name='Review latest result', exact=True).click(timeout=15000)
     page.get_by_role('dialog', name='Auto-schedule results').locator('details.auto-run-details > summary').click()
     page.get_by_role('dialog', name='Auto-schedule results').get_by_role('button', name='View candidates considered', exact=True).click()
@@ -694,7 +701,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         assert not {'weights', 'wish_budget_points', 'wish_period'} & request['scoring'].keys()
         expect(panel.get_by_role('progressbar')).to_be_visible()
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         _finish(page, h)  # the person chooses Fill everything else when the run hit a conflict
         review = panel.get_by_role('region', name='Review')
         expect(review).to_be_visible(timeout=15000)
@@ -847,7 +854,7 @@ def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
         expect(panel.get_by_role('progressbar')).to_be_visible()
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
         review = panel.get_by_role('region', name='Review')
         expect(review.get_by_role('status').first).to_have_text(re.compile(r'^Better: all 1 must-fix cause cleared'), timeout=15000)
         expect(review.get_by_role('region', name='Still to fix')).to_have_count(0)
@@ -898,7 +905,7 @@ def _review(page, h, w):
     panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
     expect(panel.get_by_role('progressbar')).to_be_visible()
     wait_run_created(page)
-    process_one(h.app.state.engine)
+    _process_and_poll(page, h)
     _finish(page, h)
     review = panel.get_by_role('region', name='Review')
     expect(review).to_be_visible(timeout=15000)
@@ -938,6 +945,7 @@ def _check_after_apply(page, h, workspace_id, joined):
                    'the page never joined the queued rota check')
         while process_one(h.app.state.engine):
             pass
+        page.clock.fast_forward(3_500)
 
 
 def _apply(page, h, panel, name):
@@ -996,7 +1004,7 @@ def _finish(page, h):
             payload = sent.value.post_data_json['payload']
             assert payload['diagnostic_proposal'] is True and payload['generation_options']['on_conflict'] == 'continue_flagged'
         wait_run_created(page)
-        process_one(h.app.state.engine)
+        _process_and_poll(page, h)
     expect(panel.locator('.auto-outcome').first).to_be_visible(timeout=15000)
 
 
