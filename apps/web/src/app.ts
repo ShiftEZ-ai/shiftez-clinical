@@ -54,7 +54,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -99,7 +99,7 @@ import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
-import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS} from './notifications.js';
+import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise} from './notifications.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -744,7 +744,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;seenUnread=null;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
   retiredRules=null;effectiveSources={};retiredVisit++;
@@ -1964,7 +1964,7 @@ async function boot(card?:HTMLElement|null){
     readAhead(true);rulesAhead=rulesListFirst()?readRulesAhead(ctx()):null;
     // Lists this device remembers a saved view for start their views read now: one that waits for them waits less (issue 2414).
     readTableViewsAhead();
-    await Promise.all([loadCatalogues(needsDeferredCatalogues(),leave),background<Row>('/api/pulse').then(p=>{seenActivity=p.activity;noticeNewVersion(p.build);},()=>{})]);
+    await Promise.all([loadCatalogues(needsDeferredCatalogues(),leave),background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}noticeNewVersion(p.build);},()=>{})]);
     // Live updates from the pulse just read, not from the first 10 s fallback tick: a change committed meanwhile that only
     // the stream announces (a worker's check completing) was missed, the stream's baseline being taken after it.
     if(stale())return;connected=true;booting=false;if(!stream)listen();void loadNavBadges(true,undefined,undefined,ahead?.list);forgetPushStatus();
@@ -9919,7 +9919,7 @@ function notificationsMenu(anchor:HTMLElement){
   function fill(panel:HTMLElement,close:()=>void,list:NotificationList){
   // The server's totals, never this page's rows: the header and the bell say the same number (unreadCount, maintenance).
   const messages=list.notifications,total=list.total??messages.length;let left=list.unread_total??0;
-  showUnread(left);seenUnread=left;
+  showUnread(left);setUnreadBaseline(left);
     const markAll=left?button('Mark all as read',async()=>{await ackAll();close();void loadNavBadges(true);notify('All notifications marked as read.');},'ghost small'):null;
     const count=el('span',{class:'muted'},unreadCount(left).label);
     // SW3-C-10: marking one read (or acknowledging it) keeps the popover open: that item shows read in place, and the
@@ -10577,9 +10577,10 @@ window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).
 // The page's own change: its reply names the pulse value it leads to, so that pulse does not refresh a second time.
 // The page's own edit (not a run: job.* commands drop the jobs read) keeps the last jobs read current, so the redraw
 // after it does not read the jobs again (PL-03).
-window.addEventListener('rota-saved',e=>{const {activity:a,kind}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
+window.addEventListener('rota-saved',e=>{const {activity:a,kind,result}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
     if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;}
-  if(String(kind).startsWith('notification.'))seenUnread=null;});  // marking read: the next badge count is read afresh
+  if(typeof result?.unread_total==='number'&&String(kind).startsWith('notification.'))setUnreadBaseline(result.unread_total);
+  else if(['notification.read','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
 // check stays as a fallback: every minute while the stream is alive, every 10 seconds when it is not.
 let liveActivity:number|undefined;
@@ -10649,21 +10650,28 @@ window.setInterval(()=>{
 },10_000);
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
-let seenUnread:number|null=null;
+let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null;
+function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
 /** The bell and the app icon say the server's unread total (unreadCount); the app icon's number is the bell's (D30). */
 function showUnread(unread:number){if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;applyNavBadges();setBadge(unread);}
 async function inboxPulse(unread:number){
   showUnread(unread);
-  const before=seenUnread,rise=before!==null&&unread>before;seenUnread=unread;
+  const alerts=inboxAlerts,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
   if(!rise)return;
-  // A failed read leaves the rise unseen, so the next pulse with this count reads the newest message again.
-  const latest=(await background<{notifications:Row[]}>('/api/notifications').catch(e=>{if(seenUnread===unread)seenUnread=before;throw e;})).notifications.find(n=>!noteRead(n));
-  if(!latest)return;
+  // A rise never reuses an older notification read; a failed read leaves the rise unseen for the next pulse.
+  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;throw e;});
+  if(inboxAlerts!==alerts)return;
+  const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
+  if(!arrivals.length)return;
   if(document.hidden&&tabAlertsOn()){
-    const options={body:String(latest.message||''),tag:'rota-'+latest.id,icon:'/api/pwa/apple-touch-icon.png'};
     const worker=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);
-    if(worker)await worker.showNotification(String(latest.title),options);else new Notification(String(latest.title),options);
-  }else if(view!=='inbox'&&!runShown(latest))notify(String(latest.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
+    for(const item of arrivals){
+      const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
+      if(worker)await worker.showNotification(String(item.title),options);else new Notification(String(item.title),options);
+    }
+  }else if(view!=='inbox'){
+    for(const item of arrivals)if(!runShown(item))notify(String(item.title),'info',{label:'Open inbox',run:()=>navigate('inbox')});
+  }
 }
 /** A finished run's message while that rota's Auto-schedule panel is open: the panel already shows the result. */
 const runShown=(n:Row)=>n.kind==='generation_finished'&&document.getElementById('auto-panel')?.hidden===false&&n.link?.workspace_id===schedulingSettings.workspace;

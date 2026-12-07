@@ -885,6 +885,11 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
     try{const answer=await load(...args);return mine===last?answer:undefined;}catch(err){if(mine===last)throw err;return undefined;}};
 }
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
+/** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
+export const freshBackground=<T=any>(path:string):Promise<T>=>{
+  inflight.delete('page|'+path);inflight.delete('app|'+path);
+  return read<T>(path,'app');
+};
 export const readAfresh=()=>inflight.clear();
 setRetryAfresh(readAfresh);
 

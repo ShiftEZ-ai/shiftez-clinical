@@ -485,3 +485,81 @@ console.log(JSON.stringify({
     assert got['amendment_chosen_when_open']['chosen'] == 'amd'
     assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
     assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}
+
+
+def test_fresh_background_starts_a_new_read_while_an_earlier_read_is_in_flight(client_modules):
+    """Issue 2427: freshBackground(path) must not join an earlier in-flight read for the same path, while
+    ordinary background(path) continues to share identical in-flight reads."""
+    got = node(
+        f"const api=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+        "globalThis.document={cookie:''};globalThis.window=globalThis;"
+        "Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});"
+        r"""
+const replies = [];
+globalThis.fetch = path => new Promise(resolve => {
+  replies.push({path, resolve});
+});
+const a = api.background('/api/notifications');
+const shared = api.background('/api/notifications');
+const afterShared = replies.length;
+const fresh = api.freshBackground('/api/notifications');
+const afterFresh = replies.length;
+replies[0].resolve(new Response(JSON.stringify({notifications: [{id: 'n1'}], unread_total: 1}), {status: 200}));
+replies[1].resolve(new Response(JSON.stringify({notifications: [{id: 'n2'}, {id: 'n1'}], unread_total: 2}), {status: 200}));
+const [r1, rShared, r2] = await Promise.all([a, shared, fresh]);
+console.log(JSON.stringify({
+  sameShared: a === shared,
+  differentFresh: a !== fresh,
+  afterShared,
+  afterFresh,
+  r1: r1.notifications.map(n => n.id),
+  rShared: rShared.notifications.map(n => n.id),
+  r2: r2.notifications.map(n => n.id),
+}));""")
+    assert got == {
+        'sameShared': True,
+        'differentFresh': True,
+        'afterShared': 1,
+        'afterFresh': 2,
+        'r1': ['n1'],
+        'rShared': ['n1'],
+        'r2': ['n2', 'n1'],
+    }, got
+
+
+def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(client_modules):
+    """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
+    so back-to-back rises never lose a toast or duplicate one."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
+    assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
+    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread\) \{.*?\n\})\n')
+    got = node(
+        "globalThis.document={cookie:'',hidden:false};"
+        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
+        f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        r"""
+const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
+let inboxAlerts = freshInboxAlerts(), seenUnread = null;
+const view = 'home', shownCounts = [], toasts = [], calls = [];
+const showUnread = count => shownCounts.push(count);
+const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
+const notify = title => toasts.push(title);
+const freshBackground = path => new Promise(resolve => calls.push({path, resolve}));
+""" + inbox_pulse + r"""
+// Start-up baseline recorded at 0, then two rises arrive before the first /api/notifications read resolves.
+setInboxBaseline(inboxAlerts, 0);
+seenUnread = inboxAlerts.seen;
+const p1 = inboxPulse(1);
+const p2 = inboxPulse(2);
+const sentWhilePending = calls.map(({path}) => path);
+calls[0].resolve({notifications: [{id: '1', title: 'First'}], unread_total: 1});
+calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: 'First'}], unread_total: 2});
+await Promise.all([p1, p2]);
+console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}));""")
+    assert got == {
+        'sentWhilePending': ['/api/notifications', '/api/notifications'],
+        'toasts': ['First', 'Second'],
+        'shownCounts': [1, 2],
+        'seenUnread': 2,
+    }, got
