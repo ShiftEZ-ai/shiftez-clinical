@@ -16,6 +16,7 @@ from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.conditions import counting_key, counting_views, policy_rule_ids, reported_rule_id
+from packages.domain.fix_list_facts import candidate_reason_short
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from .common import scoped, expected
@@ -450,8 +451,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
             row['override_allowed'] = refusal is None
-            if refusal is not None:
+            if refusal:
                 reasons = [reasons[refusal], *reasons[:refusal], *reasons[refusal + 1:]]
+                row['reason_short'] = candidate_reason_short({**row, 'findings': reasons},
+                    timezone=source['organisation']['timezone'], types=source.get('types'))
             row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
         finalized = len(rows)
         # Every page uses the final row facts and the same best-fit ordering.
@@ -1073,7 +1076,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         return None
 
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
-        from packages.domain.fix_list_facts import candidate_reason_short
         def explained(row, report=None):
             if not include_reason_short:
                 return ({**row, 'findings': row['findings'][:MAX_CANDIDATE_REASONS]} if 'findings' in row else row)
