@@ -4,7 +4,7 @@ from statistics import median
 from time import perf_counter
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import event, insert, select
 
 from apps.api import models as m, snapshots, workspace_baselines
 from apps.api.auth import Actor
@@ -59,8 +59,30 @@ def test_snapshot_policy_row_count_at_department_scale(database, scale_harness, 
         assert len(data["people"]) == 163 and len(data["focus_ids"]) == 768
 
     monkeypatch.setattr(snapshots, "records_many", count_policies)
-    measure("after")
+    statements = []
+
+    def capture(_connection, _cursor, statement, parameters, _context, _many):
+        if "rule_source_bindings" in statement and "policies" in statement:
+            statements.append((statement, parameters))
+
+    engine = h.app.state.engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        measure("after")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
     bounded = max(hydrated)
+    assert statements
+    assert not any("RECURSIVE" in statement.upper() for statement, _ in statements)
+    if database == "pg":
+        # Default jit_above_cost is 100000: the policy acquisition must stay far below it.
+        with engine.connect() as connection:
+            for statement, parameters in statements:
+                [[plan]] = connection.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + statement,
+                                                      parameters).one()
+                record_property("policy_acquisition_plan_cost", plan["Plan"]["Total Cost"])
+                assert plan["Plan"]["Total Cost"] < 100_000, plan["Plan"]["Total Cost"]
+                assert "JIT" not in plan, plan["JIT"]
     assert bounded <= 20
     monkeypatch.setattr(snapshots, "_snapshot_policy_where", _all_policy_rows)
     measure("before")
@@ -270,3 +292,55 @@ def test_review_inputs_keep_a_captured_retirement_after_refreshing_current_sourc
             rows = {row["id"]: row for row in data["_live_safety_staleness"]["policies"]}
             assert (rows[rule["id"]]["status"], rows[rule["id"]]["revision"]) == ("retired", retired["revision"])
             assert rule["id"] in data["_changed_department_rules"]
+
+
+def test_reachable_policy_ids_follow_lineage_bindings_and_cycles():
+    rows = [
+        ("current", "active", "replaced", ["merged", None, 7]),
+        ("replaced", "retired", "older", None),
+        ("older", "retired", None, "not-a-list"),
+        ("merged", "retired", None, []),
+        ("orphan", "retired", None, []),
+        ("cycle-a", "retired", "cycle-b", []),
+        ("cycle-b", "retired", "cycle-a", []),
+        ("bound-dest", "retired", None, []),
+        ("successor", "retired", "bound-dest", []),
+        ("successor-parent", "retired", None, []),
+        ("successor-merge", "proposed", None, ["successor-parent"]),
+        ("source", "retired", None, []),
+    ]
+    bindings = [
+        ("source", [{"kind": "policy", "id": "bound-dest"}, {"kind": "line", "id": "orphan"}, "malformed"]),
+        (None, "not-a-list"),
+    ]
+    assert snapshots._reachable_policy_ids(rows, bindings) == {
+        "current", "replaced", "older", "merged", "source", "bound-dest", "successor",
+        "successor-parent", "successor-merge",
+    }
+    # A bound cycle terminates and keeps both members.
+    assert snapshots._reachable_policy_ids(rows, [(None, [{"kind": "policy", "id": "cycle-a"}])]) >= {"cycle-a", "cycle-b"}
+    assert snapshots._reachable_policy_ids([], []) == set()
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_snapshot_policy_lineage_never_crosses_departments(h):
+    rule = h.policy({"kind": "max_hours", "hours": 40, "window": "week"})
+    department_id = h.seed["department_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        sample = db.get(m.Policy, rule["id"])
+        other = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic other department")
+        db.add(other)
+        db.flush()
+        foreign = m.Policy(department_id=other.id, name="Foreign retired rule", kind=sample.kind,
+                           definition=sample.definition, active=False, status="retired", owner=sample.owner,
+                           source=sample.source, starts_on=date(2018, 1, 1), created_by=sample.created_by)
+        db.add(foreign)
+        db.flush()
+        # A current rule that names a foreign ancestor must still load only its own department's rows.
+        db.get(m.Policy, rule["id"]).definition = {**sample.definition, "merged_ids": [foreign.id]}
+        foreign_id = foreign.id
+    with transaction(h.app.state.engine) as db:
+        where = snapshots._snapshot_policy_where(
+            db, [department_id], m.RuleSourceBinding.department_id.in_([department_id]))
+        loaded = set(db.scalars(select(m.Policy.id).where(where)))
+    assert rule["id"] in loaded and foreign_id not in loaded

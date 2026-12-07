@@ -549,3 +549,78 @@ def test_general_settings_preserve_the_first_score_version(h):
         'version_id': versions[1]['id'], 'reason': 'Undo score calibration'}, department['id'], 2)
     assert restored['settings']['definition'] == initial
     assert _version_count(h) == 3
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_score_review_warm_read_skips_snapshot_and_rebuilds_after_each_input_change(h, monkeypatch):
+    from copy import deepcopy
+    from datetime import timedelta
+    from apps.api.services import score_review as service
+    from packages.contracts.schemas import GenerationOptions
+
+    person_id = h.seed['people'][0]
+    # Omit captured score settings so department saves reach this draft's review.
+    created = h.command('coordinator', 'workspace.create', {
+        'name': 'Warm score review', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'baseline': {'mode': 'custom', 'sources': ['display', 'rules', 'duties', 'people', 'calendars']}})
+    workspace = h.shift(created['workspace'], people=[person_id])['workspace']
+    workspace = h.command('coordinator', 'workspace.validate', {'reason': 'Build warm score review evidence'},
+                          workspace['id'], workspace['revision'])['workspace']
+    url = f"/api/workspaces/{workspace['id']}/score-review"
+    calls = []
+    for name in ('domain_snapshot', 'evaluate', 'score_review_lines'):
+        original = getattr(service, name)
+
+        def counted(*args, _name=name, _original=original, **kwargs):
+            calls.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(service, name, counted)
+
+    def read(role='coordinator'):
+        calls.clear()
+        return h.get(role, url)
+
+    cold = read()
+    assert calls == ['domain_snapshot', 'score_review_lines']
+    for role in ('coordinator', 'admin'):
+        assert read(role) == cold
+        assert calls == []
+
+    options = GenerationOptions().model_dump(mode='json')
+    options['scoring']['weights']['coverage'] = 41
+    save_department_options(h, options)
+    saved = read()
+    assert saved['score']['settings']['weights']['coverage'] == 41 and 'domain_snapshot' in calls
+    assert read('admin') == saved and calls == []
+
+    current = h.get('admin', '/api/score-settings')
+    definition = deepcopy(current['definition'])
+    definition['weights']['coverage'] = 43
+    h.command('admin', 'score.settings', {'definition': definition, 'reason': 'Tune coverage weight'},
+              h.seed['department_id'], (current.get('settings') or {}).get('revision'))
+    scored = read()
+    assert scored['score']['settings']['weights']['coverage'] == 43 and 'domain_snapshot' in calls
+    assert read() == scored and calls == []
+
+    with transaction(h.app.state.engine, write=True) as db:
+        person = db.get(m.Person, person_id)
+        person.display_name = 'Synthetic renamed person'
+    read()
+    assert 'domain_snapshot' in calls
+
+    previous = read()['fingerprint']
+    with transaction(h.app.state.engine, write=True) as db:
+        shift = db.scalar(select(m.Shift).where(m.Shift.workspace_id == workspace['id']))
+        shift.end += timedelta(minutes=5)
+    moved = read()
+    assert moved['fingerprint'] != previous and 'domain_snapshot' in calls
+
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.Workspace, workspace['id'])
+        check = deepcopy(stored.validation)
+        check['scope'] = 'command_changes'
+        stored.validation = check
+    read()
+    assert calls[:2] == ['domain_snapshot', 'evaluate']
+    assert read() and calls == []
