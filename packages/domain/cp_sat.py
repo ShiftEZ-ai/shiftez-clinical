@@ -2797,6 +2797,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     fill_tiers_present = any(name.startswith('fill:') for name in names)
     if fill_tiers_present:
         fill_budget = available_search() * options.fill_tier_time_share
+
+    def extend_fill_budget(allocated_budget):
+        nonlocal fill_budget, pass_fill_start, fill_budget_total
+        if fill_budget is not None and managed_search and allocated_budget > fill_budget_total:
+            fill_extension = (allocated_budget - fill_budget_total) * options.fill_tier_time_share
+            fill_budget += fill_extension
+            if pass_fill_start is not None:
+                pass_fill_start += fill_extension * (0.5 if shortlist else 1)
+            fill_budget_total = allocated_budget
+
     for shortlist in [True, False] if left_out and values is None else [False]:
         if control.stopped or coverage_gate_blocked:
             break
@@ -2839,12 +2849,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             objective = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
             model.minimize(objective)
             allocated_budget = control.search_budget
-            if fill_budget is not None and managed_search and allocated_budget > fill_budget_total:
-                fill_extension = (allocated_budget - fill_budget_total) * options.fill_tier_time_share
-                fill_budget += fill_extension
-                if pass_fill_start is not None:
-                    pass_fill_start += fill_extension * (0.5 if shortlist else 1)
-                fill_budget_total = allocated_budget
+            extend_fill_budget(allocated_budget)
             is_fill = names[tier].startswith('fill:')
             if is_fill and values is not None and (options.fill_tier_time_share == 0
                     or fill_budget is not None and fill_budget - fill_spent <= 0):
@@ -2869,6 +2874,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     break
                 remaining = available_search()
             allocated_budget = control.search_budget
+            extend_fill_budget(allocated_budget)
             # Every priority left in this pass gets a fair share of the time, so the last ones are always reached;
             # time a priority does not need (a proven optimum, no better schedule for a while) goes to the rest.
             open_tiers = [t for t in searched if not outcome.get(t, {}).get('proven_optimal')]

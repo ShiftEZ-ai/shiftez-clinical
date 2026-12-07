@@ -671,6 +671,36 @@ def test_many_fill_tiers_reserve_the_configured_post_coverage_share_for_weighted
     fill_budget_check(h, monkeypatch)
 
 
+def test_fill_tier_uses_extension_granted_when_search_budget_is_exhausted(h, monkeypatch):
+    data = tier_loop_data(h)
+    data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    data['generation_options']['fill_tier_time_share'] = 0.5
+    synthetic_fill_tiers(monkeypatch, 1)
+    now, update, fill_slices = [100.0], {}, []
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+    original = SolverControl.solve
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else ''
+        if name.startswith('fill:'):
+            fill_slices.append(solver.parameters.max_time_in_seconds)
+        status = original(self, solver, model, tier)
+        if name == 'coverage':
+            now[0] += self.search_budget
+            self.search_spent = self.search_budget
+        return status
+
+    def extend(budget, spent):
+        assert budget == spent == 8
+        update['minutes'] = 24 / 60
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 8, search_control=lambda: update, close_search=extend)
+
+    assert fill_slices == pytest.approx([8])
+    assert result['validation']['valid']
+
+
 def test_desired_coverage_keeps_the_fill_reserve(h, monkeypatch):
     data = tier_loop_data(h)
     requirement = data['shifts'][0]['type_snapshot']['definition']['requirements'][0]
@@ -728,13 +758,13 @@ def test_first_round_search_reserves_time_before_earlier_fill_stages(
     if not deterministic:
         monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
 
-    def earlier_fills(self):
+    def earlier_fills(self, stage=None):
         repeat = self.model.new_int_var(0, 1, 'earlier_fill_cost')
         self.model.add(repeat == 1)
-        for stage in fill_priority.STAGE_ORDER:
+        for fill_stage in fill_priority.STAGE_ORDER if stage is None else (stage,):
             for rank in range(1, 5):
-                self.costs[stage, rank].append(repeat)
-        return fill_objectives(self)
+                self.costs[fill_stage, rank].append(repeat)
+        return fill_objectives(self, stage)
 
     def first_places(rows, allocation_order, model, editable):
         nonlocal first, second
