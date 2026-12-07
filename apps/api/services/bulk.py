@@ -794,6 +794,10 @@ def _policy_undo_requirements(db, actor, items):
     return targets, required
 
 
+def _undoes_retirement_votes(items):
+    return any(item.get("payload", {}).get("retirement_votes") for item in items)
+
+
 def _policy_undo_approval(db, actor, source_id):
     """Dependent lifecycle inverses are one recorded Undo decision, before any inverse changes its prerequisites."""
     from . import independence, policies
@@ -801,7 +805,7 @@ def _policy_undo_approval(db, actor, source_id):
     source = db.get(m.CommandReceipt, source_id)
     value = source.result["undo"]["payload"]
     items = value["items"]
-    if len(items) < 2:
+    if len(items) < 2 and not _undoes_retirement_votes(items):
         return None
     targets, required = _policy_undo_requirements(db, actor, items)
     if required == 1:
@@ -1260,8 +1264,17 @@ def _reverse(command, before, reply, reason):
                             else ".decline" if action == "restore_proposal" else ".undo")
     elif kind in {"policy.activate", "policy.activate_many"}:
         activated = reply.get("records") or [after]
-        inverses = [{"item_kind": "policy.retire", "target_id": r["id"], "expected_revision": r["revision"],
-                     "payload": {"reason": reason}} for r in activated]
+        retirement_votes = defaultdict(dict)
+        for pending in reply.get("pending_retirements", []):
+            if vote_revision := pending["approval"].get("recorded_vote_revision"):
+                retirement_votes[pending["replacement_id"]][pending["record"]["id"]] = vote_revision
+        inverses = []
+        for row in activated:
+            data = {"reason": reason}
+            if votes := retirement_votes.get(row["id"]):
+                data["retirement_votes"] = votes
+            inverses.append({"item_kind": "policy.retire", "target_id": row["id"],
+                             "expected_revision": row["revision"], "payload": data})
         inverses.extend({"item_kind": "policy.restore", "target_id": r["id"], "expected_revision": r["revision"],
                          "payload": {"reason": reason}} for r in reply.get("replaced", []))
         return inverses
@@ -1346,13 +1359,14 @@ def governed_policy_undo(db, actor, command, result, receipt_id):
     if result.get("approval") and not result["approval"]["complete"]:
         return None
     items = _reverse(command, {}, result, "Undo rule decision")
-    if len(items) < 2:
-        return None
-    retiring = (result.get("restored", []) if command.kind == "policy.retire"
-                else result.get("records") or [result["record"]])
-    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
-    if not any(transition_approvals_required(configured, row, "retire") > 1 for row in retiring):
-        return None
+    if not _undoes_retirement_votes(items):
+        if len(items) < 2:
+            return None
+        retiring = (result.get("restored", []) if command.kind == "policy.retire"
+                    else result.get("records") or [result["record"]])
+        configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+        if not any(transition_approvals_required(configured, row, "retire") > 1 for row in retiring):
+            return None
     return {"kind": "bulk.apply", "payload": {
         "items": items, "undo_of": receipt_id, "reason": "Undo rule decision"}}
 

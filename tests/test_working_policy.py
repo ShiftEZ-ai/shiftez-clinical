@@ -36,6 +36,34 @@ LEGACY_ROUTE = "Tier 1 control changes require the audited maintenance route"
 import pytest
 
 
+@pytest.mark.parametrize("title", [
+    "Enforce pull request title format",
+    "Update scheduling rules (version 2)",
+    "  " + "Update " + "x" * 63 + "  ",
+])
+def test_pr_title_accepts_single_line_titles(title):
+    policy.require_pr_title(title)
+
+
+@pytest.mark.parametrize(("title", "error"), [
+    (None, "is required"),
+    (123, "is required"),
+    ("", "is required"),
+    (" \t", "is required"),
+    ("Update policy\nAdd tests", "must be a single line"),
+    ("Update policy\rAdd tests", "must be a single line"),
+    ("Update " + "x" * 64, "exceeds 70 characters"),
+    ("[WIP] Update policy", "contains a status tag"),
+    ("wIp: Update policy", "contains a status tag"),
+    ("DRAFT: Update policy", "contains a status tag"),
+    ("Update policy (do not merge)", "contains a status tag"),
+    ("Update policy on 2026-01-01", "contains a YYYY-MM-DD date"),
+])
+def test_pr_title_refuses_invalid_titles(title, error):
+    with pytest.raises(ValueError, match=f"^PR title {error}"):
+        policy.require_pr_title(title)
+
+
 @pytest.mark.parametrize("body", [
     "Refs #1\n\nWhat: Update checks.\nWhy: Keep them current.\nTest: CI.\nChangelog: none",
     "\nRefs #1\n\n## What\nUpdate checks.\n\n## Why\nKeep them current.\n"
@@ -546,7 +574,8 @@ def pytest_runtest_makereport(item, call):
     def run_guard(self, changed, branch="dev", after_known=None, merge_tree=None, preview_history=False,
                   kind="pull_request", after_removed=None, after_python=None, preview_probe=None,
                   candidate_helpers=None, base_helpers=None, files=None,
-                  real_inventory=False, default="dev", accepted=None, body=PR_BODY):
+                  real_inventory=False, default="dev", accepted=None, body=PR_BODY,
+                  title="Update checks", author=None):
         base, head, candidate, source = (c * 40 for c in "abcd")
         data = {"number": 1, "pull_request": {"base": {"ref": branch, "sha": base, "repo": {"id": policy.REPOSITORY}},
                  "head": {"ref": "feature", "sha": head, "repo": {"id": policy.REPOSITORY}}, "merge_commit_sha": candidate}}
@@ -555,7 +584,7 @@ def pytest_runtest_makereport(item, call):
             del data["pull_request"]
             data["merge_group"] = {"base_ref": "refs/heads/" + branch, "base_sha": base, "head_sha": head}
         else:
-            data["pull_request"].update(merge_commit_sha=None, body=body)
+            data["pull_request"].update(merge_commit_sha=None, body=body, title=title, user={"login": author})
         report = {}
         preview_ref = "refs/heads/preview"
         fetch = policy.fetch
@@ -624,6 +653,20 @@ def pytest_runtest_makereport(item, call):
         for branch in ("main", "release/v0.1.1", "topic", "preview"):
             with self.subTest(branch=branch), self.assertRaisesRegex(ValueError, "missing or empty sections: Why"):
                 self.run_guard("apps/example.py", branch=branch, default="main", body=body)
+
+    def test_guard_refuses_invalid_title_on_any_pr_base(self):
+        for branch in ("main", "release/v0.1.1", "topic", "preview"):
+            with self.subTest(branch=branch), self.assertRaisesRegex(ValueError, "PR title contains a status tag"):
+                self.run_guard("apps/example.py", branch=branch, default="main", title="[WIP] Update checks")
+
+    def test_guard_exempts_only_dependency_bot_authors_from_pr_format(self):
+        for author in ("dependabot[bot]", "renovate[bot]", " App/Dependabot ", "app/renovate"):
+            with self.subTest(author=author):
+                report = self.run_guard("apps/example.py", title=None, body=None, author=author)
+                self.assertEqual(report["branch"], "dev")
+        for author in ("automation[bot]", "renovate", None):
+            with self.subTest(author=author), self.assertRaisesRegex(ValueError, "PR title is required"):
+                self.run_guard("apps/example.py", title=None, author=author)
 
     def test_guard_checks_privacy_of_every_candidate_workflow_blob(self):
         safe = b"on: [pull_request, merge_group]\n"

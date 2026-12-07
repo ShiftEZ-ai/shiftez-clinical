@@ -526,6 +526,82 @@ def test_show_all_opens_only_its_own_section(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize(
+    ('total', 'unexplained_count', 'focus_kind'),
+    [
+        (3, 1, 'fold'),
+        (2, 2, 'fold'),
+        (50, 2, 'show-all'),
+        (46, 2, 'show-all'),
+    ],
+    ids=['fold-recounted', 'fold-removed', 'show-all-recounted', 'show-all-removed'],
+)
+def test_rules_panel_refill_keeps_focus_when_fold_or_show_all_changes(browser, live_server, h, total, unexplained_count, focus_kind):
+    """Issue 2523: arriving explainer sentences can move folded rules above the fold, changing the label of the fold or
+    'Show all' button (or removing it). The in-place refill keeps focus on that control by identity, or falls back to
+    the panel's first row when the control is gone, so Escape still closes the selection panel."""
+    w, _ = rota(h)
+    shift_ids = [s['id'] for s in h.detail(w)['shifts']]
+    rules = synthetic_rules(total, h.seed['people'], shift_ids)
+    map_payload = {'days': [f'2026-10-{day:02}' for day in range(4, 11)], 'shifts': shift_ids,
+                   'checked': True, 'fresh': True, 'rules': rules, 'markers': []}
+    explained_payload = {
+        'workspace_id': w['id'],
+        'rules': [{'rule_id': rule['id'], 'title': rule['name'], 'question_group': 'D Workload per person',
+                   'level': 'mandatory', 'safety': False, 'sentences': [],
+                   'unexplained': index < unexplained_count, 'summary_sentence': f'{rule["name"]} explained.',
+                   'summary_short': f'{rule["name"]}.', 'line_ids': []} for index, rule in enumerate(rules)],
+        'conflicts': [],
+    }
+    held_explained = []
+    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rule-map$'), lambda route: route.fulfill(json=map_payload))
+        page.route(re.compile(r'.*/api/workspaces/[^/]+/rules-explained$'), lambda route: held_explained.append(route))
+        open_planner(page, w)
+        page.locator('.wk-day[data-rk*="2026-10-05"]').first.click()
+        panel = page.locator('.rk-panel')
+        fold = panel.locator('.rk-fold')
+        expect(fold).to_have_text(f'{total} more are met')
+        wait_held(page, held_explained)
+
+        if focus_kind == 'fold':
+            fold.focus()
+            expect(fold).to_be_focused()
+        else:
+            fold.click()
+            show_all = panel.get_by_role('button', name=f'Show all {total}', exact=True)
+            expect(show_all).to_be_visible()
+            show_all.focus()
+            expect(show_all).to_be_focused()
+
+        while held_explained:
+            held_explained.pop().fulfill(json=explained_payload)
+        expect(panel).not_to_have_attribute('aria-busy', 'true')
+
+        remaining = total - unexplained_count
+        if focus_kind == 'fold' and remaining > 0:
+            expect(fold).to_have_text(f'{remaining} more {"is" if remaining == 1 else "are"} met')
+            expect(fold).to_be_focused()
+        elif focus_kind == 'show-all' and remaining > 45:
+            show_all_after = panel.get_by_role('button', name=f'Show all {remaining}', exact=True)
+            expect(show_all_after).to_be_visible()
+            expect(show_all_after).to_be_focused()
+        else:
+            if focus_kind == 'fold':
+                expect(fold).to_have_count(0)
+            else:
+                expect(panel.get_by_role('button', name=re.compile(r'^Show all '))).to_have_count(0)
+            expect(panel.locator('.rk-row-head').first).to_be_focused()
+
+        press_escape(page)
+        expect(page.locator('.rk-panel')).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
 @pytest.fixture
 def department_sized_rule_map(browser, live_server, h):
     """974 rules and 142 people (the real department's size) served as the rule map: the planner decorates, hovers,

@@ -27,7 +27,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     // each one is checked with the validator). Changing the proposed values asks for a new calculation; changing the
     // search restarts a pending or finished one, and each page belongs to the search that produced its first page.
     const output=el('div',{'aria-live':'polite'});let query='',pageQuery='',opts:SearchOptions|undefined,pageOpts:SearchOptions|undefined,epoch=0,active=false,shown:Row[]=[],last:Row|null=null;
-    const bar=collectionToolbar({label:'Staffing options',search:{value:'',label:'Find staff by name',placeholder:'Find staff by name',wait:300,
+    const bar=collectionToolbar({label:'Staffing options',key:'staffing-options',search:{value:'',label:'Find staff by name',placeholder:'Find staff by name',wait:300,
       onInput:q=>{query=q.slice(0,80);},apply:()=>{if(active&&(query!==pageQuery||!sameSearch(opts,pageOpts)))void load(true);},
       // A person's own name only (the server refuses related scopes here): Contains or Exact text.
       options:{value:()=>opts,set:o=>{opts=o;},can:{scopes:['all'],kinds:[]}}}});

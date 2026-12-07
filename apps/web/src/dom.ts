@@ -1,5 +1,6 @@
 import {TERMS} from './terms.js';
-import {openPicker,LONG_LIST} from './picker.js';
+import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
+import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
@@ -1146,9 +1147,17 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   let placer: {place: () => void; dispose: () => void} | null = null;
   function close() {
     if (openPopover?.node !== panel) return;
+    if (!state.anchor.isConnected) {
+      if (options.keep) rehome();
+      else if (state.key && pendingAdopt?.key === state.key && pendingAdopt.anchor.isConnected) {
+        state.anchor = pendingAdopt.anchor; pendingAdopt = null;
+      }
+    }
     const had = panel.contains(document.activeElement), to = state.anchor;
+    if (state.key && pendingAdopt?.key === state.key) pendingAdopt = null;
     childMenu?.close(false); g.dispose(); placer?.dispose();
     untether(panel); panel.remove(); to.setAttribute('aria-expanded','false'); openPopover = null;
+    closeOrphanPicker();
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
     // Its button may have been redrawn meanwhile (or is a moment later): the focus goes to its replacement, as for a dialog.
     // maintenance (WCAG 2.4.3): focus left on something no longer shown (a field of a closed list) comes back too.
@@ -1162,6 +1171,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     if (!options.keep) return false;
     if (alive(state.anchor)) return true;
     const next = options.keep(); if (!next || !alive(next)) return false;
+    state.anchor.setAttribute('aria-expanded','false'); state.anchor.classList.remove('is-open');
     state.anchor = next; next.setAttribute('aria-expanded','true'); placer?.place(); return true;
   };
   const state = {node: panel, anchor, close, tryClose: g.tryClose, key: options.key, place: () => {}, rehome};
@@ -1177,6 +1187,15 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     if (openPopover?.node !== panel) return false;
     if (options.keep) {
       if (opened && !rehome() && !(awaited && awaited.key === state.key)) { close(); return false; }
+      return true;
+    }
+    if (state.key && opened && !state.anchor.isConnected && !alive(state.anchor)) {
+      if (pendingAdopt?.key === state.key && pendingAdopt.anchor.isConnected) {
+        const p = pendingAdopt; pendingAdopt = null;
+        adoptPopover(p.key, p.anchor);
+        return true;
+      }
+      if (!(awaited && awaited.key === state.key)) { close(); return false; }
       return true;
     }
     if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { close(); return false; }
@@ -1198,15 +1217,17 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
 export function closePopover() { openPopover?.close(); }
 let pendingAdopt: {key: string; anchor: HTMLElement} | null = null;
 let awaited: {key: string} | null = null;
-/** After a redraw: a popover whose button is gone moves to the new button with the same key, or closes
- *  (a stale popover must not float over the new screen). One whose button comes after a read (awaitAdoption) waits for it. */
+/** After a redraw: a popover or picker whose button is gone moves to the new button with the same key, or closes
+ *  (a stale popover or picker must not float over the new screen). One whose button comes after a read (awaitAdoption) waits for it. */
 export function closeOrphanPopover() {
   const next = pendingAdopt; pendingAdopt = null;
-  if (!openPopover || openPopover.anchor.isConnected || openPopover.rehome()) return;
-  // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
-  if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) { pendingAdopt = next; return; }
-  if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-  else openPopover.close();
+  if (openPopover && !openPopover.anchor.isConnected && !openPopover.rehome()) {
+    // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
+    if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
+    else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
+    else openPopover.close();
+  }
+  closeOrphanPicker();
 }
 /** A redraw that builds the button for `key` only after a read (a side panel's skeleton first): an open popover with
  *  that key stays open for it instead of closing as an orphan when the page swaps in. Call the returned function once
@@ -1223,14 +1244,18 @@ export function awaitAdoption(key: string): () => void {
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.
  *  While the old screen is still shown (a redraw that swaps in when ready), or the new button is not on screen yet
- *  (built before it is mounted), the hand-over waits for closeOrphanPopover or the next frame. */
+ *  (built before it is mounted), the hand-over waits for closeOrphanPopover, the next microtask, or the next frame. */
 export function adoptPopover(key: string, anchor: HTMLElement) {
   if (!openPopover || openPopover.key !== key || openPopover.anchor === anchor) return;
   if (openPopover.anchor.isConnected || !anchor.isConnected) {
     pendingAdopt = {key, anchor};
-    requestAnimationFrame(() => { if (pendingAdopt?.anchor === anchor && anchor.isConnected && openPopover && !openPopover.anchor.isConnected) { pendingAdopt = null; adoptPopover(key, anchor); } });
+    const settle = () => { if (pendingAdopt?.anchor === anchor && anchor.isConnected && openPopover && !openPopover.anchor.isConnected) { pendingAdopt = null; adoptPopover(key, anchor); } };
+    queueMicrotask(settle);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(settle);
     return;
   }
+  if (pendingAdopt?.key === key) pendingAdopt = null;
+  openPopover.anchor.setAttribute('aria-expanded','false'); openPopover.anchor.classList.remove('is-open');
   openPopover.anchor = anchor; anchor.setAttribute('aria-expanded','true'); openPopover.place();
 }
 export function menuItem(label: string, name: IconName, action: () => unknown, attrs: Record<string, unknown> = {}, hint = '') {
@@ -1682,7 +1707,7 @@ export function enhanceTooltips(){
     }
     dismiss();
   }},true);
-  window.addEventListener('resize',dismiss);
+  window.addEventListener('resize',()=>{dismiss();restackToasts();});
   window.addEventListener('scroll',e=>{
     const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);
     if(e.target instanceof Node&&hoverNode?.contains(e.target))return;
@@ -1822,25 +1847,29 @@ function stackToasts(tray:Element){
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
   // Only the bars of the tray's own host count: in a dialog its footer, on the page the page's bars (not a dialog's).
   const host=tray.parentElement||document.body,inDialog=host!==document.body;
-  let lift=0;
-  for(const bar of host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot')){
-    if(!inDialog&&bar.closest('dialog'))continue;
-    const r=bar.getBoundingClientRect();
-    if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
-  }
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
   // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
   // tray above it so toasts never cover the open panel.
-  let left=innerWidth;
+  let lift=0,left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
     if(p.closest('dialog')||!p.getClientRects().length)continue;
     const r=p.getBoundingClientRect();
     if(r.left>innerWidth/3)left=Math.min(left,r.left);
     else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
   }
+  for(const bar of host.querySelectorAll<HTMLElement>('.selection-bar,.app-footer,.unsaved-bar,.form-footer,.auto-foot,.stage-bar,.bulk-foot')){
+    if(!inDialog&&bar.closest('dialog'))continue;
+    const r=bar.getBoundingClientRect();
+    // A bar inside a side panel we already moved left of sits beside the tray, not under it.
+    if(!inDialog&&left<innerWidth&&r.left>=left-1)continue;
+    if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
+  }
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
+  (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
 }
+/** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
+export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
 let layoutResize:(()=>void)|null=null;
@@ -2561,9 +2590,10 @@ export function multi(label: string, choices: Choice[], values: string[]=[], emp
  *  groups, "Select all shown" and "Clear" (see picker.ts). A hidden <select multiple> holds the value, so forms, the
  *  unsaved-changes guard and tests read it like any other field; the button carries the whole list as its name. */
 export function multiPick(label:string,choices:Choice[],values:string[]=[],onChange?:(values:string[])=>void,emptyText='None selected',creatable=false,
-  /** Below the list each time it opens ("5 inactive clinics not shown · Show"). */extra?:()=>HTMLElement|null){
+  /** Below the list each time it opens ("5 inactive clinics not shown · Show"). */extra?:()=>HTMLElement|null,
+  /** Stable key so a redraw that replaces this field hands an open picker to its replacement trigger. */key?:string){
   choices=distinct(choices);const chosen=new Set(values);
-  const trigger=el('button',{type:'button',class:'pick-button','aria-haspopup':'dialog','aria-expanded':'false'}) as HTMLButtonElement;
+  const trigger=el('button',{type:'button',class:'pick-button','aria-haspopup':'dialog','aria-expanded':'false',...(key?{'data-focus-key':key}:{})}) as HTMLButtonElement;
   // The trigger's name lists every value, so its "+N" only shows (the one "+N", aria-hidden).
   const box=el('span',{class:'pick-values'}),more=overflowMore(0,label,{as:'hidden',cls:'rp all pick-more'});
   const holder=el('select',{multiple:true,'aria-hidden':'true',tabindex:'-1','data-native':''});holder.hidden=true;
@@ -2602,11 +2632,12 @@ export function multiPick(label:string,choices:Choice[],values:string[]=[],onCha
   let close:(()=>void)|null=null;
   // Announce the change like a native control, so forms that listen for 'change' keep working.
   const changed=()=>{paint();onChange?.([...chosen]);holder.dispatchEvent(new Event('change',{bubbles:true}));};
-  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,
-    onCreate:text=>{if(!choices.some(c=>c.value===text))choices.push({value:text,label:text});chosen.add(text);changed();}});};
+  const onCreate=(text:string)=>{if(!choices.some(c=>c.value===text))choices.push({value:text,label:text});chosen.add(text);changed();};
+  const open=()=>{close=openPicker(trigger,wrap,{label,choices,multiple:true,selected:chosen,creatable,onPick:()=>{},onToggle:changed,extra:extra?.()||undefined,onCreate,...(key?{key}:{})});};
   trigger.addEventListener('click',()=>{if(trigger.getAttribute('aria-expanded')==='true')close?.();else open();});
   trigger.addEventListener('keydown',e=>{if(e.key==='ArrowDown'){e.preventDefault();open();}});
   paint();
+  if(key)adoptPicker(key,trigger,{host:wrap,onToggle:changed,onCreate,selected:chosen});
   return {wrap,values:()=>[...chosen],labels:()=>choices.filter(c=>chosen.has(c.value)).map(c=>c.label),open};
 }
 /** The narrowest a first chip may be cut to (about 12 characters and its padding) before a count shows instead. */
@@ -2705,8 +2736,8 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
- *  its row key, the record row it sits in and its name. */
-export type Opener={el:WeakRef<HTMLElement>,key:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
+ *  its row key, its stable focus key, the record row it sits in and its name. */
+export type Opener={el:WeakRef<HTMLElement>,key:string|null,focusKey?:string|null,row:string|null,name:string,tag:string,fallback?:Opener|null};
 const nameOf=(n:Element)=>(n.getAttribute('aria-label')||n.textContent||'').trim();
 const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
 const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
@@ -2727,7 +2758,7 @@ function buildOpener(previous:HTMLElement|null):Opener|null{
   if(!resolved||resolved===document.body)return null;
   if(resolved.id==='main')return {el:new WeakRef(resolved),key:null,row:null,name:'',tag:resolved.tagName,fallback:null};
   const hostDialog=resolved.closest<HTMLDialogElement>('dialog[open]');
-  return {el:new WeakRef(resolved),key:resolved.getAttribute('data-rk'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
+  return {el:new WeakRef(resolved),key:resolved.getAttribute('data-rk'),focusKey:resolved.getAttribute('data-focus-key'),row:resolved.closest('[data-row]')?.getAttribute('data-row')??null,
     name:nameOf(resolved),tag:resolved.tagName,fallback:hostDialog?dialogOpeners.get(hostDialog)??null:null};
 }
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
@@ -2777,6 +2808,7 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const named=(scope:ParentNode)=>[...scope.querySelectorAll<HTMLElement>(o.tag)].filter(n=>n!==o.el.deref()&&!n.closest('dialog:not([open])')&&nameOf(n)===o.name);
   const twin=():HTMLElement|undefined=>{
     if(o.key){const k=document.querySelector<HTMLElement>(`[data-rk="${CSS.escape(o.key)}"]`);if(k)return k;}
+    if(o.focusKey){const all=[...document.querySelectorAll<HTMLElement>(`[data-focus-key="${CSS.escape(o.focusKey)}"]`)].filter(n=>n!==o.el.deref()&&!n.closest('dialog:not([open])'));if(all.length===1)return all[0];}
     if(!o.name)return undefined;
     if(o.row)return [...document.querySelectorAll(`[data-row="${CSS.escape(o.row)}"]`)].flatMap(named)[0];
     const all=named(document);return all.length===1?all[0]:undefined;};
@@ -2795,6 +2827,27 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});window.setTimeout(()=>watch.disconnect(),15000);
   document.addEventListener('focusin',()=>watch.disconnect(),{once:true});
+}
+/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
+export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
+  name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
+  row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
+  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
+/** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
+ *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
+ *  instead of dropping it to the page. A text field keeps its caret. */
+export function keepFocus(old:Element,swap:()=>void){
+  const a=document.activeElement as HTMLElement|null,had=a&&a.matches?.(FOCUS_CONTROLS)&&old.contains(a)?a:null;
+  const key=had&&controlKey(had),caret=textInput(had)?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
+  swap();
+  if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
+  if(!next)return;next.focus({preventScroll:true});
+  if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
 /** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
  *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
