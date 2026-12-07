@@ -1,6 +1,6 @@
 /** Application-wide name and logos, including sign-in. The server decides who can edit.
  *  Each change is a version with a reason, Undo and history (branding.* commands). */
-import {el,field,area,button,note,readFailed,sectionHead,formDialog,historyDialog,confirmAction,notify,withIcon,formatDate,roleLabel} from './dom.js';
+import {el,field,area,button,note,readFailed,sectionHead,formDialog,historyDialog,confirmAction,notify,withIcon,formatDate,roleLabel,alive} from './dom.js';
 import {get,request,command,sessionChanged,keptRead,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
 import {BRANDING_DEFAULTS} from './brand.js';
@@ -28,65 +28,70 @@ const ICON_BACKGROUNDS:{value:string;label:string}[]=[{value:'#ffffff',label:'Wh
 // from the branding: a branding change (live scope settings) or the person's own save reads it again.
 type Manifest={icons?:{src:string;purpose?:string;sizes?:string}[]};
 const MANIFEST:KeptReadOptions={scopes:['settings'],cap:1};
-const manifest=(href:string)=>keptRead<Manifest>(href,signal=>fetch(href,{signal,credentials:'same-origin'}).then(r=>{
-  if(!r.ok)throw new Error(`The app manifest answered ${r.status}.`);return r.json() as Promise<Manifest>;}),MANIFEST).p;
+const manifestPath=(href:string)=>{const url=new URL(href,location.origin);return url.origin===location.origin?url.pathname+url.search:'';};
+const manifest=(href:string)=>{const path=manifestPath(href);return path?keptRead<Manifest>(path,()=>get<Manifest>(path),MANIFEST).p:Promise.resolve({});};
 /** On phones and computers (mockup P7): the installed app's icon as each platform shapes it, the name it shows, the
  *  opening screen and the icon background. The icons are the linked manifest's own (generated from this branding), so
  *  this shows whatever a device will install. */
-function installed(status:BrandingStatus,change:(fields:Record<string,unknown>,what:string)=>void){
+async function installed(status:BrandingStatus,change:(fields:Record<string,unknown>,what:string)=>void):Promise<HTMLElement>{
   const b=status.branding,short=b.short_name,app=b.app_name;
   const box=el('div',{class:'brand-installed'});
   const link=document.querySelector<HTMLLinkElement>('link[rel=manifest]');
   if(!link)return box;
-  void manifest(link.href).then(m=>{
-    const icon=(purpose:string)=>{const i=(m.icons||[]).filter(x=>(x.purpose||'any')===purpose).sort((x,y)=>parseInt(y.sizes||'0')-parseInt(x.sizes||'0'))[0];return i?new URL(i.src,link.href).href:'';};
-    const any=icon('any'),mask=icon('maskable')||any;if(!any)return;
-    const tile=(cls:string,src:string,name:string,where:string)=>el('figure',{},el('span',{class:`ic ${cls}`},el('img',{src,alt:''})),el('b',{},name),el('figcaption',{},where));
-    const current=(status.settings.icon_background||'#ffffff').toLowerCase();
-    const swatches=status.can_edit?el('div',{class:'brand-icon-bg'},el('span',{id:'icon-bg-label'},'Icon background'),
-      el('div',{role:'radiogroup','aria-labelledby':'icon-bg-label',class:'swatch-row',activation:'manual'},...ICON_BACKGROUNDS.map(c=>{
-        const r=el('button',{type:'button',role:'radio',class:'icon-swatch','aria-checked':String(c.value===current),'aria-label':c.label,'data-tip':c.label});
-        r.style.setProperty('--swatch',c.value);
-        r.addEventListener('click',()=>{if(c.value!==current)change({icon_background:c.value},`Icon background: ${c.label}`);});
-        return r;}))):'';
-    box.append(el('h3',{},'On phones and computers'),
-      el('div',{class:'brand-installed-row'},
-        el('div',{class:'icon-previews'},tile('ios',any,short,'iPhone'),tile('and',mask,short,'Android'),tile('desk',any,app,'Computer')),
-        el('div',{class:'splash-pair','aria-label':'Opening screen'},...['light','dark'].map(t=>el('span',{class:`splash-mini ${t}`},el('span',{class:'ic ios'},el('img',{src:any,alt:''})),app)))),
-      swatches);
-  }).catch(()=>{});
+  let m:Manifest;
+  try{m=await manifest(link.href);}catch(e){if(sessionChanged(e))throw e;return box;}
+  const icon=(purpose:string)=>{const i=(m.icons||[]).filter(x=>(x.purpose||'any')===purpose).sort((x,y)=>parseInt(y.sizes||'0')-parseInt(x.sizes||'0'))[0];return i?new URL(i.src,link.href).href:'';};
+  const any=icon('any'),mask=icon('maskable')||any;if(!any)return box;
+  const tile=(cls:string,src:string,name:string,where:string)=>el('figure',{},el('span',{class:`ic ${cls}`},el('img',{src,alt:''})),el('b',{},name),el('figcaption',{},where));
+  const current=(status.settings.icon_background||'#ffffff').toLowerCase();
+  const swatches=status.can_edit?el('div',{class:'brand-icon-bg'},el('span',{id:'icon-bg-label'},'Icon background'),
+    el('div',{role:'radiogroup','aria-labelledby':'icon-bg-label',class:'swatch-row',activation:'manual'},...ICON_BACKGROUNDS.map(c=>{
+      const r=el('button',{type:'button',role:'radio',class:'icon-swatch','aria-checked':String(c.value===current),'aria-label':c.label,'data-tip':c.label});
+      r.style.setProperty('--swatch',c.value);
+      r.addEventListener('click',()=>{if(c.value!==current)change({icon_background:c.value},`Icon background: ${c.label}`);});
+      return r;}))):'';
+  box.append(el('h3',{},'On phones and computers'),
+    el('div',{class:'brand-installed-row'},
+      el('div',{class:'icon-previews'},tile('ios',any,short,'iPhone'),tile('and',mask,short,'Android'),tile('desk',any,app,'Computer')),
+      el('div',{class:'splash-pair','aria-label':'Opening screen'},...['light','dark'].map(t=>el('span',{class:`splash-mini ${t}`},el('span',{class:'ic ios'},el('img',{src:any,alt:''})),app)))),
+    swatches);
   return box;
 }
 
-export function brandingPanel():HTMLElement{
+export async function brandingPanel():Promise<HTMLElement>{
   const box=el('section',{class:'panel brand-settings'});
+  let drawSerial=0;
+  const retry=()=>{box.replaceChildren(sectionHead('Name and logo',''),skeleton('lines','Loading the name and logo…'));return load().catch(e=>{if(!sessionChanged(e))throw e;});};
   const load=async()=>{
     let status:BrandingStatus;
     try{status=await get<BrandingStatus>('/api/admin/branding');}
     catch(e){if(sessionChanged(e))throw e;
-      box.replaceChildren(sectionHead('Name and logo',''),readFailed('the name and logo',e,()=>void load()));return;}
-    draw(status);};
-  const draw=(status:BrandingStatus)=>{
+      box.replaceChildren(sectionHead('Name and logo',''),readFailed('the name and logo',e,()=>void retry()));return;}
+    await draw(status);};
+  const draw=async(status:BrandingStatus)=>{
+    const mine=++drawSerial;
     const b=status.branding;
     const actions=status.can_edit?[withIcon(button('Edit',()=>edit(status),'secondary'),'upload'),withIcon(button('History',history,'ghost'),'history'),
       status.can_undo?withIcon(button('Undo last change',()=>undo(status),'ghost'),'undo'):'']:[];
+    const previewInstalled=await installed(status,(fields,what)=>look(status,fields,what));
+    if(mine!==drawSerial)return;
     box.replaceChildren(sectionHead('Name and logo','',...actions),
       el('dl',{class:'brand-facts'},el('dt',{},'App name'),el('dd',{},b.app_name),el('dt',{},'Short name'),el('dd',{},b.short_name),el('dt',{},'Institution'),el('dd',{},b.institution_name)),
       el('div',{class:'brand-logos'},...LOGOS.map(([k,label])=>{
         const image=preview(k,b[`${k}_url`],b[`${k}_alt`]);
         return image?el('figure',{},image,el('figcaption',{},label)):null;})),
-      installed(status,(fields,what)=>look(status,fields,what)),
+      previewInstalled,
       status.can_edit?'':note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`));};
-  const saved=(result:BrandingStatus)=>{if(box.isConnected)draw(result);};
+  const saved=async(result:BrandingStatus)=>{if(!alive(box))return;try{await draw(result);}catch(e){if(!sessionChanged(e))throw e;}};
   /** One change to how the installed app looks, as its own branding version with a reason (Undo and History as any). */
   const look=(status:BrandingStatus,fields:Record<string,unknown>,what:string)=>{const st=status.settings,b=status.branding;
     confirmAction(what,'Installed apps pick up the new icon when they next update it; some phones need the app added again.',async reason=>{
-      saved(await command<BrandingStatus>('branding.update',{app_name:st.app_name??b.app_name,short_name:st.short_name??b.short_name,
+      await saved(await command<BrandingStatus>('branding.update',{app_name:st.app_name??b.app_name,short_name:st.short_name??b.short_name,
         institution_name:st.institution_name??b.institution_name,emblem_alt:st.emblem_alt??b.emblem_alt,wordmark_alt:st.wordmark_alt??b.wordmark_alt,
         ...installLook(st),...fields,reason},undefined,b.revision));
       notify('Name and logo saved.');},'Save');};
   const undo=(status:BrandingStatus)=>confirmAction('Undo the last name and logo change','Every department shows the name and logos from before that change.',async reason=>{
-    saved(await command<BrandingStatus>('branding.undo',{reason},undefined,status.branding.revision));notify('Name and logo restored.');},'Undo change');
+    await saved(await command<BrandingStatus>('branding.undo',{reason},undefined,status.branding.revision));notify('Name and logo restored.');},'Undo change');
   // SW3-D-07: the shared history (newest first, who). Restore of an older version needs a server command (branding.undo
   // only reverses the last change, offered as Undo last change beside History).
   const history=()=>historyDialog('Name and logo history','App name',async offset=>{
@@ -133,10 +138,9 @@ export function brandingPanel():HTMLElement{
         for(const p of picks)if(p.file.input.files?.length&&p.choice()===undefined)throw new Error(imageProblem);
         for(const p of picks){const c=p.choice();if(c===undefined)continue;
           images[`${p.kind}_image_id`]=c&&(await request<BrandingImage>('/api/admin/branding/images',{method:'POST',body:c,headers:{'Content-Type':c.type}})).image_id;}
-        saved(await command<BrandingStatus>('branding.update',{app_name:app.input.value.trim(),short_name:short.input.value.trim(),institution_name:institution.input.value.trim(),
+        await saved(await command<BrandingStatus>('branding.update',{app_name:app.input.value.trim(),short_name:short.input.value.trim(),institution_name:institution.input.value.trim(),
           ...Object.fromEntries(picks.map(p=>[`${p.kind}_alt`,p.alt.input.value.trim()])),...installLook(s),...images,reason:reason.input.value.trim()},undefined,status.branding.revision));
         notify('Name and logo saved.');};});};
-  box.append(sectionHead('Name and logo',''),skeleton('lines','Loading the name and logo…'));
-  void load().catch(()=>{});
+  await load();
   return box;
 }

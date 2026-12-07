@@ -177,6 +177,38 @@ def test_generation_visibility_uses_bounded_projections_and_hides_legacy_checkpo
     assert evidence['total'] == 0 and not evidence['candidates']
 
 
+@pytest.mark.parametrize('legacy', [False, True], ids=['retained', 'legacy-stop'])
+@pytest.mark.parametrize(('stored_seconds', 'expected_seconds'), [
+    ('12.5', 0), (True, 0), (42, 42), (0.003368696000052296, 0.003368696000052296),
+], ids=['text', 'boolean', 'integer', 'fraction'])
+def test_generation_status_reads_only_numeric_search_time(both, legacy, stored_seconds, expected_seconds):
+    h = both
+    workspace = h.workspace()
+    link = {'from_job_id': 'previous-run', 'previous_search_seconds': 12}
+    snapshot = {'generation_engine': 'legacy', 'continuation': link}
+    result = {'status': 'needs_more_time', 'search_elapsed_seconds': stored_seconds}
+    if legacy:
+        result = {'status': 'candidate_with_gaps', 'checkpointed': True,
+                  'search_stop': {'reason': 'operator_stop', 'search_seconds': stored_seconds}}
+    projection = job_read_metadata(snapshot, result)
+    if legacy:
+        projection.pop(JOB_RESULT_VISIBILITY)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='frozen', input_snapshot=snapshot, result=result, read_metadata=projection)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    view = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
+    assert view['result']['search_elapsed_seconds'] == expected_seconds
+    assert view['continuation'] == {**link, 'search_seconds': expected_seconds,
+                                    'total_search_seconds': link['previous_search_seconds'] + expected_seconds}
+    if legacy:
+        assert view['result']['search_stop']['search_seconds'] == expected_seconds
+
+
 @pytest.mark.parametrize('invalid', [False, True], ids=['valid', 'malformed-off-page'])
 def test_generation_reconciliation_validity_across_reads(both, invalid):
     h = both

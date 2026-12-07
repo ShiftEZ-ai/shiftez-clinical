@@ -1,14 +1,17 @@
 """Managed-password sign-in uses existing account identities and the existing users file."""
 from .clock_support import freeze_clock
+from contextlib import closing
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 from pathlib import Path
 import json
 import logging
 import secrets
 import uuid
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
@@ -62,6 +65,23 @@ def managed(h, tmp_path):
 
 def post_login(client, username=USERNAME, password=PASSWORD, **kwargs):
     return client.post("/auth/login", json={"username": username, "password": password}, **kwargs)
+
+
+def load_host_csrf_cookie(client, proof):
+    response = httpx.Response(200, headers={"set-cookie": f"__Host-rota_csrf={proof}; Path=/; Secure; SameSite=lax"},
+                              request=httpx.Request("POST", client.base_url.join("/auth/login")))
+    client.cookies.extract_cookies(response)
+
+
+def assert_host_csrf_expired(response):
+    cookies = SimpleCookie()
+    for header in response.headers.get_list("set-cookie"):
+        cookies.load(header)
+    cookie = cookies["__Host-rota_csrf"]
+    assert cookie.value == "" and cookie["max-age"] == "0" and cookie["expires"]
+    assert cookie["path"] == "/" and cookie["secure"] and cookie["samesite"].lower() == "lax"
+    assert not cookie["domain"] and not cookie["httponly"]
+    return cookies
 
 
 def pin_login_clock(monkeypatch):
@@ -124,6 +144,7 @@ def test_password_login_reuses_existing_identity_and_department_session_limits(h
         assert response.status_code == 200, response.text
         assert response.json() == {"expires_at": response.json()["expires_at"], "display_name": display_name}
         assert response.headers["cache-control"] == "no-store"
+        assert not any(header.startswith("__Host-rota_csrf=") for header in response.headers.get_list("set-cookie"))
         token = client.cookies["rota_session"]
         assert client.get("/api/me").json()["account"] == {"username": USERNAME}
         with transaction(h.app.state.engine) as db:
@@ -155,20 +176,29 @@ def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypat
         config = client.get("/auth/config").json()
         assert config["password_login"] is True and config["development_login"] is True
         assert config["institutional_login"] is provider
+        load_host_csrf_cookie(client, "stale-proof")
         response = post_login(client)
         assert response.status_code == 200, response.text
         assert set(response.json()) == {"expires_at", "display_name"}
         cookie = next(cookie for cookie in client.cookies.jar if cookie.name == "__Host-rota")
         assert cookie.secure and cookie.path == "/" and not cookie.domain_specified and cookie.has_nonstandard_attr("HttpOnly")
-        assert all("SameSite=lax" in value and "Secure" in value and "Path=/" in value
-                   for value in response.headers.get_list("set-cookie"))
+        cookies = assert_host_csrf_expired(response)
+        assert set(cookies) == {"__Host-rota", "rota_csrf", "__Host-rota_csrf"}
+        for name in ("__Host-rota", "rota_csrf"):
+            assert cookies[name]["secure"] and cookies[name]["samesite"].lower() == "lax"
+            assert cookies[name]["path"] == "/" and not cookies[name]["domain"]
+            assert bool(cookies[name]["httponly"]) == (name == "__Host-rota")
+            assert cookies[name].value and int(cookies[name]["max-age"]) > 0
+        assert "__Host-rota_csrf" not in client.cookies
         assert client.get("/api/me").status_code == 200
         client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
         assert client.post("/auth/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
+        load_host_csrf_cookie(client, "stale-proof")
         ended = client.post("/auth/logout")
         assert ended.status_code == 200 and ended.json() == {"signed_out": True}
+        assert_host_csrf_expired(ended)
         assert not any("oidc_reauthenticate" in cookie.name for cookie in client.cookies.jar)
-        assert "__Host-rota" not in client.cookies and "rota_csrf" not in client.cookies
+        assert not {"__Host-rota", "rota_csrf", "__Host-rota_csrf"} & set(client.cookies)
         assert client.get("/api/me").status_code == 401
         # Legacy fixture hashes must remain unusable in production, even with a configured store.
         refused = post_login(client, "coordinator", "test-password-not-a-secret-0001")
@@ -176,6 +206,74 @@ def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypat
         with transaction(pg.app.state.engine) as db:
             session = db.scalars(select(m.Session).where(m.Session.identity_id == identity_id)).one()
             assert session.revoked and session.auth_method == "password"
+
+
+@pytest.mark.parametrize("layout", ["renamed-only", "both"])
+def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_path, monkeypatch, layout):
+    from apps.api import live
+    settings, _, identity_id = provision(h, tmp_path)
+    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"), monkeypatch)
+    monkeypatch.setattr(live, "listen", lambda _url: None)
+    department_id = h.seed["department_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        issued = auth.issue_session(db, db.get(m.Identity, identity_id), department_id, settings, method="password")
+        other_org = m.Organisation(name="Other organisation (test)")
+        db.add(other_org)
+        db.flush()
+        other_dept = m.Department(name="Other department (test)", organisation_id=other_org.id)
+        db.add(other_dept)
+        db.flush()
+        other_department_id = other_dept.id
+
+    with (
+        client_for(h, settings) as first,
+        closing(TestClient(first.app, base_url=first.base_url, headers=first.headers)) as second,
+    ):
+        # Two tabs on the same origin share the jar. Use the renamed writer's wire layout for a real session.
+        session_cookie = f"__Host-rota={issued['token']}; Path=/; Secure; HttpOnly; SameSite=lax"
+        first.cookies.extract_cookies(httpx.Response(200, headers={"set-cookie": session_cookie},
+                                                     request=httpx.Request("POST", first.base_url.join("/auth/login"))))
+        load_host_csrf_cookie(first, issued["csrf"])
+        if layout == "both":
+            first.cookies.set("rota_csrf", "stale-legacy", domain="rota.test", path="/")
+        second.cookies.jar = first.cookies.jar
+        proof = {"x-csrf-token": first.cookies["__Host-rota_csrf"], "x-session-id": issued["session_id"]}
+        assert proof["x-csrf-token"] == issued["csrf"]
+        assert first.head("/auth/session", headers=proof).status_code == 204
+        body = {"kind": "notification.preferences.update", "expected_revision": 1,
+                "payload": {"department_id": department_id, "reason": "Synthetic preference"}}
+        before = first.post("/api/commands", headers={**proof, "idempotency-key": str(uuid.uuid4())}, json=body)
+        assert before.status_code == 200 and before.json()["revision"] == 2
+        wrong_origin = second.post("/auth/refresh", headers={**proof, "origin": "https://other.test"})
+        assert wrong_origin.status_code == 403 and not wrong_origin.headers.get_list("set-cookie")
+        wrong_session = second.post("/auth/refresh", headers={**proof, "x-session-id": str(uuid.uuid4())})
+        assert wrong_session.status_code == 401 and not wrong_session.headers.get_list("set-cookie")
+
+        refreshed = second.post("/auth/refresh", headers=proof)
+        assert refreshed.status_code == 200 and refreshed.headers["x-session-id"] == issued["session_id"]
+        cookies = assert_host_csrf_expired(refreshed)
+        assert set(cookies) == {"__Host-rota", "rota_csrf", "__Host-rota_csrf"}
+        legacy = cookies["rota_csrf"]
+        assert legacy["secure"] and legacy["path"] == "/" and legacy["samesite"].lower() == "lax"
+        assert not legacy["domain"] and not legacy["httponly"] and int(legacy["max-age"]) > 0
+        assert "__Host-rota_csrf" not in first.cookies
+        renewed = first.cookies["rota_csrf"]
+        assert renewed == cookies["rota_csrf"].value and renewed != issued["csrf"]
+        assert first.head("/auth/session", headers=proof).status_code == 403
+        headers = {**proof, "x-csrf-token": renewed, "idempotency-key": str(uuid.uuid4())}
+        body["expected_revision"] = 2
+        foreign = first.post("/api/commands", headers={**headers, "idempotency-key": str(uuid.uuid4())},
+                             json={**body, "payload": {**body["payload"], "department_id": other_department_id}})
+        assert foreign.status_code == 404
+        saved = first.post("/api/commands", headers=headers, json=body)
+        assert saved.status_code == 200 and saved.json()["revision"] == 3
+        replay = first.post("/api/commands", headers=headers, json=body)
+        assert replay.status_code == 200 and replay.json() == saved.json()
+        assert first.get("/api/me/notification-preferences").json()["revision"] == 3
+        ended = second.post("/auth/logout", headers=headers)
+        assert ended.status_code == 200 and ended.json() == {"signed_out": True}
+        assert_host_csrf_expired(ended)
+        assert first.get("/api/me").status_code == 401
 
 
 @pytest.mark.parametrize("failure", ["wrong_password", "unknown", "disabled", "unaccepted", "store_disabled"])

@@ -1,4 +1,5 @@
 """reviewed rota archive, restore and permanent draft-delete contract."""
+from datetime import date
 from uuid import uuid4
 from types import SimpleNamespace
 
@@ -116,6 +117,56 @@ def test_compact_workspace_read_carries_archive_lifecycle_fields(h):
     assert compact["archive_state"]["status"] == "draft"
     assert compact["archived_by_name"] == h.get("coordinator", "/api/me")["display_name"]
     assert compact["allowed_actions"] == ["workspace.restore", "workspace.delete_draft"]
+
+
+@pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_archived_draft_can_clear_earlier_link_and_keep_history(request, database):
+    h = request.getfixturevalue(database)
+    # Legacy drafts without baselines can be permanently deleted.
+    with transaction(h.app.state.engine, write=True) as db:
+        coordinator = h.seed['identities']['coordinator']
+        source = m.Workspace(department_id=h.seed['department_id'], created_by=coordinator, last_edited_by=coordinator,
+                             name='Earlier draft', starts_on=date(2026, 10, 1), ends_on=date(2026, 10, 4))
+        db.add(source)
+        db.flush()
+        earlier = {'id': source.id, 'revision': source.revision}
+    dependent = h.command('coordinator', 'workspace.create', {
+        'name': 'Later draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'context_draft_id': earlier['id'],
+    })['workspace']
+    dependent = h.shift(dependent)['workspace']
+    archived = h.lifecycle(dependent, 'archive')['workspace']
+    assert h.lifecycle(earlier, 'delete_draft', status=409)['error']['code'] == 'WORKSPACE_REFERENCED'
+    rows = h.get('coordinator', '/api/workspaces?archived_only=true')['workspaces']
+    assert 'workspace.context' in next(row for row in rows if row['id'] == archived['id'])['allowed_actions']
+    history_query = select(m.ChangeSet.id).where(m.ChangeSet.workspace_id == archived['id'])
+    with transaction(h.app.state.engine) as db:
+        history = set(db.scalars(history_query))
+    assert history
+
+    payload = {'context_draft_id': None, 'reason': 'Release the earlier draft while retaining this rota'}
+    args = (archived['id'], archived['revision'])
+    h.command('staff', 'workspace.context', payload, *args, status=403)
+    h.command('coordinator', 'workspace.context', {**payload, 'context_draft_id': earlier['id']}, *args, status=409)
+    cleared = h.command('coordinator', 'workspace.context', payload, *args)['workspace']
+
+    assert cleared['context_draft_id'] is None
+    assert cleared['archived_at'] == archived['archived_at']
+    assert cleared['archive_state'] == archived['archive_state']
+    assert 'workspace.context' not in cleared['allowed_actions']
+    assert h.lifecycle(earlier, 'delete_draft')['deleted']
+    h.get('coordinator', f"/api/workspaces/{earlier['id']}", status=404)
+    with transaction(h.app.state.engine) as db:
+        actions = set(db.execute(select(m.AuditEvent.action, m.AuditEvent.reason).where(m.AuditEvent.target_id == archived['id'])))
+        assert ('workspace.archive', archived['archive_reason']) in actions
+        assert ('workspace.context', payload['reason']) in actions
+        assert set(db.scalars(history_query)) == history
+        assert db.scalar(select(m.WorkspaceBaseline.id).where(m.WorkspaceBaseline.workspace_id == archived['id']))
+
+    restored = h.lifecycle(cleared, 'restore')['workspace']
+    assert len(h.detail(restored)['shifts']) == 1
+    undone = h.lifecycle(restored, 'undo')['workspace']
+    assert h.detail(undone)['shifts'] == []
+    assert undone['context_draft_id'] is None
 
 
 def test_archived_published_rota_is_hidden_from_staff_until_restore(h):

@@ -30,7 +30,19 @@ export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
 export const sessionKey=()=>sessionGeneration;
 function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
-function csrf():string {return decodeURIComponent(document.cookie.split('; ').find(v=>v.startsWith('rota_csrf='))?.split('=').slice(1).join('=') || '');}
+function csrf():string {
+  const legacy='rota_csrf=';
+  const cookies=document.cookie.split(';').map(cookie=>cookie.trimStart());
+  // A pre-rollout session still uses the legacy cookie until rotation. A present host cookie takes priority.
+  const cookie=cookies.find(value=>value.startsWith(`__Host-${legacy}`))??cookies.find(value=>value.startsWith(legacy));
+  if(!cookie)return '';
+  try {
+    const token=decodeURIComponent(cookie.slice(cookie.indexOf('=')+1));
+    return /[^!-~]/.test(token)?'':token;
+  } catch {
+    return '';
+  }
+}
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
@@ -122,6 +134,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
+  // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
+  finally{if(!reading)inflight.clear();}
   requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
@@ -505,7 +519,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
-  'workspace.resolve_overlap':draftEdit('Rota dates changed'),'workspace.context':draftEdit('Earlier draft changed'),
+  'workspace.resolve_overlap':draftEdit('Rota dates changed'),
+  'workspace.context':(p,x)=>x?.workspace?.archived_at?{said:'',undo:[]}:draftEdit('Earlier draft changed')(p,x),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).
   'workspace.redo':draftEdit('Redone'),
   // Bulk draft edits keep the arrangement before them too (one server Undo for the whole batch).
@@ -833,9 +848,9 @@ export function forgetRotaRead(id:string){
 const jobWatches=new Map<string,number>();
 export const watchedJobs=()=>[...jobWatches.keys()];
 export function watchJob(id:string){
-  jobWatches.set(id,(jobWatches.get(id)||0)+1);window.dispatchEvent(new Event('job-subscriptions-changed'));
+  jobWatches.set(id,(jobWatches.get(id)||0)+1);if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('job-subscriptions-changed'));
   return ()=>{const count=jobWatches.get(id)||0;if(count<=1)jobWatches.delete(id);else jobWatches.set(id,count-1);
-    window.dispatchEvent(new Event('job-subscriptions-changed'));};
+    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new Event('job-subscriptions-changed'));};
 }
 /** A worker job waited for (a rota check, a merge): its status read every `every` ms while queued or running, each read
  *  shown to `seen`. Resolves with its final status, or null once `stop()` says the wait no longer matters. */
@@ -857,12 +872,22 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
-  const release=watchJob(job.id);try{for(let n=0;['queued','running'].includes(job.status);n++){
-    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener('jobs-changed',wake);done();},
-      t=window.setTimeout(wake,Math.min(every*2**n,Math.max(every,10_000)));window.addEventListener('jobs-changed',wake);});
-    if(stop?.())return null;
-    job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;seen?.(job);}
-  return job;}finally{release();}
+  const generation=sessionGeneration,release=watchJob(job.id);
+  let wakeWait:(()=>void)|null=null;
+  const onReset=()=>{wakeWait?.();};
+  sessionResets.add(onReset);
+  try{for(let n=0;['queued','running'].includes(job.status);n++){
+    if(generation!==sessionGeneration||stop?.())return null;
+    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();},
+      t=window.setTimeout(()=>wake(),Math.min(every*2**n,Math.max(every,10_000)));
+      wakeWait=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();};
+      window.addEventListener?.('jobs-changed',wake);});
+    if(generation!==sessionGeneration||stop?.())return null;
+    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;}
+    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;throw e;}
+    if(generation!==sessionGeneration||stop?.())return null;
+    seen?.(job);}
+  return job;}finally{sessionResets.delete(onReset);release();}
 }
 /** A reload whose filters can change while it is on its way (search, filters, Show more): only the newest call's answer
  *  is used. An older answer that lands later resolves to undefined instead of drawing over the newer one. */
@@ -873,6 +898,11 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
     try{const answer=await load(...args);return mine===last?answer:undefined;}catch(err){if(mine===last)throw err;return undefined;}};
 }
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
+/** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
+export const freshBackground=<T=any>(path:string):Promise<T>=>{
+  inflight.delete('page|'+path);inflight.delete('app|'+path);
+  return read<T>(path,'app');
+};
 export const readAfresh=()=>inflight.clear();
 setRetryAfresh(readAfresh);
 
@@ -1062,5 +1092,5 @@ export async function download(path:string,filename=''){
 /** Module state that belongs to the signed-in person (staged Sheet cells, kept selections, cached limits): each module
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
-export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);};
-export function clearSessionState(){sessionGeneration++;sessionBinding=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}
+export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
+export function clearSessionState(){sessionGeneration++;sessionBinding=null;pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;sessionResets.forEach(f=>f());}

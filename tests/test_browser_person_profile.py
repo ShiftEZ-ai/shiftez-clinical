@@ -213,37 +213,44 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
     target = person(h)  # staff: their own record; everyone else: a colleague
     reads = []
     boot_reads = []
-    badge_requests = []
-    badge_done = []
+    boot_pending = set()
+    pulse_done = False
     errors = []
     reloaded = False
 
     def attach(p):
         def on_request(r):
-            nonlocal reloaded
+            nonlocal reloaded, pulse_done
             if r.is_navigation_request() and r.frame == p.main_frame:
                 reloaded = True
                 boot_reads.clear()
-                badge_requests.clear()
-                badge_done.clear()
+                boot_pending.clear()
+                pulse_done = False
             elif '/api/' in r.url:
                 reads.append(r.url)
                 if reloaded:
                     boot_reads.append(r.url)
-                    if '/api/notifications?limit=1' in r.url:
-                        badge_requests.append(r)
+                    if '/api/events' not in r.url:
+                        boot_pending.add(r)
 
         def on_response(r):
-            if r.request in badge_requests:
-                badge_done.append(r.status)
+            nonlocal pulse_done
+            boot_pending.discard(r.request)
+            if reloaded and '/api/pulse' in r.url:
+                pulse_done = True
 
         p.on('request', on_request)
         p.on('response', on_response)
+        p.on('requestfailed', lambda r: boot_pending.discard(r))
         p.on('pageerror', lambda e: errors.append(str(e)))
 
     context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme, on_page=attach)
     try:
-        wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
+        wait_until(
+            page,
+            lambda: pulse_done and not boot_pending,
+            lambda: f'nav badge load did not complete for {role}: {boot_reads}',
+        )
         requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
         if role in ('admin', 'coordinator', 'approver', 'staff'):
             assert requests_badge, boot_reads
@@ -660,6 +667,8 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
     try:
         panel = open_person(page, stranger)
         expect(section(panel, 'Rank')).to_contain_text('None')
+        expect(section(panel, 'Clinics')).to_have_count(0)  # S-11: empty sections without an add action are omitted
+        expect(section(panel, 'Skills')).to_have_count(0)
         expect(section(panel, 'Programmes')).to_have_count(0)  # nothing to say: no empty section
         expect(section(panel, 'Details').locator('dt')).to_have_text(['Short code'])  # only what is recorded
         held = []
@@ -680,6 +689,15 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
         profile_dates(tab, '2020-01-01', '2020-01-02')
         expect(tab.get_by_role('heading', name='Nothing matches', exact=True)).to_be_visible()
         no_page_overflow(page)
+    finally:
+        context.close()
+    # S-11: a read-only viewer sees no empty Clinics, Skills, Rank or Programmes sections reading "None".
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        panel = open_person(page, stranger)
+        for heading in ('Rank', 'Programmes', 'Clinics', 'Skills'):
+            expect(section(panel, heading)).to_have_count(0)
+        expect(panel.locator('.ph-section')).not_to_contain_text('None')
     finally:
         context.close()
 

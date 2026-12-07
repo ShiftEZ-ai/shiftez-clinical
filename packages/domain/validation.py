@@ -1348,6 +1348,24 @@ def requirement_window(shift, requirement):
             aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
 
 
+def participation_coverage_boundaries(data, shift, participant, a, b, *, intervals=None):
+    """Coverage cuts added by one attendee to the shared duty boundaries."""
+    pid = participant['person_id']
+    if intervals is None:
+        try:
+            intervals = presence_intervals(participant)
+        except ValueError:
+            intervals = []
+    points = {t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b}
+    points.update(t for pair in intervals for t in pair if a < t < b)
+    for absence in person_rows(data, 'availability', pid):
+        points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
+    for policy in blocking_restrictions(data, pid, shift, a, b):
+        points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
+                      for t in pair if a < t < b)
+    return points
+
+
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
@@ -1356,21 +1374,8 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     for req in effective_type_definition(data, shift)['requirements']:
         points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
-        pid = participant['person_id']
-        points.update(t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b)
-        if presence is None:
-            try:
-                intervals = presence_intervals(participant)
-            except ValueError:
-                intervals = []
-        else:
-            intervals = presence[(shift['id'], pid)]
-        points.update(t for pair in intervals for t in pair if a < t < b)
-        for absence in person_rows(data, 'availability', pid):
-            points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
-        for policy in blocking_restrictions(data, pid, shift, a, b):
-            points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
-                          for t in pair if a < t < b)
+        intervals = presence[(shift['id'], participant['person_id'])] if presence is not None else None
+        points.update(participation_coverage_boundaries(data, shift, participant, a, b, intervals=intervals))
     for weekdays, start_time, end_time in clocks:
         for lo, hi in scope_intervals(data, {'weekdays': weekdays, 'start_time': start_time, 'end_time': end_time}, None, a, b):
             points.update((lo, hi))
@@ -1385,6 +1390,19 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
         definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+INELIGIBLE_DUTY_MESSAGE = 'Active membership, allowed category and service eligibility must cover the full participation interval'
+
+
+def attendance_blockers(data, shift, definition, person_id, a, b):
+    """Safe to recite for one booked interval, without private absence details."""
+    if not qualified(data, person_id, shift, definition, a, b):
+        yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
+    if rotation_blocks(data, person_id, a, b):
+        yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
+    for _, lo, hi in unavailability_overlaps(data, person_id, a, b):
+        yield 'UNAVAILABLE', 'Known unavailability overlaps the scheduled participation; no private reason is disclosed', lo, hi
 
 
 def duty_requirements(definition, start, end, a, b):
@@ -2038,7 +2056,7 @@ def _merge_session_checks(partial, shifts, findings, coverage, session_start):
 
 def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findings=True, session_parts=False,
              trial_cache=None, workload_hours_cache=None, quota_source=None, quota_goals=False, goal_source=None,
-             include_fairness_goals=True) -> dict:
+             include_fairness_goals=True, draft_assignment_save=False) -> dict:
     """`session_cache`: private to assignment-copy trials on one otherwise immutable snapshot.
     Reuse unchanged sessions' checks; department reports remain fresh.
     Internal decision/score trials may omit cause/hint decoration; all constraint checks still run.
@@ -2050,8 +2068,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     rule or session setup edit; participant edits and focus changes are checked by their complete signatures.
     `workload_hours_cache` shares only interval arithmetic across the snapshots in one catalogue comparison.
     Staffing can supply full quota and standalone goal inputs for a reduced trial, and collect their baseline together.
-    Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks."""
+    Pending draft moves can defer the fairness goal report while retaining staffing and mandatory checks.
+    Draft assignment save admission may defer explicitly allowed limits. Its scope has no authority to clear the rota."""
     from .generation import allocation_overtime_allowed
+    from .draft_assignment_rules import defer_draft_assignment_rule
     from .rule_lines import read_quality_for
     read_quality = read_quality_for(data)
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
@@ -2126,6 +2146,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial and partial.get("complete") and partial["previous"].get("contracts") != check_contracts():
         partial = None
     complete_partial = partial is not None and partial.get('complete', False)
+    assert not draft_assignment_save or (partial is not None and not complete_partial and not quota_only)
     trial_people = partial['people'] if person_shifts is not None else None
     checked_sessions = shifts if partial is None else [s for s in shifts if s['id'] in partial['shifts']]
     setup_cache = partial.get('setup_cache') if partial is not None else None
@@ -2344,11 +2365,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         data['_supervision_commitments'].setdefault(pid, []).append((shift['id'], a, b))
     else:
         presence = {}
-        # Swap trials change only person IDs: reservation times and planned presence stay immutable for the lookup.
-        participation_cache = data.get('_participation_cache')
+        # Assignment-copy trials retain each cached seat's reservation times and planned presence.
+        presence_cache = data.get('_assignment_presence_cache')
         for shift in shifts:
             for person in shift["participants"]:
-                cached = participation_cache.get(person['id']) if participation_cache is not None else None
+                cached = presence_cache.get(person['id']) if presence_cache is not None else None
                 if cached is None:
                     a, b = aware(person['start']), aware(person['end'])
                     try:
@@ -2356,8 +2377,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     except ValueError:
                         intervals = None
                     cached = a, b, intervals
-                    if participation_cache is not None:
-                        participation_cache[person['id']] = cached
+                    if presence_cache is not None:
+                        presence_cache[person['id']] = cached
                 a, b, intervals = cached
                 pid = person['person_id']
                 commitments[pid].append((shift, person, a, b))
@@ -2545,20 +2566,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if not leadership.covers_required(data, participant, shift):
                     requirements = [r for r in leadership.requirements(data, shift, start, end)
                                     if r['continuity'] == 'whole_duty']
-                    add('LEAD_NOT_QUALIFIED', 'This team lead must cover every required interval of the duty',
+                    add('LEAD_NOT_QUALIFIED', leadership.LEAD_CONTINUITY_MESSAGE,
                         sid, pid, a, b, rule=requirements[0].get('policy'),
                         extra={'lead_sources': [leadership.source(r) for r in requirements]})
                 for lo, hi, requirements in leadership.segments(data, shift, a, b, people=[pid]):
                     for requirement in requirements:
                         if not leadership.matches(data, pid, shift, requirement, lo, hi):
-                            add('LEAD_NOT_QUALIFIED', 'This team lead does not meet who may lead this duty', sid, pid, lo, hi,
+                            add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                 rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
-            if not qualified(data, pid, shift, definition, a, b):
-                add("NOT_ELIGIBLE", "Active membership, allowed category and service eligibility must cover the full participation interval", sid, pid, a, b)
-            if rotation_blocks(data, pid, a, b):
-                add("EXTERNAL_ROTATION", "An away rotation makes this person unavailable to the department", sid, pid, a, b)
-            for _, lo, hi in unavailability_overlaps(data, pid, a, b):
-                add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
+            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+                add(code, message, sid, pid, lo, hi)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):
@@ -2755,7 +2772,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if lead:
                 for requirement, people in lead.get('_outside_selected_group', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', 'This team lead is outside the first eligible group on this duty',
+                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
                             sid, pid, a, b, rule=requirement.get('policy'),
                             extra={'lead_sources': [leadership.source(requirement)]})
                 for requirement in lead['_requirements']:
@@ -2860,10 +2877,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
         if severity == 'warning' and person_shifts is not None:
             continue
+        defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
         named = named_people(policy["definition"]["scope"])  # a rule naming people never applies to anyone else
         hours_by_person = None
-        if kind == 'max_hours':
+        if kind == 'max_hours' and not defer_limit:
             # One evaluation has fixed duties and focus. Equal counting inputs share observations,
             # while each policy still applies its own threshold, exceptions and finding identity.
             counting = json.dumps({key: value for key, value in rule.items() if key != 'hours'}, sort_keys=True,
@@ -2928,6 +2946,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if near:
                     add("EXTERNAL_CLASSIFICATION_UNKNOWN", "A known external duty lacks classification needed by this scoped/OT-excluding rule; reconcile its details before claiming compliance",
                         focal[0][0]["id"], pid, a, b, severity, policy)
+            if defer_limit and kind != 'travel_buffer':
+                return
 
             def violation(code, message, a, b, chosen=None, detail=None):
                 exc = exception_for(data, policy, pid, a, b)
@@ -2945,7 +2965,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         if gap['actual_hours'] < gap['required_hours']:
                             violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], t if t["id"] in focus else s, detail)
                         continue
-                    if gap['actual_hours'] < gap['required_hours']:
+                    if not defer_limit and gap['actual_hours'] < gap['required_hours']:
                         violation("MIN_REST" if kind == "min_rest" else "TRAVEL_BUFFER", policy["name"], gap['start'], gap['end'],
                                   t if t["id"] in focus else s, detail)
             elif kind == "max_hours":
@@ -3040,6 +3060,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
         quota_report = evaluate_quotas({**data, "quota_subjects": subjects}, add, ancestor_ids, exception_for,
                                        explain=causes.quota if causes else None, contribution_cache=contribution_cache,
+                                       draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
         return {"session_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data['policies'], tiers=data.get('_policy_group_tiers')),

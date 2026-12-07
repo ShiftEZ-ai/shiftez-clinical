@@ -212,6 +212,33 @@ def content(h, prefix, service, location, typ, person, marker):
             "job": job["id"]}
 
 
+def test_historical_rule_audit_does_not_resolve_out_of_department(tenants):
+    h, owner, other, sibling = tenants
+    name = 'Synthetic rule in another department'
+    seed = h.seed
+    with transaction(owner, write=True) as db:
+        for department_id in (other['department_id'], sibling['id']):
+            actor_id = other['identities'][OTHER + 'coordinator'] if department_id == other['department_id'] else seed['identities']['coordinator']
+            policy = m.Policy(department_id=department_id, name=name, kind='min_rest', definition={},
+                owner='Test owner', source='Synthetic policy', starts_on=date(2026, 10, 1), created_by=actor_id)
+            db.add(policy)
+            db.flush()
+            saved = {'id': policy.id, 'name': name, 'revision': policy.revision}
+            receipt = m.CommandReceipt(department_id=department_id, actor_id=actor_id, command_kind='policy.create',
+                required_roles=['coordinator'], key=str(uuid4()), payload_hash='synthetic', result={'record': saved})
+            db.add(receipt)
+            db.add(m.DefinitionHistory(department_id=department_id, kind='policy', object_id=policy.id,
+                object_revision=policy.revision, snapshot=saved, actor_id=actor_id, reason='Synthetic policy'))
+            db.flush()
+            db.add(m.AuditEvent(department_id=seed['department_id'], actor_id=seed['identities']['coordinator'],
+                action='policy.create', target_id=policy.id, detail={'receipt_id': receipt.id},
+                reason='Unresolved audit reference', correlation_id='synthetic-unresolved-audit'))
+    rows = h.get('auditor', '/api/audit?people=false&action=policy')['events']
+    assert len(rows) == 2
+    assert all(row['summary'] == 'added a rule' and row['target_label'] is None for row in rows)
+    assert name not in h.client('auditor').get('/api/audit.csv?action=policy').text
+
+
 def test_leave_import_treats_foreign_people_and_types_as_unknown(tenants):
     h, owner, other, _ = tenants
     person = h.seed['people'][0]

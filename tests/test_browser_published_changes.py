@@ -13,7 +13,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts.schemas import FINDING_MESSAGES
 from packages.domain.time import now as clock_now
 from .governance_support import identity
@@ -315,6 +318,39 @@ def test_a_programme_lead_who_is_also_staff_sees_a_published_duty_must_fix_in_it
         # On main the schedule asked for the staff-shaped re-check while drawing (before its chips), and the panel then
         # took its empty findings: the programme lead never asks for it.
         assert live == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('roles', [['admin', 'staff'], ['coordinator', 'staff'], ['coordinator', 'admin', 'staff']],
+                         ids=['admin-staff', 'coordinator-staff', 'coordinator-admin-staff'])
+def test_a_team_reader_who_is_also_staff_sees_the_day_headers_must_fix_in_the_duty_panel_on_a_phone(browser, live_server, h, roles):
+    """Issue 2091 as reported: on a phone, a published duty whose two people are no longer eligible for its clinic. The
+    day header says "2 issues. Must fix"; the duty panel's Checks lists the same two, never "Passes every check", for
+    the coordinator and the same account with admin added (an admin reads the full live check, as the header does)."""
+    tomorrow, _ = published(h)
+    pair = h.seed['people'][:2]
+    for person in pair:  # both of tomorrow's people lose the clinic's eligibility from that day: a real Must fix each
+        with transaction(h.app.state.engine) as db:
+            row = db.scalar(select(m.Eligibility).where(m.Eligibility.department_id == h.seed['department_id'],
+                m.Eligibility.person_id == person, m.Eligibility.service_id == h.seed['services'][0]))
+            target, revision = row.id, row.revision
+        h.command('credentialer', 'eligibility.end', {'ends_on': tomorrow.isoformat(), 'reason': 'Authorisation ends before the duty'},
+                  target, revision)
+    username = '_'.join(roles)
+    identity(h, username, roles, person=pair[0])
+    context, page = sign_in(browser, live_server, username, PHONE)
+    try:
+        words = FINDING_MESSAGES['NOT_ELIGIBLE']
+        show(page, f'schedule/week/{tomorrow.isoformat()}')
+        # The day's heading first (the phone sheet then covers the day): both findings, Must fix.
+        day = page.locator('#schedule-view h3').get_by_role('button', name=re.compile(r'\. 2 issues\. Must fix: ' + re.escape(words)))
+        expect(day).to_have_count(1)
+        panel = open_session(page, h, tomorrow)
+        expect(panel.get_by_role('heading', level=3, name='Checks')).to_be_visible()
+        expect(panel).not_to_contain_text('Passes every check')
+        for name in ('Staff 01(test)', 'Staff 02(test)'):
+            expect(panel.get_by_role('button', name=f'{words}: {name}', exact=True)).to_be_visible()
     finally:
         context.close()
 

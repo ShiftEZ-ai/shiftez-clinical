@@ -80,7 +80,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
     ref_index = staffing.people_index(source)
-    from packages.domain.validation import NOT_PERSON_RULES, PERSON_ROWS
+    from packages.domain.validation import PERSON_ROWS
     rows_of = {name: {} for name in PERSON_ROWS}
     for name in PERSON_ROWS:
         for row in source.get(name, []):
@@ -90,21 +90,25 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     is_quota = staffing._quota_finding
     outgoing = {replaced['person_id']} if replaced else set()
     full = ref_index['fast']
-    saved = evaluate(full, explain_findings=False)
+    saved = evaluate(source, explain_findings=False, session_parts=replaced is not None)
     baseline = {'_plain_findings': True, 'findings': [f for f in finding_observations(saved) if not is_quota(f)]}
     has_balance_goals = any(p['definition']['rule']['kind'] == 'balance_goal'
                             and p['definition']['rule']['metric'] != 'workload' for p in full['policies'])
 
     outgoing_delta = []
-    if replaced and len({row['id'] for row, _ in duties.get(replaced['person_id'], ())}) > 1 and any(
-            rule['definition']['rule']['kind'] not in NOT_PERSON_RULES for rule in full['_counted_policies']):
-        def personal_findings(shifts):
-            checked = evaluate({**full, 'shifts': shifts, '_partial': {'shifts': set(), 'people': outgoing},
-                                'quota_subjects': ()}, explain_findings=False)
-            return {'findings': [f for f in checked['person_findings'] if f['person_id'] in outgoing]}
+    if replaced:
+        person_id = replaced['person_id']
 
-        without_seat = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in full['shifts']]
-        outgoing_delta = new_findings(personal_findings(full['shifts']), personal_findings(without_seat))
+        def personal_findings(checked):
+            return {'findings': [
+                *(f for f in checked['findings'] if f['code'] == 'TIME_OVERLAP' and f['person_id'] == person_id),
+                *(f for people in checked['_person_parts'].values() for f in people.get(person_id, ())),
+            ]}
+
+        # Removing the seat can create a new obligation between the outgoing person's remaining duties.
+        without_seat = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in source['shifts']]
+        removed = evaluate({**source, 'shifts': without_seat}, explain_findings=False, session_parts=True)
+        outgoing_delta = new_findings(personal_findings(saved), personal_findings(removed))
 
     def standalone_goal(finding):
         return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not is_quota(finding)

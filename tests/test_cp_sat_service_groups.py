@@ -123,6 +123,20 @@ def _cover_gaps(data):
                   for f in finding_observations(evaluate(data)) if f['code'] == 'SCOPED_COVERAGE_GAP')
 
 
+def _greedy_pooled_cover_fixture():
+    data = _pooled_receipt_fixture()
+    first, _, third = data['people']
+    numbers = {'min': {'value': 1, 'level': 'mandatory'}}
+    left, right = [line(numbers=numbers, who={
+        'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [pid]}]})
+        for pid in (first, third)]
+    right.update(_source_identity=left['id'], _source_index=0)
+    _catalogue_cover(data, left, right)
+    data['planning_population'] = {'pooled-a': [first], 'pooled-b': [third]}
+    assert _cover_gaps(data) == [('error', 1, 0), ('error', 1, 0)]
+    return data, {first, third}
+
+
 def test_pooled_cover_compiles_minimum_and_target_from_one_line():
     from packages.domain.score import schedule_score
 
@@ -316,24 +330,64 @@ def test_reconstructed_checkpoint_preserves_aliased_fixed_bookings(monkeypatch, 
         assert 'result' not in saved[0]
 
 
+def test_rebuilt_assignment_timeout_searches_the_full_model(monkeypatch):
+    from packages.domain.solver_control import SolverControl
+
+    data = _pooled_receipt_fixture()
+    original = copy.deepcopy(data)
+    first = next(iter(data['people']))
+    old = {'key': 'old-preparation', 'checkpoint_assignments': [['pooled-a', first]]}
+    solve = SolverControl.solve
+    attempts = []
+
+    def timeout_rebuild(control, solver, model, tier):
+        attempts.append(tier)
+        if tier is None:
+            assert not control.stopped
+            control.completion_budget = control.completion_spent = 1
+            control.last_solve_deterministic_time = 0
+            return cp_sat.cp_model.UNKNOWN
+        if tier == 'repair':
+            control.last_solve_deterministic_time = 0
+            return cp_sat.cp_model.UNKNOWN
+        assert not control.checkpoint_provisional
+        return solve(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', timeout_rebuild)
+    result = generate(data, 5, deterministic=True, resume_state=old, _recovering_checkpoint=True)
+
+    assert attempts[0] is None and attempts.count(None) == 1 and 0 in attempts and len(attempts) > 2
+    assert not result['preparation_reused']
+    assert result['status'] == 'candidate_feasible' and result['solver_status'] == 'OPTIMAL'
+    assert evaluate(apply(data, result))['valid']
+    assert data == original
+
+
 def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap():
     from packages.domain.generation import generate as generate_greedy
 
-    data = _pooled_receipt_fixture()
-    first, _, third = data['people']
-    numbers = {'min': {'value': 1, 'level': 'mandatory'}}
-    left, right = [line(numbers=numbers, who={
-        'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [pid]}]})
-        for pid in (first, third)]
-    right.update(_source_identity=left['id'], _source_index=0)
-    _catalogue_cover(data, left, right)
-    data['planning_population'] = {'pooled-a': [first], 'pooled-b': [third]}
-    assert _cover_gaps(data) == [('error', 1, 0), ('error', 1, 0)]
+    data, expected_people = _greedy_pooled_cover_fixture()
 
     result = generate_greedy(data, 5)
     assert result['status'] == 'candidate_feasible', result
     assert evaluate(apply(data, result))['valid']
-    assert {row['participant']['person_id'] for row in result['additions']} == {first, third}
+    assert {row['participant']['person_id'] for row in result['additions']} == expected_people
+
+
+def test_greedy_pooled_cover_fills_the_scope_that_reports_the_gap_without_hook(monkeypatch):
+    from packages.domain import generation
+
+    data, _ = _greedy_pooled_cover_fixture()
+    recheck_init = generation.Recheck.__init__
+
+    def without_hook(self, data, **_):
+        recheck_init(self, data)
+
+    monkeypatch.setattr(generation.Recheck, '__init__', without_hook)
+    original = copy.deepcopy(data)
+    with pytest.raises(RuntimeError, match='Greedy scheduling requires the scoped cover gap hook'):
+        generation.generate(data, 5)
+    assert data == original
 
 
 def test_pooled_cover_fixed_seed_keeps_solver_receipt():

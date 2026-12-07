@@ -10,6 +10,8 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 INTERACTIVE_KINDS = frozenset({'fill_options', 'planner_preview'})
 CHECK_KINDS = frozenset({'validation', 'feasibility', 'swap_audience'})
 SHORT_KINDS = INTERACTIVE_KINDS | CHECK_KINDS
+# Short checks that still share the heavy-job slot with catalogue proofs.
+PROOF_SLOT_KINDS = frozenset({'feasibility', 'swap_audience'})
 
 
 def expired_lease(now, *, seconds=JOB_LEASE_SECONDS):
@@ -37,7 +39,7 @@ def queued_job_admission(now, settings):
     long_solve_open = select(slots.c.long_solve < settings.worker_long_solve_slots).scalar_subquery()
     check_open = select(slots.c.checks < check_limit).scalar_subquery()
     # Catalogue proofs retain exclusive use of the shared heavy-job slot.
-    proof_slot = or_(~short, Job.kind.in_(('feasibility', 'swap_audience', 'fill_options')))
+    proof_slot = or_(~short, Job.kind.in_(PROOF_SLOT_KINDS))
     live_proof_slot = select(Job.id).where(proof_slot, Job.status == 'running',
                                           expired_lease(now).is_not(True)).correlate(None)
     return and_(Job.status == 'queued', or_(~short, interactive_open), or_(short, long_solve_open),

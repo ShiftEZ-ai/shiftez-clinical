@@ -557,3 +557,90 @@ def test_main_runs_the_lane_beside_a_running_check(h, rota, held_check, monkeypa
     assert check_status == 'running'  # the lane answered while the main loop's check was still running
     checked = job(h, check['id'])
     assert checked['status'] == 'succeeded' and checked['attempts'] == 1
+
+
+@pytest.fixture
+def writer_takes(monkeypatch):
+    """Count the polls that take the database writer to claim."""
+    taken = []
+    original = worker.retry_write
+
+    def counted(engine, operation, **kwargs):
+        taken.append(operation)
+        return original(engine, operation, **kwargs)
+
+    monkeypatch.setattr(worker, 'retry_write', counted)
+    return taken
+
+
+def running_job(h, like_id, kind, *, workspace_id=None):
+    """A job another worker holds under a live lease."""
+    started = m.now()
+    with transaction(h.app.state.engine, write=True) as db:
+        like = db.get(m.Job, like_id)
+        row = m.Job(kind=kind, workspace_id=workspace_id or like.workspace_id, department_id=like.department_id,
+                    requested_by=like.requested_by, input_fingerprint=like.input_fingerprint, input_snapshot={},
+                    status='running', started_at=started, heartbeat_at=started, attempts=1, worker_id='other-worker')
+        db.add(row)
+        db.flush()
+        return row.id
+
+
+@both
+@pytest.mark.parametrize('blocker', ['validation', 'fill_options'])
+def test_lane_poll_skips_the_writer_while_interactive_slots_are_full(h, rota, writer_takes, blocker):
+    workspace, shift_id = rota
+    queued = queue_fill(h, workspace, shift_id)
+    for _ in range(h.settings.worker_interactive_slots):
+        running_job(h, queued['id'], blocker)
+    running_job(h, queued['id'], 'generation')
+    assert worker.claim_pending(h.app.state.engine, kinds=LANE) is None
+    assert worker.process_one(h.app.state.engine, kinds=LANE) is False
+    assert writer_takes == [] and job(h, queued['id'])['status'] == 'queued'
+
+
+@both
+def test_check_lane_poll_skips_the_writer_while_a_catalogue_proof_holds_the_heavy_slot(h, rota, writer_takes):
+    workspace, _ = rota
+    workspace = h.detail(workspace)['workspace']
+    queued = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility'},
+                       revision=workspace['revision'])['job']
+    running_job(h, queued['id'], 'catalogue_proof')
+    assert worker.claim_pending(h.app.state.engine, kinds=worker.CHECK_KINDS) is None
+    assert worker.process_one(h.app.state.engine, kinds=worker.CHECK_KINDS) is False
+    assert writer_takes == [] and job(h, queued['id'])['status'] == 'queued'
+
+
+@both
+@pytest.mark.parametrize('blocker', ['generation', 'catalogue_proof'])
+def test_main_poll_skips_the_writer_while_the_long_solve_slot_is_full(h, rota, writer_takes, blocker):
+    workspace, _ = rota
+    workspace = h.detail(workspace)['workspace']
+    queued = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']
+    for index in range(h.settings.worker_long_solve_slots):  # one active generation per rota
+        running_job(h, queued['id'], blocker, workspace_id=h.workspace(f'Long solve {index}')['id'])
+    assert worker.claim_pending(h.app.state.engine) is None
+    assert writer_takes == [] and job(h, queued['id'])['status'] == 'queued'
+
+
+@both
+def test_lane_recovers_its_lost_job_while_slots_are_full_and_claims_it_when_one_frees(h, rota, writer_takes):
+    workspace, shift_id = rota
+    queued = queue_fill(h, workspace, shift_id)
+    assert worker.claim_pending(h.app.state.engine, kinds=LANE)['id'] == queued['id']
+    blockers = [running_job(h, queued['id'], 'validation') for _ in range(h.settings.worker_interactive_slots)]
+    lost = m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 5)
+    with transaction(h.app.state.engine, write=True) as db:  # the lane died without a heartbeat
+        db.execute(update(m.Job).where(m.Job.id == queued['id']).values(started_at=lost, heartbeat_at=lost))
+    writer_takes.clear()
+    # Lease recovery never waits on full slots, and the recovered job then waits for its slot.
+    assert worker.claim_pending(h.app.state.engine, kinds=LANE) is None
+    assert len(writer_takes) == 1
+    recovered = job(h, queued['id'])
+    assert recovered['status'] == 'queued' and recovered['error_code'] == 'WORKER_LEASE_EXPIRED'
+    assert worker.claim_pending(h.app.state.engine, kinds=LANE) is None and len(writer_takes) == 1
+    with transaction(h.app.state.engine, write=True) as db:  # one blocker's worker died too
+        db.execute(update(m.Job).where(m.Job.id == blockers[0]).values(started_at=lost, heartbeat_at=lost))
+    claim = worker.claim_pending(h.app.state.engine, kinds=LANE)
+    assert claim['id'] == queued['id'] and len(writer_takes) == 2 and job(h, queued['id'])['attempts'] == 2
