@@ -2369,14 +2369,23 @@ export function field(label: string, type = 'text', value: string | number = '',
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
- *  edits it: their typing owns the field (clearing it hands it back), and a late suggestion never mixes with it. One
+ *  enters their own: any non-empty value differing from the last suggestion owns the field (whether typed, pasted,
+ *  autofilled or set via input/change; clearing it hands it back), and a late suggestion never mixes with it. One
  *  landing while the whole text is selected keeps it selected, so the typing that follows replaces it rather than
  *  joining it. Returns the setter: true when the suggestion was put in. */
 export function suggested(input: HTMLInputElement, owned = !!input.value.trim()) {
-  input.addEventListener('input', e => { if (e.isTrusted) owned = !!input.value.trim(); });
+  let lastSuggested = owned ? '' : input.value;
+  const sync = () => {
+    if (!input.value.trim()) { owned = false; lastSuggested = ''; }
+    else if (input.value !== lastSuggested) owned = true;
+  };
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
   return (value?: string) => {
+    if (input.value.trim() && input.value !== lastSuggested) owned = true;
     if (owned || !value || input.value === value) return false;
     const all = document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    lastSuggested = value;
     input.value = value; if (all) input.select();
     // A Save pressed before the suggestion landed left "Add a name" on the field: the suggestion answers it, as typing would.
     recheckProblem(input);

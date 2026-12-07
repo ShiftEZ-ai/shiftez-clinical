@@ -733,35 +733,58 @@ export function draftContextForm(workspace:Row,done:()=>unknown){
   });
 }
 
+export type NewRotaPreset={name?:string;starts_on:string;ends_on:string;
+  /** Passive period read from the Schedule view: kept only when wholly ahead of today and every existing rota. */
+  fromView?:boolean};
+
+/** Default [starts_on, ends_on) (end exclusive) for a new rota. Shared by Home, the command palette and Schedule:
+ *  explicit presets (Home's month Start) and amendments keep their dates; a passive Schedule view period (`fromView`)
+ *  is kept only when wholly in the future and at or after the latest existing rota's end; otherwise the rota starts
+ *  where the latest rota ends (or the next department week start when nothing is planned ahead), keeping whole
+ *  calendar months or the latest rota's length. */
+export function defaultNewRotaDates(
+  previous:readonly Row[],
+  todayDay:string,
+  weekStart=6,
+  options?:{base?:Row;preset?:NewRotaPreset},
+):{starts_on:string;ends_on:string}{
+  if(options?.base?.starts_on&&options.base.ends_on)return {starts_on:String(options.base.starts_on),ends_on:String(options.base.ends_on)};
+  const dated=previous.filter(r=>Boolean(r.starts_on&&r.ends_on));
+  const latest=[...dated].sort((a,b)=>String(b.ends_on).localeCompare(String(a.ends_on)))[0];
+  const preset=options?.preset;
+  if(preset&&(!preset.fromView||(preset.starts_on>todayDay&&(!latest||preset.starts_on>=String(latest.ends_on))))){
+    return {starts_on:preset.starts_on,ends_on:preset.ends_on};
+  }
+  const days=latest?Math.round((Date.parse(String(latest.ends_on))-Date.parse(String(latest.starts_on)))/864e5):7;
+  // With nothing planned ahead, the next full week from the department's week start (S-32), not today mid-week.
+  const weekStartJs=(weekStart+1)%7;
+  const nextWeekStart=(d:string)=>{let x=d;while(new Date(x+'T12:00:00Z').getUTCDay()!==weekStartJs)x=addDays(x,1);return x;};
+  const starts_on=latest&&String(latest.ends_on)>todayDay?String(latest.ends_on):nextWeekStart(todayDay);
+  // After whole calendar months (1 Oct – 31 Oct) the next rota is the next whole month(s), not the same number of days.
+  const months=(a:string,b:string)=>a.slice(8)==='01'&&b.slice(8)==='01'?(+b.slice(0,4)-+a.slice(0,4))*12+(+b.slice(5,7)-+a.slice(5,7)):0;
+  const addMonths=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,10);};
+  const whole=latest&&starts_on===String(latest.ends_on)?months(String(latest.starts_on),String(latest.ends_on)):0;
+  return {starts_on,ends_on:whole?addMonths(starts_on,whole):addDays(starts_on,days)};
+}
+
 /** New draft (or, with `base`, an amendment of a published rota). `preset`: a name and dates to start from, as Home's
- *  "Start" for one month gives them (`ends_on` is the day after the last). */
-export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;starts_on:string;ends_on:string}){
+ *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
+export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
-    // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
-    // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
-    // must not stop the name from following.
+    // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone enters one; a preset name stays.
+    // The dialog opens with focus in this field (focusFirst), so focus alone must not stop the name from following.
     const suggest=suggested(name.input,Boolean(base||preset?.name));
     // "1–31 Oct 2026" for [a, b) (end exclusive).
     const dates=(a:string,b:string)=>spanLabel(a+'T00:00:00Z',b+'T00:00:00Z','UTC');
     // People think in last days; the rota stores the day after (end exclusive).
-    const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
-    // A new rota starts where the latest one ends (the next unplanned period, never in the past) and is as long as it.
-    const latest=[...previous].sort((a,b)=>String(b.ends_on).localeCompare(String(a.ends_on)))[0];
-    const days=latest?Math.round((Date.parse(latest.ends_on)-Date.parse(latest.starts_on))/864e5):7;
-    // With nothing planned ahead, the next full week from the department's week start (S-32), not today mid-week.
-    const weekStartJs=((ctx.me.organisation.week_start??6)+1)%7;
-    const nextWeekStart=(d:string)=>{let x=d;while(new Date(x+'T12:00:00Z').getUTCDay()!==weekStartJs)x=shift(x,1);return x;};
-    const first=base?.starts_on||preset?.starts_on||(latest&&latest.ends_on>today(ctx)?latest.ends_on:nextWeekStart(today(ctx)));
-    // After whole calendar months (1 Oct – 31 Oct) the next rota is the next whole month(s), not the same number of days.
-    const months=(a:string,b:string)=>a.slice(8)==='01'&&b.slice(8)==='01'?(+b.slice(0,4)-+a.slice(0,4))*12+(+b.slice(5,7)-+a.slice(5,7)):0;
-    const addMonths=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,10);};
-    const whole=!preset&&latest&&first===latest.ends_on?months(latest.starts_on,latest.ends_on):0;
-    const start=field('First day','date',first,{required:true});
-    const end=field('Last day','date',shift(base?.ends_on||preset?.ends_on||(whole?addMonths(first,whole):shift(first,days)),-1),{required:true});
+    const shift=addDays;
+    const defaults=defaultNewRotaDates(previous,today(ctx),ctx.me.organisation.week_start??6,{base,preset});
+    const start=field('First day','date',defaults.starts_on,{required:true});
+    const end=field('Last day','date',shift(defaults.ends_on,-1),{required:true});
     if(base){start.input.disabled=true;end.input.disabled=true;}
     // Last day can be First day but not before it: the shared date range (dateRange) says so on Last day.
     const urgency=select('Review',[{value:'routine',label:'Routine review'},{value:'urgent',label:'Urgent (uses the urgent review route)'}],'routine');
