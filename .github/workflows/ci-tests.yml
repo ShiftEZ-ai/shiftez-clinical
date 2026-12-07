@@ -272,7 +272,7 @@ jobs:
               status=$?
             fi
             if [ "$attempt" = 3 ] || ! grep -Eiq \
-              '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9]))' "$log"; then
+              '^(ERROR:|npm error|npm ERR!).*(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|connection (reset|refused|aborted)|remote end closed|socket hang up|temporary failure|timed out|HTTP (error )?(429|5[0-9][0-9])|(429|5[0-9][0-9]) (Client|Server) Error|code E(429|5[0-9][0-9])|server returned code (429|5[0-9][0-9]))' "$log"; then
               rm -f -- "$log"
               echo "::error::$label failed after $attempt attempt(s)"
               return "$status"

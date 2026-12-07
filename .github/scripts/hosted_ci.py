@@ -1,6 +1,7 @@
 """Plan full, file-balanced CI shards and run each exactly once."""
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -11,12 +12,30 @@ import statistics
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 
 SMOKE_FILES = {"unit": ["tests/test_about.py", "tests/test_api_startup.py"],
                "browser": ["tests/test_browser_guards.py", "tests/test_browser_offline.py"]}
 TIMING_NODE = "tests/test_contact_preview_perf.py::test_contact_preview_at_department_scale_and_checked_undo[pg]"
+RUNTIME_RETRY_DELAYS = (5, 10)  # 3 attempts; the same bounded backoff as the CI workflows' retry_install
+
+
+def download_runtime(url, archive):
+    """Download one pinned archive, retrying only a transient network, HTTP 429 or 5xx failure."""
+    for attempt, delay in enumerate((*RUNTIME_RETRY_DELAYS, None), 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as source, archive.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            return
+        except (urllib.error.URLError, ConnectionError, TimeoutError, http.client.IncompleteRead) as error:
+            archive.unlink(missing_ok=True)
+            if delay is None or isinstance(error, urllib.error.HTTPError) and error.code != 429 and error.code < 500:
+                raise
+            print(f"::warning::Runtime download attempt {attempt} failed ({error}); retrying", file=sys.stderr)
+            time.sleep(delay)
 
 
 def install_runtime(tool, pin, directory):
@@ -29,8 +48,7 @@ def install_runtime(tool, pin, directory):
     archives.mkdir(parents=True, exist_ok=True)
     archive = archives / (pin["sha256"] + ".tar")
     if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != pin["sha256"]:
-        with urllib.request.urlopen(pin["url"], timeout=60) as source, archive.open("wb") as output:
-            shutil.copyfileobj(source, output)
+        download_runtime(pin["url"], archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != pin["sha256"]:
         raise ValueError("Runtime archive differs from its hash lock")
     destination = directory / ("runtime-" + tool + "-" + pin["sha256"])
