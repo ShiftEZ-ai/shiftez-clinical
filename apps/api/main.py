@@ -187,6 +187,13 @@ def create_app(settings: Settings | None = None, engine=None):
     oidc_browser_cookie = "__Host-rota_oidc_browser" if secure else "rota_oidc_browser"
     oidc_reauth_cookie = "__Host-rota_oidc_reauthenticate" if secure else "rota_oidc_reauthenticate"
     oidc_logout_cookie = "__Host-rota_oidc_logout" if secure else "rota_oidc_logout"
+    # Host-bound names come first and win when present. ponytail: the legacy twins (same value) keep pre-Stage-A tabs,
+    # sign-ins started before the switch and a rollback to Stage A lossless (issue 2977). Until they go, a cookie planted
+    # by a sibling host can still steer pre-Stage-A tabs and flows without a host return cookie, as before the switch.
+    # Stage C drops the legacy entries once pre-Stage-A bundles can be shown drained (needs a client build signal).
+    csrf_cookies = ("__Host-rota_csrf", "rota_csrf") if secure else ("rota_csrf",)
+    oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
+        ("rota_oidc_return", "/auth"),)
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
@@ -265,18 +272,25 @@ def create_app(settings: Settings | None = None, engine=None):
             with transaction(engine) as db:
                 actor_for(request, db, write=csrf)
 
-    def expire_host_csrf(response):
-        if secure:
-            response.delete_cookie("__Host-rota_csrf", path="/", secure=True, httponly=False, samesite="lax")
-
     def install_cookies(response, values, max_age=None):
         if max_age is None:
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
         options = {"secure": secure, "samesite": "lax", "path": "/", "max_age": max_age}
         response.set_cookie(cookie_name, values["token"], httponly=True, **options)
-        response.set_cookie("rota_csrf", values["csrf"], httponly=False, **options)
-        # On rollback, a stale host cookie would take precedence over the renewed legacy proof.
-        expire_host_csrf(response)
+        for name in csrf_cookies:
+            response.set_cookie(name, values["csrf"], httponly=False, **options)
+
+    def oidc_return_route(request):
+        # A present but invalid host cookie fails closed instead of falling back to a cookie another host can plant.
+        present = [name for name, _ in oidc_return_cookies if name in request.cookies]
+        return oidc.return_route(request.cookies[present[0]]) if present else ""
+
+    def set_oidc_return(response, route):
+        for name, path in oidc_return_cookies:
+            if route:
+                response.set_cookie(name, route, httponly=True, secure=secure, samesite="lax", path=path, max_age=300)
+            else:
+                response.delete_cookie(name, path=path, secure=secure, httponly=True, samesite="lax")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -716,10 +730,10 @@ def create_app(settings: Settings | None = None, engine=None):
         end_session_url = oidc.logout_url(configured, "oidc", state) if institutional else None
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
         response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_csrf", path="/", secure=secure, samesite="lax")
-        expire_host_csrf(response)
+        for name in csrf_cookies:
+            response.delete_cookie(name, path="/", secure=secure, samesite="lax")
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         if institutional:
             # A late sign-in response must never undo explicit sign-out: subsequent sign-ins keep requiring fresh auth.
             response.set_cookie(oidc_reauth_cookie, "yes", path="/", secure=secure,
@@ -808,8 +822,8 @@ def create_app(settings: Settings | None = None, engine=None):
         response.set_cookie(oidc_browser_cookie, browser, httponly=True, secure=secure, samesite="lax", path="/", max_age=300)
         response.delete_cookie("rota_oidc_browser", path="/auth", secure=secure, httponly=True, samesite="lax")
         # The page the person was on (an in-app address, "#schedule/week"), so sign-in returns there like the built-in one.
-        if oidc.return_route(next):
-            response.set_cookie("rota_oidc_return", next, httponly=True, secure=secure, samesite="lax", path="/auth", max_age=300)
+        # A flow without one must not inherit an earlier flow's destination.
+        set_oidc_return(response, oidc.return_route(next))
         return response
 
     @app.get("/auth/callback")
@@ -876,13 +890,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
-            response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+            set_oidc_return(response, "")
             return response
         if values.get("department_required"):
             return RedirectResponse("/?" + urlencode({"signin_choice": state}), status_code=303)
-        response = RedirectResponse("/" + oidc.return_route(request.cookies.get("rota_oidc_return", "")), status_code=303)
+        response = RedirectResponse("/" + oidc_return_route(request), status_code=303)
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
@@ -907,9 +921,9 @@ def create_app(settings: Settings | None = None, engine=None):
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})
         response = JSONResponse(s.OIDCDepartmentSession(expires_at=values['expires_at'],
             display_name=values['display_name'],
-            return_to="/" + oidc.return_route(request.cookies.get("rota_oidc_return", ""))).model_dump(mode="json"))
+            return_to="/" + oidc_return_route(request)).model_dump(mode="json"))
         install_cookies(response, values)
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.post("/auth/oidc/cancel")
@@ -920,7 +934,7 @@ def create_app(settings: Settings | None = None, engine=None):
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
-        response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
+        set_oidc_return(response, "")
         return response
 
     @app.get("/api/me")
@@ -1940,6 +1954,14 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("catalogue_preview_recapture", extra={"correlation_id": request.state.correlation_id})
             prepared = prepare()
         return evaluate_preview(build_preview(engine, prepared))
+
+    @app.get("/api/rules/duty-staffing-proposals")
+    def duty_staffing_proposals(request: Request, duty_type_id: s.ID | None = None):
+        from .services import duty_staffing
+
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {"proposals": duty_staffing.pending(db, actor, duty_type_id)}
 
     @app.get("/api/catalogues/{kind}/{object_id}/history")
     def catalogue_history(kind: str, object_id: str, request: Request):
@@ -4406,7 +4428,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        masked = audit_log.displayed_reason(db, actor, e)
+        query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -4741,7 +4763,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
             return {"status": "committed", "result": receipt_result(receipt.command_kind, receipt.result,
-                                                                  db=db, actor=actor, settings=settings)}
+                                                                  db=db, actor=actor, settings=settings, receipt=receipt)}
 
     @app.get("/api/contracts")
     def contracts(request: Request):

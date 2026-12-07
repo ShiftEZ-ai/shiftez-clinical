@@ -656,6 +656,9 @@ def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h
         page.reload(); settled(page)
         dialog, _ = open_export(page)
         preset(page, dialog, 'Export quality history').click()
+        # Choosing a preset preserves the current Format (Print / PDF); switching to Image (PNG) shows its saved quality.
+        expect(dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True)).to_have_attribute('aria-checked', 'true')
+        format_as(dialog, 'Image (PNG)')
         expect(dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[300], exact=True)).to_have_attribute('aria-checked', 'true')
         dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=PRINT_IMAGE_DPI[PRINT_IMAGE_DPI_DEFAULT], exact=True).click()
         dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
@@ -890,10 +893,21 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
         # once CI has measured it at this scale.
         assert 1 <= count <= 6, count
         dialog.get_by_label('Scale', exact=True).select_option('fit_page')
-        expect(pages).to_have_count(1)
+        # Readability floor (default 0.8): Fit on one page never shrinks below the floor; a department-scale week on A4
+        # splits cleanly across readable pages and explains why with an A3 suggestion.
+        expect(dialog.get_by_role('status')).to_contain_text(re.compile(r"Doesn't fit on one page at a readable size: \d+ pages"))
+        expect(dialog.get_by_role('status')).to_contain_text('Try A3 paper.')
+        fit_count = pages.count()
+        assert 2 <= fit_count <= 6, fit_count
         zoom = float(preview.locator('.export-body').first.evaluate("b=>getComputedStyle(b).zoom||'1'"))
+        assert zoom >= 0.8 - 1e-3, zoom
         record_property('print_fit_zoom', zoom)
         print(f'print_fit_zoom={zoom:.2f}')
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        expect(dialog.get_by_role('status')).to_contain_text('A3 landscape')
+        expect(dialog.get_by_role('status')).not_to_contain_text('Try A3 paper.')
+        a3_zoom = float(preview.locator('.export-body').first.evaluate("b=>getComputedStyle(b).zoom||'1'"))
+        assert a3_zoom >= 0.8 - 1e-3, a3_zoom
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         context.close()

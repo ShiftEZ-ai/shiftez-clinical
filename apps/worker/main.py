@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles
-from apps.api.services import generation_sequence
+from apps.api.services import generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
@@ -43,8 +43,8 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, admissible_queued_clauses,
-                                         expired_lease)
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expired_lease,
+                                         queued_job_admission)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.validation import evaluate
@@ -155,13 +155,15 @@ def wish_line(db, publication, identity, outcomes_by_person=None):
     return f" Your preferences: {', '.join(words)}. Open Requests for each one."
 
 
-def describe(db, event, publication, identity, *, wishes=None, rota_label=None):
+def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
         return "Rule proposal or decision", "Open Rules to review the current version."
     if event.kind == "bulk_review":
         return "Bulk changes need an independent reviewer", "Open Bulk editor to review the pending changes."
+    if event.kind == published_cover_alerts.KIND:
+        return published_cover_alerts.describe(cover_duty)
     if event.kind == "generation_finished":
         title = {
             'complete': 'Auto-schedule result ready',
@@ -333,6 +335,8 @@ def swaps_summary(publication, assignment_id):
 
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
+    if event.kind == published_cover_alerts.KIND:
+        return {iid for iid, held in roles.items() if 'coordinator' in held and (identities is None or iid in identities)}
     if event.kind == "bulk_review":
         from apps.api.services.bulk_staged import reviewers
         row = db.get(m.BulkStaged, event.payload.get("staged_id"))
@@ -409,7 +413,7 @@ def publication_labels(db, publication):
     return {swap.proposer_person_id, swap.recipient_person_id}, named, neutral_rota_name(workspace.name)
 
 
-def deliver_notifications(db, event, *, roles=None, identities=None):
+def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=None):
     from apps.api.services import notification_audience
     if event.kind == "event":
         from apps.api.services import event_delivery
@@ -431,7 +435,8 @@ def deliver_notifications(db, event, *, roles=None, identities=None):
     publication = db.get(m.Publication, event.payload.get("publication_id")) if event.kind == "publication" else None
     targets = recipients_of(db, event, publication, roles, identities)
     if publication is None:
-        targets = notification_audience.filter_recipients(db, event, targets, identities)
+        targets = notification_audience.filter_recipients(db, event, targets, identities,
+            live_publication_id=cover_duty.publication_id if cover_duty is not None else None)
     if event.kind != "feedback":
         targets.discard(event.payload.get("actor_id"))
     done = set(db.scalars(select(m.Notification.identity_id).where(m.Notification.outbox_id == event.id)))
@@ -444,7 +449,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None):
         if labels:
             swap_people, named, neutral = labels
             label = named if may_name_swap(roles.get(identity_id, ()), identity.person_id if identity else None, swap_people) else neutral
-        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label)
+        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty)
         db.add(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
             **({"source_kind": "department_content", "source_id": content.id} if content is not None else {})))
     db.flush()
@@ -452,31 +457,47 @@ def deliver_notifications(db, event, *, roles=None, identities=None):
 
 def dispatch_pending(engine):
     from apps.api.services import announcements, events
+    from . import cover_alerts
+    limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     with transaction(engine) as db:
+        checks = cover_alerts.due_checks(db, m.now(), limit)
         due = db.scalar(select(m.Outbox.id).where(
             m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
             m.Outbox.payload['audience_pending'].as_boolean().is_not(True),
             m.Outbox.next_attempt_at <= m.now()).limit(1))
-        if not due and not announcements.reconcile(db, pending_only=True) and not events.reconcile(db, pending_only=True):
+        if not (checks or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
             return set()
+    if checks:
+        return retry_write(engine, lambda db: dispatch_batch(db, limit, cover_checks=checks))
     return retry_write(engine, dispatch_batch)
 
 
-def dispatch_batch(db, limit=None):
+def dispatch_batch(db, limit=None, *, cover_checks=()):
     """One bounded transaction, retaining per-event savepoints and retry evidence."""
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     require_current_schema(db)
     from apps.api.services import announcements, events as event_service
+    from . import cover_alerts
+    if cover_checks:
+        cover_alerts.enqueue(db, cover_checks)
     reconciled = announcements.reconcile(db)
     event_departments = event_service.reconcile(db)
     reconciled |= event_departments
     events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+    cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
         try:
+            cover_duty = cover_duties.get(event.id)
+            if isinstance(cover_duty, Exception):
+                raise cover_duty
+            if event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()):
+                event.state, event.last_error = 'superseded', None
+                event.revision += 1
+                continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:
                     deliver_notifications(db, event)
@@ -487,7 +508,7 @@ def dispatch_batch(db, limit=None):
                             m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
                         recipients[event.department_id] = (roles, identities)
                     roles, identities = recipients[event.department_id]
-                    deliver_notifications(db, event, roles=roles, identities=identities)
+                    deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)
                 from apps.api.services import pwa
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)
@@ -947,8 +968,7 @@ def job_available(db, *, recovering_worker=None, kinds=None):
     if db.scalar(select(m.Job.id).where(enabled, m.Job.status == 'running', lost).limit(1)) is not None:
         return True
     return db.scalar(select(m.Job.id).where(
-        enabled, m.Job.status == 'queued', generation_sequence.ready_to_lease(),
-        *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS)).limit(1)) is not None
+        enabled, queued_job_admission(now, settings), generation_sequence.ready_to_lease()).limit(1)) is not None
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1075,9 +1095,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             clear_clash_candidate_evidence(db, old)
         old.revision += 1
         queue_generation_outcome(db, old)
-    # Count paused features and other departments until their leases expire, under the same lock as the claim.
-    queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease(),
-                                 *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS))
+    # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
+    # Count paused features and other departments until their leases expire.
+    queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
@@ -2690,8 +2710,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if time.monotonic() - started >= settings.worker_email_budget_seconds:
                 break
             # External I/O locks only this recipient/sender; another job is considered before the next bounded pass.
-            with transaction(engine) as db:
-                changed = email_delivery.dispatch(db, settings, limit=1, department_id=department_id)
+            changed = email_delivery.dispatch_one(engine, settings, department_id)
             dispatched += 1
             email_departments |= changed
             heartbeat(engine)
@@ -2885,13 +2904,18 @@ def main():
     job_wake = wakes = threading.Event()
     short_lanes = []
     if not args.once and not args.push_only:
-        lane_wake, check_wake = threading.Event(), threading.Event()
-        wakes = SimpleNamespace(set=lambda: (job_wake.set(), lane_wake.set(), check_wake.set()))
+        # One check lane per check slot, so with three or more interactive slots checks such as two drafts' proofs
+        # run side by side while a long solve holds the main loop. The claim's admission still bounds all short lanes.
+        lane_wake = threading.Event()
+        check_wakes = [threading.Event() for _ in range(check_slot_limit(settings))]
+        lane_wakes = (job_wake, lane_wake, *check_wakes)
+        wakes = SimpleNamespace(set=lambda: [wake.set() for wake in lane_wakes])
         short_lanes = [
             threading.Thread(target=interactive_loop, args=(engine, settings, stopped, lane_wake),
                              name='interactive-lane', daemon=True),
-            threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
-                             name='check-lane', daemon=True),
+            *(threading.Thread(target=interactive_loop, args=(engine, settings, stopped, check_wake, CHECK_KINDS),
+                               name=f'check-lane-{index}', daemon=True)
+              for index, check_wake in enumerate(check_wakes, 1)),
         ]
     notification_thread = None
     if (not args.once and getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql'):
@@ -2970,6 +2994,7 @@ def main():
         if notification_thread is not None:
             notification_thread.join(timeout=2)
         stopped.set()
+        wakes.set()  # idle lanes leave their poll wait now rather than one poll later
         if extraction.ident is not None:
             extraction.join(timeout=1)
         for lane_thread in short_lanes:

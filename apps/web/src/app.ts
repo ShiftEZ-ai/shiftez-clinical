@@ -8,6 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
+import {dutyStaffingReviews} from './duty_staffing.js';
 import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
@@ -54,7 +55,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -100,6 +101,7 @@ import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_che
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise} from './notifications.js';
+import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -109,13 +111,13 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse} from './generated.js';
+import type {CalendarFeedChangeInput,CalendarFeedSettingsInput,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
+import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -556,7 +558,7 @@ class TickedSet extends Set<string>{
   override delete(v:string){const had=super.delete(v);if(had)this.#note();return had;}
   override clear(){if(this.size){super.clear();this.#note();}}
 }
-let selected:Set<string>=new TickedSet(()=>selectTicked([...selected])),renderSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
+let selected:Set<string>=new TickedSet(()=>selectTicked([...selected])),renderSerial=0,renderedSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
 // On a phone (phone scope, maintenance): Home, the published Schedule (your duties; no planning), Requests (ask, decide), the
 // Inbox and approvals open for every account that may open them; `phone` below is the one place that decides. Every
 // other page (planning, Configuration, Rules…) is for a desktop.
@@ -746,8 +748,8 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
-  autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;
-  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
+  autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
+  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
@@ -2196,7 +2198,8 @@ async function drawPage(live=false,readsBefore?:number){
       const source=!routeParts.length&&!routeQuery.has('exception')&&ruleCatalogueOn()?find('policies',routeQuery.get('source')||''):undefined;
       const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
       if(entry){routeQuery.delete('source');return navigate(`rules/${encodeURIComponent(entry.id)}`);}
-      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>{leaveCheck=dirty;},whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,openRule:p=>{void openRuleSource(p.id);},openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
+      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,openTag,navigate,setLeave:dirty=>{leaveCheck=dirty;},whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
+        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else await rulesPage(t);
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
@@ -2229,7 +2232,7 @@ async function drawPage(live=false,readsBefore?:number){
   if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){if(savedMeanwhile)void refresh(true);if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
     document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
     leaveCheck=frameShown.leave;main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
+  if(serial===renderSerial){renderedSerial=serial;pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
@@ -2486,6 +2489,13 @@ const heldCheck=(id:string)=>{const row=checkRows.get(id);return row?{...row,res
 /** Terminal validation jobs whose compact delta was just applied; their paired
  * workspace pulse must not start a second refresh. */
 const checkSettled=new Map<string,number>();
+/** Activity counters seen on worker completion pulses while their job was still awaited (promoted to seenActivity only once settled). */
+const checkActivities=new Map<string,number>();
+const noteCheckActivity=(id:string,activity?:number)=>{if(typeof activity!=='number')return;
+  checkActivities.set(id,Math.max(checkActivities.get(id)??0,activity));
+  while(checkActivities.size>16)checkActivities.delete(checkActivities.keys().next().value!);};
+const adoptCheckActivity=(id?:string|null)=>{if(!id)return;const a=checkActivities.get(id);checkActivities.delete(id);
+  if(typeof a==='number'&&seenActivity!==null&&a>seenActivity)seenActivity=a;};
 /** The rota checks this page saw end (their last status row, by job id; the latest 16, in memory). A job list read before
  *  the end still lists such a check as queued: it is never joined again (autoCheck) nor offered Cancel, and every list the
  *  Auto-schedule panel draws, the kept one included, shows it as it ended (withEnded). */
@@ -2505,9 +2515,24 @@ const checkStopFor=(w:Row)=>checkStop?.rota===w.id&&checkStop.revision===Number(
 /** A rota check runs as a validation job when a worker is serving jobs (maintenance): Cancel then stops it on the server
  *  (job.cancel, audited) and the saved results stay as they were. Without a worker the check is the synchronous
  *  workspace.validate, which cannot be cancelled, so no Cancel is offered. */
-let checkJob:{id:string;key:string;status:string;since:number;w:Row}|null=null;
+let checkJob:{id:string;key:string;status:string;since:number;w:Row;activity?:number}|null=null;
 /** The check in hand is the synchronous one (no job): this page's own request is the check, so it is running. */
-let checkSync=false;
+let checkSync=false,checkExplicit=false;
+/** Reconciles client check state when a fresh read already carries a current, complete server check for this draft. */
+function clearSettledCheck(id:string,revision:number){
+  const prefix=id+':',revPrefix=`${id}:${revision}:`;
+  if(checkExplicit&&checkJob?.key.startsWith(revPrefix)&&!checksEnded.has(checkJob.id))return;
+  if(autoCheckKey.startsWith(prefix)){autoChecking=false;autoCheckKey='';checkSync=false;checkExplicit=false;}
+  if(checkJob?.key.startsWith(prefix)){
+    const job=checkJob;checkJob=null;window.clearTimeout(checkDueTimer);
+    noteCheckActivity(job.id,job.activity);adoptCheckActivity(job.id);
+    checkGone=job.id;checkWake(job.id);
+  }
+  if(checkCancelled.startsWith(prefix))checkCancelled='';
+  if(checkUnstarted.startsWith(prefix))checkUnstarted='';
+  if(checkStop?.rota===id&&checkStop.revision<=revision)checkStop=null;
+  if(lastJobs?.id===id&&((lastJobs.jobs.jobs||[]) as Row[]).some(j=>j.kind==='validation'&&['queued','running'].includes(j.status)))lastJobs=null;
+}
 /** The one automatic fallback (rule_check_api.ts checkTakeover). `checkTaken`: the jobs and rota versions already taken
  *  over, so it happens once and never loops; `checkOwn`: the take-over in hand; `checkGone`: the job it stopped watching;
  *  `checkUnstarted`: the rota version whose take-over failed too ("Check hasn't started · Check again"). */
@@ -2611,8 +2636,9 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
 class CheckJobStopped extends ApiError{constructor(job:Row,details?:unknown){super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);}}
 async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
   await probeWorkers();
-  if(existing){checkStoppable(existing,key,w);const last=await waitCheck(existing,key);if(checkJob?.id===existing.id)checkJob=null;
-    return last&&checkEnded(last,w,key);}
+  if(existing){checkStoppable(existing,key,w);
+    try{const last=await waitCheck(existing,key);return last&&checkEnded(last,w,key);}
+    finally{if(checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
   // maintenance: a provisional check (scope command_changes) means the server already queued the complete check for a live
   // worker; join that job (job.create coalesces) instead of a second, synchronous whole-rota check.
   if(!workersKnown()&&!serverChecking(w.validation)){checkSync=true;sayCheck();await command('workspace.validate',{reason:'Automatic rota check',automatic:true},w.id,w.revision);return null;}
@@ -2622,8 +2648,8 @@ async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
     .catch(e=>{if(e instanceof ApiError&&e.code==='STALE_REVISION')return {job:null};throw e;})).job;
   if(!job)return null;
   checkStoppable(job,key,w);if(checkCancelled===key){void stopJob(job.id);return null;}
-  const last=await waitCheck(job,key);if(!last)return null;if(checkJob?.id===job.id)checkJob=null;
-  return checkEnded(last,w,key);
+  try{const last=await waitCheck(job,key);if(!last)return null;return checkEnded(last,w,key);}
+  finally{if(checkJob?.id===job.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}
 }
 /** The joined job ended. Set aside by someone else (their Cancel, or a take-over from another page on this rota): the
  *  rota's check is read first, and only one that is not current stopped (rule_check_api.ts checkEndedStopped, DL-024).
@@ -2736,33 +2762,42 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   if(w.archived_at||w.status!=='draft')return;
   // The save response and the first full read can carry different fingerprints for the same pending revision.
   const key=`${w.id}:${w.revision}:${pending?'pending':data.current_fingerprint}`;
-  if(existing&&checksEnded.has(String(existing.id)))return;  // a list read before it ended: it is over, not joined again
+  if(existing&&(checksEnded.has(String(existing.id))||checkGone===String(existing.id)||checkTaken.has(String(existing.id))||checkUnstarted===key||checkCancelled===key))return;  // ended, set aside, or already failed take-over: not joined again
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
   if(existing?(autoChecking||checkJob?.id===existing.id):autoCheckKey===key)return;
   // #1436: one clock, from the moment the rota went out of date (the server's stale_since), not from this page's start.
-  autoCheckKey=key;autoChecking=true;checkStarted=Date.parse(w.validation?.stale_since)||(existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
+  if(!existing&&checkJob&&checkJob.key!==key){window.clearTimeout(checkDueTimer);checkJob=null;}
+  autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
+  checkStarted=Date.parse(w.validation?.stale_since)||(existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
   checkSync=!existing&&!workersKnown()&&!serverChecking(w.validation);  // runCheck's own choice, known before the footer draws
+  // Superseded by a newer edit's check, another rota, or a fresh complete read that already cleared this check.
+  const superseded=()=>autoCheckKey!==key;
   // Show the result without disturbing someone mid-task: wait while a dialog is open or a field has focus.
-  const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me||checkViewDraft()!==w.id)return;
+  const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
     // waits for someone mid-task.
     // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
     // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
-    if(job)forgetReads(new Set());
+    if(job||clearedBefore!==undefined)forgetReads(new Set());
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
     const patched=job&&applyCheckDelta(scheduleCache.drafts.get(w.id),job);
-    if(job?.id)checkSettled.set(String(job.id),Date.now());
+    const jobId=job?.id?String(job.id):undefined;
+    if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}else forgetSchedule();
+    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}
+    else if(checkViewDraft()===w.id)forgetSchedule();
+    else{scheduleCache.drafts.delete(w.id);forgetWholeRead(w.id);}
     // Either way, never join a read begun before the check landed (kept replies are marked outdated above).
     readAfresh();
-    // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
-    const landed=renderSerial;
-    const show=()=>{if(!me||checkViewDraft()!==w.id||renderSerial!==landed&&!redrawOwed)return;
+    if(checkViewDraft()!==w.id)return;
+    // Only a render that actually mounted after this check landed (and left no checking footer) supersedes the redraw.
+    const settled=renderSerial;
+    const show=()=>{if(!me||checkViewDraft()!==w.id)return;
+      if(renderedSerial>settled&&!redrawOwed&&!refreshFailed&&!document.querySelector('.app-footer [data-check-line]')){adoptCheckActivity(jobId);return;}
       // Working in a session panel counts too: a redraw would rebuild it under the person.
       // The rota's Workload targets dock is not busy: its refresh redraws only the targets. Nor is the Fix list panel: it is
       // drawn again in place with the checked counts, keeping the focus where it was (drawFixPanel), so the footer, the
@@ -2770,17 +2805,19 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
-      void redraw();};
-    if(clearedBefore===undefined)show();else void sayChecked(data,clearedBefore,()=>autoCheckKey===key).then(show,show);
+      void redraw().then(()=>{
+        if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
+        else if(renderedSerial<=settled&&transientRead(drawFailure?.cause))redrawOwed=true;
+      });};
+    // Redraw immediately instead of blocking the footer behind sayChecked's Fix list read (which can drop or stall).
+    show();
+    if(clearedBefore!==undefined)void sayChecked(data,clearedBefore,()=>!autoCheckKey||autoCheckKey===key);
     void loadNavBadges(true,['workspace.validate']);};
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
   if(existing){checkStoppable(existing,key,w);void redraw();}  // the footer shows it now, not at the next draw
-  // Superseded by a newer edit's check on this rota (autoCheckKey moved on): this one's result is dropped, never drawn,
-  // and the checking state stays the newer check's.
-  const superseded=()=>autoCheckKey!==key&&autoCheckKey.startsWith(w.id+':');
-  void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;keepCheckRow(job);
-    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;autoChecking=false;
+  void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;keepCheckRow(job);
+    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;
     // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
     if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
@@ -2914,6 +2951,7 @@ function baselineSettingValue(field:string,value:unknown):Child{
       if(key.endsWith('_percent'))return `${value}%`;
       if(key==='scoring.wish_debt_cap')return `${value}×`;
     }
+    if(field==='display_settings.print_min_scale'&&typeof value==='number')return `${Math.round(value*100)}%`;
   }
   if(typeof value==='string'){
     if(field==='display_settings.names_default')return nameModeLabels[value as NameMode]??value;
@@ -3222,7 +3260,10 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
-  if(draft&&draftData&&(!checkCurrent||serverChecking(w!.validation)))autoCheck(draftData);
+  if(draft&&draftData){
+    if(!checkCurrent||serverChecking(w!.validation))autoCheck(draftData);
+    else clearSettledCheck(w!.id,Number(w!.revision));
+  }
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
   // Add session starts on the first day in view that is in the rota, not the rota's first day (LIVE-37).
@@ -3424,7 +3465,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       if(refused)validate.setAttribute('aria-describedby',CHECK_STOPPED_WHY);}  // DL-007: a disabled control says why (the line above the grid)
     else if(cancelled){validate.classList.replace('warn','neutral');validate.lastElementChild!.textContent='Not checked';}
     // A recheck keeps the last counts with a spinner (R1: counts never blank) beside its elapsed time and Cancel (B7).
-    const checking=autoChecking&&draft&&(!fresh||!!checkJob||serverChecking(w.validation))&&!stalled,longCheck=checkLine;
+    const activeJob=checkJob?.key.startsWith(w.id+':')?checkJob:null;
+    const checking=autoChecking&&draft&&(!fresh||!!activeJob||serverChecking(w.validation))&&!stalled,longCheck=checkLine;
     // maintenance: a stored check that covers only the last edit (someone's, its complete check queued with the workers) is
     // said to be checking, in the editor's words, with its counts kept, never shown as current; this page runs no check.
     // D-062 + Master 10 Nov: the scope only says a job exists to look at; the words are that job's own status, read
@@ -4195,7 +4237,7 @@ function exportView(){
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
   const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
-  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days}});
+  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws});
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
   // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
@@ -4221,8 +4263,11 @@ function exportView(){
   // The saved view on screen keeps the print settings last used from it, when this person can change it.
   const onScreen=plannerMemo?.views.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
   const onScreenDays=asked();
+  const deptMinScale=(()=>{const d=me!.department as Row,v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
+    return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
   exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name,weekdays:v.definition.planner?.weekdays??null})),weekdays:viewDays.weekdays,
     days:[onScreenDays[0],onScreenDays.at(-1)!],rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
+    minScale:deptMinScale,weekStart:viewDays.week_start??ws,
     publishedSheet:printSheet,kept:onScreen?.definition.print,
     keep:own&&(print=>{const now=plannerMemo?.views.find(v=>v.id===own.id);
       if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
@@ -5264,9 +5309,10 @@ async function fixPage(target:HTMLElement,id:string){
   let closureReadError:unknown;
   const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(e=>{closureReadError=e;return scheduleCache.drafts.get(id)||null;})]);
   if(mySerial!==renderSerial)return;
-  if(data?.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)
-      &&editableDraft(data.workspace,me!.identity_id)&&serverChecking(data.workspace.validation)){
-    workspaceId=id;autoCheck(data);}
+  if(data?.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)&&editableDraft(data.workspace,me!.identity_id)){
+    if(serverChecking(data.workspace.validation)){workspaceId=id;autoCheck(data);}
+    else if(data.workspace.validation_current===true)clearSettledCheck(id,Number(data.workspace.revision));
+  }
   const day=String(data?.workspace.starts_on||departmentToday());
   // A saved view is a scheduling group (R2): people by rank, programme or tag, as the person is on the rota's first day.
   const facts=(kind:string,key:string)=>{const by=new Map<string,string[]>();for(const m of rows(kind))if(activeOn(m,day))by.set(m.person_id,[...(by.get(m.person_id)||[]),String(m[key])]);return by;};
@@ -5639,6 +5685,7 @@ function plannerScroll(){
   return ()=>{
     if(!view||key()!==view)return;
     const nodes=at().slice(0,kept.length),positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
+    const pending=new Set(nodes);
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
     let runs=0,measuring=false,owed=false;
     const geometry=(event:Event)=>{
@@ -5676,7 +5723,8 @@ function plannerScroll(){
         // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
         if(!afterMeasure)read();
         // A CSSOM write can abort native motion on both axes, even if it only restores the omitted one.
-        if(motion)return;
+        // After a fit, record the seen offsets so a clamp is not read as a new scroll intent later.
+        if(motion){if(afterMeasure){top.seen=node.scrollTop;left.seen=node.scrollLeft;}return;}
         if(node.scrollTop!==top.wanted||node.scrollLeft!==left.wanted){
           // Restoration owns this write. Only a caller's move can replace the wanted offset.
           Reflect.apply(Element.prototype.scrollTo,node,[{top:top.wanted,left:left.wanted,behavior:'instant'}]);
@@ -5714,20 +5762,20 @@ function plannerScroll(){
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
-      const sizes=boxes.map(box=>observeSize(box,()=>{
+      const sizes=boxes.map(box=>observeSize(box,(_el,size)=>{
         if(key()!==view)return end();
-        put();settle();
+        put();if(size.width||size.height)pending.delete(node);if(!pending.size)settle();
       },read));
       return ()=>{motion=undefined;sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);};
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
-    host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
+    host?.setAttribute('data-placing-scroll','');if(!pending.size||typeof ResizeObserver==='undefined')settle();scrollKept={view,positions};
     const plainFit=plannerPutBack.fit;
     plannerPutBack.fit=measure=>{
       if(measuring){measure();return;}
       positions.forEach(position=>position.put());
       measuring=true;
-      try{measure();}finally{measuring=false;if(!signal.aborted)positions.forEach(position=>position.put(true));}
+      try{measure();}finally{measuring=false;if(!signal.aborted){positions.forEach(position=>position.put(true));if(!pending.size)settle();}}
     };
     plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());positions.clear();host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
   };
@@ -5968,12 +6016,32 @@ async function departmentSettingsPage(target:HTMLElement){
   const receiptWindow=field('Event receipt window · days','number',dept.event_receipt_window_days,{required:true,min:1,max:EVENT_HORIZON_MAX_DAYS,step:1});
   about(eventHorizon.wrap,eventHorizon.input,'Repeat events appear this many days ahead. The window advances daily.');
   about(receiptWindow.wrap,receiptWindow.input,'Daily checks prepare receipts this many days ahead. Delivery, reading and responses record receipts when needed.');
+  const alertHours=d.cover_alert_lead_hours??COVER_ALERT_LEAD_TIMES.default;
+  const coverAlerts=field('Cover alert lead times (hours)','text',alertHours.join(', '),{required:true});
+  const leadParts=()=>coverAlerts.input.value.split(',').map(value=>value.trim());
+  const leadHours=()=>leadParts().map(Number);
+  const {min_hours,max_hours,max_count}=COVER_ALERT_LEAD_TIMES;
+  about(coverAlerts.wrap,coverAlerts.input,
+    `Coordinators are alerted when a published duty is below mandatory cover. Separate hours with commas, for example ${COVER_ALERT_LEAD_TIMES.default.join(', ')}.`);
+  inlineCheck(coverAlerts,()=>{
+    if(!coverAlerts.input.value.trim())return 'Enter at least one lead time.';
+    const values=leadHours();
+    if(values.length>max_count)return `Enter up to ${max_count} lead times.`;
+    if(leadParts().some((part,index)=>!/^\d+$/.test(part)||values[index]<min_hours||values[index]>max_hours))
+      return `Enter whole hours from ${min_hours} to ${max_hours}, separated by commas.`;
+    return new Set(values).size!==values.length?'Use each lead time once.':'';
+  });
   // Announcements: when a notice that starts on a later day reaches inboxes, and automatic reminders to whoever has not read
   // (or, when required, acknowledged) it. Blank days means no automatic reminders; the interval also spaces manual ones.
   const sendTime=field('Announcements reach inboxes at','time',d.announcement_send_time||'07:00',{required:true});
   about(sendTime.wrap,sendTime.input,'For announcements that start on a later day, in the scheduling timezone.');
   const reminderDays=field('Remind people who have not read after (days)','number',d.announcement_auto_reminder_days??'',{min:1,step:1,placeholder:'No automatic reminders'});
   const reminderGap=field('Hours between reminders','number',d.announcement_reminder_interval_hours??24,{required:true,min:1,step:1});
+  const minScaleNow=(()=>{const v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
+    return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
+  const minScalePctNow=Math.round(minScaleNow*100);
+  const printMinScale=field('Minimum print scale (%)','number',minScalePctNow,{required:true,min:Math.round(PRINT_MIN_SCALE_LIMITS.minimum*100),max:Math.round(PRINT_MIN_SCALE_LIMITS.maximum*100),step:1});
+  about(printMinScale.wrap,printMinScale.input,'Smallest readable size when Fit on one page shrinks a schedule. Schedules wider or taller than one page split across pages instead.');
   // The setting can raise the safety retirement minimum, which also applies at the default of one.
   const retireApprovals=field('Approvals to retire or restore a rule','number',d.policy_retire_approvals_required??1,{required:true,min:1,max:MAX_APPROVALS_REQUIRED,step:1});
   retireApprovals.input.setAttribute('aria-describedby','safety-retirement-minimum');
@@ -5981,11 +6049,12 @@ async function departmentSettingsPage(target:HTMLElement){
   // One form in tabs, the same layout as Auto-schedule & scoring (C-06): each tab a grid across the panel's width.
   const grid=(...children:Node[])=>el('div',{class:'form-grid'},...children);
   const panels:[string,string,HTMLElement][]=[
-    ['general','General',grid(departmentName.wrap,organisationName.wrap,timezone.wrap,weekStart.wrap,weekend.wrap,workCalendar.wrap,leave.wrap)],
+    ['general','General',grid(departmentName.wrap,organisationName.wrap,timezone.wrap,weekStart.wrap,weekend.wrap,workCalendar.wrap,leave.wrap,printMinScale.wrap)],
     ['swaps','Swaps',grid(swapKinds.wrap,openOffers.wrap,swapRoute.wrap,autoPrepare.wrap,autoPublish.wrap,swapWindow.wrap,swapCap.wrap)],
     ['announcements',TERMS.announcements,grid(sendTime.wrap,reminderDays.wrap,reminderGap.wrap)],
     ['governance','Governance',grid(retireApprovals.wrap)],
     ['advanced','Advanced',grid(scoreCheck.wrap,el('h3',{class:'span-all'},'Events'),eventHorizon.wrap,receiptWindow.wrap,
+      el('h3',{class:'span-all'},'Published cover'),coverAlerts.wrap,
       el('h3',{class:'span-all'},'Bulk changes'),...(bulkUnread?[el('div',{class:'span-all'},note(`${couldntLoad('the bulk limits')} ${bulkUnread} They keep their saved values; reload to change them.`,'warning'))]:[]),...bulkInputs.map(([,x])=>x.wrap))]];
   const sections=tabs('Department settings',panels.map(([key,label,panel])=>[key,label,()=>panel]),departmentTab,k=>{departmentTab=k;});
   const form=el('form',{class:'settings-form',novalidate:true},sections);
@@ -6001,7 +6070,9 @@ async function departmentSettingsPage(target:HTMLElement){
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
+      cover_alert_lead_hours:leadHours(),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
+      ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
       // Sent only when changed: saving another setting keeps the deployment's limits rather than copying them here.
       ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},deptBase.id,orgBase.revision),accessUnread?null:access);}
     catch(e){if(!stale.refused(e))throw e;}},'Save settings');},'primary',{disabled:true,why:TERMS.nothingChanged});
@@ -7708,7 +7779,8 @@ async function rulesPage(target:HTMLElement){
     canLookupRules()&&all.length?compact(button('Which rule applies?',()=>whichRuleDialog(),'secondary'),'search'):null,
     // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
     // collection, its approvals and Request exception.
-    compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield')));
+    compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
+    permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'):null));
   if(none&&!canPropose)target.append(empty('No rules yet','Coordinators add rules; they appear here for you to approve before they apply.',null,'rules'));
   else if(none){
     // First rules: the common ones one click away (each still goes through approval).
@@ -9971,7 +10043,8 @@ function noteRead(n:Row){return !!(n.read_at||n.acknowledged_at);}
 const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','teal','Feedback'],publication:['check','violet','Rota published'],review:['shield','indigo','Review'],
   bulk_review:['shield','indigo','Review'],returned:['shield','amber','Returned'],request:['leave','sky','Request'],availability:['leave','amber','Leave or absence'],swap:['swap','pink','Swap'],
   announcement:['bell','teal','Announcement'],self_approval:['shield','slate','Self-approval'],rule:['rules','indigo','Rule'],
-  generation_finished:['sparkle','teal',TERMS.autoSchedule]};
+  generation_finished:['sparkle','teal',TERMS.autoSchedule],
+  [COVER_ALERT_EVENT_ID]:['bell','amber',PWA_NOTIFICATION_EVENTS.find(event=>event.id===COVER_ALERT_EVENT_ID)!.label]};
 const noteKindOf=(n:Row)=>NOTE_KIND[n.kind]||['bell','slate','Other'] as [IconName,string,string];
 const ackNote=(n:Row)=>command('notification.ack',{reason:'Explicit acknowledgement by recipient'},n.id,n.revision);
 const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one request for the whole inbox
@@ -9983,6 +10056,11 @@ function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/600
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
   if(!noteRead(n))await ackNote(n).catch(()=>undefined);
+  if(n.kind===COVER_ALERT_EVENT_ID){
+    const current=await alertNotification(new URL('/n/'+n.id,location.origin));
+    if(current)openNoteTarget(current as Row);else navigate('inbox');
+    return;
+  }
   openNoteTarget(n);
 }
 /** Where a notification leads, through the router (and its unsaved-changes guard). An alert's tap opens it this way
@@ -9991,6 +10069,8 @@ function openNoteTarget(n:Row){
   const l=n.link||{};
   if(l.staged_id){void openStaged(String(l.staged_id)).catch(e=>{if(!sessionChanged(e))notify((e as Error).message,'error',undefined,e);});void loadNavBadges(true);return;}  // a change sent for independent review
   if(n.kind==='generation_finished'&&l.workspace_id)void rotaMeta(l.workspace_id).then(d=>openPaletteRota(d.workspace,true)).catch(reportError);
+  else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
+    navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate('schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');
@@ -10316,22 +10396,35 @@ async function operationsPage(target:HTMLElement){
   // Health at a glance: tiles coloured by state, one queue grid, and the measurement notes on demand.
   const age=(v:number|null)=>v===null?'None':duration(v);
   const tile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
+  const slots=m.worker_slots as WorkerSlotUsage|undefined;
+  const slotTile=(s:WorkerSlotUsage)=>{
+    const inUse=s.department_interactive_in_use+s.department_long_solve_in_use;
+    const limit=s.interactive_limit+s.long_solve_limit;
+    const full=(s.interactive_limit>0&&s.department_interactive_in_use>=s.interactive_limit)||(s.long_solve_limit>0&&s.department_long_solve_in_use>=s.long_solve_limit);
+    return tile('Worker slots',`${inUse}/${limit} in use`,full?'warn':'ok',`Short ${s.department_interactive_in_use}/${s.interactive_limit} · Long ${s.department_long_solve_in_use}/${s.long_solve_limit} · CPU cap ${s.cpu_cap}`);
+  };
   target.append(el('div',{class:'ov-stats ops-stats'},
     tile('Service',me?.deployment==='production'?'Production':'Test','ok',`Database ${data.database_backend} · notifications ${String(data.notification_channel).replaceAll('_',' ')}`),
     tile('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),m.worker_liveness==='running'?'ok':'warn',m.worker_liveness==='running'?plural(m.workers_running,'worker')+' checked in within a minute':m.worker_last_seen_age_seconds!=null?`Last seen ${Math.round(m.worker_last_seen_age_seconds/60)} min ago — notifications paused`:'No worker yet — notifications paused'),
+    ...(slots?[slotTile(slots)]:[]),
     tile('Notifications due',String(m.outbox_due_count),m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'Nothing waiting':`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),
     tile('Background jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':age(m.oldest_queued_job_age_seconds),m.expired_running_job_leases||m.running_jobs_without_lease_start?'err':'ok',m.expired_running_job_leases||m.running_jobs_without_lease_start?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'No stuck jobs'),
     tile('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds)+' ago',m.source_completeness==='unqualified'?'na':'ok',m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`)));
   const queues:[string,string][]=[['outbox_states','Notifications'],['job_states','Scheduling jobs'],['import_states','Imports']];
   const bad=new Set(['failed','retry','cancelled']);
   const measurements:HTMLButtonElement=iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
-    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds.'))),{label:'How these are measured'}),{class:'bare'});
+    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the shared worker limits.'))),{label:'How these are measured'}),{class:'bare'});
   // Only the states that hold something; a queue with nothing in it says so once.
   target.append(el('section',{class:'panel'},sectionHead('Queue observations',`Observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`,measurements),
     el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
       return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
         key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
           :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')])));}))));
+  const limits:WorkerSlotUsage|undefined=m.worker_slots;
+  if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
+    el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
+      el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
+      el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
   const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
   // The toolbar counts the events; only a list of several server pages says which part is shown.
   const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';
@@ -10712,9 +10805,11 @@ function listen(){
     sayLiveChanges(pulse);
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
-    streamResumed=streamLost&&pulse.changes===null;streamLost=false;
+    const resumed=streamLost&&pulse.changes===null;
+    streamResumed=resumed;streamLost=false;
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
     streamResumed=false;
+    if(resumed&&(refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]')))redrawOwed=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
@@ -10838,6 +10933,7 @@ async function onPulse(given?:Row){
     // A worker completion names its validation job on the workspace change.
     // The waiting check consumes that job's compact delta; do not spend a full
     // workspace refresh before the settle path applies it.
+    const awaitingCheck=rawChanges?.some(c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&!checkSettled.has(c.job_id)&&autoChecking&&checkJob?.id===c.job_id);
     const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&
       (checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id),moved);
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
@@ -10873,10 +10969,11 @@ async function onPulse(given?:Row){
     const adopt=()=>{me!.organisation.input_revision=pulse.input_revision;me!.organisation.availability_revision=pulse.availability_revision;};
     // Nothing on this page changed: no read at all, only the counts in the navigation those changes can move. An update
     // still waiting (a form open) takes these changes with it.
-    if(checkOnly){adopt();seenActivity=pulse.activity;}
+    const recordActivity=()=>{if(awaitingCheck)checkJob!.activity=pulse.activity;else seenActivity=pulse.activity;};
+    if(checkOnly){adopt();recordActivity();}
     else if(stale&&changes&&!rolesChanged&&!needed!.length){
       if(deferredPulse)hold(pulse);
-      else{adopt();seenActivity=pulse.activity;const scopes=new Set(changes.map(c=>c.scope));
+      else{adopt();recordActivity();const scopes=new Set(changes.map(c=>c.scope));
         // The Schedule's own edit: its check, once it lands, reads the counts (autoCheck settle), as the redraw did before.
         // Requests' own save already refreshed in place and updated its nav badge from counts.to_decide.
         if(!(ownPulse&&(view==='schedule'&&plannerMemo||view==='requests'))&&Object.values(BADGE_SOURCES).some(b=>b.live.some(s=>scopes.has(s))))void loadNavBadges(true,[],scopes);}}

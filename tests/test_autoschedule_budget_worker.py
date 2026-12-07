@@ -58,6 +58,28 @@ def saved_state(row):
     return {**state, **(row.resume_checkpoint or {})} if state is not None else None
 
 
+@pytest.mark.parametrize('solver_workers,expected', [(8, 2), (1, 1)])
+def test_native_generation_caps_cp_sat_workers(budget_h, monkeypatch, solver_workers, expected):
+    h = budget_h
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                       revision=workspace['revision'])['job']['id']
+    settings = replace(h.settings, worker_interactive_slots=2, worker_long_solve_slots=2, worker_cpu_cap=7)
+    engine = h.app.state.engine.execution_options(rota_write_settings=settings)
+    solve = cp_model.CpSolver.solve
+    worker_counts = []
+
+    def observe(solver, model, *args, **kwargs):
+        worker_counts.append(solver.parameters.num_workers)
+        return solve(solver, model, *args, **kwargs)
+
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', observe)
+    assert worker.process_one(engine, solver_workers=solver_workers)
+    with transaction(engine) as db:
+        assert db.get(m.Job, job_id).status == 'succeeded'
+    assert worker_counts and max(worker_counts) == expected
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_late_worker_checkpoint_preserves_cancelled_run_for_continue(budget_h, monkeypatch):
     h = budget_h

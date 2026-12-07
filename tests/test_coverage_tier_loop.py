@@ -96,6 +96,32 @@ def test_added_time_restarts_at_the_first_skipped_stage(h, monkeypatch, search_c
     assert result['validation']['valid'] and result['optimality_proven']
 
 
+def test_added_time_reopens_fill_stage_skipped_after_its_share_was_spent(h, monkeypatch, search_clock):
+    data = tier_loop_data(h)
+    data['generation_options']['fill_tier_time_share'] = 0.25
+    synthetic_fill_tiers(monkeypatch, 2)
+    first_fill, second_fill = 'fill:desired:synthetic-0', 'fill:desired:synthetic-1'
+    original = SolverControl.solve
+    extension, closed = {}, []
+
+    def solve(control, solver, model, tier):
+        status = original(control, solver, model, tier)
+        if tier is not None and control.context['objective_names'][tier] == first_fill:
+            search_clock[0] += 3  # The first stage proves its optimum after spending the whole fill share.
+        return status
+
+    def close_search(extension_after, spent):
+        closed.append((extension_after, spent))
+        extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 12, search_control=lambda: extension, close_search=close_search)
+    rows = {row['name']: row for row in result['objectives']}
+    assert closed, 'The skipped fill stage never asked for added time'
+    assert all(rows[name]['search_status'] == 'OPTIMAL' for name in (first_fill, second_fill, 'weighted'))
+    assert result['validation']['valid']
+
+
 @pytest.mark.parametrize('extend', [False, True])
 def test_exhausted_infeasibility_confirmation_checks_for_added_time(h, monkeypatch, search_clock, extend):
     data = tier_loop_data(h)
@@ -812,6 +838,36 @@ def test_many_fill_tiers_reserve_the_configured_post_coverage_share_for_weighted
     fill_budget_check(h, monkeypatch)
 
 
+def test_fill_tier_uses_extension_granted_when_search_budget_is_exhausted(h, monkeypatch):
+    data = tier_loop_data(h)
+    data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    data['generation_options']['fill_tier_time_share'] = 0.5
+    synthetic_fill_tiers(monkeypatch, 1)
+    now, update, fill_slices = [100.0], {}, []
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+    original = SolverControl.solve
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else ''
+        if name.startswith('fill:'):
+            fill_slices.append(solver.parameters.max_time_in_seconds)
+        status = original(self, solver, model, tier)
+        if name == 'coverage':
+            now[0] += self.search_budget
+            self.search_spent = self.search_budget
+        return status
+
+    def extend(budget, spent):
+        assert budget == spent == 8
+        update['minutes'] = 24 / 60
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 8, search_control=lambda: update, close_search=extend)
+
+    assert fill_slices == pytest.approx([8])
+    assert result['validation']['valid']
+
+
 def test_desired_coverage_keeps_the_fill_reserve(h, monkeypatch):
     data = tier_loop_data(h)
     requirement = data['shifts'][0]['type_snapshot']['definition']['requirements'][0]
@@ -869,13 +925,13 @@ def test_first_round_search_reserves_time_before_earlier_fill_stages(
     if not deterministic:
         monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
 
-    def earlier_fills(self):
+    def earlier_fills(self, stage=None):
         repeat = self.model.new_int_var(0, 1, 'earlier_fill_cost')
         self.model.add(repeat == 1)
-        for stage in fill_priority.STAGE_ORDER:
+        for fill_stage in fill_priority.STAGE_ORDER if stage is None else (stage,):
             for rank in range(1, 5):
-                self.costs[stage, rank].append(repeat)
-        return fill_objectives(self)
+                self.costs[fill_stage, rank].append(repeat)
+        return fill_objectives(self, stage)
 
     def first_places(rows, allocation_order, model, editable):
         nonlocal first, second

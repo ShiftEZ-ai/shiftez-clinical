@@ -12532,6 +12532,20 @@
         ],
         "default": null
       },
+      "print_min_scale": {
+        "anyOf": [
+          {
+            "maximum": 1.0,
+            "minimum": 0.6,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Print Min Scale"
+      },
       "bulk_settings": {
         "anyOf": [
           {
@@ -12813,6 +12827,17 @@
         ],
         "default": null,
         "title": "Event Receipt Window Days"
+      },
+      "cover_alert_lead_hours": {
+        "items": {
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "title": "Cover Alert Lead Hours",
+        "type": "array"
       },
       "reason": {
         "maxLength": 500,
@@ -85373,7 +85398,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 15,
+        "maxProperties": 16,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -85474,7 +85499,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 15,
+        "maxProperties": 16,
         "title": "Event Overrides",
         "type": "object"
       },

@@ -543,7 +543,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     ?back('catalogue.update',{catalogue:'tags',value:{...p.value,active:false},...(x.added?.length?{members:{add:[],remove:x.added}}:{}),reason:'Undo'},x.record)
     :[{kind:'catalogue.bulk_update',payload:{catalogue:p.catalogue,items:[{id:x.record.id,revision:x.record.revision}],active:false,reason:'Undo'}}]):[]}),
   // A tag's metadata and membership were one save: their inverse must also commit together.
-  'catalogue.update':(p,x)=>({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
+  'catalogue.update':(p,x)=>x?.staffing_proposal?staffingProposalUndo(x):({said:'Saved',undo:x?.previous_value?back('catalogue.update',{catalogue:p.catalogue,value:x.previous_value,
     ...(p.catalogue==='tags'&&(x.removed?.length||x.added?.length)?{members:{add:x.removed||[],remove:x.added||[]}}:{}),reason:'Undo'},x.record):[]}),
   // Many records: one bulk command puts them all back (one transaction, one rate-limit hit, refused as a whole if any
   // record changed since).
@@ -624,14 +624,16 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Calendar entries added on the way stay (they are not rules): then only the proposals could be undone, so none is.
   'policy.group':(_,x)=>({said:'Rules proposed',done:(x?.records||[]).length===1?'Proposal withdrawn.':`${(x?.records||[]).length} proposals withdrawn.`,undo:x?.calendar_entries?[]:(x?.records||[]).flatMap((r:Row)=>back('policy.decline',{reason:WITHDRAWN},r))}),
-  'policy.activate':(_,x)=>activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
+  'policy.activate':(_,x)=>x?.staffing_decision?{said:'Staffing change approved',undo:served(x)}
+    :activationUndo(x?.record?[x.record]:[],x?.replaced,served(x)),
   // SW3-B-16 (D42): a retirement is undone by retiring what it brought back, then restoring the rule (the server refuses
   // a restore while a rule it replaced is in force). One still waiting for other approvers changed nothing: no Undo.
   'policy.retire':(_,x)=>({said:'Rule retired',done:'Retirement undone: the rule applies again.',
     undo:x?.approval&&!x.approval.complete?[]:x?.undo?served(x):[...(x?.restored||[]).flatMap((r:Row)=>back('policy.retire',{reason:'Undo retirement'},r)),...back('policy.restore',{reason:'Undo retirement'},x?.record)]}),
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
-  'rule.propose':(_,x)=>({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+  'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
+    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -663,6 +665,11 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
   ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
+const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
+export function staffingApprovalWaiting(reply:any):boolean{
+  return !!(reply?.staffing_proposal||reply?.staffing_proposals?.length||
+    reply?.items?.some((row:any)=>row.results?.some(staffingApprovalWaiting)));
+}
 // A rule's new version names the version it replaces (a catalogue version in merged_ids, a legacy one in replaces_id):
 // undoing it brings that one back.
 const replacesVersion=(r:Row)=>!!r.definition?.replaces_id||r.definition?.rule?.kind==='catalogue'&&!!r.definition?.merged_ids?.length;
@@ -869,22 +876,42 @@ export const reprobeWorkers=(proof:string)=>{if(proof!==workersProof){workersPro
  *  just died), so the status shown is the joined job's own (rule_check_api.ts checkingWords), never this alone. */
 export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking?:boolean}|null,job?:{status?:string}|null)=>
   validation?.scope==='command_changes'||!!summary?.checking||!!job&&['queued','running'].includes(String(job.status));
-export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean}={}):Promise<J|null>{
+/** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
+export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
+  ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
+  // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
   let wakeWait:(()=>void)|null=null;
   const onReset=()=>{wakeWait?.();};
   sessionResets.add(onReset);
-  try{for(let n=0;['queued','running'].includes(job.status);n++){
+  const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
+    const off=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',onJobs);
+      if(reconnect){window.removeEventListener?.('online',finish);window.removeEventListener?.('server-health',onHealth);}
+      wakeWait=null;};
+    const finish=()=>{off();done();};
+    const onJobs=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;finish();};
+    const onHealth=(event?:Event)=>{if((event as CustomEvent)?.detail==='ok')finish();};
+    const t=window.setTimeout(finish,ms);
+    wakeWait=finish;
+    window.addEventListener?.('jobs-changed',onJobs);
+    if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
+  });
+  let transientSince=0,transientAttempts=0,delay=every;
+  try{for(let n=0;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||stop?.())return null;
-    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();},
-      t=window.setTimeout(()=>wake(),Math.min(every*2**n,Math.max(every,10_000)));
-      wakeWait=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();};
-      window.addEventListener?.('jobs-changed',wake);});
+    await waitFor(delay,transientAttempts>0);
     if(generation!==sessionGeneration||stop?.())return null;
-    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;}
-    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;throw e;}
+    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
+      transientSince=0;transientAttempts=0;n++;delay=Math.min(every*2**n,Math.max(every,10_000));}
+    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;
+      if(!transientRead(e))throw e;
+      const now=Date.now();if(!transientSince)transientSince=now;
+      const wait=Math.min(every*2**transientAttempts++,Math.max(every,10_000));
+      if(now-transientSince+wait>retryWindowMs)throw e;
+      delay=wait;continue;}
     if(generation!==sessionGeneration||stop?.())return null;
     seen?.(job);}
   return job;}finally{sessionResets.delete(onReset);release();}

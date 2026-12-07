@@ -290,8 +290,21 @@ Set `ROTA_WORKER_INTERACTIVE_SLOTS`, `ROTA_WORKER_LONG_SOLVE_SLOTS` and `ROTA_WO
 and all workers sharing a database. The defaults are in `apps/api/settings.py`. Drain job workers before changing
 these limits together. Each interactive slot reserves one CPU unit. The remaining CPU units are divided among
 long-solve slots and bound CP-SAT's worker count. Multiple job workers can use additional long-solve slots.
-A catalogue proof runs exclusively of other long solves, feasibility, fill options and swap audience jobs.
-Operations reports current-department live leases and the shared limits. The limits govern job admission.
+The default CPU cap of 8 budgets job admission and solver threads. Actual CPU use is governed by the operating
+system. On a host with fewer than eight CPUs available to job workers, set `ROTA_WORKER_CPU_CAP` to that CPU count
+and keep the slot counts within the cap. Each pool requires at least one slot, so the smallest supported cap is 2.
+
+With two or more interactive slots, checks can occupy at most the configured total minus one. This leaves a slot
+for staffing options and planner previews even when several workers are running checks. With one slot, candidate
+and check jobs share it.
+Each job worker runs one check lane per check slot beside its main loop, so with three or more interactive slots
+checks run side by side during a long solve. A catalogue proof runs exclusively of other long solves, feasibility and swap audience jobs.
+Operations labels the configured limits as deployment-wide. Its API reports live lease counts for the current department.
+
+Use 4 GiB per job worker process as a starting memory budget for the default slot mix at department scale.
+A synthetic month of 150 people and 504 sessions exercised one native generation, one feasibility proof and one
+staffing-options job concurrently in the same process. Measure peak resident memory again with representative
+rules and sessions before increasing slot limits or running larger rotas.
 
 ### Bootstrap a new installation
 

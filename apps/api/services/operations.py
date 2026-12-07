@@ -98,8 +98,9 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                        default=(m.Outbox.created_at.desc(), m.Outbox.seq.desc()))
     events = list(db.scalars(query.offset(offset).limit(limit)))
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
-    interactive, long_solve = active_slot_counts(db, now, department_id=dept)
-    worker_slots = WorkerSlotUsage(department_interactive_in_use=interactive, department_long_solve_in_use=long_solve,
+    slots = db.execute(active_slot_counts(now, department_id=dept)).one()
+    worker_slots = WorkerSlotUsage(department_interactive_in_use=slots.interactive,
+                                  department_long_solve_in_use=slots.long_solve,
                                   interactive_limit=settings.worker_interactive_slots,
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     return {"outbox": [record(event, exclude=("payload",)) for event in events],

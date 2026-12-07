@@ -6,12 +6,14 @@ import json
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true
+from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules
 from apps.api.errors import require
-from apps.api.serialization import json_array_rows, json_value, record
+from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -21,6 +23,10 @@ ABSENCE_WITHDRAWAL_REASON = 'Absence withdrawn'
 REQUEST_WITHDRAWAL_REASON = 'Request withdrawn'
 BULK_WITHDRAWAL_REASON = 'Requests withdrawn'
 BULK_MIXED_WITHDRAWAL_REASON = 'Bulk changes including withdrawals'
+NO_BULK_CHANGES_REASON = 'No bulk changes applied'
+AMBIGUOUS_DECISION_REASON = 'Request decision recorded'
+SHARED_DECISION_STATES = {'approved', 'rejected', 'withdrawn'}
+_OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_decision_reason', 'previous_decided_at'}
 
 
 def authentication_read_scope(actor):
@@ -31,6 +37,495 @@ def authentication_read_scope(actor):
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
         return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')), owner == actor.identity_id)
     return true()
+
+
+def without_overtime_withdrawal(overtime):
+    return {key: value for key, value in overtime.items() if key not in _OVERTIME_WITHDRAWAL_FIELDS}
+
+
+def withdrawal_wording(kind):
+    return ABSENCE_WITHDRAWAL_REASON if kind == 'absence_report' else REQUEST_WITHDRAWAL_REASON
+
+
+def erased_people(organisation_id, person_ids=None):
+    """A leaver's audited erasure is the disclosure boundary across their departments."""
+    event = aliased(m.AuditEvent)
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    query = select(event.target_id).where(event.action == 'person.anonymise', event.target_id.is_not(None),
+                                         event.department_id.in_(departments))
+    return query if person_ids is None else query.where(event.target_id.in_(person_ids))
+
+
+def can_read_withdrawal(actor, request, author):
+    return and_(func.coalesce(author == actor.identity_id, False),
+                ~request.person_id.in_(erased_people(actor.organisation_id)))
+
+
+def bulk_request_events(db, receipt, targets, *, patterns=False):
+    event = m.AuditEvent
+    if not targets:
+        return set()
+    actions = ('request.decide', 'request.undo')
+    if patterns:
+        actions += ('availability_pattern.decide', 'availability_pattern.undo', 'availability_pattern.propose',
+                    'availability_pattern.end', 'availability_pattern.restore')
+    return set(db.execute(select(event.target_id, event.action).where(event.department_id == receipt.department_id,
+        event.actor_id == receipt.actor_id, event.detail['receipt_id'].as_string() == receipt.id,
+        event.action.in_(actions), event.target_id.in_(targets))))
+
+
+def withdrawal_inverse(db, source, targets=None):
+    """Replace the shared wording in a withdrawal-derived saved inverse."""
+    if source.command_kind != 'bulk.apply':
+        return None
+    result = source.result
+    reverse = result.get('undo') or {}
+    payload = reverse.get('payload') or {}
+    reason = payload.get('reason') or ''
+    if (reverse.get('kind') != 'bulk.apply' or payload.get('undo_of') != source.id
+            or not reason.startswith('Undo: ')
+            or reason == 'Undo: ' + BULK_MIXED_WITHDRAWAL_REASON):
+        return None
+    generated = reason.removeprefix('Undo: ')
+    inverses = {(item.get('item_kind'), item.get('target_id')): item
+                for item in reversed(payload.get('items', []))}
+    withdrawals, undone = set(), set()
+    for item in bulk_result_rows(result):
+        before = item.get('before') or {}
+        for reply in item.get('results', []):
+            saved = reply.get('record') or {}
+            ident, status = saved.get('id'), saved.get('status')
+            if not ident or targets is not None and ident not in targets:
+                continue
+            command = reply.get('authorization_command')
+            kind = command.get('kind') if command is not None else None
+            inverse = inverses.get(('request.undo', ident)) or {}
+            if status == 'withdrawn' and inverse and inverse.get('expected_revision') == saved.get('revision'):
+                if command is None:
+                    # Older results bind their transition to the retained child audit event.
+                    if item.get('target_id') == ident and before.get('status') in {None, 'submitted', 'approved'}:
+                        withdrawals.add((ident, saved.get('person_id'), saved.get('kind')))
+                elif kind == 'request.decide' and (command.get('payload') or {}).get('decision') == 'withdraw':
+                    withdrawals.add((ident, saved.get('person_id'), saved.get('kind')))
+            if before.get('status') != 'withdrawn' or status not in {'submitted', 'approved'}:
+                continue
+            redo = inverses.get(('request.decide', ident)) or {}
+            if ((kind == 'request.undo' or command is None and item.get('target_id') == ident)
+                    and saved.get('revision') is not None and redo.get('expected_revision') == saved['revision']
+                    and (redo.get('payload') or {}).get('decision') == 'withdraw'):
+                undone.add(ident)
+    event = m.AuditEvent
+    event_scope = (event.department_id == source.department_id, event.actor_id == source.actor_id,
+                   event.detail['receipt_id'].as_string() == source.id)
+    request = m.RequestRecord
+    matched = bool(withdrawals and db.scalar(select(event.id).join(request, event.target_id == request.id)
+        .where(*event_scope, event.action == 'request.decide',
+               tuple_(request.id, request.person_id, request.kind).in_(withdrawals),
+               request.department_id == source.department_id).limit(1)))
+    if not matched and undone:
+        # The old delta can omit an unchanged approval reason. The earlier withdrawal and inverse prove the wording.
+        matched = bool(db.scalar(select(_historical_withdrawal_undo(db, event, targets=undone)).where(
+            *event_scope, event.action == 'bulk.apply', func.substr(event.reason, 1, 490) == generated).limit(1)))
+    if not matched:
+        return None
+    projected = deepcopy(payload)
+    projected['reason'] = 'Undo: ' + BULK_WITHDRAWAL_REASON
+    for item in projected.get('items', []):
+        part = item.get('payload') or {}
+        if isinstance(text := part.get('reason'), str) and text[:490] == generated:
+            part['reason'] = BULK_WITHDRAWAL_REASON
+    return projected
+
+
+def _withdrawal_transition(item, reply, linked):
+    saved, command = reply['record'], reply['authorization_command']
+    kind = command['kind'].as_string()
+    before = item['before']['status'].as_string()
+    # Old results omitted the command context but retained the request and linked decision event.
+    legacy = and_(kind.is_(None), item['target_id'].as_string() == saved['id'].as_string(),
+                  or_(before.is_(None), before.in_(('submitted', 'approved'))))
+    return and_(linked, saved['status'].as_string() == 'withdrawn',
+                or_(and_(kind == 'request.decide', command['payload']['decision'].as_string() == 'withdraw'), legacy))
+
+
+def _shares_bulk_reason(event):
+    # All callers bind their receipt to this event. Keep this check independent of the JSON reply rows.
+    outer = m.AuditEvent.__table__.alias('withdrawal_batch_event')
+    return select(outer.c.id).where(outer.c.department_id == event.department_id,
+        outer.c.action == 'bulk.apply', outer.c.detail['receipt_id'].as_string() == event.detail['receipt_id'].as_string(),
+        outer.c.actor_id == event.actor_id, outer.c.reason == event.reason).correlate(event).exists()
+
+
+def _result_aliases(name, *aliases):
+    # The planner can count these literals without estimating rows from JSON.
+    first, *rest = (select(literal(alias).label('value')) for alias in aliases)
+    return first.union_all(*rest).subquery(name)
+
+
+def _bulk_arrays(db, result, name):
+    aliases = _result_aliases(name + '_aliases', 'items', 'rows')
+    array = case((aliases.c.value == 'items', result['items']), else_=result['rows'])
+    return aliases, json_array_rows(db, array, name)
+
+
+def _one_json(db, value):
+    return (func.json_array(func.json(value)) if db.bind.dialect.name == 'sqlite' else func.json_build_array(value))
+
+
+def _decision_states(db, source, item, reply, name, *, fallback=None):
+    """Normalize the old single and request.decide_many result envelopes."""
+    command = reply['authorization_command']
+    kind = command['kind'].as_string()
+    if fallback is not None:
+        kind = func.coalesce(kind, fallback)
+    singular = reply['record']['id'].as_string().is_not(None)
+    rows = json_array_rows(db, case((singular, _one_json(db, reply['record'])), else_=reply['records']), name)
+    state = rows.c.value
+    decision = command['payload']['decision'].as_string()
+    single_request = and_(singular, or_(kind == 'request.decide',
+        and_(kind.is_(None), item['target_id'].as_string() == state['id'].as_string())))
+    plural_request = and_(~singular, state['source'].as_string() == 'request',
+        or_(kind == 'request.decide_many', kind.is_(None)))
+    expected = case({'approved': 'approve', 'rejected': 'reject', 'withdrawn': 'withdraw'},
+                    value=state['status'].as_string())
+    return source.join(rows, true()), state, and_(or_(single_request, plural_request),
+        or_(decision.is_(None), decision == expected))
+
+
+def _request_state_matches(state, request):
+    return and_(state['id'].as_string() == request.id, state['person_id'].as_string() == request.person_id,
+                state['kind'].as_string() == request.kind)
+
+
+def _linked_decision(event, receipt, target):
+    return and_(event.c.action == 'request.decide', event.c.target_id == target,
+        event.c.actor_id == receipt.c.actor_id, event.c.department_id == receipt.c.department_id,
+        event.c.detail['receipt_id'].as_string() == receipt.c.id)
+
+
+def _next_decision_revision(db, request, approved):
+    """Find the next executed decision, across ordinary receipts and bulk result aliases."""
+    receipt = m.CommandReceipt.__table__.alias('later_decision_receipt')
+    event = m.AuditEvent.__table__.alias('later_decision_event')
+    result = receipt.c.result
+    bulk = receipt.c.command_kind == 'bulk.apply'
+    aliases = _result_aliases('later_decision_aliases', 'items', 'rows', 'single')
+    items = json_array_rows(db, case((aliases.c.value == 'single', _one_json(db, result)),
+        (aliases.c.value == 'items', result['items']), else_=result['rows']), 'later_decision_items')
+    replies = json_array_rows(db, case((bulk, items.c.value['results']),
+        else_=_one_json(db, items.c.value)), 'later_decision_replies')
+    source = receipt.join(aliases, true()).join(items, true()).join(replies, true())
+    source, state, executed = _decision_states(db, source, items.c.value, replies.c.value, 'later_decision_states',
+        fallback=case((~bulk, receipt.c.command_kind)))
+    after = state['revision'].as_integer()
+    return select(func.min(after)).select_from(source.join(event, _linked_decision(event, receipt, state['id'].as_string()))).where(
+        receipt.c.department_id == request.department_id,
+        or_(and_(bulk, aliases.c.value != 'single'), and_(receipt.c.command_kind.in_(('request.decide', 'request.decide_many')),
+                                                        aliases.c.value == 'single')),
+        executed, _request_state_matches(state, request), state['status'].as_string().in_(('approved', 'rejected')),
+        after > approved['revision'].as_integer()).correlate(request, approved.table).scalar_subquery()
+
+
+def shared_decision_evidence(db, *, lifecycle=False, erased_subject=None):
+    """Bind copied wording to the executed decision and its source withdrawal."""
+    receipt = m.CommandReceipt.__table__.alias('shared_approval_receipt')
+    outer = m.AuditEvent.__table__.alias('shared_approval_outer')
+    approving = m.AuditEvent.__table__.alias('shared_approval_event')
+    withdrawing = m.AuditEvent.__table__.alias('shared_withdrawal_event')
+    subject = m.RequestRecord.__table__.alias('shared_withdrawal_subject')
+    request = m.RequestRecord
+    aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_approval_items')
+    replies = json_array_rows(db, items.c.value['results'], 'shared_approval_replies')
+    source, approved, executed = _decision_states(db, receipt.join(aliases, true()).join(items, true()).join(replies, true()),
+        items.c.value, replies.c.value, 'shared_approval_states')
+    revision = approved['revision'].as_integer()
+    source = source.join(outer, and_(outer.c.action == 'bulk.apply', outer.c.actor_id == receipt.c.actor_id,
+        outer.c.department_id == receipt.c.department_id, outer.c.detail['receipt_id'].as_string() == receipt.c.id))
+    source = source.join(approving, _linked_decision(approving, receipt, approved['id'].as_string()))
+
+    aliases, items = _bulk_arrays(db, receipt.c.result, 'shared_withdrawal_items')
+    replies = json_array_rows(db, items.c.value['results'], 'shared_withdrawal_replies')
+    withdrawn = replies.c.value['record']
+    subject_scope = (true() if erased_subject is None else
+                     or_(request.person_id == erased_subject, subject.c.person_id == erased_subject))
+    withdrawal = select(withdrawing.c.id).select_from(aliases.join(items, true()).join(replies, true())
+        .join(subject, and_(subject.c.id == withdrawn['id'].as_string(), subject.c.department_id == receipt.c.department_id))
+        .join(withdrawing, _linked_decision(withdrawing, receipt, subject.c.id))).where(
+            _request_state_matches(withdrawn, subject.c), _withdrawal_transition(items.c.value, replies.c.value, true()),
+            withdrawing.c.reason == outer.c.reason, withdrawing.c.id != approving.c.id, subject_scope,
+            or_(subject.c.id != approved['id'].as_string(), withdrawn['revision'].as_integer() > revision)
+        ).correlate(receipt, outer, approving, approved.table, request).exists()
+    status = approved['status'].as_string()
+    columns = [request.id.label('target_id'), revision.label('decision_revision'), outer.c.reason,
+               receipt.c.id.label('receipt_id'), status.label('decision_status')]
+    if lifecycle:
+        columns.append(_next_decision_revision(db, request, approved).label('next_decision_revision'))
+    return select(*columns).select_from(source, request).where(
+        receipt.c.command_kind == 'bulk.apply', receipt.c.department_id == request.department_id,
+        executed, _request_state_matches(approved, request), status.in_(('approved', 'rejected')),
+        approved['decision_reason'].as_string() == outer.c.reason, approving.c.reason == outer.c.reason,
+        outer.c.reason.not_in((ABSENCE_WITHDRAWAL_REASON, REQUEST_WITHDRAWAL_REASON,
+                              BULK_WITHDRAWAL_REASON, BULK_MIXED_WITHDRAWAL_REASON)),
+        withdrawal).correlate(request)
+
+
+def shared_overtime_fact(db, fact, *, erased_subject=None):
+    """The immutable creation version binds an offer to the approval that produced it."""
+    evidence = shared_decision_evidence(db, erased_subject=erased_subject)
+    receipt_id = evidence.selected_columns.receipt_id
+    origin = m.DefinitionHistory.__table__.alias('shared_overtime_origin')
+    bound = select(origin.c.id).where(
+        origin.c.kind == 'scheduling_fact', origin.c.object_revision == 1, origin.c.object_id == fact.id,
+        origin.c.department_id == fact.department_id, origin.c.actor_id == fact.approved_by,
+        origin.c.batch_id == receipt_id, origin.c.reason == fact.reason,
+        origin.c.snapshot['reason'].as_string() == fact.reason,
+        origin.c.snapshot['request_id'].as_string() == fact.request_id,
+        origin.c.snapshot['person_id'].as_string() == fact.person_id
+    ).correlate(fact, receipt_id.element.table).exists()
+    request = m.RequestRecord
+    return and_(fact.kind == 'overtime_offer', fact.request_id.is_not(None),
+        evidence.with_only_columns(literal(1), maintain_column_froms=True).where(
+            request.id == fact.request_id, request.person_id == fact.person_id, request.department_id == fact.department_id,
+            evidence.selected_columns.decision_status == 'approved',
+            evidence.selected_columns.reason == fact.reason, bound).correlate(fact).exists())
+
+
+def shared_decision_narratives(db, targets=None, *, erased_subject=None):
+    if not targets and erased_subject is None:
+        return {}
+    query = shared_decision_evidence(db, lifecycle=True, erased_subject=erased_subject)
+    if targets is not None:
+        query = query.where(m.RequestRecord.id.in_(targets))
+    proof = {}
+    for target, revision, wording, _, status, end in db.execute(query.distinct()):
+        proof.setdefault(target, set()).add((revision, wording, end, status))
+    return proof
+
+
+def is_shared_decision(proof, revision, wording, *, status='approved'):
+    return bool(proof and type(revision) is int and any(
+        start <= revision and (end is None or revision < end) and wording == reason and status == outcome
+        for start, reason, end, outcome in proof))
+
+
+def project_shared_decision(record, proof, *, revision=None, status=None, source=None):
+    """Keep decision provenance through non-decision edits and lawful restores."""
+    revision = revision if revision is not None else record.get('revision')
+    status = status or record.get('status')
+    result = dict(record)
+    overtime = record.get('overtime') or {}
+    if status in {'submitted', 'approved', 'rejected'} and _OVERTIME_WITHDRAWAL_FIELDS.intersection(overtime):
+        result['overtime'] = without_overtime_withdrawal(overtime)
+    if not proof or type(revision) is not int or status not in SHARED_DECISION_STATES:
+        return result
+    if status in {'approved', 'rejected'}:
+        reason = result.get('decision_reason')
+        if is_shared_decision(proof, revision, reason, status=status):
+            result['decision_reason'] = AMBIGUOUS_DECISION_REASON
+    origin = revision - 1
+    if status == 'withdrawn' and is_shared_decision(proof, origin, overtime.get('previous_decision_reason')):
+        result['overtime'] = {**overtime, 'previous_decision_reason': AMBIGUOUS_DECISION_REASON}
+    details = record.get('details') or {}
+    source_details = (source or {}).get('details') or {}
+    approval = details.get('withdrawn_approval', source_details.get('withdrawn_approval'))
+    if status == 'withdrawn' and isinstance(approval, dict):
+        if 'decision_reason' in approval:
+            if 'withdrawn_approval' in details and is_shared_decision(proof, origin, approval['decision_reason']):
+                result['details'] = {**details, 'withdrawn_approval': {**approval, 'decision_reason': AMBIGUOUS_DECISION_REASON}}
+        elif (record.get('kind', (source or {}).get('kind')) == 'leave' and 'absences' in approval
+              and 'decision_reason' in record and is_shared_decision(proof, origin, record['decision_reason'])):
+            # The original leave writer retained the approval in the main column for Undo.
+            result['decision_reason'] = AMBIGUOUS_DECISION_REASON
+    return result
+
+
+def _withdrawal_child_category(db, receipt, replies, event, saved, linked, event_binding):
+    """Attribute a saved transition to one child audit event, using a complete chronology."""
+    aliases, items = _bulk_arrays(db, receipt.c.result, 'decision_evidence_items')
+    children = json_array_rows(db, items.c.value['results'], 'decision_evidence_replies')
+    reply = children.c.value
+    source, state, executed = _decision_states(db, aliases.join(items, true()).join(children, true()),
+        items.c.value, reply, 'decision_evidence_states')
+    status = state['status'].as_string()
+    single_target = reply['record']['id'].as_string()
+    revision = state['revision'].as_integer()
+    version = func.coalesce(state['revision'].as_string(), '') + ':' + status
+    states = select(
+        func.count(func.distinct(version)).label('versions'),
+        func.count(func.distinct(revision)).label('revisions'),
+        func.count(func.distinct(case((revision < saved['revision'].as_integer(), revision)))).label('earlier'),
+    ).select_from(source).where(
+        # Prune unrelated replies before expanding their singular or plural request states.
+        or_(single_target == saved['id'].as_string(),
+            and_(single_target.is_(None), reply['records'].as_string().is_not(None))),
+        state['id'].as_string() == saved['id'].as_string(),
+        state['person_id'].as_string() == saved['person_id'].as_string(),
+        state['kind'].as_string() == saved['kind'].as_string(),
+        status.in_(('approved', 'rejected', 'withdrawn')), executed,
+    ).correlate(receipt, replies).subquery()
+    chronology = select(
+        func.count().label('children'),
+        func.count(func.distinct(linked.c.created_at)).label('times'),
+        func.count().filter(linked.c.created_at < event.created_at).label('earlier'),
+        func.count().filter(linked.c.reason == event.reason).label('same_words'),
+    ).where(*event_binding).correlate(receipt, replies, event).subquery()
+    counts, versions = chronology.c, states.c
+    shared = and_(counts.same_words >= 2, _shares_bulk_reason(event))
+    fixed = case((saved['kind'].as_string() == 'absence_report', 1), else_=2)
+    complete = and_(counts.children == counts.times, counts.children == versions.revisions,
+                    versions.revisions == versions.versions)
+    category = case((and_(counts.children == 1, versions.versions == 1), fixed),
+                    (complete, case((counts.earlier == versions.earlier, fixed), (shared, 4))),
+                    else_=4)
+    return select(category).select_from(chronology.join(states, true())).correlate(receipt, replies, event).scalar_subquery()
+
+
+def _historical_withdrawal_undo(db, event, *, actor=None, targets=None):
+    """Bind the recorded Undo to the earlier withdrawal by target, revision and saved inverse."""
+    current = m.CommandReceipt.__table__.alias('withdrawal_undo_receipt')
+    current_aliases, current_items = _bulk_arrays(db, current.c.result, 'withdrawal_undo_items')
+    current_replies = json_array_rows(db, current_items.c.value['results'], 'withdrawal_undo_replies')
+    reply = current_replies.c.value
+    undone = reply['record']
+
+    origin = m.CommandReceipt.__table__.alias('withdrawal_origin_receipt')
+    origin_event = m.AuditEvent.__table__.alias('withdrawal_origin_event')
+    origin_aliases, origin_items = _bulk_arrays(db, origin.c.result, 'withdrawal_origin_items')
+    origin_replies = json_array_rows(db, origin_items.c.value['results'], 'withdrawal_origin_replies')
+    previous = origin_replies.c.value
+    saved = previous['record']
+    inverse = origin.c.result['undo']
+    operations = json_array_rows(db, inverse['payload']['items'], 'withdrawal_origin_operations')
+    operation = operations.c.value
+    row = m.RequestRecord.__table__.c
+    ident = undone['id'].as_string()
+    child = m.AuditEvent.__table__.alias('historical_undo_child')
+    linked = select(child.c.id).where(child.c.department_id == current.c.department_id,
+        child.c.actor_id == current.c.actor_id, child.c.action == 'request.undo',
+        child.c.detail['receipt_id'].as_string() == current.c.id, child.c.target_id == ident,
+        child.c.reason == event.reason).correlate(current, current_replies, event).exists()
+    kind = reply['authorization_command']['kind'].as_string()
+    before = current_items.c.value['before']['status'].as_string()
+    legacy = and_(kind.is_(None), before == 'withdrawn', current_items.c.value['target_id'].as_string() == ident)
+
+    source = (current.join(current_aliases, true()).join(current_items, true()).join(current_replies, true())
+        .join(origin_event, and_(origin_event.c.department_id == current.c.department_id,
+            origin_event.c.actor_id == current.c.actor_id, origin_event.c.action == 'request.decide',
+            origin_event.c.target_id == ident))
+        .join(origin, and_(origin.c.id == origin_event.c.detail['receipt_id'].as_string(),
+            origin.c.department_id == current.c.department_id, origin.c.actor_id == origin_event.c.actor_id))
+        .join(origin_aliases, true()).join(origin_items, true()).join(origin_replies, true()).join(operations, true())
+        .join(row.id.table, and_(row.id == ident, row.department_id == current.c.department_id)))
+    ordinal = select(m.RecordInsertion.seq).where(m.RecordInsertion.table_name == m.AuditEvent.__tablename__,
+        m.RecordInsertion.record_id == origin_event.c.id).correlate(origin_event).scalar_subquery()
+    reason = select(literal('Undo: ' + BULK_WITHDRAWAL_REASON)).select_from(source).where(
+        current.c.id == event.detail['receipt_id'].as_string(), current.c.department_id == event.department_id,
+        current.c.actor_id == event.actor_id, current.c.command_kind == 'bulk.apply',
+        or_(event.action == 'bulk.apply', and_(event.action == 'request.undo', event.target_id == ident),
+            _shares_bulk_reason(event)),
+        linked, or_(kind == 'request.undo', legacy), undone['status'].as_string().in_(('submitted', 'approved')),
+        ordinal < event.seq, origin.c.command_kind == 'bulk.apply',
+        inverse['kind'].as_string() == 'bulk.apply', inverse['payload']['reason'].as_string() == event.reason,
+        inverse['payload']['undo_of'].as_string() == origin.c.id,
+        operation['item_kind'].as_string() == 'request.undo', operation['target_id'].as_string() == ident,
+        operation['expected_revision'].as_integer() == saved['revision'].as_integer(),
+        saved['id'].as_string() == ident, saved['revision'].as_integer() + 1 == undone['revision'].as_integer(),
+        row.person_id == saved['person_id'].as_string(), row.kind == saved['kind'].as_string(),
+        row.person_id == undone['person_id'].as_string(), row.kind == undone['kind'].as_string(),
+        _withdrawal_transition(origin_items.c.value, previous, true()),
+        *([~can_read_withdrawal(actor, row, origin.c.actor_id)] if actor is not None else []),
+        *([ident.in_(targets)] if targets is not None else [])).correlate(event).limit(1).scalar_subquery()
+    return case((event.reason.startswith('Undo: ') & event.reason.not_in(
+        ('Undo: ' + BULK_WITHDRAWAL_REASON, 'Undo: ' + BULK_MIXED_WITHDRAWAL_REASON)), reason))
+
+
+def hidden_withdrawal_reason(db, actor, event):
+    """Identify the private wording on historic decisions and their generated inverses."""
+    receipt, request = m.CommandReceipt.__table__, m.RequestRecord.__table__
+    row = request.c
+    fixed = case((row.kind == 'absence_report', ABSENCE_WITHDRAWAL_REASON), else_=REQUEST_WITHDRAWAL_REASON)
+    single = receipt.c.result['record']
+    single_reason = select(fixed).select_from(receipt.join(request, row.id == single['id'].as_string())).where(
+        receipt.c.id == event.detail['receipt_id'].as_string(), receipt.c.department_id == event.department_id,
+        receipt.c.actor_id == event.actor_id, row.department_id == event.department_id,
+        receipt.c.command_kind == 'request.decide', event.action == 'request.decide', row.id == event.target_id,
+        single['status'].as_string() == 'withdrawn', ~can_read_withdrawal(actor, row, receipt.c.actor_id)
+    ).correlate(event).scalar_subquery()
+
+    aliases, items = _bulk_arrays(db, receipt.c.result, 'withdrawal_items')
+    replies = json_array_rows(db, items.c.value['results'], 'withdrawal_replies')
+    reply = replies.c.value
+    saved = reply['record']
+    linked = m.AuditEvent.__table__.alias('withdrawal_decision_event')
+    event_binding = (linked.c.department_id == receipt.c.department_id,
+        linked.c.action == 'request.decide', linked.c.detail['receipt_id'].as_string() == receipt.c.id,
+        linked.c.actor_id == receipt.c.actor_id, linked.c.target_id == saved['id'].as_string())
+    decided = select(linked.c.id).where(*event_binding).correlate(receipt, replies).exists()
+    child = and_(event.action == 'request.decide', saved['id'].as_string() == event.target_id)
+    child_category = _withdrawal_child_category(db, receipt, replies, event, saved, linked, event_binding)
+    category = case((child, child_category), else_=3)
+    bulk = select(func.min(category)).select_from(
+        receipt.join(aliases, true()).join(items, true()).join(replies, true()).outerjoin(request,
+            and_(row.id == saved['id'].as_string(), row.department_id == receipt.c.department_id))
+    ).where(receipt.c.id == event.detail['receipt_id'].as_string(), receipt.c.command_kind == 'bulk.apply',
+        receipt.c.department_id == event.department_id, receipt.c.actor_id == event.actor_id,
+        or_(event.action == 'bulk.apply', child, _shares_bulk_reason(event)),
+        _withdrawal_transition(items.c.value, reply, decided),
+        or_(row.id.is_(None), and_(row.person_id == saved['person_id'].as_string(),
+                                  row.kind == saved['kind'].as_string(), ~can_read_withdrawal(actor, row, receipt.c.actor_id)))
+    ).correlate(event).scalar_subquery()
+    # The old count includes skipped (and waiting) rows. Only actual executions carry commands.
+    commands = json_array_rows(db, receipt.c.result['authorization_commands'], 'staged_execution_commands')
+    executed_aliases, executed_items = _bulk_arrays(db, receipt.c.result, 'staged_result_items')
+    executed = json_array_rows(db, executed_items.c.value['results'], 'staged_result_replies')
+    legacy_execution = select(literal(1)).select_from(
+        executed_aliases.join(executed_items, true()).join(executed, true())
+    ).where(executed.c.value.is_not(None)).correlate(receipt).exists()
+    no_executions = ~select(commands.c.value).where(commands.c.value.is_not(None)).correlate(receipt).exists() & ~legacy_execution
+    staged = select(literal(NO_BULK_CHANGES_REASON)).select_from(receipt.join(aliases, true()).join(items, true())).where(
+        event.action == 'bulk.apply', receipt.c.id == event.detail['receipt_id'].as_string(),
+        receipt.c.command_kind == 'bulk.apply', receipt.c.department_id == event.department_id,
+        receipt.c.actor_id == event.actor_id, receipt.c.result['staged_count'].as_integer() > 0,
+        items.c.value['result'].as_string().in_(('staged', 'skipped')), no_executions,
+        or_(receipt.c.result['count'].as_integer() == 0,
+            receipt.c.result['authorization_commands'].as_string().is_not(None))
+    ).correlate(event).limit(1).scalar_subquery()
+    categories = {1: ABSENCE_WITHDRAWAL_REASON, 2: REQUEST_WITHDRAWAL_REASON,
+                  3: BULK_WITHDRAWAL_REASON, 4: AMBIGUOUS_DECISION_REASON}
+    linked_receipt = event.detail['receipt_id'].as_string().is_not(None)
+    return case((and_(linked_receipt, event.reason.not_in((*categories.values(), BULK_MIXED_WITHDRAWAL_REASON, NO_BULK_CHANGES_REASON))), func.coalesce(
+        staged, _historical_withdrawal_undo(db, event, actor=actor), single_reason, case(categories, value=bulk))))
+
+
+def displayed_reason(db, actor, event):
+    return masked_reason(event, hidden_withdrawal_reason(db, actor, event))
+
+
+def with_displayed_reason(db, actor, query):
+    """Project historical overrides once for the scoped audit query."""
+    event = m.AuditEvent
+    if db.bind.dialect.name != 'postgresql':
+        return query, displayed_reason(db, actor, event)
+
+    receipt = m.CommandReceipt
+    linked = and_(receipt.id == event.detail['receipt_id'].as_string(),
+                  receipt.department_id == event.department_id, receipt.actor_id == event.actor_id)
+    result = cast(receipt.result, JSONB)
+    # The path is a prefilter for the retained result envelopes. The projection below still
+    # checks the exact aliases, transitions, execution events and viewer permissions.
+    transitions = result.path_exists(cast(literal(
+        'lax $.*[*] ? (@.before.status == "withdrawn" || exists(@.results[*] ? ('
+        '@.record.status == "withdrawn" || @.authorization_command.kind == "request.undo")))'), JSONPATH))
+    relevant = or_(
+        and_(receipt.command_kind == 'request.decide', event.action == 'request.decide',
+             receipt.result['record']['status'].as_string() == 'withdrawn'),
+        and_(receipt.command_kind == 'bulk.apply', or_(transitions,
+            and_(result.has_key('staged_count'), receipt.result['staged_count'].as_integer() > 0))))
+    # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
+    overrides = (query.order_by(None).join(receipt, linked).where(relevant)
+        .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
+        .cte('audit_reason_overrides').prefix_with('MATERIALIZED'))
+    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
 
 
 def read_scope(actor):
@@ -73,79 +568,6 @@ def expand(query, run_id):
     newest, newest_id, oldest, oldest_id = _bounds(run_id, 4)
     return query.where(~_older(query, oldest, oldest_id),
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
-
-
-def hidden_bulk_withdrawal_reason(db, actor, event):
-    """Identify written bulk withdrawals from committed child results, including after Undo."""
-    receipt, request = m.CommandReceipt.__table__, m.RequestRecord.__table__
-    items = json_array_rows(db, receipt.c.result['items'], 'withdrawal_items')
-    replies = json_array_rows(db, items.c.value['results'], 'withdrawal_replies')
-    reply = replies.c.value
-    saved = reply['record']
-    row = request.c
-    outer = m.AuditEvent.__table__.alias('withdrawal_batch_event')
-    shared = select(outer.c.id).where(outer.c.department_id == event.department_id,
-        outer.c.action == 'bulk.apply', outer.c.detail['receipt_id'].as_string() == receipt.c.id,
-        outer.c.actor_id == event.actor_id, outer.c.reason == event.reason).correlate(event, receipt).exists()
-    child = and_(event.action == 'request.decide', saved['id'].as_string() == event.target_id)
-    # A linked child can name its request type. The enclosing batch has one shared reason.
-    category = case((child, case((saved['kind'].as_string() == 'absence_report', 1), else_=2)), else_=3)
-    visible = select(func.min(category)).select_from(
-        receipt.join(items, true()).join(replies, true()).outerjoin(request,
-            and_(row.id == saved['id'].as_string(), row.department_id == receipt.c.department_id))
-    ).where(receipt.c.id == event.detail['receipt_id'].as_string(), receipt.c.command_kind == 'bulk.apply',
-        receipt.c.department_id == event.department_id, receipt.c.actor_id == event.actor_id,
-        or_(event.action == 'bulk.apply', child, shared),
-        reply['authorization_command']['kind'].as_string() == 'request.decide',
-        reply['authorization_command']['payload']['decision'].as_string() == 'withdraw',
-        saved['status'].as_string() == 'withdrawn',
-        or_(row.id.is_(None), receipt.c.actor_id != actor.identity_id)
-    ).correlate(event).scalar_subquery()
-    categories = {1: ABSENCE_WITHDRAWAL_REASON, 2: REQUEST_WITHDRAWAL_REASON, 3: BULK_WITHDRAWAL_REASON}
-    return case((and_(event.detail['batch_id'].as_string().is_not(None),
-                      event.reason.not_in((*categories.values(), BULK_MIXED_WITHDRAWAL_REASON))),
-                 case(categories, value=visible)))
-
-
-def withdrawal_inverse(result):
-    """Return the generated inverse with its shared withdrawal wording replaced."""
-    reverse = result.get('undo') or {}
-    payload = reverse.get('payload') or {}
-    reason = payload.get('reason') or ''
-    if (reverse.get('kind') != 'bulk.apply' or not reason.startswith('Undo: ')
-            or reason == 'Undo: ' + BULK_MIXED_WITHDRAWAL_REASON):
-        return None
-    withdrawn = set()
-    for item in result.get('items', []):
-        for reply in item.get('results', []):
-            saved = reply.get('record') or {}
-            ident = saved.get('id')
-            if not ident or saved.get('status') != 'withdrawn':
-                continue
-            command = reply.get('authorization_command')
-            if command is None:
-                # Older receipts bind the transition through the item and its matching inverse.
-                before = (item.get('before') or {}).get('status')
-                if item.get('target_id') == ident and before in {None, 'submitted', 'approved'}:
-                    withdrawn.add(ident)
-            elif command.get('kind') == 'request.decide' and (command.get('payload') or {}).get('decision') == 'withdraw':
-                withdrawn.add(ident)
-    items = payload.get('items', [])
-    if not any(item.get('item_kind') == 'request.undo' and item.get('target_id') and item['target_id'] in withdrawn for item in items):
-        return None
-    projected = deepcopy(payload)
-    generated_reason = reason.removeprefix('Undo: ')
-    projected['reason'] = 'Undo: ' + BULK_WITHDRAWAL_REASON
-    for item in projected['items']:
-        part = item.get('payload') or {}
-        # The envelope may truncate the source reason. Inverses retain the complete shared reason.
-        if isinstance(text := part.get('reason'), str) and text[:490] == generated_reason:
-            part['reason'] = BULK_WITHDRAWAL_REASON
-    return projected
-
-
-def displayed_reason(db, actor, event):
-    return masked_reason(event, hidden_bulk_withdrawal_reason(db, actor, event))
 
 
 def masked_reason(event, withdrawal=None):
@@ -401,12 +823,18 @@ def subjects(db, department_id, events):
 
 
 def event_action(kind, result):
+    if result.get('staffing_proposal'):
+        return 'rule.propose'
     approval = result.get("approval")
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
 def subject_detail(db, kind, result, *, department_id=None):
-    """Persist only the subject and selected evidence needed to describe the change."""
+    """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
+    for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
+        if value := result.get(key):
+            entries = value if isinstance(value, list) else [value]
+            return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
     if kind == 'department.create':

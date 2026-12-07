@@ -301,3 +301,98 @@ def test_fill_options_reports_first_page_and_honours_generic_cancellation(monkey
     assert len(pages[0]['candidates']) == pages[0]['evaluated_count'] and pages[0]['provisional_page'] is True
     assert any(row['status'] != 'blocked' for row in pages[0]['candidates'])
     assert pages[0]['assignment_stamp'] == stamp
+
+
+def supervised_department(members=None):
+    """The synthetic department month with a supervised duty; Replace a paired trainee on one session."""
+    import copy
+    from tests.test_schedule_score_scale import department, _id
+
+    data = department()
+    dept, duty = data['department']['id'], next(iter(data['types']))
+    rank, skill = _id('trainee-rank'), _id('supervisor-skill')
+    data['categories'][rank] = {'id': rank, 'active': True, 'starts_on': '2020-01-01'}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Supervisor', 'active': True, 'starts_on': '2020-01-01'}
+    people = sorted(data['people'], key=lambda pid: data['people'][pid]['display_name'])
+    data['memberships'] += [{'id': _id('trainee-' + pid), 'person_id': pid, 'department_id': dept,
+                             'category_id': rank, 'starts_on': '2020-01-01'} for pid in people[::3]]
+    data['grants'] += [{'id': _id('grant-' + pid), 'person_id': pid, 'department_id': dept, 'capability_id': skill,
+                        'service_id': None, 'starts_on': '2020-01-01'} for pid in people[1::3]]
+    definition = s.TypeDefinition.model_validate({'requirements': [{'minimum': 2, 'maximum': 3}], 'supervision': {
+        'trainee_category_ids': [rank], 'capability_id': skill, 'trainees_per_supervisor': 2,
+        'require_pairing': True}}).model_dump(mode='json')
+    data['types'][duty]['definition'] = definition
+    for row in data['shifts']:
+        row['type_snapshot']['definition'] = copy.deepcopy(definition)
+    target = data['shifts'][40]
+    busy = {p['person_id'] for row in data['shifts'] if row['start'] < target['end'] and target['start'] < row['end']
+            for p in row['participants']}
+    # Unrestricted, not on leave and free: people[:39] have restrictions and every tenth person has leave.
+    free = [pid for n, pid in enumerate(people) if pid not in busy and n >= 39 and n % 10]
+    supervisor = next(pid for pid in free if pid in people[1::3])
+    trainee = next(pid for pid in free if pid in people[::3])
+    target.update(locked=False, participants=[
+        {'id': _id('supervisor-seat'), 'person_id': supervisor, 'start': target['start'], 'end': target['end'],
+         'participation': 'staff', 'overtime': False},
+        {'id': _id('trainee-seat'), 'person_id': trainee, 'start': target['start'], 'end': target['end'],
+         'participation': 'staff', 'overtime': False, 'supervisor_person_id': supervisor}])
+    if members is not None:
+        keep = set(people[:members]) | {supervisor, trainee}
+        data['memberships'] = [row for row in data['memberships'] if row['person_id'] in keep]
+    data.update(fingerprint='synthetic-supervised-replace', department={})
+    return data, target, target['participants'][1]
+
+
+def run_fill_options(monkeypatch, data, target, replaced, **kwargs):
+    import copy
+    from types import SimpleNamespace
+    from apps.api.services import published_changes
+
+    workspace = SimpleNamespace(**{**data['workspace'], 'status': 'draft', 'revision': 1})
+    actor = SimpleNamespace(department_id=workspace.department_id, permits=lambda *roles: True)
+    monkeypatch.setattr(staffing, 'scoped', lambda *args, **kw: workspace)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kw: copy.deepcopy(data))
+    monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64)
+    monkeypatch.setattr(published_changes, 'validation_scope', lambda *args, **kw: None)
+    return staffing.fill_options(SimpleNamespace(scalar=lambda *args: None), actor, s.FillOptionsInput(
+        workspace_id=workspace.id, expected_revision=1, shift_id=target['id'],
+        replace_assignment_id=replaced['id'] if replaced else None),
+        **kwargs)
+
+
+def test_supervised_replace_first_page_precedes_whole_rota_supervision_work(monkeypatch):
+    """Issue 1381: at department scale the first checked choice needs no trainee's whole-rota supervision trial."""
+    from packages.domain.solver_control import Cancelled
+
+    data, target, replaced = supervised_department()
+    work, pages = [], []
+    real = staffing.evaluate
+
+    def counted(source, **kwargs):
+        work.append(source.get('_staffing_baseline') or ('pairing' if source.get('_partial') else 'trial'))
+        return real(source, **kwargs)
+
+    def page(result):
+        pages.append((result, list(work)))
+
+    monkeypatch.setattr(staffing, 'evaluate', counted)
+    with pytest.raises(Cancelled):
+        run_fill_options(monkeypatch, data, target, replaced, progress=page, cancelled=lambda: bool(pages))
+    (first, before), = pages
+    assert first['provisional_page'] and first['evaluated_count'] == 1 and first['total'] == 148
+    row, = first['candidates']
+    assert row['status'] != 'blocked' and 'supervision' not in row
+    assert 'supervision_baseline' not in before and 'pairing' not in before
+
+
+def test_streamed_supervised_replace_finishes_with_the_full_scan_rows(monkeypatch):
+    """Streaming order changes only when rows are checked: final rows, order, plans and pages match the full scan."""
+    data, target, replaced = supervised_department(members=24)
+    full = run_fill_options(monkeypatch, data, target, replaced)
+    pages = []
+    streamed = run_fill_options(monkeypatch, data, target, replaced, progress=pages.append)
+    assert [row['person_id'] for row in full['candidates']] == [row['person_id'] for row in streamed['candidates']]
+    assert streamed['candidates'] == full['candidates']
+    assert any(row.get('supervision', {}).get('proposal') for row in full['candidates'])
+    assert {row['status'] for row in full['candidates']} >= {'ok', 'blocked'}
+    assert pages and all(row in full['candidates'] for page in pages for row in page['candidates'])
