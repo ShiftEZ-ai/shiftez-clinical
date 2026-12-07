@@ -125,7 +125,7 @@ def test_manual_assignment_uses_partial_check_and_matches_fresh_full_check(h, mo
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'minimum', 'amount': 2}, {'person_id': pid})
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[pid])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[pid])['workspace']
     target = sorted(h.detail(w)['shifts'], key=lambda row: row['start'])[0]
     modes, evaluate = [], planning.evaluate
     def counted(data, **kwargs):

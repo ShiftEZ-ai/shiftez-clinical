@@ -99,7 +99,7 @@ def test_ordinary_projection_matches_full_overlap_inputs_with_frozen_peer_closur
         h.command('coordinator', 'availability.retract', {'reason': 'Synthetic change after issue'}, leave['id'], leave['revision'])
     else:
         absence(h, day='2026-10-05')
-    own = h.shift(h.workspace(), '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')['workspace']
+    own = h.shift(h.workspace(), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, own['id'])
         rows = snapshots.workspace_shifts(db, workspace.id)
@@ -114,7 +114,7 @@ def test_ordinary_projection_matches_full_overlap_inputs_with_frozen_peer_closur
 def test_ordinary_projection_trims_partly_replaced_published_sessions(h, monkeypatch):
     workspace = h.workspace('Synthetic issued ordinary sessions', '2026-10-01', '2026-11-01')
     for day in ('2026-10-05', '2026-10-12'):
-        workspace = h.shift(workspace, day + 'T08:00:00+03:00', day + 'T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, day + 'T08:00:00+02:00', day + 'T12:00:00+02:00')['workspace']
     publication_id = h.publish(workspace)['publication_id']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Publication, publication_id).effective_until = date(2026, 10, 8)
@@ -179,7 +179,7 @@ def test_daily_previews_chunk_disjoint_sql_windows_and_deduplicate_long_inputs(h
     first = date(2026, 1, 1)
     peer_day = first + timedelta(days=199)
     created = h.shift(h.workspace('Synthetic long preview peer', str(peer_day), str(peer_day + timedelta(days=2))),
-        str(peer_day) + 'T08:00:00+03:00', str(peer_day) + 'T12:00:00+03:00')
+        str(peer_day) + 'T08:00:00+02:00', str(peer_day) + 'T12:00:00+02:00')
     with transaction(h.app.state.engine, write=True) as db:
         peer = db.get(m.Shift, created['shift_id'])
         peer.end = aware(peer.start) + timedelta(minutes=s.MAX_DUTY_DURATION_MINUTES)

@@ -36,7 +36,7 @@ def live_change(page, h, w):
     """A save from another tab, through the live server: its stream announces it and the open schedule redraws."""
     rev = h.detail(w)['workspace']['revision']
     payload = {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-               'service_ids': [h.seed['services'][0]], 'start': '2026-10-07T08:00:00+03:00', 'end': '2026-10-07T12:00:00+03:00',
+               'service_ids': [h.seed['services'][0]], 'start': '2026-10-07T08:00:00+02:00', 'end': '2026-10-07T12:00:00+02:00',
                'participants': [], 'attributes': {}, 'override_reason': 'Footer redraw test'}
     reply = page.evaluate("""async ([payload, key, revision]) => {
         const csrf = document.cookie.split('; ').find(c => c.startsWith('rota_csrf=')).split('=')[1];

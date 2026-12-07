@@ -305,7 +305,7 @@ def test_exception_review_keeps_alternative_draft_counts_separate(h):
     policy = h.policy({'kind': 'max_hours', 'hours': 6, 'window': 'day'}, exception=True)
     first = h.shift(h.workspace('First alternative'))['workspace']
     second = h.shift(h.workspace('Second alternative'))['workspace']
-    second = h.shift(second, '2026-10-04T13:00:00+03:00', '2026-10-04T17:00:00+03:00')['workspace']
+    second = h.shift(second, '2026-10-04T13:00:00+02:00', '2026-10-04T17:00:00+02:00')['workspace']
     row = exception(h, policy)
     result = approval(h, row)
     assert result['complete'] and result['person']['id'] == row['person_id']
@@ -342,7 +342,7 @@ def test_exception_review_uses_full_canonical_quota_window(h):
 def test_published_quota_load_uses_the_full_exception_window_across_publications(h):
     h.publish(h.shift(h.workspace())['workspace'])
     later = h.workspace('Later issued rota', start='2026-10-11', end='2026-10-18')
-    h.publish(h.shift(later, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace'])
+    h.publish(h.shift(later, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace'])
     policy = h.policy({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'minimum', 'amount': 6,
         'starts_on': '2026-10-04', 'ends_on': '2026-10-18'}, exception=True)
     result = approval(h, exception(h, policy, last='2026-10-18'))

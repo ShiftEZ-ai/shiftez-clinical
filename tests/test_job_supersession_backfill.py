@@ -16,7 +16,7 @@ from apps.worker.main import fill_supersessions, _supersessions_filled
 def old_runs(h, name, specs):
     """Generation runs as an older build stored them: no supersession record."""
     w = h.shift(h.workspace(name), people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     first, second = h.snapshot(w)['focus_ids'][:2]
     sessions = {'both': [first, second], 'first': [first], 'second': [second]}
     began = datetime(2026, 9, 1, tzinfo=timezone.utc)

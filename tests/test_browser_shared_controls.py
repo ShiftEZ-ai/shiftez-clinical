@@ -168,7 +168,7 @@ def test_side_panel_limits_keys_and_sign_out(browser, live_server, h):
 FOOTER = """async () => {const {footerStatus,footerKey,liftFooterStatus,el}=await window.importBundle('dom.js');
   const content=document.createElement('div');
   content.append(footerStatus(el('span',{class:'muted'},'12 lines · 1 change not yet proposed'),el('span',{class:'muted'},'Week 41 · Sun 5 – Sat 11 Oct 2026'),
-    el('span',{class:'muted'},'48 sessions'),el('span',{class:'muted'},'3 changes from published'),el('span',{class:'muted'},'Asia/Riyadh time'),
+    el('span',{class:'muted'},'48 sessions'),el('span',{class:'muted'},'3 changes from published'),el('span',{class:'muted'},'Etc/GMT-2 time'),
     footerKey(p=>p.append(el('p',{},'What the marks mean')))));
   liftFooterStatus(content);}"""
 CUT = """() => {const slot=document.querySelector('.app-footer .page-status'),s=slot.getBoundingClientRect(),bad=[];
@@ -211,7 +211,7 @@ def test_footer_moves_what_does_not_fit_behind_the_key(browser, live_server, h, 
         pop = page.get_by_role('dialog', name='Key')
         hidden = pop.get_by_role('list', name='More status')
         expect(hidden.get_by_role('listitem')).to_have_count(4)
-        expect(hidden).to_contain_text('Asia/Riyadh time')
+        expect(hidden).to_contain_text('Etc/GMT-2 time')
         expect(pop).to_contain_text('What the marks mean')
         shot(page, 'footer-open', 390, scheme)
         page.keyboard.press('Escape')
@@ -265,7 +265,7 @@ def test_every_side_panel_has_the_resize_handle_on_desktop_only(browser, live_se
     from .test_browser_rule_catalogue import flag, weekly
     desktop = width > 400
     a = h.seed['people'][0]
-    request = h.command('staff', 'request.create', {'person_id': a, 'start': '2026-10-12T08:00:00+03:00', 'end': '2026-10-12T17:00:00+03:00', 'private_reason': 'Panel check'})['record']
+    request = h.command('staff', 'request.create', {'person_id': a, 'start': '2026-10-12T08:00:00+02:00', 'end': '2026-10-12T17:00:00+02:00', 'private_reason': 'Panel check'})['record']
     h.configure('tags', {'name': 'Panel_check', 'labels': ['people'], 'description': 'Panel check tag'})
     flag(h)
     weekly(h)

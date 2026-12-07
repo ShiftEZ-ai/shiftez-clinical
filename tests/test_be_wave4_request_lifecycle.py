@@ -11,8 +11,8 @@ from tests.governance_support import identity
 
 def absence(h, day='04'):
     return h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'kind': 'actual_absence', 'start': f'2026-10-{day}T08:00:00+03:00',
-        'end': f'2026-10-{day}T10:00:00+03:00', 'private_reason': 'Synthetic private explanation'})
+        'kind': 'actual_absence', 'start': f'2026-10-{day}T08:00:00+02:00',
+        'end': f'2026-10-{day}T10:00:00+02:00', 'private_reason': 'Synthetic private explanation'})
 
 
 def undo(h, value, role='coordinator', status=200):
@@ -63,7 +63,7 @@ def test_creation_undo_checks_creator_receipt_and_unchanged_revision(h):
     undo(h, first['undo'], role='other_recorder', status=404)
     h.command('coordinator', 'availability.undo_create', {**first['undo']['payload'],
         'receipt_id': second['receipt_id']}, first['record']['id'], first['record']['revision'], status=409)
-    edited = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+03:00',
+    edited = h.command('coordinator', 'availability.update', {'end': '2026-10-04T11:00:00+02:00',
         'reason': 'Later correction'}, first['record']['id'], first['record']['revision'])['record']
     h.command('coordinator', 'availability.undo_create', first['undo']['payload'], edited['id'], edited['revision'], status=409)
     assert all(not row['retracted'] for row in h.get('coordinator', '/api/availability')['availability'])
@@ -72,7 +72,7 @@ def test_creation_undo_checks_creator_receipt_and_unchanged_revision(h):
 def test_bulk_creation_undo_uses_server_receipt_and_excludes_selection(h):
     payload = {'item_kind': 'availability.record', 'reason': 'Synthetic bulk recording', 'items': [
         {'payload': {'person_id': h.seed['people'][0], 'kind': 'actual_absence',
-            'start': f'2026-10-{day}T08:00:00+03:00', 'end': f'2026-10-{day}T10:00:00+03:00',
+            'start': f'2026-10-{day}T08:00:00+02:00', 'end': f'2026-10-{day}T10:00:00+02:00',
             'private_reason': 'Synthetic private explanation'}} for day in ('04', '05')]}
     preview = h.client('coordinator').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': payload})
     assert preview.status_code == 200, preview.text
@@ -96,7 +96,7 @@ def test_request_person_can_withdraw_coordinator_submitted_request_and_audit_it(
     if role == 'second_signin':
         identity(h, role, ['staff'], person=h.seed['people'][0])
     request = h.command('coordinator', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Synthetic request for colleague'})['record']
     identity(h, 'unrelated_staff', ['staff'], person=h.seed['people'][1])
     h.command('unrelated_staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Not mine'},

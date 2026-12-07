@@ -49,14 +49,15 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         # maintenance: the history reads the contract's words, never the raw action ("invite account", chip "account").
         navigate(page, "system/audit")
         entry = page.locator(".audit-row").filter(has_text="Invited Person (test)").first
-        expect(entry).to_contain_text("invited an account")
+        expect(entry).to_contain_text("invited “Invited Person (test)")
+        expect(entry).not_to_contain_text("invited an account")
         expect(entry.locator(".role-chip")).to_have_text("Accounts")
     finally:
         context.close()
     assert json.loads(users_file.read_text(encoding="utf-8"))["users"]["invited.person"]["disabled"] is True
 
     password = secrets.token_urlsafe(18)  # a throwaway test value, never printed
-    guest = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-GB", timezone_id="Asia/Riyadh")
+    guest = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-GB", timezone_id="Etc/GMT-2")
     try:
         page = guest.new_page()
         page.goto(link)

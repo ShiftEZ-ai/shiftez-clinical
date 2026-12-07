@@ -36,7 +36,7 @@ def test_empty_person_line_does_not_remove_the_general_minimum(h, cause, own_min
     row = rule('duties_per_month', general, own, department_id=data['workspace']['department_id'],
                ends_on='2026-10-15' if cause == 'policy' else None)
     data['policies'] = [row]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00', 'end': '2026-11-01T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00'}
     assert outranking(row) == {}
     copies = active_rules([row])
     assert [(c['template_line']['id'], c['definition']['rule']['amount']) for c in copies] == [(general['id'], 2)]
@@ -73,10 +73,10 @@ def test_empty_intersection_does_not_hide_an_invalid_original_quota(block, amoun
 def test_clipped_rolling_override_keeps_the_complete_window_contract(h, last, valid):
     pid = h.seed['people'][0]
     w = h.shift(h.workspace('Clipped rolling quota', '2026-10-15', '2026-10-16'),
-                start='2026-10-15T08:00:00+03:00', end='2026-10-15T12:00:00+03:00', people=[pid])['workspace']
+                start='2026-10-15T08:00:00+02:00', end='2026-10-15T12:00:00+02:00', people=[pid])['workspace']
     data = h.snapshot(w)
     data['memberships'] = [m for m in data['memberships'] if m['person_id'] == pid]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00', 'end': '2026-11-01T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00'}
     general = line(numbers={'min': n(2)})
     settings = {'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
                                'window_days': 7, 'window_alignment': 'rolling'}}

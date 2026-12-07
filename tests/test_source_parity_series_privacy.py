@@ -43,7 +43,7 @@ def test_staff_publication_and_window_hide_private_series_data_but_planners_keep
     own, other = h.seed['people'][:2]
     duty = h.configure('assignment_types', {'name': 'Synthetic private recurring duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1}], 'fields': FIELDS}})['record']
-    recurring = template(h, days=(0,), assignment_type_id=duty['id'], definition={'anchor': '2026-10-04',
+    recurring = template(h, days=(0,), assignment_type_id=duty['id'], definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [own, other],
         'attributes': ATTRIBUTES, 'close_when_all_usual_unavailable': True})
@@ -95,13 +95,13 @@ def test_team_permission_map_controls_skipped_placement_disclosure_in_both_reads
     identity(h, 'linked_planner', ['staff', 'coordinator'], own)
     identity(h, 'staff_lead', ['staff', 'programme_lead'], own)
     leave(h, person=other)
-    recurring = template(h, days=(0,), acknowledge_overlaps=True, definition={'anchor': '2026-10-04',
+    recurring = template(h, days=(0,), acknowledge_overlaps=True, definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
         'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
         'service_ids': [h.seed['services'][0]], 'default_person_ids': [own, other]})
     h.policy({'kind': 'max_hours', 'hours': 1}, {'person_id': other}, severity='advisory')
     workspace = materialise(h, recurring)
     first = h.detail(workspace)['shifts'][0]['id']
-    workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00',
+    workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
                         people=[other])['workspace']
     publication = h.publish(workspace)['publication_id']
     paths = ['/api/publications/' + publication, '/api/schedule/sessions?start=2026-10-05&end=2026-10-06']

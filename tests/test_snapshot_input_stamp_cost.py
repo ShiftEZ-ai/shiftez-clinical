@@ -106,7 +106,7 @@ def test_nonblocking_event_invalidation_cost(pg):
     published = h.shift(h.workspace())['workspace']
     h.publish(published)
     draft = h.shift(h.workspace('Event invalidation cost', start='2026-10-11', end='2026-10-18'),
-        start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+        start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     typ = event_type(h, blocks_duties=False, rsvp=False)
     path = '/api/schedule/sessions?start=2026-10-04&end=2026-10-18'
     h.get('coordinator', path)

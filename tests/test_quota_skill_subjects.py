@@ -19,8 +19,8 @@ def _quota(h, version=2, *, service=1, comparison='max'):
         line['settings'] = {'block_quota': {'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}}
     policy['definition'] = PolicyDefinition.model_validate(policy['definition']).model_dump(mode='json')
     data['memberships'] = [r for r in data['memberships'] if r['person_id'] == person]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+03:00',
-                             'end': '2026-10-11T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-04T00:00:00+02:00',
+                             'end': '2026-10-11T00:00:00+02:00', 'publications': []}
     return data, policy, person, skill
 
 

@@ -357,7 +357,7 @@ def test_fairness_reaches_the_next_published_rota(browser, live_server, h, selec
     goal(h, metric='duties', period='rota')
     for name, month in [('Later published rota', '2027-04'), ('Next published rota', '2027-03')]:
         rota = h.workspace(name, month + '-01', month + '-08')
-        rota = h.shift(rota, start=month + '-02T08:00:00+03:00', end=month + '-02T12:00:00+03:00')['workspace']
+        rota = h.shift(rota, start=month + '-02T08:00:00+02:00', end=month + '-02T12:00:00+02:00')['workspace']
         publication = h.publish(rota)['publication_id']
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
@@ -634,7 +634,7 @@ def test_overtime_shares_and_workload_show_the_hours_each_person_offered(browser
     a, b, _ = h.seed['people']
     offer(h, a, '2026-10-04', '2026-10-05', '08:00', '12:00')
     offer(h, b, '2026-10-04', '2026-10-05', '08:00', '16:00')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace('October week 1', '2026-10-04', '2026-10-11'), start, end,
         people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True} for p in (a, b)])['workspace']
     h.publish(w)
