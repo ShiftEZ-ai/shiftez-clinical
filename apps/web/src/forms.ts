@@ -21,6 +21,7 @@ import {mayDecide} from './independence.js';
 import type {LeadContextInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete} from './contacts.js';
 import {TAG_LIMITS,ROLE_NAMES,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
+import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
@@ -495,11 +496,18 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const purpose=select('Purpose',[{value:'staffed',label:'Staffed timed duty'},{value:'group',label:'Group activity'},{value:'protected',label:'Protected time'}],d.purpose||'staffed');
         const missingService=missingSetup(ctx,'services','Staffed duties need a service before you can add sessions.');
         if(missingService)purpose.wrap.append(missingService);
-        const colour=colourSwatches(d.colour||'',true,'Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.');
+        const colourTip='Colours this duty on the schedule, calendars and rotas. Automatic picks a stable colour; changing it never needs the draft refreshed.';
+        const colour=colourSwatches(d.colour||'',true,'');
+        const colourDesc=el('small',{class:'sr-only',id:'duty-colour-help'},colourTip);
+        colour.wrap.querySelector('legend')?.append(' ',helpButton('About Colour',colourTip,'field-help'));
+        colour.wrap.append(colourDesc);colour.wrap.setAttribute('aria-describedby',colourDesc.id);
         const maximumDuration=field('Maximum duration · minutes','number',d.maximum_duration_minutes||720,{required:true,min:15,max:2160});
         // These times are the duty's set hours: every session of it must book the whole span (not just a suggestion).
         const defaultStart=field('Session starts','text',d.default_timing?.start_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:mm'}),defaultEnd=field('Session ends','text',d.default_timing?.end_time||'',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',placeholder:'HH:mm, including 24:00'});
-        defaultEnd.wrap.append(el('small',{class:'hint'},'Set hours: every session of this duty books this whole span. Changing them is checked against existing sessions before saving.'));
+        const hoursTip='Set hours: every session of this duty books this whole span. Changing them is checked against existing sessions before saving.';
+        const hoursDesc=el('small',{class:'sr-only',id:defaultEnd.input.id+'-help'},hoursTip);
+        defaultEnd.wrap.querySelector('label')?.after(helpButton('About Session ends',hoursTip,'field-help'));
+        defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
         const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
@@ -536,6 +544,11 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
           preview.replaceChildren(el('span',{class:'hint'},'On the schedule'),el('span',{class:`duty-preview-row duty-${c}`},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'duty-preview-name'},name.input.value||'New duty type'),el('small',{},t)),el('span',{class:`pchip duty-${c}`},el('span',{class:'pchip-name'},'A. Person'),el('span',{class:'wk-tag sup'},'SUP')));};
         for(const n of [name.input,colour.input,defaultStart.input,defaultEnd.input]){n.addEventListener('input',drawPreview);n.addEventListener('change',drawPreview);}drawPreview();
         for(const w of [allowedCategories.wrap,allowedLocations.wrap,traineeCategories.wrap,training.wrap])w.classList.add('span-2');
+        // Group the duty type form into four concise steps instead of one step per subsection; all fields remain shown.
+        name.wrap.dataset.step='Basics';
+        requirements.wrap.dataset.step='Staffing';
+        supervisionPart.dataset.step='Roles & counting';
+        reason.wrap.dataset.step='Impact check';
         form.append(part('Participation and time','All supported purposes reserve the participant’s time. There is no unchecked overlap exemption.',preview,purpose.wrap,shortCode.wrap,maximumDuration.wrap,defaultStart.wrap,defaultEnd.wrap,colour.wrap,allowedCategories.wrap,allowedLocations.wrap,shared.wrap,sharedReason.wrap),requirements.wrap,extraCoverPart,resources.wrap,supervisionPart,leadPart,part('Counting','Session units count once for the complete assignment. Configure a separate duty type and unit value for shorter duties.',sessionUnits.wrap,workload.wrap,training.wrap),custom.wrap);
         function sync(){const protectedTime=purpose.input.value==='protected';if(missingService)missingService.hidden=purpose.input.value!=='staffed';requirements.wrap.hidden=protectedTime;supervisionPart.hidden=protectedTime;for(const root of [requirements.wrap,supervisionPart])root.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select').forEach(control=>control.disabled=protectedTime);sharedReason.input.disabled=!shared.input.checked;sharedReason.input.required=shared.input.checked;supervisorCap.input.disabled=protectedTime||!supervise.input.checked;supervisorCap.input.required=!protectedTime&&supervise.input.checked;ratio.input.disabled=protectedTime||!supervise.input.checked;
           traineeCategories.wrap.hidden=pairing.wrap.hidden=protectedTime||!supervise.input.checked;
@@ -994,7 +1007,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // while it is not available. Pending, failed and stale answers are said; saving checks it again either way.
     let leadNow:LeadState|null=null,leadAsk=0;
     const askLead=async()=>{const n=++leadAsk;
-      if(!typ.input.value||!location.input.value||!start.input.value||!end.input.value){leadNow=null;syncLeads();return;}
+      if(!typ.input.value||!location.input.value||!start.input.value||!end.input.value||end.input.value<=start.input.value){leadNow=null;syncLeads();return;}
       leadNow={state:'pending'};syncLeads();
       try{const parts=(await Promise.all(rows.map(r=>r.read()))).filter(p=>p.person_id).map(p=>({...p,team_lead:false})) as unknown as NonNullable<LeadContextInput["shift"]["participants"]>;
         const c=await leadContext(ws.id,ws.revision,{shift:{start:await instant(start.input.value),end:await instant(end.input.value),assignment_type_id:typ.input.value,location_id:location.input.value,
@@ -1072,11 +1085,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // D-139: a new session is added to the rota as this page knows it now (knownRevision), not as it was when the form
     // opened: the person's own Undo or a check meanwhile must not refuse it "Another session changed this record".
     // An edit keeps the revision it was opened at, so a newer change to that session is never overwritten.
+    const previewReady=()=>Boolean(typ.input.value&&location.input.value&&start.input.value&&end.input.value&&end.input.value>start.input.value&&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0));
     const save=draftImpact(form,ctx,async()=>({kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
       payload:{workspace_id:ws.id,assignment_type_id:typ.input.value,location_id:location.input.value,service_ids:services.values(),start:await instant(start.input.value),end:await instant(end.input.value),attributes:attrs(),participants:await Promise.all(rows.map(r=>r.read())),...(shift?{shift_id:shift.id}:{})}}),true,undefined,people=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();});
+        assignNext=people[0];form.requestSubmit();},previewReady);
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
@@ -1370,9 +1384,14 @@ export function colourSwatches(value:string,automatic=false,hint='Shown on every
       const radio=el('input',{type:'radio',name:'duty-colour',value:v,'aria-label':label}) as HTMLInputElement;radio.checked=v===value;
       radio.addEventListener('change',()=>{if(radio.checked){input.value=v;input.dispatchEvent(new Event('change',{bubbles:true}));}});
       return el('label',{class:`swatch ${v?'duty-'+v:'auto'}`,'data-tip':label},radio,el('span',{'aria-hidden':'true'}));
-    })),el('small',{class:'hint'},hint),input);
+    })),hint?el('small',{class:'hint'},hint):'',input);
   return {wrap,input};
 }
+/** Preserves per-quota proration settings edited in the rule catalogue when saving a legacy quota form. */
+export const preservedProration=(given:{proration_basis?:unknown;proration_weekdays?:unknown})=>({
+  ...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
+  ...(given.proration_weekdays!=null?{proration_weekdays:given.proration_weekdays}:{}),
+});
 /** Rule kinds (plain name, explanation, example), what each does, and the number each is about: the contracts' lists. */
 export const RULE_KINDS:readonly (readonly [string,string,string,string])[]=GEN_RULE_KINDS;
 export const RULE_HELP:Readonly<Record<string,string>>=GEN_RULE_HELP;
@@ -1958,11 +1977,26 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
           el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
-        readRule=()=>({kind:value,...limits.read(),...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
+        readRule=()=>({kind:value,...limits.read(),...preservedProration(given),
           prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
           starts_on:blockStart.input.value,ends_on:blockEnd.input.value,metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
           ...(metric.input.value==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{})});
+      }else if(value==='max_consecutive_duty_days'||value==='rest_after_duty_run'){
+        const given=scope.rule?.kind===value?scope.rule:undefined;
+        const selected=given?.assignment_type_ids||(scope.assignment_type_id?[scope.assignment_type_id]:[]);
+        const types=multi('Duty types in the run',options(all(ctx,'assignment_types')),selected,'Select duty types');
+        const rest=value==='rest_after_duty_run';
+        const days=field(rest?'Minimum days in the run':'Maximum days in a row','number',rest?given?.run_days:given?.maximum,
+          {min:1,max:DUTY_RUN_MAX_DAYS,required:true,step:1});
+        config.append(types.wrap,days.wrap);
+        if(rest){
+          const hours=field('Minimum rest hours','number',given?.hours,{min:0,max:DUTY_RUN_MAX_REST_HOURS,required:true,step:'any'});
+          config.append(hours.wrap);
+          readRule=()=>({kind:value,assignment_type_ids:types.values(),run_days:Number(days.input.value),hours:Number(hours.input.value)});
+        }else{
+          readRule=()=>({kind:value,assignment_type_ids:types.values(),maximum:Number(days.input.value)});
+        }
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const first=select('Weekend starts',weekdayOptions(),'4');

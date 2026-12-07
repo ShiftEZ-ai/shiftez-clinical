@@ -11,7 +11,7 @@ from apps.api import models as m, snapshots
 ROOT = Path(__file__).parents[1]
 MODEL_TABLES = {mapper.class_.__name__: mapper.local_table.name for mapper in m.Base.registry.mappers}
 MODEL_TABLES['SessionActivity'] = m.SessionActivity.name
-INPUT_TABLES = {cls.__tablename__ for _, cls, *_ in snapshots.snapshot_input_specs()}
+INPUT_TABLES = {spec.model.__tablename__ for spec in snapshots.snapshot_input_specs()}
 NON_INPUT_CORE_TABLES = {
     m.Session.__tablename__: 'Authentication liveness writes do not change scheduling inputs.',
     m.SessionActivity.name: 'Admitted session activity is independent of scheduling inputs.',

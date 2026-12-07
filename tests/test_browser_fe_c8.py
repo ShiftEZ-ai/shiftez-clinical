@@ -21,9 +21,8 @@ def test_a_row_menu_closes_when_its_list_redraws(browser, live_server, h):
     row is gone, nothing takes its place and the menu closes, never floating over the new rows."""
     for n, name in enumerate(['Alpha group', 'Bravo group']):
         group(h, name, primary_priority=n + 1)
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         more = rows(main).filter(has_text='Bravo group').get_by_role('button', name='More actions for Bravo group')
         more.click()
@@ -59,9 +58,8 @@ def test_new_group_says_up_front_that_it_needs_rota_coordinators(browser, live_s
     """SW3-D-03 (D41): with no Rota Coordinators the New group dialog says so before it is filled, and the setting
     opens from it; the form keeps what was typed."""
     coordinator, first = display(h, 'coordinator'), person(h)
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/scheduling-groups')
     try:
-        navigate(page, 'configuration/scheduling-groups')
         main = page.locator('#main')
         main.get_by_role('button', name='New scheduling group').first.click()
         dialog = page.get_by_role('dialog', name='New scheduling group')
@@ -189,9 +187,8 @@ def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(brow
     """SW3-B-03: after Approve the page shows the approved rota (Publish…, no Approve) and says so at once; it no longer
     waits on (or falls back to the pre-approval state over) a failed read of the whole rota list."""
     w = h.lifecycle(h.shift(h.workspace('Approval reply'))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route='planner/' + w['id'])
     try:
-        navigate(page, 'planner/' + w['id'])
         page.get_by_role('button', name='Approve rota', exact=True).click()
         form = page.get_by_role('dialog', name='Approve rota', exact=True)
         form.get_by_label('Note', exact=True).fill('Independent review')
@@ -263,9 +260,8 @@ def test_ending_a_permission_shows_ended_at_once(browser, live_server, h):
     identity(h, 'both', ['coordinator', 'approver'])
     h.command('admin', 'self_approval.grant', {'identity_id': h.seed['identities']['both'], 'actions': ['rule.activate'],
               'starts_on': '2030-01-01', 'ends_on': '2030-02-01', 'reason': 'Cover in January'})
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
     try:
-        navigate(page, 'access/routes')
         row = page.get_by_role('row').filter(has_text='Cover in January')
         expect(row).to_contain_text('Starts later')
         page.route('**/api/self-approval', lambda route: None)  # the list read after the change stays unanswered
@@ -291,9 +287,8 @@ def test_audit_rows_name_their_subject_and_do_not_fold_different_ones(browser, l
                   'starts_on': '2030-01-01', 'ends_on': '2030-02-01', 'reason': 'Too few approvers'})
     labels = [e['target_label'] for e in h.get('auditor', '/api/audit?action=self_approval')['events'] if e['action'] == 'self_approval.grant']
     assert len(labels) == 2 and all(labels) and labels[0] != labels[1], labels
-    context, page = sign_in(browser, live_server, 'auditor', DESKTOP)
+    context, page = sign_in(browser, live_server, 'auditor', DESKTOP, route='system/audit')
     try:
-        navigate(page, 'system/audit')
         for label in labels:
             expect(page.locator('.audit-row').filter(has_text=label)).to_have_count(1)
     finally:
@@ -356,9 +351,8 @@ def test_ending_an_eligibility_with_nothing_affected_says_so(browser, live_serve
     """SW3-D-27: the End preview says "No duties need cover." when nothing is affected (it showed nothing)."""
     cat = h.get('credentialer', '/api/catalogues')
     e = next(x for x in cat['eligibilities'] if not x.get('ends_on') and not x.get('revoked'))
-    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
+    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP, route=f"people?open={e['person_id']}")
     try:
-        navigate(page, f"people?open={e['person_id']}")
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^End ')).first.click()
         dialog = page.get_by_role('dialog', name=re.compile('^End '))
         dialog.get_by_label('Reason').fill('Review the credential before ending it')
@@ -384,9 +378,8 @@ def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(brows
         credential_id = row.id
     lifecycle_duties(h)
     clinic = next(row['name'] for row in h.get('credentialer', '/api/catalogues')['services'] if row['id'] == service_id)
-    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP)
+    context, page = sign_in(browser, live_server, 'credentialer', DESKTOP, route=f'people?open={person_id}')
     try:
-        navigate(page, f'people?open={person_id}')
         page.locator('.dock-panel').get_by_role('button', name=f'More for {clinic}', exact=True).click()
         page.get_by_role('menuitem', name='Withdraw', exact=True).click()
         dialog = page.get_by_role('dialog', name=f'Withdraw {clinic}?')
@@ -408,9 +401,8 @@ def test_configuration_histories_share_one_view_with_by_and_restore(browser, liv
     policy(h)
     policy(h, revision=2, push_enabled=False, reason='Quiet for the pilot')
     admin = h.get('admin', '/api/me')['display_name']
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/notifications')
     try:
-        navigate(page, 'configuration/notifications')
         page.locator('#main').get_by_role('button', name='History', exact=True).click()
         history = page.get_by_role('dialog', name='Notifications history')
         expect(history.locator('thead')).to_contain_text('VersionSavedBySettingsReason')
@@ -435,9 +427,8 @@ def test_publishing_says_published_before_the_page_reads_again(browser, live_ser
     w = h.shift(h.workspace('Publish reply'))['workspace']
     w = h.lifecycle(w, 'submit')['workspace']
     w = h.lifecycle(w, 'approve', 'approver')['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"schedule/week/{w['starts_on']}?edit={w['id']}")
     try:
-        navigate(page, f"schedule/week/{w['starts_on']}?edit={w['id']}")
         page.get_by_role('button', name='Publish…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Publish Publish reply', exact=True)
         page.route('**/api/workspaces?*', lambda route: None)  # the reads after publishing stay unanswered
@@ -490,9 +481,8 @@ def test_delegate_reviewers_read_with_role_names(browser, live_server, h):
     identity(h, 'programme', ['programme_lead'])
     identity(h, 'delegate', ['approver', 'programme_lead'])
     route(h, [{'key': 'programme', 'label': 'Programme review', 'role': 'programme_lead'}])
-    context, page = sign_in(browser, live_server, 'programme', DESKTOP)
+    context, page = sign_in(browser, live_server, 'programme', DESKTOP, route='access/routes')
     try:
-        navigate(page, 'access/routes')
         page.get_by_role('button', name='Delegate review step', exact=True).click()
         options = page.get_by_role('dialog', name='Delegate a review step').get_by_label('Delegate reviewer').locator('option')
         expect(options.filter(has_text='Fictional delegate')).to_contain_text('Approver')
@@ -503,9 +493,8 @@ def test_delegate_reviewers_read_with_role_names(browser, live_server, h):
 
 def test_a_failed_save_is_not_carried_to_another_page(browser, live_server, h):
     """SW3-D-19: the footer's "Not saved: …" from a refused change on one page is gone on the next page."""
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
     try:
-        navigate(page, 'access/routes')
         page.route('**/api/commands', lambda route: route.fulfill(status=422, json={'error': {'code': 'SCHEMA_INVALID', 'message': 'Refused for the test.'}}))
         # A change refused on this page (as the delegation's 14-day refusal was): the footer says so here.
         page.evaluate("async()=>{const a=await window.importBundle('api.js');await a.command('review_delegation.create',{}).catch(()=>null);}")
@@ -521,9 +510,8 @@ def test_a_failed_save_is_not_carried_to_another_page(browser, live_server, h):
 def test_a_person_row_menu_is_named_by_the_person_alone(browser, live_server, h):
     """SW3-D-25: a person row's ⋯ is "More actions for <name>", not the name followed by every alias and code."""
     p = next(x for x in h.get('admin', '/api/catalogues')['people'] if x['id'] == h.seed['people'][0])
-    context, page = sign_in(browser, live_server, 'admin', DESKTOP)
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='people')
     try:
-        navigate(page, 'people')
         expect(page.get_by_role('button', name=f"More actions for {p['display_name']}", exact=True)).to_have_count(1)
     finally:
         context.close()

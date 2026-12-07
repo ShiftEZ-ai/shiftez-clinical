@@ -46,6 +46,8 @@ export interface HomeHooks {
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
+  /** Syncs the shell's setup count with Home's once rotas and deferred counts arrive. */
+  setupProgress?:(rotas:number|null,counts:Record<string,number>)=>void;
 }
 
 interface Item {key:string;count:number;classification?:string;rota_id?:string;rota_ids?:string[];rota_name?:string;rotas?:number;checked_at?:string;
@@ -114,7 +116,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   void reading.then(data=>{
     if(data instanceof Error)return;
     // Setup counts read deferred lists (rules, opening hours): the card waits for them, never showing false gaps.
-    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
+    if(!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,can(CAPABILITY.ADMIN),can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),can(CAPABILITY.COORDINATOR),new Set(data.attention.map(i=>i.key)));if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
   });
   const rota=planner?rotaStrip(ctx,today,say):null;
   if(rota)main.append(rota.node);
@@ -286,13 +288,13 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // SW3-C-01: Needs you holds what the reader can act on. Their own duty with no action for them is the
         // coordinator's to cover; the duty itself says so on the Schedule (its footer and session).
         if(own)continue;
-        const day=x?toLocal(x.start,zone).slice(0,10):'';
-        // Replace acts on that publication; Show opens the week as published now (a pinned ?source= is left on a superseded
-        // version once an amendment is published, SW3-C-13).
-        const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${encodeURIComponent(x.publication_id)}&`:''}shift=${encodeURIComponent(x.shift_id)}`:'schedule');
         // An amendment already open is continued; otherwise Replace opens the published session's own Replace (B1, D13),
-        // which a phone can finish (D10).
+        // which a phone can finish (D10), on the duty's own local start date (`a.date`, never the overlap's clipped start).
         const amend=a?.amendment_workspace_id?()=>openAmendment(a,path=>ctx.navigate(path)):null,replace=!!a&&!amend;
+        const day=a?.date||(x?toLocal(x.start,zone).slice(0,10):'');
+        // Replace acts on that publication and preselects the overlapping assignment; Show opens the week as published now
+        // (a pinned ?source= is left on a superseded version once an amendment is published, SW3-C-13).
+        const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${enc(a.publication_id||x.publication_id)}&`:''}shift=${enc(a?.shift_id||x.shift_id)}${replace&&x.assignment_id?`&replace=${enc(x.assignment_id)}`:''}`:'schedule');
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
           action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:replace,
           context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}

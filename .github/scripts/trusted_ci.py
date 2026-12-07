@@ -21,13 +21,15 @@ import canary_evidence as canaries
 import hardening
 import impact_coverage
 import make_known_failures as maker
-from quarantine_registry import ALLOWANCE_DATE_ENV, QUARANTINE, SAFE_NODE, canonical_node, decode_registry, utc_today
+from quarantine_registry import (ALLOWANCE_DATE_ENV, QUARANTINE, QUARANTINE_RETIRED, SAFE_NODE,
+                                 canonical_node, decode_registry, utc_today)
 
 TRUSTED = Path(__file__).resolve().parents[2]
 PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
+AFFECTED_UNIT_OUTPUT_LIMIT = 48 * 1024
 PR_HARD_LIMIT_TESTS = (
     ("clinical safety",
      ("packages/domain/", "packages/contracts/rule_catalogue.py", "packages/contracts/schemas.py",
@@ -42,6 +44,13 @@ PR_HARD_LIMIT_TESTS = (
      {"tests/test_data_safety.py", "tests/test_migration_ids.py"}),
 )
 TEST_SOURCE_GUARDS = {"tests/test_clock_guard.py", "tests/test_cpu_budget.py", "tests/test_timing_guard.py"}
+QUARANTINE_GUARDS = {
+    "tests/test_hosted_ci.py", "tests/test_known_failures.py", "tests/test_policy_importer_v32.py",
+    "tests/test_policy_v33.py", "tests/test_policy_v34.py", "tests/test_postgres_markers.py",
+    "tests/test_quarantine_validity.py", "tests/test_queue_reuse.py", "tests/test_retry_quarantine.py",
+    "tests/test_stop_loss.py", "tests/test_timing_guard.py", "tests/test_two_observation_gate.py",
+    "tests/test_working_policy.py",
+}
 TOP_LEVEL_TEST = policy.re.compile(r"tests/test_[\w-]+\.py")
 
 
@@ -257,21 +266,52 @@ def pr_test_controls(changed, base, candidate):
     return False
 
 
+def quarantine_removal_files(base, candidate):
+    try:
+        raw_before, before = registry_at_revision(base)
+        raw_after, after = registry_at_revision(candidate)
+        removed = before.keys() - after.keys()
+        if not removed or list(after.items()) != [(node, row) for node, row in before.items() if node not in removed]:
+            return None
+
+        raw_retired_before, retired_before = policy.retired_at_revision(base, allow_legacy=False)
+        raw_retired_after, retired_after = policy.retired_at_revision(candidate, allow_legacy=False)
+        if raw_retired_before != raw_retired_after:
+            appended = retired_after.keys() - retired_before.keys()
+            if (not appended or not appended <= removed
+                    or list(retired_after.items())[:len(retired_before)] != list(retired_before.items())):
+                return None
+            policy.quarantine_retired_change(raw_retired_before, raw_retired_after, raw_before, raw_after)
+    except ValueError:
+        return None
+    return QUARANTINE_GUARDS | {node.partition("::")[0] for node in removed}
+
+
 def pr_unit_files(changed, files, *, base, candidate, trusted_sha, labels=()):
-    full = any(label["name"] == "full-ci" for label in labels) or any(
+    scope = changed - {QUARANTINE, QUARANTINE_RETIRED}
+    full = any(label["name"] == "full-ci" for label in labels) or (
+        QUARANTINE_RETIRED in changed and QUARANTINE not in changed
+    ) or any(
         policy.protected(path.encode()) or path.endswith((".lock", ".lock.json", "-lock.json"))
-        or Path(path).name in {"generated.ts", "conftest.py"} for path in changed
+        or Path(path).name in {"generated.ts", "conftest.py"} for path in scope
     )
     owners = None
     if (not full and direct_ownership_unchanged(policy.git, base, trusted_sha)
-            and not pr_test_controls(changed, base, candidate)):
-        selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
-        owners = selector["direct_test_owners"](
-            sorted(changed), files, direct_only=True,
-            optional_unowned={path for path in changed if path.endswith(".md")},
-        )
-        if owners is not None and (not isinstance(owners, set) or not owners <= files):
-            raise ValueError("Could not verify affected test ownership for the pull request")
+            and not pr_test_controls(scope, base, candidate)):
+        retirements = quarantine_removal_files(base, candidate) if QUARANTINE in changed else set()
+        if retirements is not None and retirements <= files:
+            if scope:
+                selector = runpy.run_path(str(TRUSTED / "scripts/affected_tests.py"))
+                owners = selector["direct_test_owners"](
+                    sorted(scope), files, direct_only=True,
+                    optional_unowned={path for path in scope if path.endswith(".md")},
+                )
+            else:
+                owners = set()
+            if owners is not None:
+                if not isinstance(owners, set) or not owners <= files:
+                    raise ValueError("Could not verify affected test ownership for the pull request")
+                owners = owners | retirements
     if owners is None:
         print("PR unit selection: full inventory (explicit selection, shared input or unresolved ownership)")
         owners = files
@@ -315,12 +355,15 @@ def verify_nightly_selection(plan, *, merge_group):
     return set(expected)
 
 
-def duration_shards(selected, seconds, count, smaller_count):
+def duration_shards(selected, seconds, count, smaller_count, *, workers=1):
+    if type(workers) is not int or workers < 1:
+        raise ValueError("Worker count must be a positive integer")
     if not selected:
         return []
     median = statistics.median(seconds.values())
     total = sum(seconds.get(path, median) for path in selected)
-    count = min(count, len(selected), max(1, math.ceil(total / 120)))
+    # The duration map sums test case seconds across workers.
+    count = min(count, len(selected), max(1, math.ceil(total / (120 * workers))))
     shards = hosted.balance(selected, seconds, count)
     if count > smaller_count:
         # Extra runners only help when they shorten the longest planned shard.
@@ -400,7 +443,8 @@ def plan(base, measurement, *, pr_unit_only=False):
         if pr_unit_only and suite == "browser":
             shards = []
         elif selected_files is not None:
-            shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"])
+            workers = config["unit_workers"] if pr_unit_only else 1
+            shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"], workers=workers)
         else:
             shards = hosted.balance(selected, seconds, count)
         result["suites"][suite] = {"shards": shards,
@@ -680,9 +724,13 @@ def main():
         values.update({suite + "_matrix": json.dumps(list(range(1, len(candidate["suites"][suite]["shards"]) + 1)))
                        for suite in ("unit", "browser")})
         values.update({suite + "_count": len(row["shards"]) for suite, row in candidate["suites"].items()})
-        if "selection" in candidate and candidate["selection"] != PR_UNIT_ONLY:
-            values["affected_unit_files"] = json.dumps(sorted(
-                path for shard in candidate["suites"]["unit"]["shards"] for path in shard["files"]))
+        if "selection" in candidate:
+            selected = sorted(path for shard in candidate["suites"]["unit"]["shards"] for path in shard["files"])
+            unit_count = sum(not Path(path).name.startswith("test_browser") for path in test_inventory())
+            affected = json.dumps(selected)
+            # NEEDS_JSON includes the escaped list, up to 64 KiB of compressed plan, and the other job outputs.
+            if len(selected) < unit_count and len(json.dumps(affected)) <= AFFECTED_UNIT_OUTPUT_LIMIT:
+                values["affected_unit_files"] = affected
         output(values)
         return
     if seal != args.plan_sha256 or args.replica not in candidate["replicas"] or args.suite is None:

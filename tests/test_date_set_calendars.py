@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from apps.api.errors import Problem
 from apps.api.services.planning import series_occurrences
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.resources import closed_intervals, date_set_closes, check_calendar
@@ -109,7 +110,11 @@ def test_closed_clinic_set_skips_sessions_in_every_template_generation_path(h, m
     elif method == 'expand':
         result = {'workspace': materialise(h, series)}
     else:
-        result = reconcile(h, original, series, from_on='2026-10-04')
+        captured = reconcile(h, original, series, from_on='2026-10-04')
+        assert captured['removed_count'] == 0
+        assert [row['occurrence_on'] for row in h.detail(captured['workspace'])['shifts']] == ['2026-10-04', '2026-10-05']
+        refreshed = h.refresh_draft_baseline(captured['workspace'])
+        result = reconcile(h, refreshed, series, from_on='2026-10-04')
         assert result['removed_count'] == 1
     assert [row['occurrence_on'] for row in h.detail(result['workspace'])['shifts']] == ['2026-10-05']
 
@@ -130,7 +135,10 @@ def test_short_set_opening_keeps_template_sessions_for_calendar_validation(h, me
         result = h.command('coordinator', 'series.expand',
             {'workspace_id': workspace['id'], 'series_id': series['id']}, revision=workspace['revision'])
     else:
-        result = reconcile(h, original, series, from_on='2026-10-04')
+        captured = reconcile(h, original, series, from_on='2026-10-04')
+        assert 'CALENDAR_CLOSED' not in {finding['code'] for finding in captured['validation']['findings']}
+        refreshed = h.refresh_draft_baseline(captured['workspace'])
+        result = reconcile(h, refreshed, series, from_on='2026-10-04')
         assert result['removed_count'] == 0
     shifts = h.detail(result['workspace'])['shifts']
     assert [row['occurrence_on'] for row in shifts] == ['2026-10-04', '2026-10-05']
@@ -200,9 +208,13 @@ def test_legacy_template_snapshot_without_operating_calendars_keeps_occurrences(
         'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}}
     before = deepcopy(snapshot)
     series = SimpleNamespace(location_id='site', assignment_type_id='duty')
-    assert series_occurrences(snapshot, series, definition, date(2026, 10, 4), date(2026, 10, 5)) == [
+    dates = date(2026, 10, 4), date(2026, 10, 5)
+    assert series_occurrences(snapshot, series, definition, *dates) == [
         {'start': aware('2026-10-04T08:00:00+02:00'), 'end': aware('2026-10-04T12:00:00+02:00')}]
     assert snapshot == before
+    with pytest.raises(Problem) as error:
+        series_occurrences({**snapshot, 'resource_pools': {}}, series, definition, *dates)
+    assert (error.value.code, error.value.details) == ('RESOURCE_UNKNOWN', {'resource_pool_id': 'pool'})
 
 
 def test_calendar_validator_uses_date_sets_and_explicit_dated_override(h):
@@ -213,7 +225,8 @@ def test_calendar_validator_uses_date_sets_and_explicit_dated_override(h):
     definition['overrides'] = [{'on': '2026-10-04', 'label': 'Approved replacement opening',
         'windows': [{'start_time': '08:00', 'end_time': '12:00'}]}]
     update(h, 'operating_calendars', calendar, definition=definition)
-    assert h.lifecycle(result['workspace'], 'validate')['validation']['valid']
+    assert not h.lifecycle(result['workspace'], 'validate')['validation']['valid']
+    assert h.lifecycle(h.refresh_draft_baseline(result['workspace']), 'validate')['validation']['valid']
 
 
 def test_dated_overrides_win_during_template_generation(h):
@@ -280,7 +293,9 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
     holiday = date_set(h, last='2026-10-05')
     me = h.get('staff', '/api/me')['person_id']
     publication = h.publish(h.shift(h.workspace(), people=[me])['workspace'])
-    path = h.command('staff', 'calendar_feed.create', {})['path']
+    created = h.command('staff', 'calendar_feed.create', {})
+    path = created['path']
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get(path)
         assert response.status_code == 200
@@ -303,7 +318,7 @@ def test_calendar_feed_keeps_published_names_and_named_markers_without_duties(h)
     assert len([row for row in static if 'DTSTART;VALUE=DATE' in row]) == 2
     assert next(row for row in static if 'DTSTART' in row)['X-FMUC-DATE-SETS'] == 'Public holidays: Synthetic Eid'
     duplicate = calendar_feed([(snapshot, 1, '2026-10-03T06:00:00Z'),
-                               (snapshot, 2, '2026-10-03T06:00:00Z')], me, 'My duties')
+                               (snapshot, 2, '2026-10-03T06:00:00Z')], me, 'My duties', detail='event_date')
     assert len([row for row in events(duplicate) if 'DTSTART;VALUE=DATE' in row]) == 2
 
 
