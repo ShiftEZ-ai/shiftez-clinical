@@ -114,6 +114,7 @@ function stageStop(row:Row,last:boolean,run:string):string{
   const words=GENERATION_STOP_REASONS as Record<string,string>,own=String(row.search?.stop_reason||'');
   if(row.proven_optimal===true)return words.optimal;
   if(row.search_status==='NOT_RUN')return '';
+  if(row.solver_inconsistency&&row.search_status==='INFEASIBLE')return 'solver inconsistency (INFEASIBLE)';
   if(own==='slice_limit')return words.time_limit;
   if(words[own])return words[own];
   if(row.stopped_without_improvement)return words.plateau;
@@ -287,6 +288,10 @@ export function stopWords(r:Row,code:string):string{
   if(code==='optimal'&&proven(r)===false)return '';
   return (GENERATION_STOP_REASONS as Record<string,string>)[code]||'';
 }
+/** Why the fair share search stopped, in the run details. */
+const FAIR_STOP_WORDS:Record<string,string>={optimal:'the fairest result was found',plateau:'no further progress',time_limit:'the search time ran out',
+  slice_limit:'the search time ran out',operator_stop:'stopped by a person',not_reached:'not reached in the search time',failed:'solver inconsistency'};
+export const fairShareStopWords=(reason:string):string=>FAIR_STOP_WORDS[reason]||reason.replaceAll('_',' ');
 /** Why the search ended, as one short clause: the result's typed `search_stop.reason` in the contract's words
  *  (GENERATION_STOP_REASONS); a result stored before it existed is read from its own receipts (the objectives' and the
  *  fair share search's); '' when the result does not say (never guessed). */

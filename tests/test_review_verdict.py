@@ -1,10 +1,12 @@
 """Review verdict coverage using synthetic repository paths and comments."""
 
+from email.message import Message
 import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -376,6 +378,7 @@ def test_git_diff_preserves_both_rename_paths_and_whitespace(tmp_path, commit_ra
 
 @pytest.mark.parametrize("output", [b"sample.txt", b"sample.txt\0\0", b"\xff\0", b"./sample.txt\0"])
 def test_git_diff_rejects_malformed_path_output(monkeypatch, output):
+    monkeypatch.setattr(verifier, "merge_bases", lambda *args, **kwargs: [BASE])
     monkeypatch.setattr(verifier.subprocess, "check_output", lambda *args, **kwargs: output)
     with pytest.raises(ValueError):
         verifier.changed_paths_for_range(BASE, HEAD)
@@ -605,6 +608,258 @@ def test_cli_rejects_invalid_offline_paths(tmp_path, path):
     comments.write_text("[]", encoding="utf-8")
     result = cli(tmp_path, "--comments", str(comments), "--changed-paths", json.dumps([path]))
     assert result.returncode == 1 and "repository-relative filenames" in result.stderr
+
+
+@pytest.fixture
+def event_review(policy_repo, monkeypatch):
+    repo, base = policy_repo
+    event = repo.parent / "event.json"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/repo")
+    monkeypatch.setenv("GITHUB_API_URL", "https://example.test/api/v3")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-token")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    url = "https://example.test/api/v3/repos/example/repo/issues/42/comments?per_page=100"
+    request = Mock(side_effect=AssertionError("Unexpected GitHub request"))
+    monkeypatch.setattr(verifier.GitHubAPI, "get", lambda api, *args, **kwargs: request(api, *args, **kwargs))
+
+    def invoke(head, *args, **overrides):
+        payload = {"number": 42, "pull_request": {"base": {"sha": base}, "head": {"sha": head}},
+                   "repository": {"default_branch": "main"}, **overrides}
+        event.write_text(json.dumps(payload), encoding="utf-8")
+        return verifier.main(["--fetch-event", str(event), "--repo", str(repo), *args])
+
+    return repo, invoke, url, request
+
+
+def comment_pages(request, url, *payloads):
+    responses = iter(payloads)
+
+    def respond(api, actual, output, **_limits):
+        index = request.call_count
+        assert api.headers["Authorization"] == "Bearer synthetic-token"
+        assert actual == (url if index == 1 else f"{url}&page={index}")
+        payload = next(responses)
+        if isinstance(payload, Exception):
+            raise payload
+        output.write(json.dumps(payload).encode())
+        headers = Message()
+        if index < len(payloads):
+            headers["Link"] = f'<{url}&page={index + 1}>; rel="next"'
+        return actual, headers
+
+    request.side_effect = respond
+
+
+def test_fetch_event_passes_noncritical_pr_without_requesting_comments(event_review, capsys):
+    repo, invoke, _, request = event_review
+    (repo / "ordinary.txt").touch()
+    assert invoke(save_commit(repo, "Add ordinary file")) == 0
+    assert "No critical paths changed" in capsys.readouterr().out
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("number", [None, 0, "42", True])
+def test_fetch_event_rejects_missing_or_invalid_pr_number(event_review, number, capsys):
+    _, invoke, _, request = event_review
+    assert invoke(HEAD, number=number) == 1
+    assert "pull request number" in capsys.readouterr().err
+    request.assert_not_called()
+
+
+def test_fetch_event_rejects_missing_token(event_review, monkeypatch, capsys):
+    _, invoke, _, request = event_review
+    monkeypatch.delenv("GITHUB_TOKEN")
+    assert invoke(HEAD) == 1
+    assert "GitHub API token is required" in capsys.readouterr().err
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("pr", [None, {}, {"base": {"sha": "HEAD"}, "head": {"sha": HEAD}}])
+def test_fetch_event_rejects_missing_or_invalid_pr_commits(event_review, pr, capsys):
+    _, invoke, _, request = event_review
+    assert invoke(HEAD, pull_request=pr) == 1
+    assert "pull request base or head" in capsys.readouterr().err
+    request.assert_not_called()
+
+
+def test_fetch_event_rejects_head_outside_candidate_history(event_review, capsys):
+    _, invoke, _, request = event_review
+    assert invoke(HEAD) == 1
+    assert "Git could not read the changed paths" in capsys.readouterr().err
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize(("decision", "status", "reason"), [
+    ("GO", 0, "Review verdict GO"),
+    ("NO_GO", 1, "Review verdict NO_GO"),
+    (None, 1, "Missing review verdict"),
+])
+def test_fetch_event_uses_newest_allowed_verdict_across_pages(event_review, decision, status, reason, capsys):
+    repo, invoke, url, request = event_review
+    (repo / POLICY).write_text("updated", encoding="utf-8")
+    head = save_commit(repo, "Update policy")
+    first = [comment("GO" if decision == "NO_GO" else "NO_GO", sha=head)] if decision else []
+    last = comment(decision or "GO", sha=head, comment_id=2, second=2,
+                   user_id=REVIEWER_ID if decision else REVIEWER_ID + 1)
+    comment_pages(request, url, first, [last])
+    assert invoke(head) == status
+    out, err = capsys.readouterr()
+    assert reason in (err if status else out)
+    assert request.call_count == 2
+
+
+@pytest.mark.parametrize(("change", "status", "reason"), [
+    ("ordinary", 0, "carried forward"),
+    ("critical", 1, "Stale review verdict"),
+    ("unavailable", 1, "Cannot carry forward"),
+])
+def test_fetch_event_checks_reviewed_blobs_in_candidate_history(event_review, change, status, reason,
+                                                                monkeypatch, capsys):
+    repo, invoke, url, request = event_review
+    (repo / POLICY).write_text("reviewed", encoding="utf-8")
+    reviewed = save_commit(repo, "Review policy change")
+    if change == "critical":
+        (repo / POLICY).write_text("changed again", encoding="utf-8")
+    else:
+        (repo / "ordinary.txt").touch()
+    head = save_commit(repo, "Update candidate")
+    (repo / "ci/review_required_paths.txt").write_text("other-path.txt\n", encoding="utf-8")
+    reviewers = repo / ".github/review-verdict-reviewers.json"
+    reviewers.parent.mkdir()
+    reviewers.write_text(json.dumps({"schema": 1, "reviewers": [reviewer_row()]}), encoding="utf-8")
+    monkeypatch.chdir(repo)
+    comment_pages(request, url, [comment(sha=BASE if change == "unavailable" else reviewed)])
+    assert invoke(head) == status
+    out, err = capsys.readouterr()
+    assert reason in (err if status else out)
+
+
+@pytest.mark.parametrize(("invalid_page", "reason"), [
+    (verifier.GitHubRequestError("failed (HTTP 403)"), "HTTP 403"),
+    ({"comments": []}, "Invalid GitHub comments page"),
+    ([None], "Invalid GitHub comments page"),
+])
+def test_fetch_event_fails_closed_on_later_api_page(event_review, invalid_page, reason, capsys):
+    repo, invoke, url, request = event_review
+    (repo / POLICY).write_text("updated", encoding="utf-8")
+    head = save_commit(repo, "Update policy")
+    comment_pages(request, url, [comment(sha=head)], invalid_page)
+    assert invoke(head) == 1
+    assert reason in capsys.readouterr().err
+    assert request.call_count == 2
+
+
+@pytest.mark.parametrize("option", ["--base", "--head", "--comments", "--changed-paths", "--reviewers"])
+def test_fetch_event_rejects_overrides_of_live_evidence(event_review, option):
+    _, invoke, _, request = event_review
+    with pytest.raises(SystemExit) as error:
+        invoke(HEAD, option, "synthetic")
+    assert error.value.code == 2
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("loaded", [None, "bad", {"comments": []}, 42])
+def test_comments_loader_returning_non_array_fails_closed(loaded):
+    passed, reason = verifier.evaluate_review_verdict([CRITICAL], HEAD, lambda: loaded, {REVIEWER_ID})
+    assert not passed
+    assert "Review comments must be a JSON array" in reason
+
+
+def test_comments_loader_errors_fail_closed_and_skip_noncritical_changes():
+    loader = Mock(side_effect=ValueError("Could not read GitHub comments"))
+    assert verifier.evaluate_review_verdict([CRITICAL], HEAD, loader, {REVIEWER_ID}) == (
+        False, "Could not read GitHub comments"
+    )
+    loader.reset_mock()
+    assert verifier.evaluate_review_verdict([ORDINARY], HEAD, loader, {REVIEWER_ID})[0]
+    loader.assert_not_called()
+
+
+@pytest.mark.parametrize("number", [None, 0, -1, True, 4.2, "42", "42/../../pulls", "../42"])
+def test_fetch_review_comments_rejects_invalid_number_before_requesting(number):
+    api = Mock(repository_url="https://example.test/api/v3/repos/example/repo")
+    api.read.side_effect = AssertionError("Unexpected GitHub request")
+    with pytest.raises(ValueError, match="Pull request number must be a positive integer"):
+        verifier.fetch_review_comments(api, number)
+    api.read.assert_not_called()
+
+
+@pytest.fixture(params=["DELIVERY.md", ".github/workflows/ci.yml"])
+def diverged_main(policy_repo, request):
+    """Base branch M1 -> M2 changes a critical path after the pull request branched at M1."""
+    repo, m1 = policy_repo
+    main_path = repo / request.param
+    main_path.parent.mkdir(parents=True, exist_ok=True)
+    main_path.write_text("synthetic main change\n", encoding="utf-8")
+    m2 = save_commit(repo, "Change critical path on main")
+    assert verifier.review_required([request.param])
+    git(repo, "checkout", "--quiet", "--detach", m1)
+    return repo, m1, m2, request.param
+
+
+def test_diverged_main_does_not_mark_noncritical_pr_critical(diverged_main, event_review, capsys):
+    repo, _, m2, main_path = diverged_main
+    _, invoke, _, request = event_review
+    (repo / "ordinary.txt").touch()
+    h1 = save_commit(repo, "Add ordinary file")
+    # A two-dot tree diff would also report the base-branch change.
+    assert main_path in git(repo, "diff", "--name-only", m2, h1).splitlines()
+    assert verifier.changed_paths_for_range(m2, h1, cwd=repo) == ["ordinary.txt"]
+    passed, reason = verdict_for_range(repo, m2, h1, [])
+    assert passed and "No critical paths changed" in reason
+    assert invoke(h1, pull_request={"base": {"sha": m2}, "head": {"sha": h1}}) == 0
+    assert "No critical paths changed" in capsys.readouterr().out
+    request.assert_not_called()
+
+
+def test_diverged_main_keeps_carry_forward_for_noncritical_follow_up(diverged_main, event_review, capsys):
+    repo, _, m2, main_path = diverged_main
+    _, invoke, url, request = event_review
+    (repo / POLICY).write_text("reviewed", encoding="utf-8")
+    h1 = save_commit(repo, "Review policy")
+    (repo / "ordinary.txt").touch()
+    h2 = save_commit(repo, "Add ordinary file")
+    changed_paths = verifier.changed_paths_for_range(m2, h2, cwd=repo)
+    assert set(changed_paths) == {POLICY, "ordinary.txt"} and main_path not in changed_paths
+    passed, reason = verdict_for_range(repo, m2, h2, [comment(sha=h1)])
+    assert passed, reason
+    assert "carried forward" in reason and h1 in reason and h2 in reason
+    comment_pages(request, url, [comment(sha=h1)])
+    assert invoke(h2, pull_request={"base": {"sha": m2}, "head": {"sha": h2}}) == 0
+    out = capsys.readouterr().out
+    assert "carried forward" in out and "Workflow changes" not in out
+    assert request.call_count == 1
+
+
+def test_unrelated_history_without_common_ancestor_fails_closed(policy_repo, event_review, capsys):
+    repo, base = policy_repo
+    _, invoke, _, request = event_review
+    git(repo, "checkout", "--quiet", "--orphan", "unrelated")
+    (repo / "ordinary.txt").touch()
+    head = save_commit(repo, "Unrelated history")
+    # The trees differ only by an ordinary file, so only the missing ancestor can refuse it.
+    assert git(repo, "diff", "--name-only", base, head) == "ordinary.txt"
+    with pytest.raises(ValueError, match="share no common ancestor"):
+        verifier.changed_paths_for_range(base, head, cwd=repo)
+    assert invoke(head) == 1
+    assert "share no common ancestor" in capsys.readouterr().err
+    request.assert_not_called()
+
+
+def test_criss_cross_history_unions_every_merge_base(policy_repo):
+    repo, m1 = policy_repo
+    (repo / "ordinary.txt").touch()
+    left = save_commit(repo, "Add ordinary file")
+    git(repo, "checkout", "--quiet", "--detach", m1)
+    (repo / POLICY).write_text("updated", encoding="utf-8")
+    right = save_commit(repo, "Update policy")
+    git(repo, "merge", "--quiet", "--no-edit", left)
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "--quiet", "--detach", left)
+    git(repo, "merge", "--quiet", "--no-edit", right)
+    base = git(repo, "rev-parse", "HEAD")
+    assert set(verifier.merge_bases(base, head, cwd=repo)) == {left, right}
+    assert set(verifier.changed_paths_for_range(base, head, cwd=repo)) == {POLICY, "ordinary.txt"}
 
 
 def test_affected_selector_assigns_review_verdict_tests():

@@ -4,12 +4,14 @@ import argparse
 from datetime import datetime
 from functools import partial
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_artifacts import GitHubAPI, GitHubRequestError, LIST_SECONDS, pages
 from working_policy import PR_FENCE, PR_FENCE_END, commit, paths, review_required, unique
 
 
@@ -33,19 +35,39 @@ def validate_paths(changed_paths):
         raise ValueError("Changed paths must be a list of repository-relative filenames")
 
 
+def merge_bases(base_sha, head_sha, cwd=None):
+    """Return every merge base, failing closed when the histories share no ancestor."""
+    command = ["git", "--no-replace-objects", "merge-base", "--all", "--end-of-options", base_sha, head_sha]
+    result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if result.returncode not in {0, 1}:
+        raise subprocess.CalledProcessError(result.returncode, command)
+    bases = result.stdout.decode("ascii").splitlines() if result.returncode == 0 else []
+    if not bases:
+        raise ValueError(f"Base {base_sha} and head {head_sha} share no common ancestor")
+    return [commit(sha) for sha in bases]
+
+
 def changed_paths_for_range(base_sha, head_sha, cwd=None):
+    """List paths the pull request changes, like GitHub's three-dot comparison.
+
+    Diffing from each merge base ignores commits that landed on the base branch after
+    the head diverged. Unioning every merge base keeps criss-cross histories fail-closed.
+    """
     commit(base_sha)
     commit(head_sha)
-    # Report both sides of a rename so moving a critical path still requires review.
-    output = subprocess.check_output(
-        [
-            "git", "--no-replace-objects", "diff", "--name-only", "-z", "--no-renames", "--no-relative",
-            "--ignore-submodules=none", "--end-of-options", base_sha, head_sha, "--",
-        ],
-        cwd=cwd,
-        stderr=subprocess.DEVNULL,
-    )
-    changed_paths = [path.decode("utf-8") for path in paths(output)]
+    changed_paths = {}
+    for merge_base in merge_bases(base_sha, head_sha, cwd=cwd):
+        # Report both sides of a rename so moving a critical path still requires review.
+        output = subprocess.check_output(
+            [
+                "git", "--no-replace-objects", "diff", "--name-only", "-z", "--no-renames", "--no-relative",
+                "--ignore-submodules=none", "--end-of-options", merge_base, head_sha, "--",
+            ],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+        )
+        changed_paths.update(dict.fromkeys(path.decode("utf-8") for path in paths(output)))
+    changed_paths = list(changed_paths)
     validate_paths(changed_paths)
     return changed_paths
 
@@ -129,7 +151,10 @@ def evaluate_review_verdict(
     changed_paths, head_sha, comments, allowed_reviewer_ids, *,
     review_required_fn=review_required, blob_reader=None, cwd=None,
 ):
-    """Evaluate GitHub comments in creation order, using the comment ID to break timestamp ties."""
+    """Evaluate GitHub comments in creation order, using the comment ID to break timestamp ties.
+
+    A comments loader runs only when the changed paths require a review.
+    """
     try:
         commit(head_sha)
         validate_paths(changed_paths)
@@ -137,7 +162,7 @@ def evaluate_review_verdict(
             not valid_numeric_id(account_id) for account_id in allowed_reviewer_ids
         ):
             raise ValueError("Allowed reviewers must have positive integer account IDs")
-        if not isinstance(comments, (list, tuple)):
+        if not callable(comments) and not isinstance(comments, (list, tuple)):
             raise ValueError("Review comments must be a JSON array")
         critical_paths = [path for path in changed_paths if review_required_fn([path])]
         workflow_changed = any(
@@ -145,7 +170,11 @@ def evaluate_review_verdict(
         )
         if not critical_paths and not workflow_changed and not review_required_fn(changed_paths):
             return True, "No critical paths changed; review verdict not required"
-    except (OSError, ValueError) as error:
+        if callable(comments):
+            comments = comments()
+            if not isinstance(comments, (list, tuple)):
+                raise ValueError("Review comments must be a JSON array")
+    except (OSError, ValueError, RecursionError) as error:
         return False, str(error)
 
     verdicts = []
@@ -216,6 +245,33 @@ def read_json(raw):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_json_constant)
 
 
+def pull_request_identity(event_path):
+    event = read_json(event_path.read_bytes())
+    if not isinstance(event, dict) or not valid_numeric_id(event.get("number")):
+        raise ValueError("Missing or invalid pull request number in GitHub event")
+    try:
+        pr = event["pull_request"]
+        return event["number"], commit(pr["base"]["sha"]), commit(pr["head"]["sha"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Missing or invalid pull request base or head in GitHub event") from None
+
+
+def fetch_review_comments(api, number):
+    if not valid_numeric_id(number):
+        raise ValueError("Pull request number must be a positive integer")
+    url = f"{api.repository_url}/issues/{number}/comments?per_page=100"
+    comments = []
+    try:
+        for page in pages(url, partial(api.read, seconds=LIST_SECONDS)):
+            rows = read_json(page)
+            if not isinstance(rows, list) or len(rows) > 100 or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("Invalid GitHub comments page")
+            comments.extend(rows)
+    except (GitHubRequestError, ValueError, RecursionError) as error:
+        raise ValueError(f"Could not read GitHub comments for pull request {number}: {error}") from None
+    return comments
+
+
 def load_reviewers(path=DEFAULT_REVIEWERS):
     try:
         config = read_json(path.read_text(encoding="utf-8"))
@@ -248,30 +304,42 @@ def load_reviewers(path=DEFAULT_REVIEWERS):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--base", required=True, help="Base commit SHA")
-    parser.add_argument("--head", required=True, help="Head commit SHA")
+    parser.add_argument("--fetch-event", type=Path, help="Fetch comments for the pull request in this event JSON")
+    parser.add_argument("--base", help="Base commit SHA")
+    parser.add_argument("--head", help="Head commit SHA")
     parser.add_argument("--comments", type=Path, help="File containing the GitHub comments JSON array")
-    parser.add_argument("--reviewers", type=Path, default=DEFAULT_REVIEWERS, help="Trusted reviewers JSON file")
+    parser.add_argument("--reviewers", type=Path, help="Trusted reviewers JSON file for offline evidence")
     parser.add_argument(
         "--changed-paths", help="Trusted JSON array of changed paths or a file containing that array"
     )
     parser.add_argument("--repo", type=Path, help="Git repository holding the base, head and reviewed commits")
     args = parser.parse_args(argv)
+    if args.fetch_event is None:
+        if args.base is None or args.head is None:
+            parser.error("--base and --head are required without --fetch-event")
+    elif any(value is not None for value in (
+        args.base, args.head, args.comments, args.changed_paths, args.reviewers,
+    )):
+        parser.error("--fetch-event cannot be combined with offline evidence or a reviewer override")
     try:
-        commit(args.base)
-        commit(args.head)
-        if args.comments is None:
-            raise ValueError("A review comments JSON file is required")
-        comments = read_json(args.comments.read_text(encoding="utf-8"))
-        reviewers = load_reviewers(args.reviewers)
+        if args.fetch_event is not None:
+            number, base, head = pull_request_identity(args.fetch_event)
+            api = GitHubAPI(os.environ.get("GITHUB_REPOSITORY"))
+            comments = partial(fetch_review_comments, api, number)
+        else:
+            base, head = commit(args.base), commit(args.head)
+            if args.comments is None:
+                raise ValueError("A review comments JSON file is required")
+            comments = read_json(args.comments.read_text(encoding="utf-8"))
+        reviewers = load_reviewers(args.reviewers or DEFAULT_REVIEWERS)
         if args.changed_paths is None:
-            changed_paths = changed_paths_for_range(args.base, args.head, cwd=args.repo)
+            changed_paths = changed_paths_for_range(base, head, cwd=args.repo)
         else:
             evidence = args.changed_paths
             if not evidence.lstrip().startswith("["):
                 evidence = Path(evidence).read_text(encoding="utf-8")
             changed_paths = read_json(evidence)
-        passed, reason = evaluate_review_verdict(changed_paths, args.head, comments, reviewers, cwd=args.repo)
+        passed, reason = evaluate_review_verdict(changed_paths, head, comments, reviewers, cwd=args.repo)
     except subprocess.CalledProcessError:
         passed, reason = False, "Git could not read the changed paths for the requested commit range"
     except (OSError, ValueError, RecursionError) as error:
