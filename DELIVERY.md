@@ -55,19 +55,17 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Fix every finding and its other affected instances before resubmitting. Check the fixes with tests or
   live preflight. After a NO_GO or a change to reviewed critical files, the same reviewer checks the
   corrective diff and refuses it if a finding remains open.
-- The target is a reviewer-posted `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
+- The reviewer posts `VERDICT: GO <40-char head sha>` or `VERDICT: NO_GO <40-char head sha>`.
   Review runs alongside CI. A GO requires every other applicable check to pass on that head first. The reviewer
   posts through the App and reads the exact verdict back before repeating any ambiguous write.
-- The target `ci-gate` reads its verdict logic and critical-path list from the protected base on PRs. It refuses
-  a missing, stale, malformed or negative verdict, or unreadable evidence. The gate alone can carry a GO when the
-  reviewed critical files are byte-identical at the new head.
+- On PRs, `ci-gate` reads its verdict logic, reviewer list and critical-path list from the protected checkout.
+  It refuses a missing, stale, malformed or negative verdict, or unreadable evidence. The gate can carry a GO
+  forward when the reviewed critical files have the same modes and contents at the new head.
   It accepts only the latest verdict from an allowed reviewer. After posting a GO, the reviewer reruns the failed
   gate job to read the new verdict. Keep the manual gate for workflow changes until `review-verdict` is required
   and bound to the independent reviewer App.
-- Until CI enforces verdicts, the App publisher posts the exact-head GO and checks existing comments before
-  writing it again. Carry a GO to a later head only when the reviewed critical files are unchanged or the
-  publisher verifies a clean target-only merge with the same patch. Record the GO for the current head before
-  arming. The verdict is the review evidence. Deploy audits and build provenance keep their own records.
+- The App publisher checks existing comments before posting a GO. For workflow changes, record the exact-head
+  GO before arming. The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
   production changes, hosts holding real data, changes that open outside access, and any other critical change
@@ -113,9 +111,11 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
-  generated contracts, the migration head and the protected pipeline tests. Static runs the affected pipeline
-  tests using the bounded `affected_unit_files` output. It runs all pipeline tests when the full Unit inventory
-  is selected or the output is too large.
+  the agent context budget, generated contracts, the migration head and the protected pipeline tests. For the default
+  branch, Static checks [the tracked UTF-8 byte counts](ci/agent-context-budget.json). Every PR needs
+  `context-increase` for context growth.
+  Static runs the affected pipeline tests using the bounded `affected_unit_files` output. It runs all pipeline
+  tests when the full Unit inventory is selected or the output is too large.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
@@ -443,10 +443,9 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
 | Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-08 |
 | Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
-| Review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. The reviewer-owned comment gate and the App-bound verdict check are pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
+| Review timing, verdict enforcement and required checks | `ci-gate` enforces critical review verdicts from PR comments. The ruleset-required `review-verdict` check bound to the independent reviewer App is pending (issues 2261 and 2354). | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
-| Agent context budget | The required comparison of always-loaded UTF-8 bytes against `main`, with a `context-increase` exception, has no test-verified CI budget file yet. | 2026-12-08 |
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |
 | Zero failed or skipped tests before a v0.1.1 tag | The approved v0.1.1 exception retains visible failures and reviewed skips while their causes are repaired. No hard-limit test may be quarantined, skipped or known failing. Keep the count of quarantined tests still failing at or below the v0.1.1-rc.12 count of 258, each with an open issue, owner and due date. Before the first production deploy, clear safety, tenancy, privacy and data-safety quarantine and halve the rest. | Ends at the first production deploy, review 2026-12-09 |
 | CI setup retries | The hosted browser dependency install still retries mirror or installation failures so it can produce test evidence. The install budget is tracked in issue 1458. Test verdicts use first attempts as described above. | 2026-12-09 |

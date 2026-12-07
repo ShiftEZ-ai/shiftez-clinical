@@ -638,7 +638,8 @@ def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
     assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
     pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]
-    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy"):
+    for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy",
+                   "review_verdict", "ci_artifacts"):
         assert module in pattern.split("|")
 
 

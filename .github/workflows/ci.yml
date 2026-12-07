@@ -591,6 +591,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
+      issues: read
     env:
       TRUSTED_BOOTSTRAP: ${{ needs.checks.outputs.bootstrap }}
     needs:
@@ -801,6 +803,16 @@ jobs:
         actual = {p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()}
         if actual != set(os.environ["EXPECTED_NAMES"].split(",")) or len(actual) != len(list(root.iterdir())):
             raise SystemExit("Downloaded test artifacts differ from the run inventory")
+    - name: Load candidate history for independent review
+      if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ needs.checks.outputs.candidate_sha }}
+        path: candidate
+        fetch-depth: 0
+        persist-credentials: false
+        submodules: false
+        lfs: false
     - name: Trusted source/node/canary/allowance verdict
       if: steps.producers.outputs.run_verdict == 'true'
       env:
@@ -815,6 +827,13 @@ jobs:
           python3 -I .trusted-verdict/.github/scripts/latest_reports.py .candidate-evidence/test-results --plan .candidate-evidence/plan/shard-plan.json
         fi
         python3 -I .trusted-verdict/.github/scripts/trusted_verdict.py --plan .candidate-evidence/plan/shard-plan.json --reports .candidate-evidence/test-results --output .run/ratchet
+    - name: Verify independent critical review verdict
+      if: steps.producers.outputs.run_verdict == 'true' && github.event_name == 'pull_request'
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        test "$TRUSTED_BOOTSTRAP" != true || { echo 'Protected review verdict controls are required'; exit 1; }
+        python3 -I .trusted-verdict/.github/scripts/review_verdict.py --fetch-event "$GITHUB_EVENT_PATH" --repo candidate
     - name: Keep raw measurement or qualification evidence
       if: always() && steps.producers.outputs.run_verdict == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -896,6 +915,28 @@ jobs:
       run: |
         set -- "$PR_BASE" HEAD --event "$GITHUB_EVENT_PATH"
         python3 -I "$GITHUB_WORKSPACE/.trusted-controls/scripts/privacy_check.py" "$@"
+    - name: Check agent context budget
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE: ${{ needs.checks.outputs.base_sha }}
+        BASE_REF: ${{ github.base_ref }}
+        TARGET_REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        test "${TRUSTED_BOOTSTRAP:-}" != true || { echo 'Protected agent context budget controls are required'; exit 1; }
+        test -n "$DEFAULT_BRANCH" || { echo 'The default branch is required for the agent context budget'; exit 1; }
+        checker="$GITHUB_WORKSPACE/.trusted-controls/scripts/check_agent_context_budget.py"
+        target=$TARGET_REF
+        if [ "$EVENT_NAME" = pull_request ]; then
+          target=refs/heads/$BASE_REF
+        fi
+        # Release branches predate the tracked budget file; their PRs still compare context growth below.
+        if [ "$target" = "refs/heads/$DEFAULT_BRANCH" ]; then
+          python -I "$checker" --check
+        fi
+        if [ "$EVENT_NAME" = pull_request ]; then
+          python -I "$checker" --base "$PR_BASE" --head HEAD --event "$GITHUB_EVENT_PATH"
+        fi
     - name: Link preinstalled Node modules
       run: ln -sfnT /opt/ci/node_modules node_modules
     - name: Restore TypeScript incremental state
@@ -961,7 +1002,7 @@ jobs:
 
         affected = os.environ["AFFECTED_UNIT_FILES"]
         paths = json.loads(affected) if affected else glob.glob("tests/test_*.py")
-        readers = re.compile(rb"make_known_failures|trusted_ci|trusted_verdict|canary_evidence|latest_reports|node_census|hosted_ci|working_policy")
+        readers = re.compile(rb"make_known_failures|trusted_ci|trusted_verdict|canary_evidence|latest_reports|node_census|hosted_ci|working_policy|review_verdict|ci_artifacts")
         files = []
         for path in sorted(paths):
             if not os.path.basename(path).startswith("test_browser"):
