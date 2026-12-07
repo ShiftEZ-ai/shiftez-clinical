@@ -26,6 +26,7 @@ WITNESS = [
     ('daily-night', 0, ['p010']),
     ('daily-night', 1, ['p010']),
     ('daily-night', 3, ['p004']),
+    *[('daily-night', d, ['p015']) for d in (5, 6, 7)],
     ('clinic-0-early', 2, ['p010']),
     ('clinic-0-early', 3, ['p010']),
     ('daily-response-am', 5, ['p011']),

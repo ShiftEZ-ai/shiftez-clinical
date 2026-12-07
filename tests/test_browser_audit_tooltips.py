@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
-from .test_browser import browser, live_server, navigate, sign_in, keyboard_focus  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, keyboard_focus, open_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -286,9 +286,8 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
     context = browser.new_context(storage_state=state, has_touch=True, viewport={'width': 390, 'height': 900},
                                   locale='en-GB', timezone_id='Etc/GMT-2')
     try:
-        page = context.new_page()
         # Register capture listeners before the app so nested focus events follow their cause in the log.
-        page.add_init_script("""(() => {
+        context.add_init_script("""(() => {
           const tooltip = '[role="tooltip"]';
           const hidden = '[hidden], [aria-hidden="true"]';
           const capture = {capture: true, passive: true};
@@ -319,10 +318,10 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
           const captureEvent = event => {
             if (!window.tooltipEvents) return;
             recordMutations(observer.takeRecords());
-            record(event.type, event.target, event.pointerType);
+            record(event.type, event.target, event.key === ' ' ? 'Space' : event.key || event.pointerType);
           };
           for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend',
-                              'touchcancel', 'click', 'contextmenu', 'focusin', 'focusout']) {
+                              'touchcancel', 'click', 'contextmenu', 'focusin', 'focusout', 'keydown', 'keyup']) {
             document.addEventListener(type, captureEvent, capture);
           }
           window.addEventListener('scroll', captureEvent, capture);
@@ -338,7 +337,7 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             record('recording started', document.activeElement);
           };
         })()""")
-        page.goto(live_server)
+        page = open_app(context, live_server)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
         if surface == 'page':
             navigate(page, 'programmes')
@@ -357,16 +356,20 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
         tip = page.get_by_role('tooltip')
         page.evaluate('window.startTooltipRecording()')
         try:
-            for activate in [trigger.tap, lambda: trigger.press('Enter'), lambda: trigger.press('Space')]:
+            for method, activate in [('Tap', trigger.tap), ('Enter', lambda: trigger.press('Enter')),
+                                     ('Space', lambda: trigger.press('Space'))]:
+                if method == 'Space':
+                    # Chromium can release the tap's :active state between Space down and up, swallowing the click.
+                    expect(trigger.and_(page.locator(':active'))).to_have_count(0)
                 activate()
-                expect(tip).to_have_text(text)
+                expect(tip, f'{method} should open the explanation').to_have_text(text)
                 expect(trigger).to_be_focused()
                 assert tip.get_attribute('id') in trigger.get_attribute('aria-describedby').split()
                 page.keyboard.press('Escape')
                 expect(tip).to_have_count(0)
                 expect(trigger).to_be_focused()
             trigger.tap()
-            expect(tip).to_have_text(text)
+            expect(tip, 'Tap should reopen the explanation before tapping outside').to_have_text(text)
             page.locator('.topbar h1').tap()
             expect(tip).to_have_count(0)
         except AssertionError as error:

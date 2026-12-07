@@ -457,7 +457,8 @@ def test_every_entry_turns_on_with_its_first_line(h):
     second = h.configure('assignment_types', {'name': 'Late clinic (catalogue test)', 'starts_on': '2020-01-01',
                                               'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     types, people = [h.seed['type'], second], h.seed['people']
-    chosen = {'type_order': types, 'from_type_ids': types[:1], 'to_type_ids': types[1:], 'from_location_id': h.seed['locations'][0],
+    chosen = {'type_order': types, 'assignment_type_ids': types, 'run_days': 2,
+              'from_type_ids': types[:1], 'to_type_ids': types[1:], 'from_location_id': h.seed['locations'][0],
               'to_location_id': h.seed['locations'][1], 'mode': 'together', 'person_ids': people[:2], 'when_person_ids': people[:1]}
     for item in RULE_CATALOGUE:
         settings = {kind: {**values} for kind, values in item['default_settings'].items()}
@@ -466,6 +467,11 @@ def test_every_entry_turns_on_with_its_first_line(h):
         if item['id'] == 'companion_cover':  # who triggers cover: named people or conditions, either one
             settings.setdefault('minimum_cover', {})['when_person_ids'] = people[:1]
         first = {'id': str(uuid.uuid4()), **item['default_line']}
+        # Duty-run safety lines require an explicit limit in addition to their settings.
+        if item['id'] == 'consecutive_duty_days':
+            first['numbers'] = {'max': {**first['numbers']['max'], 'value': 2}}
+        if item['id'] == 'rest_after_duty_run':
+            first['numbers'] = {'min': {**first['numbers']['min'], 'value': 12}}
         record = propose(h, item['id'], [first], settings=settings)['record']
         copies = active_rules([{**record, 'status': 'active'}])
         assert copies and {c['template_line']['id'] for c in copies} == {first['id']}, item['id']
