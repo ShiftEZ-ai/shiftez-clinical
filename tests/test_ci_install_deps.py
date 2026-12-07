@@ -485,7 +485,7 @@ def test_the_shard_evidence_upload_is_retried_once():
     first = steps[names.index("Retain first-attempt reports and failure evidence")]
     retry = steps[names.index("Retry the evidence upload once")]
     assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    evidence = "always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true')"
+    evidence = "always()"
     assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
     assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
     assert retry["uses"] == first["uses"]

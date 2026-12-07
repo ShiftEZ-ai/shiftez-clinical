@@ -114,34 +114,22 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(output.read_text().splitlines(), ["CI_MERGE_GROUP_SUPERSEDED=true"])
 
     def test_only_main_merge_group_producers_use_the_liveness_guard(self):
-        workflows = HELPERS.parent / "workflows"
-        scope = ("${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == "
-                 "format('refs/heads/{0}', github.event.repository.default_branch) }}")
-        for name, job_id in (("ci.yml", "checks"), ("ci.yml", "static"), ("ci-tests.yml", "tests"),
-                             ("working-policy.yml", "policy")):
-            with self.subTest(workflow=name, job=job_id):
-                doc = yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)
-                job = doc["jobs"][job_id]
-                load, check = job["steps"][1:3]
-                self.assertEqual(load["if"], scope)
-                self.assertEqual(check["if"], scope)
-                self.assertEqual(load["with"]["ref"], "${{ github.workflow_sha }}")
-                self.assertEqual(load["with"]["sparse-checkout"], ".github/scripts/merge_group_liveness.py")
-                self.assertEqual(job.get("permissions", doc["permissions"])["contents"], "read")
-                self.assertNotIn("write", job.get("permissions", doc["permissions"]).values())
-                self.assertIn('$RUNNER_TEMP/merge-group-liveness', check["run"])
-                self.assertIn('printf \'CI_MERGE_GROUP_LIVENESS=%s\\n\'', check["run"])
-                scripts = [check["run"], *(step["run"].split("\nfi\n", 1)[0] for step in job["steps"][3:]
-                                           if 'exec env -u CI_MERGE_GROUP_LIVENESS' in step.get("run", ""))]
-                self.assertGreater(len(scripts), 1)
-                helper = ".github/scripts/merge_group_liveness.py"
-                for script in scripts:
-                    arguments = list(policy.script_arguments(script, name, {helper}))
-                    self.assertIn(helper, arguments)
-                    self.assertFalse(any("$" in arg and not isinstance(arg, policy.Unresolved) for arg in arguments))
-        ci_gate = yaml.load((workflows / "ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]
-        self.assertEqual(ci_gate["if"], "always()")
-        self.assertFalse(any(step.get("name") == "Require the current merge group" for step in ci_gate["steps"]))
+        workflows = HELPERS if (HELPERS / 'ci.yml').is_file() else HELPERS.parent / 'workflows'
+        for name in ("ci.yml", "ci-tests.yml", "working-policy.yml"):
+            with self.subTest(workflow=name):
+                source = (workflows / name).read_text(encoding="utf-8")
+                doc = yaml.load(source, Loader=yaml.BaseLoader)
+                self.assertNotIn("merge_group", doc["on"])
+                for retired in ("merge_group_liveness.py", "queue_reuse.py", "CI_MERGE_GROUP_LIVENESS", "queue_run"):
+                    self.assertNotIn(retired, source)
+                for job in doc["jobs"].values():
+                    permissions = job.get("permissions", doc["permissions"])
+                    self.assertEqual(permissions["contents"], "read")
+                    self.assertNotIn("write", permissions.values())
+                if name == "ci.yml":
+                    self.assertEqual(set(doc["on"]), {"pull_request", "push", "schedule", "workflow_dispatch"})
+                    self.assertEqual(doc["on"]["push"]["branches"], ["release/*"])
+                    self.assertEqual(doc["jobs"]["ci-gate"]["if"], "always()")
 
     def layout(self,corrupt=None):
         artifacts=[]
@@ -320,23 +308,19 @@ class ImporterV34Tests(unittest.TestCase):
         jobs = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
         full = {'checks', 'static', 'unit', 'browser', 'ci-gate'}
         cases = (
-            ('queue landing', 'push', 'refs/heads/dev', True, {}, full - {'unit', 'browser'}),
             ('pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full),
             ('single unit pull request', 'pull_request', 'refs/pull/1/merge', True, {},
              (full - {'unit', 'browser'}) | {'pr-unit'}),
             ('full unit pull request', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected browsers', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'browser'}),
             ('no affected units', 'pull_request', 'refs/pull/1/merge', True, {}, full - {'unit'}),
-            ('merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
-            ('release merge group', 'merge_group', 'refs/heads/queue', True, {}, full),
-            ('preview push', 'push', 'refs/heads/preview', True, {}, full),
             ('release branch push', 'push', 'refs/heads/release/v1.2.3', True, {}, full),
-            ('default branch push', 'push', 'refs/heads/dev', True, {}, full),
-            ('failed browser', 'push', 'refs/heads/dev', True, {'browser': 'failure'}, full),
-            ('skipped browser', 'push', 'refs/heads/dev', True,
+            ('failed browser', 'workflow_dispatch', 'refs/heads/dev', True, {'browser': 'failure'}, full),
+            ('skipped browser', 'workflow_dispatch', 'refs/heads/dev', True,
              {'browser': 'skipped'}, full - {'browser'}),
-            ('dispatch', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
-            ('admitted nightly', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
+            ('dispatch on default', 'workflow_dispatch', 'refs/heads/dev', True, {}, full),
+            ('dispatch on release', 'workflow_dispatch', 'refs/heads/release/v1.2.3', True, {}, full),
+            ('schedule on default', 'schedule', 'refs/heads/dev', True, {}, full | {'nightly-budget'}),
             ('declined nightly', 'schedule', 'refs/heads/dev', False, {}, {'nightly-budget', 'ci-gate'}),
             ('failed budget', 'schedule', 'refs/heads/dev', True,
              {'nightly-budget': 'failure'}, {'nightly-budget', 'ci-gate'}),
@@ -347,11 +331,7 @@ class ImporterV34Tests(unittest.TestCase):
         for default, (label, event, ref, admitted, overrides, expected) in (
                 (default, case) for default in ('dev', 'main') for case in cases):
             ref = ref.replace('refs/heads/dev', 'refs/heads/' + default)
-            queue_run = label == 'queue landing' and default == 'main'
-            if label == 'queue landing' and not queue_run:
-                expected = full
-            merge_base = 'refs/heads/release/v1.2.3' if label == 'release merge group' else 'refs/heads/' + default
-            if default == 'main' and label in {'merge group', 'default branch push'}:
+            if default == 'main' and label in {'dispatch on default', 'schedule on default'}:
                 expected = expected | {'browser-coverage'}
             with self.subTest(case=label, default=default):
                 results, ancestors = {}, {}
@@ -375,11 +355,7 @@ class ImporterV34Tests(unittest.TestCase):
                     unit_only = label in ('single unit pull request', 'full unit pull request')
                     values = {
                         "github.event_name == 'schedule'": event == 'schedule',
-                        "github.event_name == 'push'": event == 'push',
-                        "github.event_name == 'merge_group'": event == 'merge_group',
-                        "github.event.merge_group.base_ref == 'refs/heads/main'": (
-                            event == 'merge_group' and merge_base == 'refs/heads/main'
-                        ),
+                        "github.event_name == 'workflow_dispatch'": event == 'workflow_dispatch',
                         "github.ref == 'refs/heads/main'": ref == 'refs/heads/main',
                         "github.event_name != 'schedule'": event != 'schedule',
                         "vars.HOSTED_CI_ENABLED == 'true'": True,
@@ -389,7 +365,6 @@ class ImporterV34Tests(unittest.TestCase):
                         "needs['nightly-budget'].result == 'success'": results.get('nightly-budget') == 'success',
                         "needs['nightly-budget'].outputs.admitted == 'true'": admitted,
                         "needs.checks.result == 'success'": results.get('checks') == 'success',
-                        "needs.checks.outputs.queue_run == ''": not queue_run,
                         "needs.browser.result == 'success'": results.get('browser') == 'success',
                         "needs.checks.outputs.quota_scope == ''": label != 'qualified affected unit',
                         "needs.checks.outputs.pr_unit_only == 'true'": unit_only,
@@ -500,20 +475,15 @@ class ImporterV34Tests(unittest.TestCase):
             if following not in affected_steps:
                 self.assertIn(fallback, following['if'])
         by_name = {following.get('name'): following for following in gate['steps']}
-        reuse = by_name['Verify reused merge-group reports']
-        self.assertIn("needs.checks.outputs.queue_run != ''", reuse['if'])
-        self.assertIn('queue_reuse.py .candidate-evidence/plan/shard-plan.json --require-run', reuse['run'])
-        self.assertEqual(reuse['env']['GH_TOKEN'], '${{ github.token }}')
-        self.assertIn("needs.checks.outputs.queue_run == ''", by_name['Trusted source/node/canary/allowance verdict']['if'])
+        self.assertNotIn('Verify reused merge-group reports', by_name)
+        self.assertEqual(by_name['Trusted source/node/canary/allowance verdict']['if'], fallback)
         success = dict.fromkeys(producers, 'success')
         skipped = dict.fromkeys(producers, 'skipped')
-        reuse_results = dict(success, unit='skipped', browser='skipped')
         affected_results = dict(skipped, checks='success')
         scope = 'quota-unit-expectation'
         pr_base = 'a' * 40
         cases = (
             ('pull_request', 'skipped', None, success, True, False),
-            ('merge_group', 'skipped', None, success, True, False),
             ('push', 'skipped', None, success, True, False),
             ('workflow_dispatch', 'skipped', None, success, True, False),
             ('schedule', 'success', 'true', success, True, False),
@@ -526,7 +496,7 @@ class ImporterV34Tests(unittest.TestCase):
             ('schedule', 'skipped', None, skipped, False, False),
             ('push', 'skipped', None, skipped, False, False),
             ('pull_request', 'skipped', None, dict(success, unit='failure'), False, False),
-            ('merge_group', 'skipped', None, dict(success, browser='cancelled'), False, False),
+            ('workflow_dispatch', 'skipped', None, dict(success, browser='cancelled'), False, False),
             ('push', 'skipped', None, dict(success, static='skipped'), False, False),
             ('push', 'skipped', None, dict(success, unit='failure'), False, False),
             ('push', 'skipped', None, {'checks': 'success'}, False, False),
@@ -534,46 +504,32 @@ class ImporterV34Tests(unittest.TestCase):
             ('pull_request', 'skipped', None, affected_results, False, False, scope, False, 'b' * 40),
             ('pull_request', 'skipped', None, affected_results, False, False, '', False),
             ('pull_request', 'skipped', None, affected_results, False, False, 'unknown', False),
-            ('merge_group', 'skipped', None, affected_results, False, False, scope, False),
+            ('workflow_dispatch', 'skipped', None, affected_results, False, False, scope, False),
+            ('push', 'skipped', None, affected_results, False, False, scope, False),
+            ('schedule', 'success', 'false', skipped, False, False, scope, False),
             ('pull_request', 'skipped', None, dict(affected_results, checks='failure'), False, False, scope, False),
             ('pull_request', 'skipped', None, dict(affected_results, unit='cancelled'), False, False, scope, False),
         )
-        reuse_cases = (
-            ('12:1', 'refs/heads/main', 'push', 'skipped', None, reuse_results, True, False),
-            ('12:1', 'refs/heads/release/v1.2.3', 'push', 'skipped', None, reuse_results, False, False),
-            ('12:1', 'refs/heads/main', 'push', 'skipped', None, dict(reuse_results, static='skipped'), False, False),
-            ('12:1', 'refs/heads/main', 'push', 'skipped', None, dict(reuse_results, browser='cancelled'), False, False),
-            ('', 'refs/heads/main', 'push', 'skipped', None, reuse_results, False, False),
-            ('12:1', 'refs/heads/main', 'pull_request', 'skipped', None, reuse_results, False, False),
-            ('12:1', 'refs/heads/main', 'merge_group', 'skipped', None, reuse_results, False, False),
-        )
-        invalid_selection_cases = (
-            ('12:1', 'refs/heads/main', 'push', 'skipped', None, affected_results, False, False, scope, False),
-            ('12:1', 'refs/heads/main', 'pull_request', 'skipped', None, affected_results, False, False, scope, False),
-            ('12:1', 'refs/heads/main', 'schedule', 'success', 'false', skipped, False, False, scope, False),
-            ('12:1', 'refs/heads/main', 'schedule', 'success', 'false', skipped, False, False),
-            ('', 'refs/heads/main', 'schedule', 'success', 'false', skipped, False, False, scope, False),
-        )
-        all_cases = [('', 'refs/heads/main', *case) for case in cases] + list(reuse_cases + invalid_selection_cases)
+        all_cases = list(cases)
         for suite in ('unit', 'browser'):
             suite_cases = (
-                ('pull_request', dict(success, **{suite: 'skipped'}), '0', True),
-                ('pull_request', dict(success, **{suite: 'skipped'}), '1', False),
-                ('pull_request', dict(success, **{suite: 'cancelled'}), '0', False),
-                ('pull_request', dict(success, **{suite: 'failure'}), '0', False),
-                ('pull_request', dict(success, browser='skipped', unit='skipped'), '0', False),
-                ('merge_group', dict(success, **{suite: 'skipped'}), '0', False),
+                ('pull_request', 'skipped', None, dict(success, **{suite: 'skipped'}), '0', True),
+                ('pull_request', 'skipped', None, dict(success, **{suite: 'skipped'}), '1', False),
+                ('pull_request', 'skipped', None, dict(success, **{suite: 'cancelled'}), '0', False),
+                ('pull_request', 'skipped', None, dict(success, **{suite: 'failure'}), '0', False),
+                ('pull_request', 'skipped', None, dict(success, browser='skipped', unit='skipped'), '0', False),
+                ('push', 'skipped', None, dict(success, **{suite: 'skipped'}), '0', False),
+                ('schedule', 'success', 'true', dict(success, **{suite: 'skipped'}), '0', False),
+                ('workflow_dispatch', 'skipped', None, dict(success, **{suite: 'skipped'}), '0', False),
             )
-            all_cases += [('', 'refs/heads/main', event, 'skipped', None, results, verdict, False,
-                           '', False, pr_base, suite, count) for event, results, count, verdict in suite_cases]
-        for queue_run, ref, event, budget, admitted, results, verdict, deferred, *pilot in all_cases:
+            all_cases.extend((event, budget, admitted, results, verdict, False, '', False, pr_base, suite, count)
+                             for event, budget, admitted, results, count, verdict in suite_cases)
+        for event, budget, admitted, results, verdict, deferred, *pilot in all_cases:
             declared_scope, pilot_runs, *trusted = pilot or ('', False)
             with self.subTest(event=event, budget=budget, admitted=admitted, results=results,
-                              queue_run=queue_run, ref=ref, scope=declared_scope, trusted=trusted), \
+                              scope=declared_scope, trusted=trusted), \
                  tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
                 needs = {job: {'result': result} for job, result in results.items()}
-                if queue_run:
-                    needs['checks'].setdefault('outputs', {})['queue_run'] = queue_run
                 if len(trusted) == 3:
                     _, suite, count = trusted
                     needs['checks'].setdefault('outputs', {})[f'{suite}_count'] = count
@@ -588,7 +544,7 @@ class ImporterV34Tests(unittest.TestCase):
                 env, output, summary = (Path(directory) / name for name in ('env', 'output', 'summary'))
                 result = subprocess.run(
                     [sys.executable, '-I', '-c', step['run']],
-                    env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_BASE': pr_base,
+                    env={**os.environ, 'GITHUB_EVENT_NAME': event, 'PR_BASE': pr_base,
                          'NEEDS_JSON': json.dumps(all_needs),
                          'GITHUB_ENV': str(env), 'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary)},
                     capture_output=True, text=True, timeout=10,
@@ -698,9 +654,19 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn("github.event_name == 'schedule'", jobs['nightly-budget']['if'])
                 runner_jobs.remove('nightly-budget')
                 coverage_if = jobs['browser-coverage']['if']
-                self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", coverage_if)
-                self.assertIn("github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'", coverage_if)
+                self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'", coverage_if)
+                self.assertIn("github.ref == 'refs/heads/main'", coverage_if)
                 self.assertNotIn("pull_request", coverage_if)
+                self.assertNotIn("merge_group", coverage_if)
+                coverage_steps = {step.get('name'): step for step in jobs['browser-coverage']['steps']}
+                generate = coverage_steps['Generate browser coverage from the planned browser shards']
+                match = coverage_steps['Match browser coverage to the candidate']
+                for step in (generate, match):
+                    self.assertEqual(step['env']['CANDIDATE_SHA'], '${{ needs.checks.outputs.candidate_sha }}')
+                    self.assertNotIn('GITHUB_SHA', step['run'])
+                self.assertIn("plan['sha'] == os.environ['CANDIDATE_SHA']", generate['run'])
+                self.assertIn('--head "$CANDIDATE_SHA"', generate['run'])
+                self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
                     'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",

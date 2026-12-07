@@ -54,11 +54,11 @@ def promote(tmp_path):
         ci = {"id": 51, "event": event, "run_attempt": 3, "head_sha": ci_commit, "head_branch": branch,
               "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
               "status": "completed", "conclusion": "success"}
+        steps = [{"name": TRUSTED_VERDICT, "conclusion": verdict}]
+        if reused is not None:
+            steps.append({"name": REUSED_REPORTS, "conclusion": reused})
         gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": COMMIT,
-                "status": "completed", "conclusion": "success", "steps": [
-                    {"name": TRUSTED_VERDICT, "conclusion": verdict},
-                    {"name": REUSED_REPORTS, "conclusion": reused},
-                ]}
+                "status": "completed", "conclusion": "success", "steps": steps}
         responses = {
             f"git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
             f"actions/workflows/ci.yml/runs?head_sha={COMMIT}&per_page=100": [{"workflow_runs": [ci]}],
@@ -116,6 +116,12 @@ def test_scheduled_full_suite_at_exact_commit_qualifies(promote):
         "job_id": 61, "run_id": 51, "run_attempt": 3,
         "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
     }
+
+
+def test_scheduled_full_suite_without_retired_reuse_step_qualifies(promote):
+    record = promote(event="schedule", reused=None)
+    assert record["commit"] == COMMIT
+    assert record["gate"]["job_id"] == 61
 
 
 def test_scheduled_full_suite_on_another_commit_cannot_qualify(promote):

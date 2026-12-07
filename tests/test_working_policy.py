@@ -650,7 +650,7 @@ def pytest_runtest_makereport(item, call):
         self.assertIn("--require-hashes", parser["run"])
         self.assertIn("-r requirements/policy.lock", parser["run"])
         self.assertEqual(guard["working-directory"], ".trusted-controls")
-        self.assertEqual(guard["if"], "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
+        self.assertEqual(guard["if"], "github.event_name == 'pull_request'")
         guard_env = {"POLICY_WORKFLOW_SHA": "${{ github.workflow_sha }}", "GITHUB_TOKEN": "${{ github.token }}"}
         self.assertEqual(guard["env"], guard_env)
         self.assertEqual(jobs["checks"].get("permissions", workflow["permissions"]),
@@ -669,14 +669,7 @@ def pytest_runtest_makereport(item, call):
             {
                 "name": "Enforce target policy without executing PR code",
                 "env": {**guard_env, "POLICY_CHECK_PR_BODY": "true"},
-                "run": (
-                    'if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then\n'
-                    '  workdir="$PWD"\n'
-                    '  cd "$CI_MERGE_GROUP_LIVENESS"\n'
-                    '  exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"\n'
-                    'fi\n'
-                    'python -I .github/scripts/working_policy.py guard\n'
-                ),
+                "run": "python -I .github/scripts/working_policy.py guard\n",
             },
         )
         self.assertIn("edited", standalone["on"]["pull_request"]["types"])
