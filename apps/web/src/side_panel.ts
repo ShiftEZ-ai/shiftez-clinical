@@ -230,13 +230,14 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
   // ↑ ↓ keep focus on the arrow pressed, so it can be pressed again.
   const step=within&&active?.closest('.side-head-actions')?active.getAttribute('aria-label'):null;
+  const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0;
   const page=cur?null:pageShown(),width=cur&&cur.key!==o.key?cur.aside.getBoundingClientRect().width:page?.getBoundingClientRect().width;
   if(cur&&cur.key!==o.key&&how!=='back')stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
   if(page){const dismiss=dismissOf.get(page);
     if(how==='within'||!dismiss){page.classList.add('slot-covered');covered={key:page.dataset.slot||'',label:slotLabel(page),back:how==='within',dismiss};}
     else dismiss();}
   let aside:HTMLElement;
-  if(cur&&cur.key===o.key){cur.g.dispose();cur.inner.remove();cur.onClose?.(false);aside=cur.aside;}
+  if(cur&&cur.key===o.key){cur.g.dispose();cur.inner.remove();if(!o.refresh)cur.onClose?.(false);aside=cur.aside;}
   else{
     if(cur)finish(false);
     aside=sidePanel(el('aside',{role:'region'}),{key:o.key,width:o.width||560,dock:true,close:()=>{pending=null;open?.g.tryClose();}});
@@ -266,12 +267,14 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(sub===undefined)return;
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{},sub);if(old)old.replaceWith(next);else text.append(next);};
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
-  markOpen(document,true);
+  if(scrollTop)body.scrollTop=scrollTop;
+  markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
   if(o.refresh&&!within)return;
   const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>('[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')||h2;
   // Back returns to the control that opened the panel just left.
-  if(to)refocus(body,to,first);else first.focus();
+  if(to)refocus(body,to,first);else first.focus({preventScroll:!!o.refresh});
+  if(scrollTop)body.scrollTop=scrollTop;
 }
 function finish(back:boolean,leaving=false){
   stopRefocus?.();
