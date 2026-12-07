@@ -648,3 +648,61 @@ def test_department_scale_home_postgres_wall_benchmark(department_home_postgres_
 @pytest.mark.postgres
 def test_roles_postgres(pg):
     test_roles_see_only_their_work(pg)
+
+
+def test_cold_list_and_home_show_current_submitted_rota_and_outside_months(h):
+    """Cold lists and Home show a current submitted rota accurately and expose only submitted rotas for the Rota card."""
+    today = clock_now().date()
+    k = today.year * 12 + today.month - 1 + 5
+    start = date(k // 12, k % 12 + 1, 1)
+
+    def make_rota(name, day):
+        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
+        w = h.workspace(name, day.isoformat(), (day + timedelta(days=7)).isoformat())
+        return h.shift(w, start=at(8), end=at(12))['workspace']
+
+    far_published = h.publish(make_rota('Far published rota', start + timedelta(days=21)))
+    far_submitted = h.lifecycle(make_rota('Far submitted rota', start), 'submit')['workspace']
+    far_approved = h.lifecycle(
+        h.lifecycle(make_rota('Far approved rota', start + timedelta(days=7)), 'submit')['workspace'],
+        'approve', 'approver')['workspace']
+    far_draft = make_rota('Far draft rota', start + timedelta(days=14))
+
+    # Cold read after an unrelated input revision bump, before the background worker runs.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    listed = {row['id']: row for row in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces']}
+    assert listed[far_submitted['id']]['outdated'] is False
+    assert listed[far_approved['id']]['outdated'] is False
+
+    approver_home = h.get('approver', '/api/home')
+    review = next(item for item in approver_home['attention'] if item['key'] == 'reviews')
+    assert review['rota_ids'] == [far_submitted['id']]
+    assert [row['id'] for row in approver_home['review_rotas']] == [far_submitted['id']]
+    assert approver_home['review_rotas'][0]['status'] == 'submitted'
+    assert approver_home['review_rotas'][0]['outdated'] is False
+    assert far_draft['id'] not in {row['id'] for row in approver_home['review_rotas']}
+    assert far_approved['id'] not in {row['id'] for row in approver_home['review_rotas']}
+    assert far_published['workspace']['id'] not in {row['id'] for row in approver_home['review_rotas']}
+
+    coordinator_home = h.get('coordinator', '/api/home')
+    assert 'resubmit' not in keys(coordinator_home)
+    assert [row['id'] for row in coordinator_home['review_rotas']] == [far_submitted['id']]
+    assert coordinator_home['review_rotas'][0]['outdated'] is False
+    assert h.get('staff', '/api/home')['review_rotas'] == []
+
+    # A mandatory rule change marks the submitted rota outdated on cold lists and Home review_rotas.
+    h.policy({'kind': 'max_hours', 'hours': 100, 'window': 'week'})
+    listed_after = {row['id']: row for row in h.get('approver', '/api/workspaces?limit=50&offset=0')['workspaces']}
+    assert listed_after[far_submitted['id']]['outdated'] is True
+    assert 'reviews' not in keys(h.get('approver', '/api/home'))
+    coord_after = h.get('coordinator', '/api/home')
+    assert 'resubmit' in keys(coord_after)
+    assert coord_after['review_rotas'][0]['id'] == far_submitted['id']
+    assert coord_after['review_rotas'][0]['outdated'] is True
+
+
+@pytest.mark.postgres
+def test_cold_list_and_home_show_current_submitted_rota_and_outside_months_postgres(pg):
+    test_cold_list_and_home_show_current_submitted_rota_and_outside_months(pg)

@@ -73,6 +73,10 @@ def test_phone_query_ignores_noop_change_events_and_notifies_on_crossings(client
                  id='overnight-across-year'),
     pytest.param('2026-10-04T08:00', '2026-10-05T08:00', '2026-10-04T20:00', 240, '2026-10-05T20:00',
                  id='custom-12h-duration-preserved'),
+    pytest.param('2026-10-04T08:00', '2026-10-07T08:00', '2026-10-06T16:00', 480, '2026-10-09T16:00',
+                 id='multi-day-span-forward'),
+    pytest.param('2026-10-07T08:00', '2026-10-04T08:00', '2026-10-09T16:00', 480, '2026-10-06T16:00',
+                 id='multi-day-span-backward'),
     pytest.param('2026-10-04T08:00', '2026-10-05T09:00', '2026-10-04T12:00', 240, '2026-10-05T13:00',
                  id='full-datetime-move-keeps-duration'),
     pytest.param('2026-10-04T08:00', '2026-10-04T07:30', '2026-10-04T12:00', 240, None,
@@ -85,6 +89,8 @@ def test_phone_query_ignores_noop_change_events_and_notifies_on_crossings(client
                  id='empty-end-uses-fallback'),
     pytest.param('2026-10-04T08:00', '', '2026-10-04T12:00', 240, None,
                  id='empty-next-start-is-noop'),
+    pytest.param('2026-10-04T08:00', 'not-a-date', '2026-10-04T12:00', 240, None,
+                 id='invalid-next-start-is-noop'),
     pytest.param('2026-10-04T08:00', '2026-10-04T08:00', '2026-10-04T12:00', 240, None,
                  id='unchanged-start-is-noop'),
 ])
@@ -93,5 +99,51 @@ def test_shifted_session_end(client_modules, prev_start, next_start, cur_end, fa
     actual = run(client_modules, f'''
 const {{shiftedSessionEnd}} = await import(FORMS);
 console.log(JSON.stringify(shiftedSessionEnd(...{args})));
+''')
+    assert actual == expected
+
+
+@pytest.mark.parametrize('day,timing,expected', [
+    pytest.param('2026-10-04', {'start_time': '08:00', 'end_time': '16:00'},
+                 {'start': '2026-10-04T08:00', 'end': '2026-10-04T16:00'}, id='same-day-8h'),
+    pytest.param('2026-10-04', {'start_time': '20:00', 'end_time': '04:00'},
+                 {'start': '2026-10-04T20:00', 'end': '2026-10-05T04:00'}, id='overnight'),
+    pytest.param('2026-10-04', {'start_time': '16:00', 'end_time': '24:00'},
+                 {'start': '2026-10-04T16:00', 'end': '2026-10-05T00:00'}, id='midnight-end'),
+    pytest.param('2026-12-31', {'start_time': '20:00', 'end_time': '04:00'},
+                 {'start': '2026-12-31T20:00', 'end': '2027-01-01T04:00'}, id='overnight-across-year'),
+    pytest.param('2026-10-04', None, None, id='no-timing'),
+    pytest.param('', {'start_time': '08:00', 'end_time': '16:00'}, None, id='empty-day'),
+])
+def test_default_session_timing(client_modules, day, timing, expected):
+    args = json.dumps([day, timing])
+    actual = run(client_modules, f'''
+const {{defaultSessionTiming}} = await import(FORMS);
+console.log(JSON.stringify(defaultSessionTiming(...{args})));
+''')
+    assert actual == expected
+
+
+@pytest.mark.parametrize('start,end,timing,expected', [
+    pytest.param('2026-10-04T08:00', '2026-10-04T16:00', {'start_time': '08:00', 'end_time': '16:00'}, True,
+                 id='same-day-match'),
+    pytest.param('2026-10-04T08:00', '2026-10-04T12:00', {'start_time': '08:00', 'end_time': '16:00'}, False,
+                 id='shorter-duration-mismatch'),
+    pytest.param('2026-10-05T20:00', '2026-10-06T04:00', {'start_time': '20:00', 'end_time': '04:00'}, True,
+                 id='overnight-match'),
+    pytest.param('2026-10-05T20:00', '2026-10-05T04:00', {'start_time': '20:00', 'end_time': '04:00'}, False,
+                 id='overnight-same-day-mismatch'),
+    pytest.param('2026-10-05T16:00', '2026-10-06T00:00', {'start_time': '16:00', 'end_time': '24:00'}, True,
+                 id='midnight-end-match'),
+    pytest.param('', '2026-10-04T16:00', {'start_time': '08:00', 'end_time': '16:00'}, False,
+                 id='empty-start-mismatch'),
+    pytest.param('2026-10-04T08:00', '2026-10-04T16:00', None, False,
+                 id='missing-timing-mismatch'),
+])
+def test_matches_default_timing(client_modules, start, end, timing, expected):
+    args = json.dumps([start, end, timing])
+    actual = run(client_modules, f'''
+const {{matchesDefaultTiming}} = await import(FORMS);
+console.log(JSON.stringify(matchesDefaultTiming(...{args})));
 ''')
     assert actual == expected

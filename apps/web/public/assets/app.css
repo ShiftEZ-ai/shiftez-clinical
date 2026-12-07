@@ -54,7 +54,7 @@
   --ease:cubic-bezier(.2,.8,.2,1);
   /* The same in both themes: a switch knob, the redaction pattern of a feedback screenshot, print, the brand wordmark's plate
      and the dark-theme tile a logo is previewed on (Configuration › Name and logo). */
-  --knob:#FFFFFF;--print-bg:#FFFFFF;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
+  --knob:#FFFFFF;--print-bg:#FFFFFF;--print-wkend:#F1F3F6;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
   --redact-a:#64748B;--redact-b:#475569;--redact-label:#334155;--redact-ink:#FFFFFF;
 }
 :root[data-theme=dark],.splash-mini.dark{
@@ -549,7 +549,10 @@ button[aria-busy=true]:disabled{cursor:progress}
 .gap-count{color:var(--warn-text);font-weight:600;font-size:13px}
 
 /* ---------- Tables ---------- */
-.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);scroll-padding-block:56px 8px}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+/* WCAG 2.2 SC 2.4.11: sticky table headers clear focused body controls without shifting scroll on non-table scrollers (.rt-scroll) or sticky header controls. */
+.table-scroll:has(>table>thead){scroll-padding-block:56px 8px}
+.table-scroll th *{scroll-margin-block:-56px 56px}
 .panel .table-scroll{border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}
 th{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--subtle);position:sticky;top:0;z-index:1}
@@ -866,6 +869,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .issue-text small{font-size:12px;color:var(--muted)}
 .issue-text .issue-since{align-self:flex-start}
 .popover .menu-list{max-height:min(420px,60vh);overflow:auto}
+.dt-saved-menu{scrollbar-gutter:stable;overflow-anchor:none}
 /* Schedule tools: the whole menu uses the room below its button (the popover scrolls only when that is too short) */
 .popover .menu-list.sched-tools{max-height:none;overflow:visible}
 /* The draft switcher: wide enough that every rota's dates and status show whole (DESIGN: dates are never cut) */
@@ -1229,6 +1233,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-nav strong{font-size:13.5px;white-space:nowrap;padding:0 2px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 @container (max-width:320px){.wk-nav .wk-wd{display:none}}
 .wk-nav .muted{font-size:12.5px;margin-left:auto}
+.wk-nav .wk-tz{font-size:12px;color:var(--muted);white-space:nowrap;padding:0 4px}
 :where(planner-scroll-box:not([hidden])){display:block}
 .wk-layout{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .wk-content{flex:1;min-width:0;align-self:stretch}
@@ -2592,6 +2597,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 :is(.wk-day,:not(.wk-open)>.wk-cell,.rc-cell,.pg-day).weekend{background-color:var(--sub)}
 /* Period control beside the view picker in the planner toolbar */
 .planner-toolbar>.wk-nav{gap:2px;flex-wrap:nowrap;max-width:100%}
+.planner-toolbar>.wk-nav:has(.wk-tz){flex-wrap:wrap;row-gap:2px}
 .planner-toolbar>.wk-nav strong{font-size:13px;min-width:0}
 /* Same box on the rail and when expanded, so hovering the rail open moves nothing. */
 .sidebar .brand{height:40px}
@@ -2697,6 +2703,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 }
 @media(max-width:720px){
   .planner-toolbar.planner-options{flex-wrap:wrap;row-gap:8px;overflow:visible}
+  .planner-toolbar>.wk-nav .wk-tz{flex-basis:100%;padding:0 2px}
   .planner-toolbar .toolbar-search{flex:1 1 100%;order:10}
   .planner-toolbar .toolbar-search input{width:100%}
   /* Every collection toolbar (DL-047, DESIGN.md phone toolbar): row 1 is the saved view (readable name, truncating only
@@ -2704,8 +2711,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
      layout switcher where present; then Search alone, full width. */
   .dt-toolbar{column-gap:2px}
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 6px;gap:4px;justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
-  /* Toolbars with many icon tools (e.g. Requests) give the active view selector its own full row so its title stays legible at 390px. */
-  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):is(:has(>.request-wishes),:has(>.dt-tool:nth-of-type(5)))>.dt-saved{flex:1 1 100%;max-width:100%}
+  /* Requests adds wish controls alongside four toolbar icons: give the active view selector its own full row so its title stays legible at 390px while 4-tool lists keep DL-047's two-row toolbar. */
+  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved{flex:1 1 100%;max-width:100%}
   .dt-toolbar>.dt-saved>.icon{flex:none}
   .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}
@@ -3822,6 +3829,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-month{display:flex;flex-direction:column;gap:6px;min-width:0}
 .home-month-head{display:flex;align-items:center;gap:6px;min-height:var(--target-min);min-width:0}
 .home-month-head .link-button{margin-left:auto;flex:none}
+.home-review-months{margin:14px 0 0;padding:0;list-style:none}
+.home-review-months .home-month-head{align-items:center;border-top:1px solid var(--line-soft);margin:0;padding:8px 0}
 .home-month-state{display:block;font-size:12px;line-height:1.35;min-width:0;overflow:hidden}
 .home-month-items{display:flex;flex-wrap:wrap;align-items:baseline;row-gap:2px;margin-left:-14px}
 .home-month-part{position:relative;padding-left:14px;min-width:0;max-width:100%;overflow-wrap:break-word}
@@ -5450,11 +5459,11 @@ button.tl-ag-item{cursor:pointer}
 /* A group image: a duty the group's filter does not keep is dashed and unfilled; Away is the leave hatch alone. */
 .pg-chip.outside{background:none;border:1px dashed var(--duty-ink,var(--muted));color:var(--ink-2)}
 .view-legend .pg-chip.outside{background:none}
-/* A page: the paper's size with its margins as padding, the footer at the bottom. */
-.export-page{box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
+/* A page: the paper's size with its margins as padding, explicit light scheme, footer baseline at the bottom. */
+.export-page{color-scheme:light;box-sizing:border-box;width:var(--pw);min-height:var(--ph);padding:var(--pm);display:flex;flex-direction:column;background:var(--surface);color:var(--ink);font-family:var(--font);font-size:13px;line-height:1.5;overflow-wrap:break-word;box-shadow:var(--sh-md)}
 .export-page *{animation:none!important;transition:none!important}
 /* The body's text settings, so a page measures the same in the app, off screen and in the PNG's own document */
-.export-png{line-height:1.5;overflow-wrap:break-word;font-family:var(--font);color:var(--ink)}
+.export-png{color-scheme:light;line-height:1.5;overflow-wrap:break-word;font-family:var(--font);color:var(--ink)}
 .export-png .export-page{box-shadow:none}
 .export-head{display:flex;flex-direction:column;gap:2px;padding-bottom:6px;margin-bottom:10px;border-bottom:1px solid var(--ink);font-size:12px}
 .export-head-main{display:flex;align-items:baseline;gap:10px}
@@ -5463,40 +5472,98 @@ button.tl-ag-item{cursor:pointer}
 .export-status.draft{color:var(--err-text);font-weight:600}
 .export-sign{display:grid;grid-template-columns:2fr 2fr 1fr;gap:24px;margin-top:16px;font-size:11px;color:var(--muted)}
 .export-sign>span{margin-top:28px;padding-top:4px;border-top:1px solid var(--ink)}
-.export-foot{display:flex;gap:8px;margin-top:auto;padding-top:8px;font-size:9px;color:var(--muted)}
+/* Compact footer-baseline key: shares the bottom baseline with footer metadata and Page N of M (key wraps upward on the left). */
+.export-foot{display:flex;align-items:flex-end;gap:4px 12px;margin-top:auto;padding-top:6px;border-top:1px solid var(--line-soft);font-size:9px;line-height:1.35;color:var(--muted)}
+.export-foot>.export-key{flex:1 1 auto;min-width:0}
+.export-foot-right{flex:none;margin-left:auto;display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
+.export-foot:not(:has(>.export-key))>.export-foot-right{flex:1 1 auto;justify-content:space-between}
+.export-page-num{white-space:nowrap;font-variant-numeric:tabular-nums}
 /* Greyscale keeps duty types apart: each hue a pattern as well as a grey (colour is never the only signal). */
 .export-doc.grey .export-page{filter:grayscale(1)}
-.export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head){background-repeat:repeat}
-.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
-.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head){background-image:radial-gradient(rgb(0 0 0/.25) .8px,transparent 1.2px);background-size:4px 4px}
-.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head){background-image:repeating-linear-gradient(0deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px)}
-.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head){background-image:repeating-linear-gradient(90deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
-.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head){background-image:repeating-linear-gradient(-45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
+.export-doc.grey [class*="duty-"]:not(.wk-rowhead,.wk-group-head,.sp-cell){background-repeat:repeat}
+.export-doc.grey :is(.duty-sky,.duty-blue):not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
+.export-doc.grey .duty-violet:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:radial-gradient(rgb(0 0 0/.25) .8px,transparent 1.2px);background-size:4px 4px}
+.export-doc.grey .duty-amber:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(0deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-coral:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px),repeating-linear-gradient(-45deg,rgb(0 0 0/.16) 0 1px,transparent 1px 6px)}
+.export-doc.grey .duty-indigo:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(90deg,rgb(0 0 0/.18) 0 1px,transparent 1px 4px)}
+.export-doc.grey .duty-pink:not(.wk-rowhead,.wk-group-head,.sp-cell){background-image:repeating-linear-gradient(-45deg,rgb(0 0 0/.18) 0 1px,transparent 1px 5px)}
 /* As print lays it out: no scroll boxes or sticky parts, grids at the page's width, names in full. */
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}
 .export-body :is(.tl,.ppl,.wk-scroller,.week-scroller,.table-scroll,.calendar-scroll,.rc-scroll,.sd-tl-scroll){overflow:visible;max-height:none}
 .export-body :is(.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head,.pg-head>*,.pg-name,.pg-group-head,.rc-head>*,th){position:relative;top:auto;bottom:auto;left:auto}
 .export-key{flex:none}
-.export-key .view-legend{position:relative;bottom:auto;flex-wrap:wrap;margin-top:8px}
+.export-key .view-legend{position:relative;bottom:auto;display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:0;padding:0;border-top:0;overflow:visible;font-size:9px;line-height:1.35;color:var(--ink-2)}
+.export-key .view-legend li{flex:none;max-width:none}
+.export-key .view-legend .lg-words{white-space:normal;overflow:visible;text-overflow:clip}
+.export-key .view-legend .lg-mark{font-size:9px;line-height:13px;padding:0 4px}
+.export-key .view-legend .lg-more{display:none}
+/* Dedicated data-driven Week and Month paper renderer (schedule_print.ts). */
+.nw{white-space:nowrap}
+.mi{display:inline;padding:1px 3px;border-radius:var(--r-full);background:var(--duty-ink,var(--ink-2));color:var(--surface);font-size:7.5px;font-weight:700;line-height:1;text-decoration:none;vertical-align:1px;white-space:nowrap}
+.ml{display:inline;font-size:9px;font-weight:700;color:var(--duty-ink,var(--ink-2));text-decoration:none;letter-spacing:.02em}
+.sp-marks{display:inline;margin-inline-start:3px}
+.sp-marks>*+*{margin-inline-start:2px}
+.sp-grid{font-variant-numeric:tabular-nums}
+.export-body .sp-week{--wk-head:120px;--wk-col:175px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week .wk-day{padding:3px 5px;font-size:10.5px}
+.export-body .sp-week .wk-group-head{padding:2px 6px;font-size:10.5px}
+.export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:left;min-width:0}
+.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;line-height:1.3}
+.export-body .sp-group-title strong.clamp-2{overflow:hidden}
+.export-body .wk-subgroup .sp-group-title{padding-left:20px}
+.export-body .wk-subgroup .sp-group-title strong{font-weight:600;color:var(--ink)}
+.export-body .sp-week .sp-rowhead{padding:2px 6px}
+.export-body .sp-week .sp-rowhead .sp-duty-pill{font-size:10px;padding:0 4px}
+.export-body .sp-week .sp-rowhead small{font-size:9px;line-height:1.2}
+.export-body .sp-week .sp-cell{padding:2px 3px;min-height:18px;gap:1px 3px}
+.sp-month{grid-template-columns:repeat(var(--days),minmax(0,1fr));--pill-fs:10px;--sp-gap:2px;--pill-pad:3px}
+.export-body :is(.sp-week,.sp-month) .pchip{gap:var(--sp-gap)}
+.sp-grid .wk-day.weekend,.sp-grid .wk-cell.weekend{background:var(--print-wkend)}
+.sp-month .sp-mo-cell.mo-out{background:var(--surface);color:var(--muted)}
+.sp-block[class*="duty-"]{background:color-mix(in srgb,var(--duty-bg) 55%,var(--surface));border-radius:var(--r-xs)}
+.sp-month .sp-block{padding:3px 4px;border:1px solid color-mix(in srgb,var(--duty) 22%,var(--line));border-radius:var(--r-sm);display:flex;flex-direction:column;gap:2px;width:100%}
+.sp-pill,.sp-duty-pill{display:inline-block;padding:1px 5px;border-radius:var(--r-xs);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink));font-size:10.5px;font-weight:600;line-height:1.3;max-width:100%}
+.sp-block-head{display:flex;align-items:center;gap:4px;margin-bottom:1px}
+.sp-cell.sp-multi{flex-direction:column;flex-wrap:nowrap;gap:0}
+.sp-session{display:flex;flex-direction:column;gap:2px;width:100%}
+.sp-session+.sp-session{margin-top:3px;padding-top:3px;border-top:1px dashed var(--line-2)}
+.sp-session-head,.sp-session-meta{display:flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted)}
+.sp-time{font-family:var(--mono);font-size:9.5px;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.sp-session-body{display:flex;flex-wrap:wrap;align-items:flex-start;gap:2px 3px}
+.sp-session-body>.team-box{flex:1 1 100%}
+.sp-mo-cell{display:flex;flex-direction:column;gap:3px;padding:3px 4px;min-height:68px}
+.sp-mo-dayhead{display:flex;align-items:baseline;justify-content:space-between;gap:4px;width:100%;font-size:10px;line-height:1.2}
+.sp-day-num{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.sp-mo-cell.mo-out .sp-day-num{color:var(--muted);font-weight:400}
+.sp-date-marks{display:flex;flex-wrap:wrap;gap:2px}
+.sp-date-mark{font-size:9px;font-weight:600;color:var(--duty-ink,var(--ink-2))}
+.sp-team.tree>.tm-kids{margin-inline-start:0;padding-inline-start:0;border-inline-start:0}
+.sp-tree-row{display:flex;align-items:baseline;gap:2px}
+.sp-branch{flex:none;font-family:var(--mono);font-size:10.5px;line-height:1;color:var(--control-line);user-select:none}
+.export-body .sp-pchip{display:block;flex:0 1 auto;max-width:100%;height:auto;min-height:0;padding:0 3px;border:0;font-size:var(--pill-fs);line-height:1.25;white-space:normal;overflow:visible;cursor:default}
+.export-body .sp-pchip .pchip-name{display:inline;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.export-body .sp-pchip .pchip-tags{display:inline;margin-inline-start:3px;white-space:normal;overflow-wrap:normal}
+.export-body .sp-pchip .pchip-tags .tag-chip{display:inline;vertical-align:baseline;font-size:9.5px;line-height:1.3;padding:0 3px;white-space:nowrap}
 .export-body .pchip{white-space:normal;height:auto}
 .export-body :is(.pchip,.dt-table td) :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
 .export-body table.fixed-cols{table-layout:fixed}
 /* Paper never loses a name reviewed: it never breaks inside a word ("Wordbrea/k") and is never cut
    with … ("Dr. Exampl…"). It wraps between whole words on as many lines as it needs, and a pill is never narrower than
    its longest word. A day's count wraps under its date instead of being cut. */
-.export-body .pchip .pchip-name{overflow-wrap:normal;word-break:normal;hyphens:manual;display:block;overflow:visible;text-overflow:clip}
+.export-body .pchip:not(.sp-pchip) .pchip-name{overflow-wrap:normal;word-break:normal;hyphens:manual;display:block;overflow:visible;text-overflow:clip}
 .export-body .pchip{min-width:min-content}
-/* People × Days on paper: a trainee's supervisor is named in full on a line of their own under the duty ("↳ Name"), and
-   a chip's words wrap between whole words, never cut. A day is as wide as its longest word (never narrower than the
-   view's day width): the grid then outgrows the page and Fit width scales it. A rotation's name stays cut (its card says it). */
+/* People × Days on paper: a trainee's supervisor is named in full on a line of their own under the duty ("↳ Name"),
+   person names wrap whole words unclipped, and code + time chips flow inline and wrap cleanly. A day is as wide as
+   its longest word (never narrower than the view's day width): the grid then outgrows the page and Fit width scales it. */
 .export-body .people-grid:not(.tl-grid){min-width:min-content}
 .export-body .people-grid:not(.tl-grid){grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr)) repeat(var(--totals,1),96px)}
 .export-body .people-grid:not(.tl-grid).no-totals{grid-template-columns:var(--pg-head) repeat(var(--days),minmax(min-content,1fr))}
+.export-body .people-grid:not(.tl-grid) .pg-name :is(strong,small,.truncate){white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual}
 .export-body .people-grid:not(.tl-grid) .pg-cell{container-type:normal;min-width:var(--pg-col)}
-.export-body .people-grid:not(.tl-grid) .pg-chip{overflow:visible;min-width:min-content}
+.export-body .people-grid:not(.tl-grid) .pg-cell .pg-chip{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:1px 4px;padding:2px 4px;overflow:visible;min-width:min-content}
 .export-body .people-grid:not(.tl-grid) .pg-chip :is(.pr,.pg-chip-meta){display:block;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal;hyphens:manual;text-align:center}
+.export-body .people-grid:not(.tl-grid) .pg-chip .pr{flex:1 1 100%}
 .export-body .people-grid:not(.tl-grid) .pg-rot{contain:inline-size}
 .export-body .people-grid:not(.tl-grid).uniform .pg-cell:has(.pr),.export-body .people-grid:not(.tl-grid).uniform .pg-cell .pg-chip:has(.pr){height:auto;max-height:none;overflow:visible}
 /* A List's plain-text cell wraps on paper too (DL-016), in a wrapped column or not: between whole words, and only a
@@ -5550,7 +5617,7 @@ button.tl-ag-item{cursor:pointer}
 @media print{
   body.exporting>:not(#export-print){display:none!important}
   body.exporting{margin:0;background:var(--print-bg)}
-  #export-print{position:static;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  #export-print{color-scheme:light;position:static;print-color-adjust:exact;-webkit-print-color-adjust:exact}
   #export-print .export-page{box-shadow:none;min-height:calc(var(--ph) - 1mm);break-after:page}
   #export-print .export-page:last-child{break-after:auto}
 }
@@ -5674,7 +5741,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-grid td.cell.is-changed::after{content:'';position:absolute;top:0;left:0;border-style:solid;border-width:8px 8px 0 0;border-color:var(--ok) transparent transparent transparent}
 .sheet-grid tr.row-staged>td{background:var(--warn-soft)}
 .sheet-grid .fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--accent);border:1px solid var(--surface);cursor:crosshair;z-index:1}
-.stage-bar{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
+.stage-bar{position:sticky;bottom:var(--status-footer-height,0px);z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
 .stage-bar[hidden]{display:none}
 .sheet .dt-more-row{padding:6px 4px}
 .sheet-paste-lines td{vertical-align:middle}
@@ -5877,6 +5944,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-logos figcaption{font-size:12px;color:var(--ink-2)}
 .brand-preview{display:flex;flex-wrap:wrap;gap:8px}
 .brand-preview-tile{display:grid;place-items:center;padding:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--print-bg)}
+.brand-preview-emblem .brand-preview-tile{min-height:62px}
+.brand-preview-wordmark .brand-preview-tile{min-height:86px}
 .brand-preview-tile.dark{background:var(--preview-dark);border-color:var(--preview-dark)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}

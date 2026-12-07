@@ -1,7 +1,7 @@
 {
   "id": "A-SUPERVISION-02",
   "check": "check_uncapped_supervision",
-  "revision": 1,
+  "revision": 2,
   "title": "Named supervision with no trainee cap",
   "intent": "A supervised duty type with no trainee cap per supervisor",
   "pressure": "Every trainee is desirable and one qualified supervisor may take them all; only the separate mandatory people limit stops the fourth.",
@@ -456,9 +456,24 @@
           }
         ]
       }
-    }
+    },
+    {"key": "quota", "role": "coordinator", "kind": "policy.create", "payload": {
+      "name": "A-SUPERVISION-02 duty minimum", "owner": "Scenario coordinator", "source": "Synthetic scenario",
+      "starts_on": "2027-01-01", "definition": {
+        "rule": {"kind": "block_quota", "metric": "duties", "comparison": "minimum", "amount": 1,
+          "starts_on": "2027-01-01", "ends_on": "2027-01-12", "assignment_type_ids": ["$duty_type"]},
+        "scope": {"person_ids": ["$p0", "$p1", "$p2"]}, "severity": "mandatory", "workspace_id": "$workspace"
+      }
+    }},
+    {"key": "quota_active", "role": "approver", "kind": "policy.activate", "target": "$quota",
+      "revision": "$quota.revision", "payload": {"acknowledge_unresolved": true, "reason": "Independent synthetic approval"}}
   ],
   "expect": {
+    "quota_precheck": {
+      "supervisor_only": ["$p0"],
+      "capacity": {"mode": "capacity", "maximum": 1},
+      "shortfall": {"code": "SUPERVISED_MINIMUM_SHORTFALL", "people": ["$p1", "$p2"], "required": 2, "possible": 1}
+    },
     "binding_rules": [
       "limit",
       "duty_type"
