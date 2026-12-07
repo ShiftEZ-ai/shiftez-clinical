@@ -130,9 +130,8 @@ def test_toolbar_order_and_saved_view_journey(browser, live_server, h):
 def test_view_settings_fit_a_phone(browser, live_server, h):
     w = h.workspace("Phone view rota")
     h.shift(w, people=h.seed["people"][:1])
-    context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844})
+    context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844}, route="schedule/week/2026-10-04")
     try:
-        navigate(page, "schedule/week/2026-10-04")
         bar = page.locator(".planner-toolbar")
         expect(bar.locator(".dt-saved .dt-tool-label")).to_be_visible()  # the view's name stays readable on a phone
         panel = view_settings(bar)
@@ -153,9 +152,9 @@ def test_calendar_rows_are_duties_or_people_and_people_group_by_rank(browser, li
     when rows switch back); people can be grouped by their rank."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar)
         expect(panel.get_by_role("radiogroup", name="Cells show", exact=True).get_by_role("radio", name="Sessions", exact=True)).to_be_visible()
@@ -198,9 +197,9 @@ def test_people_rows_show_the_views_properties_and_colour(browser, live_server, 
     for name, props, colour in ((f"Fictional places off {mode}", off, "type"), (f"Fictional places on {mode}", on, "person")):
         h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
             "mode": mode, "range": "week", "properties": props, "colour_by": colour}}})
-    context, page = sign_in(browser, live_server, "coordinator", color_scheme=scheme)
+    context, page = sign_in(browser, live_server, "coordinator", color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         chips = page.locator("#schedule-view .pg-chip[data-session]")
         pick_view(page, f"Fictional places off {mode}"); settled(page)
         expect(chips.first).to_be_visible()
@@ -224,9 +223,9 @@ def test_staffing_numbers_can_be_hidden_per_view(browser, live_server, h, scheme
     checked_rota(h)
     h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional no staffing numbers",
         "definition": {"planner": {"mode": "week", "range": "week", "staffing": False}}})
-    context, page = sign_in(browser, live_server, "coordinator", color_scheme=scheme)
+    context, page = sign_in(browser, live_server, "coordinator", color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         numbers = page.locator("#schedule-view .wk-day .wk-cov")
         expect(numbers.first).to_be_visible()
         pick_view(page, "Fictional no staffing numbers"); settled(page)
@@ -335,9 +334,9 @@ def test_grid_person_rows_show_leave_and_wishes_when_the_view_shows_them(browser
     for name, on in (("Fictional codes without leave", False), ("Fictional codes with leave", True)):
         h.command("coordinator", "table_view.create", {"table_key": "planner", "name": name, "definition": {"planner": {
             "mode": "timeline", "range": "week", "properties": [{"key": "leave", "on": on, "form": "text"}]}}})
-    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         row = page.locator(f'#schedule-view .pg-row[data-row-person="{person}"]').first
         pick_view(page, "Fictional codes without leave"); settled(page)
         expect(row).to_be_visible()
@@ -363,9 +362,9 @@ def test_coverage_rows_and_columns_are_chosen_and_saved(browser, live_server, h,
     checked_rota(h)
     h.command("coordinator", "table_view.create", {"table_key": "planner", "name": "Fictional coverage by service",
         "definition": {"planner": {"mode": "coverage", "range": "week", "rows": "service", "columns": "week", "group_by": "none"}}})
-    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme)
+    context, page = sign_in(browser, live_server, "coordinator", {"width": width, "height": 900}, color_scheme=scheme, route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         choose_layout(view_settings(bar), "Coverage")
         expect(page.locator("#schedule-view .coverage-table")).to_be_visible()
@@ -425,9 +424,9 @@ def test_people_view_keeps_supervision_team_grouping_in_a_saved_view(browser, li
     left out of the view."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar)
         choose_radio(panel, "Rows", "People")
@@ -452,9 +451,9 @@ def test_filters_take_several_values_and_are_saved_in_the_view(browser, live_ser
     from .test_browser import planner_filter, filter_pick
     from .test_browser_qa_planner import checked_rota, settled
     _, typ = checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         filter_pick(planner_filter(page), "Duty type", "QA clinic")
         close_popover(page)
@@ -504,9 +503,9 @@ def test_any_rows_columns_group_and_then_by_are_saved_with_collapsed_groups(brow
     saved view keeps all of it and a reload draws the same grid, the folded subgroup still folded."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         panel = view_settings(bar)
         choose_radio(panel, "Rows", "Duty types")
@@ -570,9 +569,9 @@ def test_a_coordinator_shares_a_view_with_the_department(browser, live_server, h
     """New view › Share with the department: listed for everyone under Department, changed only by coordinators and admins."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         toolbar(bar, "Saved views").get_by_role("menuitem", name="New view…", exact=True).click()
         form = page.get_by_role("dialog", name="New view"); form.get_by_label("View name", exact=True).fill("Clinic wall")
@@ -590,9 +589,9 @@ def test_interactive_schedule_grids_take_clicks(browser, live_server, h):
     and a group folds in the people timeline, and the Counts grid stays in flow and hit-testable."""
     from .test_browser_qa_planner import checked_rota, settled
     checked_rota(h)
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="planner")
     try:
-        navigate(page, "planner"); settled(page)
+        settled(page)
         bar = page.locator(".planner-toolbar")
         choose_radio(view_settings(bar), "Rows", "People")
         close_popover(page)
@@ -653,9 +652,8 @@ def test_a_saved_view_changed_only_in_its_or_filter_offers_update(browser, live_
 def test_list_default_views_personal_then_department(browser, live_server, h):
     """Saved views menu on any list (People here): sections Built-in · Department · Mine, a badge on the default, Set as
     my default / department default, Use department default with Undo; a reload opens the default."""
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="people")
     try:
-        navigate(page, "people")
         bar = page.locator(".dt-toolbar").first
         toolbar(bar, "Saved views").get_by_role("menuitem", name="New view…", exact=True).click()
         form = page.get_by_role("dialog", name="New view"); form.get_by_label("View name", exact=True).fill("Team list")
@@ -702,9 +700,8 @@ def test_list_default_views_personal_then_department(browser, live_server, h):
     finally:
         context.close()
     # Staff follow the department default and cannot change it.
-    context, page = sign_in(browser, live_server, "staff")
+    context, page = sign_in(browser, live_server, "staff", route="people")
     try:
-        navigate(page, "people")
         bar = page.locator(".dt-toolbar").first
         expect(bar.locator(".dt-saved .dt-tool-label")).to_have_text("Team list")
         expect(toolbar(bar, "Saved views").get_by_role("menuitem", name="Set as department default")).to_have_count(0)
@@ -718,9 +715,8 @@ def test_a_person_keeps_one_default_view_for_a_desktop_and_one_for_a_phone(brows
     desk, pocket = (h.command("coordinator", "table_view.create", {"table_key": "people", "name": name, "scope": "personal",
                                                                     "definition": {}})["view"] for name in ("Desk columns", "Pocket columns"))
     h.command("coordinator", "table_view.set_default", {"table_key": "people", "scope": "personal", "view_id": desk["id"]})
-    context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844})
+    context, page = sign_in(browser, live_server, "coordinator", {"width": 390, "height": 844}, route="people")
     try:
-        navigate(page, "people")
         bar = page.locator(".dt-toolbar").first
         expect(bar.locator(".dt-saved .dt-tool-label")).to_have_text("Default view")  # the desktop's default is not the phone's
         toolbar(bar, "Saved views").get_by_role("menuitemradio", name="Pocket columns", exact=True).click()
@@ -737,9 +733,8 @@ def test_a_person_keeps_one_default_view_for_a_desktop_and_one_for_a_phone(brows
         context.close()
     defaults = h.get("coordinator", "/api/table-views?table=people")["defaults"]
     assert (defaults["personal_view_id"], defaults["phone_view_id"]) == (desk["id"], pocket["id"])
-    context, page = sign_in(browser, live_server, "coordinator")
+    context, page = sign_in(browser, live_server, "coordinator", route="people")
     try:
-        navigate(page, "people")
         bar = page.locator(".dt-toolbar").first
         expect(bar.locator(".dt-saved .dt-tool-label")).to_have_text("Desk columns")
         expect(toolbar(bar, "Saved views").get_by_role("menuitemradio", name="Desk columns Desktop default", exact=True)).to_be_visible()

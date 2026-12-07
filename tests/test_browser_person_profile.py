@@ -1,6 +1,7 @@
 """The person hub (People › a person): every permitted source in one panel, exact links to each source and back, and
 the actor's own authority deciding what is read — for every role, desktop and phone, light and dark."""
-from .browser_seed import seeded
+from .browser_seed import authenticated, seeded
+import json
 import os
 import re
 import time
@@ -15,12 +16,13 @@ from sqlalchemy import insert
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, developer, identity
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, fonts_ready, wait_held, wait_until  # noqa: F401
+from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate,  # noqa: F401
+                           expect_loaded, fonts_ready, wait_held, wait_until)
 from .test_browser_people_merged import expect_tabs, row
 from .test_browser_requests import published, day
 from .test_browser_audit_request_swaps import offer_payload
-from .test_browser_audit_date_units import stored_theme
 from .test_browser_date_picker import calendar
 from .test_browser_w3_setup_today import no_page_overflow
 from .test_leave_disclosure import setting
@@ -69,9 +71,35 @@ def shot(page, name):
         page.screenshot(path=str(output / (name + '.png')), full_page=True)
 
 
+def _sign_in_themed(browser, origin, role, viewport, theme, *, on_page=None):
+    context = new_context(browser, viewport, color_scheme=theme)
+    try:
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        context.add_init_script(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
+        page = context.new_page()
+        if os.getenv('PW_CPU_THROTTLE'):
+            context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': float(os.environ['PW_CPU_THROTTLE'])})
+        if on_page:
+            on_page(page)
+        page.goto(origin, wait_until='domcontentloaded')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
+
+
 @seeded
 def related(h, programme_role='admin'):
     """A published duty, a recorded absence with a private note, and actual programme records for people[0]."""
+    if programme_role == 'programme_lead' and programme_role not in h.seed['identities']:
+        # A programme lead reads the programmes they lead; creating one makes them its lead (training.lead_programmes).
+        identity(h, programme_role, [programme_role])
     published(h)
     a, b = h.seed['people'][:2]
     dates = {'starts_on': day(), 'ends_on': day(7)}
@@ -90,6 +118,57 @@ def related(h, programme_role='admin'):
     h.command('coordinator', 'request.create', {'person_id': b, 'start': f'{day(2)}T09:00:00+02:00',
               'end': f'{day(2)}T11:00:00+02:00', 'private_reason': 'Other person private request', 'kind': 'meeting'})
     return request
+
+
+@seeded
+def _person_skills_fixture(h):
+    p = person(h)
+    clinic = h.get('coordinator', '/api/catalogues')['services'][0]
+    for label, service in [('Profile clinic skill', clinic['id']), ('Profile general skill', None)]:
+        skill = h.configure('capabilities', {'name': label, 'starts_on': '2020-01-01'})['record']
+        h.command('credentialer', 'grant.create', {'person_id': p['id'], 'capability_id': skill['id'],
+                  'service_id': service, 'starts_on': '2026-01-01', 'evidence': 'Synthetic scoped qualification'})
+    return p, clinic
+
+
+@seeded
+def _published_credential_fixture(h, credential):
+    from .test_published_operational import _role_amendment, two_person_duty_amendment
+
+    catalogue = h.get('credentialer', '/api/catalogues')
+    if credential == 'eligibility':
+        two_person_duty_amendment(h)
+        label, verb = 'Clinics', 'End'
+        preview_text = '1 published duty would need cover:'
+        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
+    else:
+        _role_amendment(h, 'supervisor')
+        label, verb = 'Skills', 'Revoke'
+        preview_text = 'This preview can only show duties on your schedule.'
+        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
+    return label, verb, preview_text, name
+
+
+@seeded
+def _person_rules_exceptions_fixture(h):
+    p, other = person(h), person(h, 1)
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
+    payload = {'policy_id': policy['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    own = h.command('coordinator', 'exception.create', {**payload, 'person_id': p['id'], 'reason': 'Profile bounded exception'})['record']
+    unrelated = h.command('coordinator', 'exception.create', {**payload, 'person_id': other['id'], 'reason': 'Other person exception'})['record']
+    return p, policy, own, unrelated
+
+
+@seeded
+def _person_history_rotations_fixture(h):
+    a, b = h.seed['people'][:2]
+    dates = {'starts_on': '2024-01-01', 'ends_on': '2024-02-01'}
+    programme = h.configure('programmes', {'name': 'Profile history programme', 'starts_on': '2023-07-01'})['record']
+    cohort = h.configure('cohorts', {'name': 'Profile history cohort', 'programme_id': programme['id'], 'starts_on': '2023-07-01', 'ends_on': '2024-07-01'})['record']
+    h.configure('programme_memberships', {'person_id': a, 'programme_id': programme['id'], 'starts_on': '2023-07-01', 'ends_on': '2024-07-01'})
+    h.configure('rotations', {'person_id': a, 'mentor_id': b, 'cohort_id': cohort['id'], 'service_id': h.seed['services'][0],
+                              'department_available': True, **dates})
+    return cohort
 
 
 def profile_dates(tab, first, last):
@@ -128,44 +207,42 @@ def work_dates(panel, first, last):
 @pytest.mark.parametrize('role', list(TABS))
 @pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, role, width, theme):
-    if role == 'programme_lead':
-        # A programme lead reads the programmes they lead; creating one makes them its lead (training.lead_programmes).
-        identity(h, role, [role])
     related(h, role if role == 'programme_lead' else 'admin')
     if role == 'unlinked':
         identity(h, role, ['staff'])
     target = person(h)  # staff: their own record; everyone else: a colleague
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
     reads = []
     boot_reads = []
     badge_requests = []
     badge_done = []
+    errors = []
     reloaded = False
 
-    def on_request(r):
-        nonlocal reloaded
-        if r.is_navigation_request() and r.frame == page.main_frame:
-            reloaded = True
-            boot_reads.clear()
-            badge_requests.clear()
-            badge_done.clear()
-        elif '/api/' in r.url:
-            reads.append(r.url)
-            if reloaded:
-                boot_reads.append(r.url)
-                if '/api/notifications?limit=1' in r.url:
-                    badge_requests.append(r)
+    def attach(p):
+        def on_request(r):
+            nonlocal reloaded
+            if r.is_navigation_request() and r.frame == p.main_frame:
+                reloaded = True
+                boot_reads.clear()
+                badge_requests.clear()
+                badge_done.clear()
+            elif '/api/' in r.url:
+                reads.append(r.url)
+                if reloaded:
+                    boot_reads.append(r.url)
+                    if '/api/notifications?limit=1' in r.url:
+                        badge_requests.append(r)
 
-    def on_response(r):
-        if r.request in badge_requests:
-            badge_done.append(r.status)
+        def on_response(r):
+            if r.request in badge_requests:
+                badge_done.append(r.status)
 
-    page.on('request', on_request)
-    page.on('response', on_response)
-    errors = []
-    page.on('pageerror', lambda e: errors.append(str(e)))
+        p.on('request', on_request)
+        p.on('response', on_response)
+        p.on('pageerror', lambda e: errors.append(str(e)))
+
+    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme, on_page=attach)
     try:
-        stored_theme(page, theme)
         wait_until(page, lambda: bool(badge_done), lambda: f'nav badge load did not complete for {role}: {boot_reads}')
         requests_badge = [u for u in boot_reads if '/api/requests/all?status=waiting&limit=1' in u]
         if role in ('admin', 'coordinator', 'approver', 'staff'):
@@ -232,15 +309,9 @@ def test_work_absence_follows_the_leave_reason_setting(browser, live_server, h, 
 
 @pytest.mark.parametrize('role,width,theme', [('credentialer', 1440, 'light'), ('staff', 390, 'dark')])
 def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser, live_server, h, role, width, theme):
-    p = person(h)
-    clinic = h.get('coordinator', '/api/catalogues')['services'][0]
-    for label, service in [('Profile clinic skill', clinic['id']), ('Profile general skill', None)]:
-        skill = h.configure('capabilities', {'name': label, 'starts_on': '2020-01-01'})['record']
-        h.command('credentialer', 'grant.create', {'person_id': p['id'], 'capability_id': skill['id'],
-                  'service_id': service, 'starts_on': '2026-01-01', 'evidence': 'Synthetic scoped qualification'})
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    p, clinic = _person_skills_fixture(h)
+    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme)
     try:
-        stored_theme(page, theme)
         panel = open_person(page, p)
         skills = section(panel, 'Skills')
         for label, scope in [('Profile clinic skill', clinic['name']), ('Profile general skill', 'All clinics')]:
@@ -256,19 +327,7 @@ def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser,
 
 @pytest.mark.parametrize('credential', ['eligibility', 'skill'])
 def test_published_credential_impact_is_a_warning_with_undo(browser, live_server, h, credential):
-    from .test_published_operational import _role_amendment, two_person_duty_amendment
-
-    catalogue = h.get('credentialer', '/api/catalogues')
-    if credential == 'eligibility':
-        two_person_duty_amendment(h)
-        label, verb = 'Clinics', 'End'
-        preview_text = '1 published duty would need cover:'
-        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
-    else:
-        _role_amendment(h, 'supervisor')
-        label, verb = 'Skills', 'Revoke'
-        preview_text = 'This preview can only show duties on your schedule.'
-        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
+    label, verb, preview_text, name = _published_credential_fixture(h, credential)
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
         panel = open_person(page, person(h))
@@ -390,14 +449,9 @@ def test_granting_a_skill_opens_the_affected_published_duties(browser, live_serv
 
 @pytest.mark.parametrize('role,width,theme', [('approver', 1440, 'dark'), ('auditor', 390, 'light')])
 def test_person_rules_show_only_their_exceptions_and_preserve_approval_authority(browser, live_server, h, role, width, theme):
-    p, other = person(h), person(h, 1)
-    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
-    payload = {'policy_id': policy['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
-    own = h.command('coordinator', 'exception.create', {**payload, 'person_id': p['id'], 'reason': 'Profile bounded exception'})['record']
-    unrelated = h.command('coordinator', 'exception.create', {**payload, 'person_id': other['id'], 'reason': 'Other person exception'})['record']
-    context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900})
+    p, policy, own, unrelated = _person_rules_exceptions_fixture(h)
+    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme)
     try:
-        stored_theme(page, theme)
         panel = open_person(page, p)
         panel.get_by_role('tab', name='Rules', exact=True).click()
         exceptions = panel.locator('[data-table="person-exceptions"]')
@@ -507,9 +561,8 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
     request = related(h)
     p, mentor = person(h), person(h, 1)
     clinic = next(s['name'] for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = _sign_in_themed(browser, live_server, 'coordinator', {'width': width, 'height': 900}, theme)
     try:
-        stored_theme(page, theme)
         panel = open_person(page, p)
         expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'])
         expect(panel.locator('.ph-section h3')).to_have_text(['Details', 'Rank', 'Programmes', 'Clinics', 'Skills'])
@@ -893,13 +946,7 @@ def test_unlinked_staff_cannot_read_a_colleague_as_self(browser, live_server, h)
 def test_person_schedule_reads_rotations_older_than_the_catalogue(browser, live_server, h, role):
     """The rotations catalogue holds only the last 12 months onward; a person's Schedule reads any period's rotations,
     as trainee and as mentor."""
-    a, b = h.seed['people'][:2]
-    dates = {'starts_on': '2024-01-01', 'ends_on': '2024-02-01'}
-    programme = h.configure('programmes', {'name': 'Profile history programme', 'starts_on': '2023-07-01'})['record']
-    cohort = h.configure('cohorts', {'name': 'Profile history cohort', 'programme_id': programme['id'], 'starts_on': '2023-07-01', 'ends_on': '2024-07-01'})['record']
-    h.configure('programme_memberships', {'person_id': a, 'programme_id': programme['id'], 'starts_on': '2023-07-01', 'ends_on': '2024-07-01'})
-    h.configure('rotations', {'person_id': a, 'mentor_id': b, 'cohort_id': cohort['id'], 'service_id': h.seed['services'][0],
-                              'department_available': True, **dates})
+    cohort = _person_history_rotations_fixture(h)
     assert not [r for r in h.get('coordinator', '/api/catalogues')['rotations'] if r['cohort_id'] == cohort['id']]
     context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
     try:

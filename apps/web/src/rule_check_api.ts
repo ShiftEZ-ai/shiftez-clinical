@@ -48,6 +48,9 @@ export const checkUnfinished=(status?:string|null,waitedMs=0,worker?:CheckWorker
 export const checkCancellable=(job?:{status:string}|null)=>job?.status==='queued'||job?.status==='running';
 /** What a check nobody is running offers, beside its words. */
 export const CHECK_AGAIN='Check again';
+/** Why a draft's Submit waits (one reason from the save's start to the current revision's complete check),
+ *  and why they still wait once that check stopped. */
+export const CHECK_WAIT='Waits for the rota check',CHECK_INCOMPLETE='Needs a complete check';
 /** DL-018 + Master 10 Nov 2026, the one automatic fallback: should the page take a check over (stop its queued job,
  *  then run the check itself)? Only a job still queued at the bound (at once when no worker answers), and once: never
  *  a check that is running (it is being served), never one that ended, never again for a job or rota version already
@@ -102,6 +105,63 @@ export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;
   serverChecking(null,s)?checkingWords(s!.check_status,s!.check_queued_at?Date.now()-Date.parse(s!.check_queued_at):0):'';
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
+/** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
+ *  Schedule's docked Fix panel. Only `waiting` and `running` show a spinner; `unstarted`, `stopped` and `stale` show a
+ *  warning state without a spinner (and Check again for draft coordinators unless refused). */
+export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'stale';
+export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;checkAgain?:()=>unknown}
+export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;
+  describedBy?:string;cancelled?:boolean;words?:string;status?:string|null;provisionalStatus?:string|null;partial?:boolean;jobsRead?:boolean}
+export interface FixGateCheckOptions{current?:boolean;checked?:boolean;worker?:CheckWorker|null;live?:FixGateCheckLive;now?:number}
+export function summaryGateCheck(
+  s?:{checking?:boolean;check_status?:string|null;check_queued_at?:string|null;checking_words?:string;checked_at?:string|null;stale?:boolean}|null,
+  opts?:FixGateCheckOptions,
+):FixGateCheck{
+  const now=opts?.now??Date.now(),live=opts?.live;
+  const status=s?.check_status||undefined,waited=s?.check_queued_at?Math.max(0,now-Date.parse(s.check_queued_at)):0;
+  if(live?.manual)return {kind:'running',words:checkingWords('running'),running:true};
+  if(live?.unstarted||live?.stalled)return {kind:'unstarted',words:CHECK_NOT_STARTED};
+  if(live?.autoChecking){
+    const w=live.words||checkingWords(live.status)||checkingWords('running');
+    return {kind:live.status==='queued'||w===waitingWord('queued')?'waiting':'running',words:w};
+  }
+  if(live?.stopped)return {kind:'stopped',words:checkingWords('failed'),refused:!!live.refused,describedBy:live.refused?live.describedBy:undefined};
+  if(live?.cancelled)return {kind:'stale',words:'Not checked'};
+  if(live?.provisionalStatus==='queued')return {kind:'waiting',words:waitingWord('queued')};
+  if(live?.provisionalStatus==='running')return {kind:'running',words:checkingWords('running')};
+  if(live?.partial){
+    if(status==='running'&&s?.checking!==false)return {kind:'running',words:s?.checking_words||checkingWords('running')};
+    if(status==='queued'&&s?.checking!==false){
+      return checkUnfinished('queued',waited,opts?.worker)?{kind:'unstarted',words:CHECK_NOT_STARTED}:{kind:'waiting',words:s?.checking_words||waitingWord('queued')};
+    }
+    if(checkEndedStopped(status,opts?.current===true))return {kind:'stopped',words:checkingWords('failed')};
+    if(!live.jobsRead)return {kind:'waiting',words:waitingWord('queued')};
+    return s?.checking?{kind:'unstarted',words:CHECK_NOT_STARTED}:{kind:'stale',words:'Needs a check'};
+  }
+  const superseded=opts?.current===true&&!s?.checking&&(!s?.check_queued_at||!!s?.checked_at&&Date.parse(s.checked_at)>Date.parse(s.check_queued_at));
+  if(status==='running'&&s?.checking!==false)return {kind:'running',words:s?.checking_words||checkingWords('running')};
+  if(status==='queued'&&s?.checking!==false){
+    return checkUnfinished('queued',waited,opts?.worker)?{kind:'unstarted',words:CHECK_NOT_STARTED}:{kind:'waiting',words:s?.checking_words||waitingWord('queued')};
+  }
+  if(!superseded&&checkEndedStopped(status,opts?.current===true))return {kind:'stopped',words:checkingWords('failed')};
+  if(s?.checking){
+    const w=s.checking_words||summaryCheckWords(s);
+    if(w===waitingWord('queued'))return {kind:'waiting',words:w};
+    if(w===checkingWords('running'))return {kind:'running',words:w};
+    if(w===checkingWords('failed'))return {kind:'stopped',words:w};
+    return {kind:'unstarted',words:CHECK_NOT_STARTED};
+  }
+  if(s?.checking_words===CHECK_NOT_STARTED)return {kind:'unstarted',words:CHECK_NOT_STARTED};
+  if(s?.checking_words===checkingWords('failed'))return {kind:'stopped',words:checkingWords('failed')};
+  if(opts?.checked===false)return {kind:'stale',words:'Not checked'};
+  if(opts?.current===false||s?.stale)return {kind:'stale',words:'Needs a check'};
+  return {kind:'idle',words:''};
+}
+/** The one polite line a settled check says ("Rota checked: 1 cleared. 2 must fix left."); `cleared`: must-fix causes
+ *  this check cleared, `must`: those left. */
+export const checkSettledWords=(cleared:number,must:number)=>cleared
+  ?`Rota checked: ${cleared} cleared. ${must?`${must} must fix left.`:'Nothing must be fixed.'}`
+  :`Rota checked: ${must?`${must} must fix.`:'Nothing must be fixed.'}`;
 /** A draft's effect in words with its badge tone; null while it is still being checked (the caller shows elapsed time). */
 export function effectWords(x:Effect):{text:string;tone:'ok'|'warn'|'err'|'neutral'}|null{
   // A later check can fail without clearing an already proven conflict.

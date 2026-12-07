@@ -21,7 +21,7 @@ import {teamView,teamProblem,rankOn,BOX_CODES} from './team_view.js';
 import type {Context} from './forms.js';
 import type {PlannerSession,Row,WorkspaceData,Evaluation} from './types.js';
 import {dateInput,lastIncludedDate} from './date_picker.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 import {clashesOf} from './double_booking.js';
 
 export type SchedView='year'|'month'|'week'|'day'|'timeline'|'people'|'coverage'|'list';
@@ -41,6 +41,68 @@ export function defaultRota(rotas:readonly Row[],roles:readonly string[],reviews
     const rota=rotas.find(w=>w.status===status&&(status==='submitted'?reviews.has(w.id):actsOn(status,roles)));
     if(rota)return rota;
   }
+}
+export type ScheduleLandingMode='explicit-draft'|'published'|'auto-draft';
+export interface ScheduleLandingInput {
+  /** Bare `#schedule` (no view/date path and no explicit query): one published-first default across desktop and phone. */
+  bareSchedule:boolean;
+  /** Route explicitly named a calendar day (`#schedule/<view>/<YYYY-MM-DD>`). */
+  datedRoute:boolean;
+  /** Explicit `?edit=<id>` or `?approve=<id>` (or `'none'` for `?edit=none`), empty when absent. */
+  explicitEdit:string;
+  hasSource:boolean;
+  hasPerson:boolean;
+  /** Account holds a planning/review role (coordinator, approver, programme lead, auditor). */
+  plannerRole:boolean;
+  /** Screen permits automatic draft opening (desktop or continued phone, never phone-lite employee Schedule). */
+  canAutoOpenDraft:boolean;
+  view:SchedView;
+  planDay:string;
+  today:string;
+  weekStart:number;
+  rotas:readonly Row[];
+  roles:readonly string[];
+  reviewIds?:ReadonlySet<string>;
+}
+export interface ScheduleLanding {
+  mode:ScheduleLandingMode;
+  workspaceId:string;
+  draftNone:boolean;
+  jumpToDraft:boolean;
+  draftWhy:string;
+  needsReviewCheck:boolean;
+}
+/** Single source for Schedule's initial rota/published landing across desktop and phone.
+ *  - Explicit draft/review links (`?edit=<id>`, `?approve=<id>`, `New rota`, `Open rota`) always target that rota.
+ *  - Explicit published links (`?edit=none`, `?source=`, `?person=`) stay on the published schedule.
+ *  - Bare `#schedule` always lands on the published department schedule at both desktop and phone widths for every role
+ *    so width never silently diverges into an empty or overlapping draft at desktop while showing published at phone.
+ *  - Explicit planning view/date links (`#planner` → `#schedule/week`, `#schedule/<view>/<day>`) pick the covering or
+ *    next actionable draft when the screen allows automatic draft opening, else stay on the published schedule. */
+export function scheduleDefaultLanding(input:ScheduleLandingInput):ScheduleLanding{
+  if(input.explicitEdit&&input.explicitEdit!=='none')
+    return {mode:'explicit-draft',workspaceId:input.explicitEdit,draftNone:false,jumpToDraft:!input.datedRoute,draftWhy:'',needsReviewCheck:false};
+  if(input.explicitEdit==='none'||input.hasSource||input.hasPerson)
+    return {mode:'published',workspaceId:'',draftNone:true,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  if(input.bareSchedule)
+    return {mode:'published',workspaceId:'',draftNone:input.plannerRole,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  if(!input.plannerRole||!input.canAutoOpenDraft)
+    return {mode:'published',workspaceId:'',draftNone:false,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  const drafts=input.rotas.filter(w=>LIVE.includes(String(w.status))&&!w.archived_at);
+  // The days of the default Week around the anchor, whatever view opens (S-30): an undated Year or Month link must not
+  // pick a draft months away and jump there. A dated Year or Month link keeps the day it names (LIVE-43).
+  const shown=input.datedRoute&&['year','month'].includes(input.view)?[input.planDay]:periodFor('week',input.planDay||input.today,input.weekStart).days;
+  const covering=drafts.filter(w=>shown.some(d=>String(w.starts_on)<=d&&d<String(w.ends_on))&&
+    // F-11/F19: an undated Schedule over a published week shows it as published; an amendment opens from its link or switcher.
+    !(w.base_publication_id&&!input.datedRoute));
+  const publishedToday=!input.datedRoute&&input.rotas.some(w=>w.status==='published'&&String(w.starts_on)<=input.today&&input.today<String(w.ends_on));
+  const pool=input.datedRoute||publishedToday||covering.length?covering:drafts;
+  const picked=defaultRota(pool,input.roles,input.reviewIds??new Set());
+  const needsReviewCheck=!input.reviewIds&&picked?.status!=='approved'&&pool.some(w=>w.status==='submitted');
+  if(!picked)
+    return {mode:'published',workspaceId:'',draftNone:input.datedRoute||drafts.length>0,jumpToDraft:false,draftWhy:'',needsReviewCheck};
+  const draftWhy=input.datedRoute?'covers the linked day':pool===covering?'covers today':`your newest ${picked.status==='draft'?'draft':'rota in review'}`;
+  return {mode:'auto-draft',workspaceId:String(picked.id),draftNone:false,jumpToDraft:true,draftWhy,needsReviewCheck};
 }
 /** The footer's left side for the rota on screen: the published layer's own status (its health, who is now away) unless a
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
@@ -278,7 +340,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     const draftId=draftOn(list);
     const openWeek=el('button',{type:'button',class:'link-button'},'Open in Week',icon('chevronRight'));openWeek.addEventListener('click',()=>o.open(selected,'week',draftId));
     const openDay=el('button',{type:'button',class:'link-button'},'Open day',icon('chevronRight'));openDay.addEventListener('click',()=>o.open(selected,'day',draftId));
-    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('h2',{},long),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
+    inner.replaceChildren(el('div',{class:'rc-panel-head'},el('div',{class:'rc-panel-head-row'},el('h2',{},long),panelResizeButton()),dateMarks(marks(selected)),list.length?null:el('small',{class:'muted'},'Not planned')),
       list.length?el('div',{class:'rc-panel-body'},el('ul',{class:'rc-issues'},...list.map(e=>{const s=sources.get(e.source)!;
         const tone=e.errors?'err':e.open?'warn':'',state=s.kind==='draft'?'draft':'';
         return el('li',{class:'rc-issue'},stateDot(el('span',{class:`sd-dot ${tone} ${state}`.trim(),'aria-hidden':'true'}),state,tone),el('span',{class:'issue-text'},

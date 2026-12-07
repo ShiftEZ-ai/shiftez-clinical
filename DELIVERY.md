@@ -14,11 +14,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   procedure uses its separately authorised identity.
 - Set `git config --local core.hooksPath .githooks` and configure `shiftez.privateChecker` to get the hook's
   checks on local pushes. The App publisher loads the hook from the protected default branch.
-- Start the PR watch from the publisher's `WATCH <url> head=<sha>` output in the same turn and act when a result
-  arrives. If a worker finishes first, the lead who started it takes over the watch.
-  The target is App readback and budgeted host watches for results that need lane action, such as a fix, revert
-  or critical verdict. Start the watch in the same turn and act in the turn the result arrives. Remove watches
-  on parked or handed-off PRs. Give the lead any unfinished PR and let armed auto-merge handle routine green results.
+- Use App readback and budgeted host watches only for results that need lane action, such as a fix, revert or
+  critical verdict. Start the watch in the same turn (from the publisher's `WATCH <url> head=<sha>` output when
+  applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
+  any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
   For a critical change, give the publisher the independent GO that covers the head before its first push.
 - Open one PR with the branch's fixes, tests and docs at its first push. Use a draft while work remains and
@@ -89,7 +88,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   affected unit tests and run formatting, lint, typechecking, privacy and any required verdict. Demonstrate that
   the selector catches an affected failure. An unreadable diff, workflow or CI/test controls, shared fixtures or
   configuration, dependency locks, generated contracts, a removed or renamed test module, or unresolved test
-  ownership or inventory runs all Tier 1 checks. Require `review-verdict` after its App cutover (§ Review).
+  ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
+  Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
@@ -107,10 +107,16 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
+  and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
+  `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
+  select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
-  generated contracts, the migration head and the protected pipeline tests.
+  generated contracts, the migration head and the protected pipeline tests. Static runs the affected pipeline
+  tests using the bounded `affected_unit_files` output. It runs all pipeline tests when the full Unit inventory
+  is selected or the output is too large.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
@@ -453,7 +459,6 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. The reviewer-owned comment gate and the App-bound verdict check are pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
-| Budgeted host PR watches | AGENTS.md still instructs lanes to watch every open PR. Align that instruction with action-triggered watches and App readback. | 2026-12-08 |
 | Agent context budget | The required comparison of always-loaded UTF-8 bytes against `main`, with a `context-increase` exception, has no test-verified CI budget file yet. | 2026-12-08 |
 | UTC enforcement and public commit trailers | Use UTC for author and committer dates. The branch identity check verifies a neutral identity and rejects all trailers, including tool trailers the standard permits. Automatic offset rejection still needs an enforcement readback before it can be relied on. | 2026-12-09 |
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |

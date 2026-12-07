@@ -1,6 +1,8 @@
 """Requests page: leave, weekly availability, wishes and swaps in one list with one status flow, per role, on desktop and
 phone, light and dark; New request for every kind; review (single and bulk), Undo, deep links and the schedule it changes."""
 from packages.domain.time import now as clock_now
+import json
+import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -13,9 +15,12 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from .browser_seed import authenticated, seeded
+from .conftest import TEST_PASSWORD
 from .governance_support import add_department_people, identity, swap_automation
 from .test_staff_wishes import department_settings
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, wait_held, filter_by, toolbar, close_popover, route_fetch, choose  # noqa: F401
+from .test_browser import (browser, live_server, new_context, PAGE_LOAD_MS, sign_in, navigate, expect_loaded, wait_held,  # noqa: F401
+                           filter_by, toolbar, close_popover, route_fetch, choose)
 from .test_browser import whole_list, reconnect, wait_until
 
 pytestmark = pytest.mark.browser
@@ -27,12 +32,14 @@ def day(n=0):
     return (SOON + timedelta(days=n)).isoformat()
 
 
+@seeded
 def leave(h, role='staff', person=None, on=None, kind='leave'):
     on = on or day()
     return h.command(role, 'request.create', {'person_id': person or h.seed['people'][0], 'start': f'{on}T00:00:00+02:00',
                                               'end': f'{on}T23:59:00+02:00', 'private_reason': 'Family matter', 'kind': kind})['record']
 
 
+@seeded
 def published(h, people=None, days=1):
     """A published rota from SOON with the staff member's duty on its first day (and a colleague's on the next)."""
     w = h.workspace('Requests rota', day(), day(7))
@@ -40,6 +47,101 @@ def published(h, people=None, days=1):
     if days > 1:
         w = h.shift(w, f'{day(1)}T08:00:00+02:00', f'{day(1)}T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     return h.publish(w)['publication_id']
+
+
+def _sign_in_themed(browser, origin, role, viewport, theme):
+    context = new_context(browser, viewport, color_scheme=theme)
+    try:
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        context.add_init_script(f"try{{localStorage.setItem('rota.prefs',JSON.stringify({{forms:'all',theme:{json.dumps(theme)}}}))}}catch(e){{}}")
+        page = context.new_page()
+        if os.getenv('PW_CPU_THROTTLE'):
+            context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': float(os.environ['PW_CPU_THROTTLE'])})
+        page.goto(origin, wait_until='domcontentloaded')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
+
+
+@seeded
+def _change_waiting_request(h):
+    person = h.seed['people'][0]
+    start = f'{day()}T09:00:00+02:00'
+    return h.command('staff', 'request.create', {'person_id': person, 'start': start,
+        'end': f'{day()}T11:00:09.654321+02:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
+
+
+@seeded
+def _each_role_requests(h):
+    published(h)
+    leave(h)
+    h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+    h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 2})
+    leave(h, 'coordinator', h.seed['people'][1], day(2), 'meeting')
+
+
+@seeded
+def _bulk_decision_requests(h, source):
+    for n in range(3):
+        if source == 'request':
+            leave(h, 'coordinator', h.seed['people'][1], day(1 + n))
+        else:
+            h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [n],
+                      'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+
+
+@seeded
+def _paging_requests(h, waiting, approved):
+    with transaction(h.app.state.engine, write=True) as db:
+        start = datetime.fromisoformat(f'{day()}T08:00:00+02:00')
+        made = [m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
+                               start=start + timedelta(days=n), end=start + timedelta(days=n, hours=4),
+                               private_reason='Bulk paging fixture', status='submitted', created_by=h.seed['identities']['coordinator'])
+                for n in range(waiting)]
+        made.extend(m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
+                                    start=start - timedelta(days=300 - n), end=start - timedelta(days=300 - n) + timedelta(hours=4),
+                                    private_reason='Previously approved fixture', status='approved', created_by=h.seed['identities']['coordinator'])
+                    for n in range(approved))
+        db.add_all(made)
+        db.flush()
+        return {r.id for r in made}
+
+
+@seeded
+def _profile_requests(h):
+    people = h.get('coordinator', '/api/catalogues')['people']
+    b = next(p for p in people if p['id'] == h.seed['people'][1])
+    leave(h)  # another person's request: not in this person's list
+    second = leave(h, 'coordinator', b['id'], day(1))
+    third = leave(h, 'coordinator', b['id'], day(2), 'meeting')
+    return b, second, third
+
+
+@seeded
+def _three_leaves(h):
+    for n in range(3):
+        leave(h, 'coordinator', h.seed['people'][n % 2], day(n))
+
+
+@seeded
+def _legacy_withdrawal_request(h):
+    from .test_published_changes import issued
+    publication, shifts = issued(h)
+    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
+    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
+              request['id'], request['revision'])
+    note = 'Private withdrawal panel wording'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.RequestRecord, request['id']).decision_reason = note
+    return request, note
 
 
 def rows(page):
@@ -174,10 +276,7 @@ def test_busy_requests_list_shows_read_words_and_retries(browser, live_server, h
 
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, PHONE])
 def test_change_a_waiting_request_and_undo(browser, live_server, h, viewport):
-    person = h.seed['people'][0]
-    start = f'{day()}T09:00:00+02:00'
-    request = h.command('staff', 'request.create', {'person_id': person, 'start': start,
-        'end': f'{day()}T11:00:09.654321+02:00', 'kind': 'administrative', 'private_reason': 'Initial request note'})['record']
+    request = _change_waiting_request(h)
     url = '/api/requests/all?id=' + request['id']
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     try:
@@ -252,15 +351,9 @@ CONTRAST = '''els => els.map(el => {
     ('staff', None, 'light'), ('staff', PHONE, 'dark'), ('coordinator', None, 'dark'), ('coordinator', PHONE, 'light'),
     ('approver', None, 'light'), ('approver', PHONE, 'dark')])
 def test_each_role_sees_its_list_on_desktop_and_phone(browser, live_server, h, role, viewport, theme):
-    published(h)
-    leave(h)
-    h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
-    h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 2})
-    leave(h, 'coordinator', h.seed['people'][1], day(2), 'meeting')
-    context, page = sign_in(browser, live_server, role, viewport)
+    _each_role_requests(h)
+    context, page = _sign_in_themed(browser, live_server, role, viewport, theme)
     try:
-        page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-        page.reload()
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
         navigate(page, 'requests')
@@ -683,6 +776,7 @@ def department_scale_request_list(browser, live_server, h):
         context.close()
 
 
+@seeded
 def scale_requests(h):
     """3,000 fictional leave requests of 150 people, 15 of them waiting."""
     with transaction(h.app.state.engine, write=True) as db:
@@ -754,12 +848,7 @@ def test_approvals_can_be_undone_singly_and_in_bulk(browser, live_server, h):
 def test_bulk_decision_and_undo_use_one_command_each(browser, live_server, h, role, source, decision):
     """A held batch answer keeps the list waiting; one command decides all, and its one Undo puts all back."""
     from .test_browser import route_fetch
-    for n in range(3):
-        if source == 'request':
-            leave(h, 'coordinator', h.seed['people'][1], day(1 + n))
-        else:
-            h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [n],
-                      'start_time': '13:00', 'end_time': '17:00', 'starts_on': day()})
+    _bulk_decision_requests(h, source)
     context, page = sign_in(browser, live_server, role)
     held, commands = [], []
     draining = False
@@ -921,19 +1010,7 @@ def test_bulk_refusal_reports_no_committed_decisions(browser, live_server, h):
 @pytest.mark.parametrize('waiting,approved,refresh_first', [pytest.param(130, 0, False, id='130-0'), pytest.param(50, 180, False, id='50-180'),
                                                              pytest.param(50, 180, True, id='50-180-refresh-first')])
 def test_bulk_decision_preserves_unloaded_rows_and_undo_when_paging(browser, live_server, h, waiting, approved, refresh_first):
-    with transaction(h.app.state.engine, write=True) as db:
-        start = datetime.fromisoformat(f'{day()}T08:00:00+02:00')
-        made = [m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
-                               start=start + timedelta(days=n), end=start + timedelta(days=n, hours=4),
-                               private_reason='Bulk paging fixture', status='submitted', created_by=h.seed['identities']['coordinator'])
-                for n in range(waiting)]
-        made.extend(m.RequestRecord(department_id=h.seed['department_id'], person_id=h.seed['people'][1], kind='leave',
-                                    start=start - timedelta(days=300 - n), end=start - timedelta(days=300 - n) + timedelta(hours=4),
-                                    private_reason='Previously approved fixture', status='approved', created_by=h.seed['identities']['coordinator'])
-                    for n in range(approved))
-        db.add_all(made)
-        db.flush()
-        ids = {r.id for r in made}
+    ids = _paging_requests(h, waiting, approved)
     context, page = sign_in(browser, live_server, 'approver')
     appends, refreshes = [], []
     draining = False
@@ -1023,9 +1100,11 @@ def test_an_open_requests_page_shows_others_wishes_and_weekly_availability(brows
         expect(page.get_by_role('heading', name='Nothing to review', exact=True)).to_be_visible()
         # Someone else adds a wish and proposes weekly availability: this open page shows both without a reload.
         h.command('staff', 'wish.create', {'person_id': h.seed['people'][0], 'first_day': day(40), 'last_day': day(40), 'kind': 'prefer_off', 'points': 1})
+        page.clock.fast_forward(10_000)
         expect(rows(page).filter(has_text='Day off')).to_have_count(1, timeout=30000)
         h.command('staff', 'availability_pattern.propose', {'person_id': h.seed['people'][0], 'weekdays': [1], 'start_time': '13:00',
                                                              'end_time': '17:00', 'starts_on': day()})
+        page.clock.fast_forward(10_000)
         expect(rows(page).filter(has_text='Every week')).to_have_count(1, timeout=30000)
         expect(page.locator('#department-nav [data-route=requests] .nav-count')).to_have_text('1', timeout=30000)  # one to approve
     finally:
@@ -1062,11 +1141,7 @@ def test_a_link_filters_on_top_of_saved_filters_without_changing_them(browser, l
 
 @pytest.mark.parametrize('width', [1440, 1024])
 def test_profile_requests_are_a_compact_list_with_a_link_to_the_collection(browser, live_server, h, width):
-    people = h.get('coordinator', '/api/catalogues')['people']
-    b = next(p for p in people if p['id'] == h.seed['people'][1])
-    leave(h)  # another person's request: not in this person's list
-    second = leave(h, 'coordinator', b['id'], day(1))
-    third = leave(h, 'coordinator', b['id'], day(2), 'meeting')
+    b, second, third = _profile_requests(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
     try:
         main = page.locator('#main [data-table="requests"]')
@@ -1260,8 +1335,7 @@ def test_new_request_is_names_only_and_a_phone_keeps_the_fields_at_the_top(brows
 def test_decline_many_is_one_armed_dialog_at_every_width(browser, live_server, h, viewport):
     """R-15: Decline N is the same dialog on a desktop and a phone (reason, schedule impact, armed solid-red confirm);
     Approve N takes an optional note, as a single Approve does."""
-    for n in range(3):
-        leave(h, 'coordinator', h.seed['people'][n % 2], day(n))
+    _three_leaves(h)
     context, page = sign_in(browser, live_server, 'approver', viewport)
     try:
         navigate(page, 'requests')
@@ -1318,15 +1392,7 @@ def test_your_own_request_reads_as_yours_and_a_decider_keeps_the_decision_in_rea
 
 @pytest.mark.parametrize('role', ['staff', 'approver'])
 def test_request_panel_keeps_legacy_withdrawal_wording_with_the_reporter(browser, live_server, h, role):
-    from .test_published_changes import issued
-    publication, shifts = issued(h)
-    request = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': publication,
-        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Synthetic absence report'})['record']
-    h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic withdrawal'},
-              request['id'], request['revision'])
-    note = 'Private withdrawal panel wording'
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.RequestRecord, request['id']).decision_reason = note
+    request, note = _legacy_withdrawal_request(h)
     context, page = sign_in(browser, live_server, role)
     try:
         navigate(page, f"requests?open={request['id']}")
@@ -1585,6 +1651,48 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         context.close()
 
 
+def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
+    """W-12: sending a request on desktop updates the Requests list in place without dropping back to
+    'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        expect(page.locator('#main .dt-toolbar')).to_be_visible()
+        page.evaluate("""() => {
+          document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
+          window._requestWipes = 0;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .page-sk') || document.querySelector('#main')?.textContent?.includes('Loading Requests'))
+              window._requestWipes++;
+          }).observe(document.querySelector('#main'), {childList: true, subtree: true});
+        }""")
+        dialog = new_request(page, 'Leave')
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day())
+        dialog.get_by_label('Last day', exact=True).fill(day())
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Conference travel')
+        post_save_reads = []
+        saved_flag = {'done': False}
+
+        def track(req):
+            if req.method == 'POST' and req.url.endswith('/api/commands') and 'request.create' in (req.post_data or ''):
+                saved_flag['done'] = True
+            elif saved_flag['done'] and req.method == 'GET' and '/api/requests/all' in req.url:
+                post_save_reads.append(req.url)
+
+        page.on('request', track)
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
+        expect(row(page, 'Annual')).to_be_visible()
+        page.clock.run_for(1200)
+        assert page.evaluate("document.querySelector('#main .dt-toolbar')?.dataset.kept") == 'yes', 'Requests page was rebuilt'
+        assert page.evaluate("window._requestWipes") == 0, 'Requests wiped to Loading Requests…'
+        assert len(post_save_reads) == 1, post_save_reads
+    finally:
+        context.close()
+
+
 def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdrawn(browser, live_server, h):
     """A swap offer declined by the invited colleague reads Declined with their name (and Declined in history),
     while the proposer withdrawing their own offer stays Withdrawn."""
@@ -1697,6 +1805,37 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         expect(calendar).to_be_visible()
         assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
             saved.bounding_box(), calendar.bounding_box())
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
+    """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
+    collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        label = saved.locator('.dt-tool-label')
+        expect(saved).to_be_visible()
+        metrics = bar.evaluate("""t => {
+            const btn = t.querySelector('.dt-saved'), lbl = btn.querySelector('.dt-tool-label');
+            const br = btn.getBoundingClientRect(), lr = lbl.getBoundingClientRect();
+            return {
+                text: (lbl.textContent || '').trim(),
+                btnWidth: br.width,
+                labelWidth: lr.width,
+                labelScroll: lbl.scrollWidth,
+                labelClient: lbl.clientWidth,
+            };
+        }""")
+        assert len(metrics['text']) >= 8, metrics
+        assert metrics['labelWidth'] >= 80, metrics
+        assert metrics['labelScroll'] <= metrics['labelClient'] + 1, metrics
         no_horizontal_scroll(page)
     finally:
         context.close()
