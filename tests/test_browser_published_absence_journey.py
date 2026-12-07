@@ -343,3 +343,52 @@ def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week
             expect(chip).to_have_accessible_name(re.compile(r', absent, breaks a rule:'))
     finally:
         context.close()
+
+
+def test_home_replace_opens_duty_day_and_assignment_across_month_end_without_amendment(browser, live_server, h):
+    """Issue #2753: Replace from Home on a duty crossing midnight/month-end with leave starting in the next month
+    opens the duty's own local day and preselects that assignment for replacement, with or without an amendment."""
+    from zoneinfo import ZoneInfo
+    from packages.domain.time import aware
+
+    own = h.seed['people'][0]
+    w = h.workspace('October month-end duty', '2026-10-25', '2026-11-08')
+    created = h.shift(w, '2026-10-31T22:00:00+03:00', '2026-11-01T06:00:00+03:00', people=[own])
+    pub = h.publish(created['workspace'])['publication_id']
+    absence(h, 'leave', start='2026-11-01T00:00:00+03:00', end='2026-11-02T00:00:00+03:00')
+
+    team, = attention(h, 'admin')
+    assert team['count'] == 1
+    assert aware(team['sample'][0]['start']).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat() == '2026-11-01'
+    assert team['action']['date'] == '2026-10-31'
+    assert team['action']['publication_id'] == pub
+    assert team['action']['amendment_workspace_id'] is None
+    assert team['sample'][0]['assignment_id']
+
+    names = {p['id']: p['display_name'] for p in h.get('admin', '/api/catalogues')['people']}
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000}, color_scheme='light')
+    try:
+        navigate(page, 'home')
+        row = page.locator('[data-need=published_absence_conflicts]')
+        expect(row).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and (r.request.post_data_json or {}).get('kind') == 'publication.changes.prepare') as prepared:
+            row.get_by_role('button', name='Replace', exact=True).click()
+        assert prepared.value.ok, prepared.value.text()
+        expect_loaded(page, 'schedule')
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        expect(page.get_by_role('grid', name=re.compile(r'Sun 25 Oct to Sat 31 Oct'))).to_be_visible()
+        expect(page.get_by_role('columnheader', name=re.compile(r'^31 Oct 2026'))).to_be_visible()
+        expect(page.locator('.dock-panel').get_by_role('heading', name=f"Replace {names[own]}", exact=True)).to_be_visible()
+        expect(page.locator('.dock-panel .wk-cands')).to_contain_text('Can take over')
+        expect(page.locator('.toast').filter(has_text=re.compile(r'not shown|not on this week'))).to_have_count(0)
+
+        # Once the amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        updated, = attention(h, 'admin')
+        amendment = h.get('admin', '/api/workspaces/' + updated['action']['amendment_workspace_id'])['workspace']
+        navigate(page, 'home')
+        row.get_by_role('button', name='Open amendment', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        assert_amendment_session(page, updated['action'], amendment, h, names)
+    finally:
+        context.close()

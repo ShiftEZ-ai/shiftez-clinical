@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
 import {helpButton,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
@@ -942,6 +942,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
       const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
       holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic.':'');
+      syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
     const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
@@ -1200,9 +1201,11 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
   const zone=ctx.me.organisation.timezone;
   formDialog('Change leave record','Published rotas are not changed automatically.',form=>{  // a behaviour fact, as on Record leave
     const kinds=RECORD_AS.some(k=>k.value===r.kind)?RECORD_AS:[...RECORD_AS,{value:String(r.kind),label:r.kind==='approved_leave'?'Approved leave':String(r.kind).replaceAll('_',' ')}];
-    const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker();leaveType.input.value=String(r.leave_type_id||leaveType.input.value);
+    const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker(r);
     const start=field('Unavailable from','datetime-local',toLocal(String(r.start),zone),{required:true}),end=field('Unavailable until','datetime-local',toLocal(String(r.end),zone),{required:true});
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
+    const checkReason=()=>{const trimmed=reason.input.value.trim();reason.input.setCustomValidity(reason.input.value&&trimmed.length<3?(trimmed?'At least 3 characters':'Add a reason'):'');};
+    reason.input.addEventListener('input',checkReason);
     const isLeave=()=>[...LEAVE_RECORD_KINDS,'approved_leave'].includes(kind.input.value);
     const sync=()=>{leaveType.wrap.hidden=!isLeave();leaveType.input.disabled=!isLeave();};kind.input.addEventListener('change',sync);sync();
     form.append(kind.wrap,leaveType.wrap,start.wrap,end.wrap,reason.wrap);
@@ -1374,6 +1377,11 @@ export function colourSwatches(value:string,automatic=false,hint='Shown on every
     })),el('small',{class:'hint'},hint),input);
   return {wrap,input};
 }
+/** Preserves per-quota proration settings edited in the rule catalogue when saving a legacy quota form. */
+export const preservedProration=(given:{proration_basis?:unknown;proration_weekdays?:unknown})=>({
+  ...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
+  ...(given.proration_weekdays!=null?{proration_weekdays:given.proration_weekdays}:{}),
+});
 /** Rule kinds (plain name, explanation, example), what each does, and the number each is about: the contracts' lists. */
 export const RULE_KINDS:readonly (readonly [string,string,string,string])[]=GEN_RULE_KINDS;
 export const RULE_HELP:Readonly<Record<string,string>>=GEN_RULE_HELP;
@@ -1959,7 +1967,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
           el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
-        readRule=()=>({kind:value,...limits.read(),...(given.proration_basis?{proration_basis:given.proration_basis}:{}),
+        readRule=()=>({kind:value,...limits.read(),...preservedProration(given),
           prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
           starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),

@@ -262,15 +262,15 @@ def _check_manifest(manifest):
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False, edit_sources=None):
+               current_mandatory=False, current_openings=False, edit_sources=None):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions."""
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
-        current_mandatory=current_mandatory, edit_sources=edit_sources)
+        current_mandatory=current_mandatory, current_openings=current_openings, edit_sources=edit_sources)
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
-    if reuse and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
+    if reuse and not current_openings and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
                   complete_check(workspace.validation, data, defaults)):
         result = copy.deepcopy(workspace.validation)
         if own is not None:
@@ -1437,8 +1437,8 @@ def create_workspace(db, actor, command, settings):
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
-    shared_inputs = baseline.canonical_payload
-    edit_sources = {'shared_inputs': shared_inputs}
+    shared_inputs = None if baseline.omitted_sources else baseline.canonical_payload
+    edit_sources = {'shared_inputs': shared_inputs} if shared_inputs is not None else {}
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
         db.add(m.WorkspaceForkBase(department_id=actor.department_id, workspace_id=workspace.id,
             source_workspace_id=fork_source.id, source_revision=fork_source.revision,
@@ -2542,7 +2542,10 @@ def series_occurrences(snapshot, series, definition, start, end):
     def closed(occurrence):
         intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
         for demand, a, _, b in resource_intervals(occurrence, type_definition):
-            pool = snapshot['resource_pools'][demand['resource_pool_id']]
+            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
+            require(pool is not None, 'RESOURCE_UNKNOWN',
+                    'A required resource pool is unavailable in this rota. Review its baseline and the template.', 422,
+                    {'resource_pool_id': demand['resource_pool_id']})
             if a < b and pool.get('calendar_id') in opening_calendars:
                 intervals.append((opening_calendars[pool['calendar_id']], a, b))
         return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
@@ -2827,11 +2830,11 @@ def _publication_approval(db, workspace, data):
         'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review', 409)
 
 
-def review_gate_check(db, workspace, *, reuse=False):
-    """Use one evaluation and fingerprint for review and publication evidence."""
+def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
+    """Keep one review fingerprint while publication also enforces current openings."""
     acquired = []
     result = revalidate(db, workspace, data_out=acquired, include_internal=True, reuse=reuse, store=False,
-                        current_mandatory=True)
+                        current_mandatory=True, current_openings=current_openings)
     return result, acquired[0]
 
 
@@ -2982,7 +2985,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.
         # The writer flushes pending writes before revalidating current mandatory rules.
-        checked, acquired = review_gate_check(db, workspace)
+        checked, acquired = review_gate_check(db, workspace, current_openings=True)
         fp = acquired['fingerprint']
         result = {key: value for key, value in checked.items() if key not in INTERNAL_CHECK_KEYS}
         # Revalidate before reading the review receipt.  A stale approval must

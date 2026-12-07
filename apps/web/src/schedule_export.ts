@@ -45,7 +45,7 @@ export interface ExportHost{
   /** Draws the view and range asked for behind the dialog, one chunk per week or month when pages break so, and
    *  returns a copy of each (the view on screen as it is, when nothing else is asked); `restore` puts the Schedule back.
    *  `from` and `to` (Choose dates) draw exactly those days, each chunk clipped to them. */
-  draw(o:{view_id:string|null;range:Print['range'];from?:string;to?:string;chunk:'week'|'month'|null;table:boolean;groups?:boolean}):Promise<ExportSource[]>;
+  draw(o:{view_id:string|null;range:Print['range'];from?:string;to?:string;chunk:'week'|'month'|null;table:boolean;groups?:boolean;stop?:()=>boolean}):Promise<ExportSource[]>;
   restore():void;
   /** Coordinators and admins share presets and set the department's default. */
   canShare:boolean;
@@ -693,23 +693,29 @@ export function exportDialog(host:ExportHost){
     const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
       activeId:presetId.startsWith('builtin:')?'':presetId,close:closeMenu,shareable:host.canShare,
       current:()=>({schema_version:1,print:s}),dirty:d=>!samePrint(d.print||{},s),
-      apply:v=>{if(v)use(v.id,normalise(v.definition.print));},done:(next,id)=>{presets=next as View[];if(id)presetId=id;else if(!presets.some(v=>v.id===presetId))presetId=BUILT_INS[0].id;sync();},
+      apply:v=>{if(v)use(v.id,normalise(v.definition.print));},done:(next,id)=>{presets=next as View[];if(id)presetId=id;else if(!presets.some(v=>v.id===presetId))presetId=BUILT_INS[0].id;if(saving)pendingPresets=true;else sync();},
       builtins:BUILT_INS.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)}))});
     // A preset is how pages look: several views chosen stay chosen (one follows the preset's).
-    const use=(id:string,print:Print)=>{presetId=id;s={...print};if(s.groups)keptGroups=s.groups;if(views.length<2)views=[s.view_id];refresh();build();void draw();};
+    const use=(id:string,print:Print)=>{if(closed||saving)return;applyDefault=false;presetId=id;s={...print};if(s.groups)keptGroups=s.groups;if(views.length<2)views=[s.view_id];refresh();build();void draw();};
     // shortcut: fetchViews (cached per session, cleared by any saved-view change) only fills the shared menu's default
     // choices, beside listPresets' fresh read; one read once table_view.ts can return a list's defaults with its views.
     // Reads answer in any order: only the latest one started is applied, so an older list never replaces a newer one.
-    let reads=0;
-    const reload=()=>{const mine=++reads;return Promise.all([listPresets(),fetchViews(PRINT_KEY)]).then(([r])=>{if(mine!==reads||closed)return;
-      presets=r.views as View[];defaults=r.defaults;sync();redrawMenu();});};
+    // A read that lands mid-save keeps the new list for when the save finishes, never rebuilding the form or mutating sets.
+    let reads=0,applyDefault=fresh,pendingPresets=false;
+    const reload=(initial=false)=>{const mine=++reads;return Promise.all([listPresets(),fetchViews(PRINT_KEY)]).then(([r])=>{if(mine!==reads||closed)return;
+      presets=r.views as View[];defaults=r.defaults;
+      if(saving){pendingPresets=true;return;}
+      if(initial&&applyDefault){applyDefault=false;const start=startingPreset(presets,defaults);if(start.id!==presetId){use(start.id,start.print);redrawMenu();return;}}
+      sync();redrawMenu();});};
 
     // Controls, rebuilt when a preset is chosen (each reads `s` and redraws the preview on change).
     // A new format changes which settings apply (CSV is data: no paper, look or inclusions), so the form is redrawn.
     // A paged host's own formats (Plain words) stay as chosen: stored settings never hold them, so normalise does not know them.
-    const change=(next:Partial<Print>,redraw=true)=>{const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format){refresh();build();}else sync();if(redraw)void draw();};
+    const change=(next:Partial<Print>,redraw=true)=>{if(closed||bundling)return;applyDefault=false;const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format){refresh();build();}else sync();if(redraw)void draw();};
     // Groups change the sets; more than the download holds is refused, never cut short.
     const setGroups=(g:Print['groups'])=>{
+      if(closed||bundling)return;
+      applyDefault=false;
       if(g&&g.view_ids.length+(g.everyone_else?1:0)>PRINT_SETS_LIMIT){notify(`At most ${PRINT_SETS_LIMIT} groups in one download.`,'error');addField=null;build();return;}
       // Only Images for changes the form; a group added, removed or Everyone else repaints the groups in place, so an open
       // Add group list stays open while its choices are made.
@@ -734,7 +740,7 @@ export function exportDialog(host:ExportHost){
       if(open){groupBox.firstElementChild!.replaceWith(list);groupBox.lastElementChild!.replaceWith(others.wrap);}
       else groupBox.replaceChildren(list,addField!,others.wrap);
     }
-    const again=()=>{drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
+    const again=()=>{if(closed)return;applyDefault=false;if(bundling)return;drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
     const sel=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>{
       const f=select(label,options.map(([value,label])=>({value,label})),String(s[key]));
@@ -743,7 +749,7 @@ export function exportDialog(host:ExportHost){
     const section=(title:string,...children:(HTMLElement|HTMLElement[]|'')[])=>el('section',{class:'export-group','aria-label':title},el('h3',{class:'export-group-title'},title),...children.flat());
     // A control that redraws the form does so once its own event has reached the dialog: the dialog's unsaved-changes
     // guard would find it gone from these settings ([data-lookup]) and take it for an edit ("Close anyway?" on Escape).
-    const rebuild=()=>setTimeout(()=>{if(!closed)build();});
+    const rebuild=()=>setTimeout(()=>{if(!closed&&!bundling)build();});
     function build(){
       // A paged host: Format and one view, then paper and text size (not for text), then its own Include labels.
       if(paged){const text=s.format==='text',own=paged.includes.map(([k,label])=>{const c=check(label,s.include.includes(k));
@@ -758,21 +764,21 @@ export function exportDialog(host:ExportHost){
         sync();return;}
       // What: one or more views, in the order picked; the first is the print setting's view (presets, Changed).
       const what=multiPick('What',[{value:CURRENT,label:'Current view'},...host.views.map(v=>({value:v.id,label:v.name}))],views.map(v=>v??CURRENT),
-        picked=>{views=picked.length?picked.map(v=>v===CURRENT?null:v):[null];refresh();if(views[0]!==s.view_id)change({view_id:views[0]});else void draw();},'Current view');
+        picked=>{if(closed||bundling)return;applyDefault=false;views=picked.length?picked.map(v=>v===CURRENT?null:v):[null];refresh();if(views[0]!==s.view_id)change({view_id:views[0]});else void draw();},'Current view');
       // Range › Choose dates: a row per date range (the first is the period on screen), each at most 366 days.
       const range=select('Range',([...RANGES.filter(([k])=>k!=='rota'||host.rota),[DATES,'Choose dates']] as [string,string][]).map(([value,label])=>({value,label})),datesOn?DATES:s.range);
-      range.input.addEventListener('change',()=>{datesOn=range.input.value===DATES;
+      range.input.addEventListener('change',()=>{if(closed||bundling)return;applyDefault=false;datesOn=range.input.value===DATES;
         const next:Partial<Print>=datesOn?(chosen.weekOnce?{}:{page_break:'week'}):{range:range.input.value as Print['range']};
         if(datesOn)chosen.weekOnce=true;s=normalise({...s,...next});refresh();rebuild();void draw();});
       const rows=datesOn?[...dates.map(([a,b],i)=>{
         const first=field('First day','date',a),last=field('Last day','date',b);
-        const apply=()=>{const p=dateValue(first.input),q=dateValue(last.input),n=p&&q&&q>=p?daysFrom(p,q).length:0;
+        const apply=()=>{if(closed||bundling)return;applyDefault=false;const p=dateValue(first.input),q=dateValue(last.input),n=p&&q&&q>=p?daysFrom(p,q).length:0;
           if(n>366||last.input.validationMessage==='Choose at most 366 days.')last.input.setCustomValidity(n>366?'Choose at most 366 days.':'');if(n>366)last.input.reportValidity();
           if(!n||n>366||dates[i][0]===p&&dates[i][1]===q)return;dates[i]=[p,q];refresh();void draw();};
         first.input.addEventListener('change',apply);last.input.addEventListener('change',apply);
         return el('div',{class:'export-dates-row'},dateRange(dates.length>1?`Dates ${i+1}`:'Dates',first,last,{maxDays:366}),
-          dates.length>1?iconButton('Remove these dates','trash',()=>{dates.splice(i,1);refresh();rebuild();void draw();}):'');}),
-        withIcon(button('Add dates',()=>{dates.push(monthAfter(dates.at(-1)![1]));refresh();rebuild();},'secondary small'),'plus')]:[];
+          dates.length>1?iconButton('Remove these dates','trash',()=>{if(closed||bundling)return;applyDefault=false;dates.splice(i,1);refresh();rebuild();void draw();}):'');}),
+        withIcon(button('Add dates',()=>{if(closed||bundling)return;applyDefault=false;dates.push(monthAfter(dates.at(-1)![1]));refresh();rebuild();},'secondary small'),'plus')]:[];
       const short=phoneQuery.matches;
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
@@ -844,23 +850,31 @@ export function exportDialog(host:ExportHost){
       if(!opts.length){groupSlot.replaceChildren();return;}
       const f=select('Group and page',opts,opts.some(o=>o.value===`${at}:${groupPage1}`)?`${at}:${groupPage1}`:opts[0].value);
       [at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];
-      f.input.addEventListener('change',()=>{[at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];paintSets();showGroupPage();});
+      f.input.addEventListener('change',()=>{if(closed||saving)return;[at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];paintSets();showGroupPage();});
       groupSlot.replaceChildren(f.wrap);};
     // A picture: its copied labels and buttons are not the dialog's.
     const show=(doc:HTMLElement)=>{doc.setAttribute('aria-hidden','true');doc.inert=true;stage.replaceChildren(doc);
       doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
+    // One draw on the export host at a time: previews and bundles share the host's Schedule state, so every
+    // host.draw waits for any earlier draw to settle before starting; stale queued previews skip calling host.draw.
+    let hostQueue:Promise<unknown>=Promise.resolve();
+    const hostDraw=(o:Parameters<ExportHost['draw']>[0],active:()=>boolean):Promise<ExportSource[]|null>=>{
+      const next=hostQueue.then(()=>closed||!active()?null:host.draw({...o,stop:()=>closed||!active()}));
+      hostQueue=next.then(()=>{},()=>{});
+      return next;
+    };
     async function draw(){
       if(closed||bundling)return;
       if(paged){const mine=++serial;ready=false;able();
-        try{const out=await paged.pages({...s});if(mine!==serial)return;
+        try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
             // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
             const first=out.doc.querySelector<HTMLElement>('.export-page');out.doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/(first||out.doc).offsetWidth)));}
           else stage.replaceChildren(el('pre',{class:'export-csv'},out.text||''));
           summary.textContent=out.summary;ready=true;able();
         // A read that failed is an error with Retry (DESIGN.md); the host's own refusal (too many rules) stays its words.
-        }catch(error){if(mine===serial){stage.replaceChildren(error instanceof ApiError?readFailed('the rules',error,()=>void draw()):el('p',{class:'muted export-wait'},(error as Error).message));able();}}
+        }catch(error){if(mine===serial&&!closed){stage.replaceChildren(error instanceof ApiError?readFailed('the rules',error,()=>void draw()):el('p',{class:'muted export-wait'},(error as Error).message));able();}}
         return;}
       const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=wantOf(x,s);
@@ -868,8 +882,8 @@ export function exportDialog(host:ExportHost){
       try{
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
-          const next=await host.draw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined});
-          if(mine!==serial)return;sources=next;drawn=want;
+          const next=await hostDraw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},()=>!bundling&&mine===serial);
+          if(!next||!next.length||closed||bundling||mine!==serial)return;sources=next;drawn=want;
           if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
         }
         if(x.group!==undefined){
@@ -893,7 +907,7 @@ export function exportDialog(host:ExportHost){
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
-      }catch(error){if(mine===serial){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
+      }catch(error){if(mine===serial&&!closed&&!bundling){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
         info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
     }
     // One save at a time, of the settings and drawn view as they were when Save was chosen (later changes only redraw
@@ -901,7 +915,7 @@ export function exportDialog(host:ExportHost){
     // Several sets: each drawn in turn (the preview follows), every page of each, then one PDF or one ZIP with its
     // contents file first. A set that cannot be drawn saves nothing: its row says why and the others say where it stopped.
     const bundle=async()=>{
-      const print={...s},n=sets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
+      const print={...s},runSets=sets.map(x=>({...x})),n=runSets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
       const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
       const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[];
       // Each group: one working line, "Saving page i of n · group", and the time so far (no estimate; the clock is not read out).
@@ -909,18 +923,24 @@ export function exportDialog(host:ExportHost){
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
       const timer=each?setInterval(tick,1000):0;
       // Settings are disabled while saving (the disabled tokens); the same controls come back after.
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
-      serial++;bundling=true;host.keep?.(print);for(const c of locked)c.disabled=true;info=sets.map((_,k)=>({...info[k],state:'waiting' as const}));
+      menu?.close();
+      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
+        ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
+      serial++;bundling=true;failed='';host.keep?.(print);for(const c of locked)c.disabled=true;info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
       const say=(images:number,page='')=>{
-        if(each){go.lastChild!.textContent='Save images';const words=`${page||'Saving'} · ${sets[i].group_name}`;
+        if(each){go.lastChild!.textContent='Save images';const words=`${page||'Saving'} · ${runSets[i]?.group_name||''}`;
           if(line.textContent!==words)line.textContent=words;tick();if(!summary.contains(line))summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),line,clock);return;}
         go.lastChild!.textContent=short?'Saving…':`Saving set ${i+1} of ${n}…`;
         summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n} · ${plural(images,'image')} so far`;};
+      paintSets();say(0);
       try{
+        // Wait for any in-flight preview draw on the host to settle before starting bundle draws.
+        await hostQueue;
+        if(closed)return;
         for(;i<n;i++){
-          const x=sets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length);
+          const x=runSets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length);
           const want=wantOf(x,print);
-          if(want!==last){raw=await host.draw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each});if(closed)return;last=want;}
+          if(want!==last){const next=await hostDraw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each},()=>!closed);if(!next||!next.length||closed)return;raw=next;last=want;}
           drawn='';department||=raw[0]?.department||'';let srcs=raw;
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
             if(!got){skipped.push(x.group_name!);info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;}
@@ -936,7 +956,7 @@ export function exportDialog(host:ExportHost){
               const png=await pagePng(doc,k,dpiOf(print),()=>closed);if(!png||closed)return;
               const z=srcs[owner[k]??0],own=z.days||d;
               items.push({view:(each?z.department:z.title)||x.name,group:x.group_name||undefined,asked:own.asked,shown:own.shown,page:k+1,pages:count,draft:z.draft,ext:'png'});
-              files.push({name:'',data:new Uint8Array(await png.arrayBuffer())});say(files.length);}
+              files.push({name:'',data:new Uint8Array(await png.arrayBuffer())});if(closed)return;say(files.length);}
           }
           // A week or month whose days the view all hides is not drawn: its days stay in the contents, as not shown.
           if(x.from&&x.to&&items.length>start){const got=new Set(items.slice(start).flatMap(t=>t.asked)),miss=daysFrom(x.from,x.to).filter(t=>!got.has(t)),end=items.at(-1)!;
@@ -954,14 +974,15 @@ export function exportDialog(host:ExportHost){
       }catch(error){
         if(closed)return;
         info=info.map((p,k)=>({...p,state:k<i?'ready' as const:k===i?'failed' as const:'later' as const,error:k===i?(error as Error).message:''}));
-        failed=each?`Nothing saved · ${sets[i]?.group_name}: ${(error as Error).message}`:`Nothing saved · set ${i+1} of ${n} could not be drawn`;
+        failed=each?`Nothing saved · ${runSets[i]?.group_name}: ${(error as Error).message}`:`Nothing saved · set ${i+1} of ${n} could not be drawn`;
       }finally{
         clearInterval(timer);
-        bundling=false;if(!closed){saving=false;for(const c of locked)c.disabled=false;build();paintSets();drawn='';void draw();}
+        bundling=false;saving=false;
+        if(!closed){for(const c of locked)c.disabled=false;const syncMenu=pendingPresets;pendingPresets=false;build();paintSets();if(syncMenu)redrawMenu();drawn='';void draw();}
       }
     };
     const run=async()=>{
-      if(saving||go.disabled)return;saving=true;able();
+      if(saving||go.disabled)return;saving=true;applyDefault=false;able();
       // Each group always saves one ZIP, even of one group.
       if(sets.length>1||grouped()){await bundle();return;}
       const print={...s},from=sources,page=pick,count=pages;
@@ -980,7 +1001,7 @@ export function exportDialog(host:ExportHost){
             const files:{name:string;data:Uint8Array}[]=[];
             for(let i=0;i<count;i++){go.lastChild!.textContent=`Saving ${i+1} of ${count}…`;
               const png=await pagePng(doc,i,dpiOf(print),()=>closed);if(!png||closed)return;
-              files.push({name:fileName(`${name} page ${String(i+1).padStart(String(count).length,'0')}.png`),data:new Uint8Array(await png.arrayBuffer())});}
+              files.push({name:fileName(`${name} page ${String(i+1).padStart(String(count).length,'0')}.png`),data:new Uint8Array(await png.arrayBuffer())});if(closed)return;}
             download(new Blob([zipStore(files)],{type:'application/zip'}),name+'.zip');}
           else{const at=page==='all'?1:page;go.lastChild!.textContent='Saving…';const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
             download(png,name+(count>1?` page ${at}`:'')+'.png');
@@ -988,14 +1009,13 @@ export function exportDialog(host:ExportHost){
             if(count>1){notify(`Page ${at} of ${count} saved.`,'success');if(at===pick&&pick<pages){pick++;pickPage();}return;}}}
         close();
       }catch(error){notify((error as Error).message,'error',undefined,error);}
-      finally{saving=false;if(!closed){able();sync();}}
+      finally{saving=false;if(!closed){const syncMenu=pendingPresets;pendingPresets=false;able();sync();if(syncMenu)redrawMenu();}}
     };
     body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.
-    if(!paged)void reload().then(()=>{const start=startingPreset(presets,defaults);if(fresh&&!closed&&start.id!==presetId)use(start.id,start.print);})
-      .catch(()=>{/* built-ins still work */});
+    if(!paged)void reload(true).catch(()=>{/* built-ins still work */});
   });
 }

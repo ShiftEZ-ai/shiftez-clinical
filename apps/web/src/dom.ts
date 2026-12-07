@@ -94,6 +94,9 @@ const iconPaths = {
   target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
   camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
   external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
 } as const;
 export type IconName=keyof typeof iconPaths;
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */
@@ -1578,6 +1581,7 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   },delay);
 }
 let tooltipsInstalled=false;
+let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
@@ -1606,7 +1610,7 @@ export function enhanceTooltips(){
   // popover closed by a tap: SW3-C-16), so the last input must have been a key.
   let keyed=false;
   document.addEventListener('keydown',()=>{keyed=true;},true);document.addEventListener('pointerdown',()=>{keyed=false;},true);
-  document.addEventListener('focusin',e=>{const content=keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
+  document.addEventListener('focusin',e=>{const content=!returningFocus&&keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
   document.addEventListener('focusout',e=>{if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;leave();});
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
@@ -2159,7 +2163,12 @@ function watchErrors() {
       if (f?.isConnected) { focusProblem(f); announce(n > 1 ? `${n} fields to fix. ${problemSaid(f)}` : problemSaid(f), true); } }); }
     else if (firstProblem.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING) firstProblem = c;
   }, true);
-  const recheck = (e: Event) => recheckProblem(e.target as Element);
+  const recheck = (e: Event) => {
+    const t = e.target as Element;
+    recheckProblem(t);
+    const group = t?.closest?.('fieldset.multi-field');
+    if (group) for (const bad of group.querySelectorAll('[aria-invalid=true]')) if (bad !== t) recheckProblem(bad);
+  };
   document.addEventListener('input', recheck); document.addEventListener('change', recheck);
   document.addEventListener('focusout', e => { const c = e.target as Element;
     if (!isControl(c) || !c.closest('form,.field') || c.type === 'checkbox' || c.type === 'radio' || c.getAttribute('aria-invalid') === 'true' || probeValidity(c) || c.validity.valueMissing) return;
@@ -2167,7 +2176,11 @@ function watchErrors() {
 }
 /** A field that shows a problem is checked again when its value changes: typed, or put in by the app (suggested). */
 function recheckProblem(c: Element) { if (isControl(c) && c.getAttribute('aria-invalid') === 'true') { if (probeValidity(c)) clearProblem(c); else showProblem(c); } }
-const problemHost = (c: Control) => (c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
+/** Re-check a control's displayed validation state after its custom validity changed programmatically. */
+export function syncProblem(c: Control) { recheckProblem(c); }
+const multiField = (c: Control) => c.closest<HTMLElement>('fieldset.multi-field');
+const problemHost = (c: Control) => (multiField(c) || c.closest('.date-range,.field,.checkbox,.pick-field,fieldset') || c.parentElement) as HTMLElement;
+const pickTrigger = (c: Control) => c.closest('.pick')?.querySelector<HTMLElement>('.pick-button') || null;
 /** A control wrapped in its <label> (check(), a date inside a labelled row) keeps its message inside that label, so the
  *  layout around it never gains a cell (a grid of dates, a row of boxes); the control is then named by the label's own
  *  parts (aria-labelledby, pinName), so the message is only ever its description, never part of its name (WCAG 4.1.2). */
@@ -2192,15 +2205,21 @@ export function pinName(c: Control, label: HTMLElement | null = namingLabel(c)) 
 }
 function problemNote(c: Control): HTMLElement | null {
   const own = (c.getAttribute('aria-describedby') || '').split(' ').map(id => id ? document.getElementById(id) : null).find(n => n?.classList.contains('field-error'));
-  return own || (namingLabel(c) || problemHost(c))?.querySelector<HTMLElement>(':scope > .field-error[data-auto]') || null;
+  const host = multiField(c) ? problemHost(c) : (namingLabel(c) || problemHost(c));
+  return own || host?.querySelector<HTMLElement>(':scope > .field-error[data-auto]') || null;
 }
 function showProblem(c: Control) {
-  const label = namingLabel(c);
+  const label = multiField(c) ? null : namingLabel(c);
   pinName(c, label);
   let message = problemNote(c);
   if (!message) { message = el('small', {class: 'field-error', id: `field-error-${++fieldSequence}`, 'data-auto': ''}); (label || problemHost(c))?.append(message); }
-  if (!(c.getAttribute('aria-describedby') || '').split(' ').includes(message.id)) c.setAttribute('aria-describedby', [c.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
-  message.textContent = problemWords(c); message.hidden = false; c.setAttribute('aria-invalid', 'true');
+  const btn = pickTrigger(c);
+  for (const target of [c, ...(btn ? [btn] : [])]) {
+    if (!(target.getAttribute('aria-describedby') || '').split(' ').includes(message.id))
+      target.setAttribute('aria-describedby', [target.getAttribute('aria-describedby'), message.id].filter(Boolean).join(' '));
+    target.setAttribute('aria-invalid', 'true');
+  }
+  message.textContent = problemWords(c); message.hidden = false;
 }
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
@@ -2210,6 +2229,19 @@ function fieldName(c: Control): string {
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };
+/** Plain-words summary of a form's invalid controls after reportValidity(), for the visible alert near Save/Calculate. */
+export function validationSummary(form: HTMLFormElement): string {
+  const seen = new Set<Element>(), invalid: Control[] = [];
+  for (const c of form.querySelectorAll<Control>('input,select,textarea')) {
+    if (c.getAttribute('aria-invalid') !== 'true') continue;
+    const host = problemHost(c);
+    if (seen.has(host)) continue;
+    seen.add(host); invalid.push(c);
+  }
+  if (!invalid.length) return '';
+  const first = problemSaid(invalid[0]).replace(/\.$/, '');
+  return invalid.length > 1 ? `${invalid.length} fields to fix. ${first}.` : `${first}.`;
+}
 /** Standard required-field error in the field's own words ("Add a first day", "Choose a leave type"). */
 export function missingProblem(c: Control): string {
   const name = fieldName(c);
@@ -2235,20 +2267,28 @@ function problemWords(c: Control): string {
   return c.validationMessage;
 }
 function clearProblem(c: Control) {
-  c.removeAttribute('aria-invalid');
   const message = problemNote(c);
+  const btn = pickTrigger(c);
+  for (const target of [c, ...(btn ? [btn] : [])]) {
+    target.removeAttribute('aria-invalid');
+    if (message?.dataset.auto !== undefined) {
+      // A corrected field no longer describes itself with the old problem; others in the same group may still use it.
+      target.setAttribute('aria-describedby', (target.getAttribute('aria-describedby') || '').split(' ').filter(id => id && id !== message.id).join(' '));
+      if (!target.getAttribute('aria-describedby')) target.removeAttribute('aria-describedby');
+    }
+  }
   if (message?.dataset.auto === undefined) return;  // a rule's own message (inlineCheck) keeps itself up to date
-  // A corrected field no longer describes itself with the old problem; others in the same group may still use it.
-  c.setAttribute('aria-describedby', (c.getAttribute('aria-describedby') || '').split(' ').filter(id => id && id !== message.id).join(' '));
-  if (!c.getAttribute('aria-describedby')) c.removeAttribute('aria-describedby');
   if (![...problemHost(c).querySelectorAll('[aria-invalid=true]')].length) { message.hidden = true; message.textContent = ''; }
 }
-/** The first problem: opened (a closed section, a hidden step is opened by its own form) and focused; a hidden value holder
- *  (a multiple-choice field) gives the focus to its button. */
+/** The first problem: opened (a closed section, a hidden step is opened by its own form), scrolled clearly into view
+ *  (clear of sticky headers and footers) and focused; a hidden value holder (a multiple-choice field) gives focus to its button. */
 function focusProblem(c: Control) {
   for (let d = c.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
   const target = c.offsetParent || c === document.activeElement ? c : c.closest('.pick')?.querySelector<HTMLElement>('button') || problemHost(c)?.querySelector<HTMLElement>('input:not([type=hidden]),select,textarea,button');
-  target?.focus(); target?.scrollIntoView({block: 'nearest'});
+  const host = problemHost(c);
+  const tall = typeof window !== 'undefined' && (host?.getBoundingClientRect?.().height || 0) > window.innerHeight * 0.6;
+  (tall ? target : host || target)?.scrollIntoView({block: 'center', inline: 'nearest'});
+  target?.focus({preventScroll: true});
 }
 export function field(label: string, type = 'text', value: string | number = '', options: Record<string, unknown> = {}): Field {
   watchErrors();
@@ -2599,7 +2639,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+function focusBack(n:HTMLElement){returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
@@ -2730,18 +2770,20 @@ export function markFields(root:HTMLElement){
 }
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
-    const form=el('form',{class:'form-grid'}),error=el('div',{class:'span-2','aria-live':'assertive'});
+    const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
     watchDateForm(form);
     const save=build(form),submit=el('button',{class:'button primary',type:'submit'},submitLabel);
     markFields(form);
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
+    form.addEventListener('change',()=>error.replaceChildren());
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
     form.addEventListener('impact-calculated',()=>error.replaceChildren());
     form.addEventListener('submit',async event=>{
-      event.preventDefault(); if(submit.disabled||!form.reportValidity())return;
+      event.preventDefault(); if(submit.disabled)return;
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
