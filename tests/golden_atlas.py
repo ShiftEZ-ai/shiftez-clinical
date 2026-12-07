@@ -98,9 +98,11 @@ def check_first_place_choices(data, ids, spec):
     tiered_repeat = deepcopy(repeat)
     with_fair_share(tiered_repeat)
     tiered_repeat['generation_options']['allocation_order'] = 'tiered'
-    for draft in candidates(tiered_repeat, staffing_order=True):
-        [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
-        assert trainee['supervisor_person_id'] == supervisor
+    for first_round_share in (0, 0.5):
+        tiered_repeat['generation_options']['first_round_fill_time_share'] = first_round_share
+        for draft in candidates(tiered_repeat, staffing_order=True):
+            [trainee] = [p for p in shift(draft, first)['participants'] if p['person_id'] == ranked]
+            assert trainee['supervisor_person_id'] == supervisor
 
     for mixed in (True, False):
         load = deepcopy(repeat)

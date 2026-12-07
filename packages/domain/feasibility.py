@@ -20,6 +20,11 @@ from .input_manifest import digest
 
 _SUPERVISION_COUNTERPART = {'SUPERVISOR_CAPACITY': 'SUPERVISOR_SCOPED_CAPACITY',
                            'SUPERVISOR_SCOPED_CAPACITY': 'SUPERVISOR_CAPACITY'}
+_PROBLEM_DECORATIONS = frozenset({
+    'message', 'key', 'accepted', 'checked_at', 'elapsed_seconds', 'input_fingerprint',
+    'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
+    'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions',
+})
 
 
 def _supervision_key(finding):
@@ -69,11 +74,8 @@ def matching_supervision_sources(before, after):
 
 def _problem(row):
     """Keep semantic evidence, excluding presentation, timing and candidate drill-downs."""
-    ignored = {'message', 'key', 'accepted', 'checked_at', 'elapsed_seconds', 'input_fingerprint',
-               'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
-               'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions'}
     if isinstance(row, dict):
-        semantic = {k: _problem(v) for k, v in row.items() if k not in ignored}
+        semantic = {k: _problem(v) for k, v in row.items() if k not in _PROBLEM_DECORATIONS}
         if row.get('code') == 'CONFLICTING_REQUIREMENTS':
             semantic['requirements'] = sorted(semantic.get('requirements', []),
                                               key=lambda v: json.dumps(v, sort_keys=True))

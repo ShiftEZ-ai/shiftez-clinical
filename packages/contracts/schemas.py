@@ -2113,7 +2113,7 @@ GENERATION_CONTROL_DEFAULTS = GenerationControls().model_dump()
 GENERATION_RUNTIME_ALIASES = {'fair_share_stop_without_improvement_seconds': 'fairness_plateau_seconds'}
 GENERATION_RUNTIME_OPTIONS = frozenset({'search_minutes', 'max_search_minutes', 'stop_without_improvement_seconds',
                                       'fairness_plateau_seconds', 'target_gap_percent', 'target_score', 'stop_by',
-                                      'on_conflict', 'generation_stop_grace_seconds'})
+                                      'on_conflict', 'generation_stop_grace_seconds', 'first_round_fill_time_share'})
 GENERATION_SEARCH_FINISHED_STAGES = ('validating', 'summarizing', 'ready', 'explaining')
 GENERATION_PROGRESS_STAGES = {'queued': 'Queued', 'checking': 'Checking rules', 'preparing': 'Preparing',
     'finding': 'Searching', 'improving': 'Improving', 'searching': 'Searching', 'scoring': 'Scoring',
@@ -2171,6 +2171,9 @@ class GenerationOptions(Schema):
     fill_tier_time_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False,
         title='Fill-priority time share (0–1)',
         description='Maximum share of time remaining after coverage and mandatory minima for fill-priority steps; the rest improves schedule quality. 0 skips fill-priority search.')
+    first_round_fill_time_share: float = Field(default=0, ge=0, le=0.5, allow_inf_nan=False,
+        title='First-round fill time share (0–0.5)',
+        description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
@@ -3044,6 +3047,32 @@ class MinRest(Schema):
     hours: float = Field(gt=0, le=168)
 
 
+class DutyRun(Schema):
+    assignment_type_ids: list[ID] = Field(min_length=1, max_length=32)
+
+    @field_validator('assignment_type_ids')
+    @classmethod
+    def unique_types(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Select each duty type once')
+        return value
+
+
+DUTY_RUN_MAX_DAYS = 31
+DUTY_RUN_MAX_REST_HOURS = 168
+
+
+class ConsecutiveDutyDays(DutyRun):
+    kind: Literal['max_consecutive_duty_days']
+    maximum: int = Field(ge=1, le=DUTY_RUN_MAX_DAYS, strict=True)
+
+
+class RestAfterDutyRun(DutyRun):
+    kind: Literal['rest_after_duty_run']
+    run_days: int = Field(ge=1, le=DUTY_RUN_MAX_DAYS, strict=True)
+    hours: float = Field(gt=0, le=DUTY_RUN_MAX_REST_HOURS, allow_inf_nan=False)
+
+
 class ForbiddenTransition(Schema):
     kind: Literal['forbidden_transition']
     overtime_only: bool = False
@@ -3663,6 +3692,7 @@ class LineNumber(Schema):
 
 WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, ForbiddenTransition, ConsecutiveDays,
+                    ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
                     SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
                     WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal)
@@ -3992,6 +4022,7 @@ RulePrimitive = Annotated[Union[PRIMITIVE_MODELS + (CatalogueRule,)], Field(disc
 # The number a line of a rule can change (the rule field each kind's line sets).
 PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties': 'maximum', 'max_consecutive_days': 'maximum',
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
+                    'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
                     'spread_evenly': 'maximum_gap'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
@@ -4046,6 +4077,7 @@ def line_rule(rule, row, field):
 # Hard safety slots always bind. Advisory-only slots are scored separately by the catalogue.
 ALWAYS_MANDATORY_KINDS = frozenset({
     'restriction', 'min_rest', 'forbidden_transition', 'supervision_limit',
+    'max_consecutive_duty_days', 'rest_after_duty_run',
     'minimum_cover', 'maximum_participants', 'team_lead_requirement',
 })
 SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
@@ -4058,6 +4090,8 @@ NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
 SAFETY_STRICTNESS = {
     'min_rest': {'hours': 'max'},
+    'max_consecutive_duty_days': {'maximum': 'min'},
+    'rest_after_duty_run': {'hours': 'max'},
     'minimum_cover': {'minimum': 'max'},
     'maximum_participants': {'maximum': 'min'},
     'supervision_limit': {'maximum': 'min'},
@@ -6052,6 +6086,16 @@ class RuleExplainedSentence(Schema):
     source_line_ids: list[ID] = Field(default_factory=list, max_length=20)
 
 
+class ExplainedPersonBinding(Schema):
+    """The single binding value the server resolved for one person across overlapping lines."""
+    sentence: str
+    number: str
+    reason: str
+    winning_line_id: ID
+    line_ids: list[ID] = Field(min_length=2, max_length=200)
+    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=200)
+
+
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
     rule_id: ID
@@ -6065,6 +6109,7 @@ class ExplainedRule(Schema):
     summary_sentence: str | None = None
     summary_short: str | None = None
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    person_bindings: dict[ID, ExplainedPersonBinding] = Field(default_factory=dict)
 
 
 class ExplainedConflictReach(Schema):
@@ -11344,9 +11389,11 @@ SCORE_WEIGHT_HELP = {
 RULE_KINDS = (
     ('team_lead_requirement', 'Team leads', 'Require qualified named leaders for a duty.', 'One qualified leader for the whole duty'),
     ('min_rest', 'Minimum rest', 'Require a break between the end of one duty and the start of the next.', '11 hours after a night shift'),
+    ('rest_after_duty_run', 'Hours off after a duty run', 'Require rest after a run of the selected duty types.', '48 hours off after three nights in a row'),
     ('max_hours', 'Maximum hours', 'Cap reserved duty hours per day, week or rolling period.', '48 hours in any 7 days'),
     ('max_duties', 'Maximum number of duties', 'Cap the number of duties in a day, week or rolling period.', 'No more than 5 duties a week'),
     ('max_consecutive_days', 'Days in a row', 'Limit how many days in a row someone can work.', 'At most 6 days in a row'),
+    ('max_consecutive_duty_days', 'Duty types in a row', 'Limit consecutive days with the selected duty types.', 'At most 4 nights in a row'),
     ('max_consecutive_weekends', 'Consecutive weekends', 'Limit how many weekends in a row someone can work.', 'No more than 2 weekends running'),
     ('forbidden_transition', 'Next-day combination', 'Stop one duty being followed by another on the next day.', 'No clinic the morning after a night'),
     ('travel_buffer', 'Travel time', 'Leave time to move between two locations.', '30 minutes from Clinic A to UCC'),
@@ -11368,9 +11415,11 @@ RULE_KINDS = (
 RULE_HELP = {
     'team_lead_requirement': 'Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.',
     'min_rest': 'After a duty ends, the person is off for at least this many hours before their next duty starts.',
+    'rest_after_duty_run': 'Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.',
     'max_hours': 'Adds up each person’s duty hours in a day, a week or a rolling window, and flags anything over the limit.',
     'max_duties': 'Counts each person’s duties in a day, a week or a rolling window, and flags anything over the limit.',
     'max_consecutive_days': 'Counts the days a person works in a row. A day without a duty starts the count again.',
+    'max_consecutive_duty_days': 'Counts each local start date with a selected duty type once. A day without any selected duty types breaks the run.',
     'max_consecutive_weekends': 'Counts the weekends a person works in a row. A weekend off starts the count again.',
     'forbidden_transition': 'Stops one kind of duty being followed by another on the next day, even when the rest hours are met.',
     'travel_buffer': 'Leaves enough minutes between duties at two places for the person to get from one to the other.',
@@ -11392,6 +11441,7 @@ RULE_NUMBER_FIELD = {
     kind: (PER_PERSON_FIELD[kind], label) for kind, label in {
         'block_quota': 'Amount', 'max_hours': 'Hours', 'max_duties': 'Maximum duties',
         'max_consecutive_days': 'Days in a row', 'max_consecutive_weekends': 'Weekends in a row',
+        'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
     }.items()
@@ -11399,7 +11449,8 @@ RULE_NUMBER_FIELD = {
 RULE_TOPICS = (
     {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly'),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
-    {'name': 'Limits & rest', 'kinds': ('min_rest', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
+    {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
+                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
      'icon': 'clock', 'hint': 'Ceilings that keep workload safe.', 'hue': 'indigo'},
     {'name': 'Targets & commitments', 'kinds': ('block_quota', 'balance_goal'),
      'icon': 'chart', 'hint': 'What people should reach over a period.', 'hue': 'amber'},

@@ -1,6 +1,6 @@
 # Delivery
 
-Follows engineering standard v1.29.49. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
+Follows engineering standard r52. The Delivery Lead owns delivery, including gates, pipeline faults and CI speed.
 The QA Lead owns the Test policy section, nightly-test triage, `tests/quarantine.json`, known failures, known skips, the
 frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.md and the design contract is in DESIGN.md.
 
@@ -14,11 +14,10 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   procedure uses its separately authorised identity.
 - Set `git config --local core.hooksPath .githooks` and configure `shiftez.privateChecker` to get the hook's
   checks on local pushes. The App publisher loads the hook from the protected default branch.
-- Start the PR watch from the publisher's `WATCH <url> head=<sha>` output in the same turn and act when a result
-  arrives. If a worker finishes first, the lead who started it takes over the watch.
-  The target is App readback and budgeted host watches for results that need lane action, such as a fix, revert
-  or critical verdict. Start the watch in the same turn and act in the turn the result arrives. Remove watches
-  on parked or handed-off PRs. Give the lead any unfinished PR and let armed auto-merge handle routine green results.
+- Use App readback and budgeted host watches only for results that need lane action, such as a fix, revert or
+  critical verdict. Start the watch in the same turn (from the publisher's `WATCH <url> head=<sha>` output when
+  applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
+  any unfinished PR and let armed auto-merge handle routine green results.
 - Fetch the target before cutting or pushing a change. The publisher checks target freshness on a push.
   For a critical change, give the publisher the independent GO that covers the head before its first push.
 - Open one PR with the branch's fixes, tests and docs at its first push. Use a draft while work remains and
@@ -28,12 +27,14 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   An unfinished feature may sit behind an existing admin feature flag, off by default, when the off state is safe.
 - Every finding is an issue first, one per root cause. A review's non-blocking findings share one follow-up issue,
   one checklist line each; a finding gets its own issue when it is High or Blocker or another lead owns it.
-- A pull request's title reads like an item title; it becomes the squash commit on `main`. The body starts with
-  "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
+- A pull request's title is imperative and specific. Use one line of at most 70 characters without status tags or
+  `YYYY-MM-DD` dates. It becomes the squash commit on `main`. Use `.github/pull_request_template.md` for the body.
+  Start with "Closes #n" (fully done), "Refs #n" (partial) or "No issue: <reason>" (a small fix with no item) on a line of its
   own; "Part of #n" and "Fixes #n" are refused. Then `What:` and `Why:` (a sentence or two each), `Test:` (the test
   added or the check that proves it) and `Changelog:` (one line for users, or `none`). Release notes are built from
-  the `Changelog:` lines. The required `ci-gate` checks the issue line and all four sections on every pull request
-  and on body edits. Queue admission uses that pull-request result.
+  the `Changelog:` lines. The required `ci-gate` enforces the title format, issue line and all four body sections
+  before merge on `pull_request`, including `edited`. Dependabot and Renovate are exempt from the format check.
+  Queue admission uses that pull-request result.
 - Commit messages say what changed and where (no backend change under `fix(web)`). Decisions and the options
   considered go in the issue or pull request. A pull request that changes engine, validator, greedy, score or fairness outputs says "outputs change for
   existing data".
@@ -341,9 +342,11 @@ Operations reports current-department live leases and the shared limits. The lim
   preparation, never per pull request.
 - Run the agent check with the standard client on the candidate digest for every candidate before
   creating the final release tag. Keep the deployment switch off in production until the owner approves enabling it.
-- Release notes are compiled from the pull requests' `Changelog:` lines. They carry a Known issues section built from
-  the open issues on the release milestone (blockers and test or CI issues excluded) and a Limitations section; an
-  open blocker that ships in a candidate by ruling is added by hand.
+- `.github/release.yml` configures GitHub's generated changelog categories. Compile release notes from the pull requests'
+  `Changelog:` lines with the standard GitHub Release sections `Highlights`, `Added`, `Fixed`,
+  `Breaking & Upgrade Notes`, `Security` and `Milestone & Full Diff`. Include `Known issues` and `Limitations`
+  sections. Build `Known issues` from the milestone's open issues, excluding blockers and test or CI issues.
+  Add any open blocker that ships in a candidate by ruling.
 - Only the tag build creates a candidate's GitHub Release. Add its notes afterwards by editing that release.
 - The final GitHub Release is published from the tag with the release notes above and links back to its milestone.
   The milestone then gets its Release line and is closed.
@@ -448,7 +451,6 @@ Operations reports current-department live leases and the shared limits. The lim
 | Review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. The reviewer-owned comment gate and the App-bound verdict check are pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
-| Budgeted host PR watches | AGENTS.md still instructs lanes to watch every open PR. Align that instruction with action-triggered watches and App readback. | 2026-12-08 |
 | Agent context budget | The required comparison of always-loaded UTF-8 bytes against `main`, with a `context-increase` exception, has no test-verified CI budget file yet. | 2026-12-08 |
 | UTC enforcement and public commit trailers | Use UTC for author and committer dates. The branch identity check verifies a neutral identity and rejects all trailers, including tool trailers the standard permits. Automatic offset rejection still needs an enforcement readback before it can be relied on. | 2026-12-09 |
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |
@@ -514,7 +516,10 @@ Operations reports current-department live leases and the shared limits. The lim
   validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
   Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
   state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
-- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in
+  the same transaction as its result. Failure or cancellation removes unreferenced clash evidence in the same
+  transaction as the terminal run update. Like expiring solver resume state, this derived solver output falls
+  outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in

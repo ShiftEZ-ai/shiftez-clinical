@@ -664,6 +664,60 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
             assert result['validation']['valid'], result
 
 
+@pytest.fixture(scope='session')
+def spread_mode_case(golden_case):
+    return golden_case('A-SPREAD-01', lambda data, ids, spec: (data, ids))
+
+
+@pytest.mark.parametrize('rule_key,other_rule_key,skewed_loads,wider_gap', [
+    ('spread', 'weekly', (3, 0), 3),
+    ('weekly', 'spread', (2, 2), 2),
+], ids=['session', 'calendar_week'])
+def test_spread_evenly_mode_changes_match_solver_feasibility(
+        spread_mode_case, rule_key, other_rule_key, skewed_loads, wider_gap):
+    from packages.contracts.schemas import SpreadEvenly
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_checks import disabled, place
+    from tests.golden_safety import policy
+
+    baseline, ids = spread_mode_case
+    baseline = disabled(baseline, ids[other_rule_key])
+    current = policy(baseline, ids[rule_key])
+    supervisors = [ids['p0'], ids['p1']]
+    trainees = [ids[key] for key in ('p2', 'p3', 'p4')]
+
+    def check_mode(mode, gap, allows_skew):
+        definition = current['definition']
+        rule = SpreadEvenly.model_validate({**definition['rule'], 'mode': mode, 'maximum_gap': gap})
+        replacement = {**current, 'definition': {**definition, 'rule': rule.model_dump(mode='json')}}
+        # Counts are for the first supervisor on each duty. (2, 1) passes both scopes,
+        # (2, 2) exceeds the weekly gap of one, and (3, 0) exceeds the session gap of one.
+        for loads, feasible in [((2, 1), True), (skewed_loads, allows_skew)]:
+            trial = copy.deepcopy(baseline)
+            trial['policies'] = [replacement if p['id'] == current['id'] else p for p in trial['policies']]
+            for duty_key, first_load in zip(('one', 'two'), loads, strict=True):
+                pairs = [supervisors[0]] * first_load + [supervisors[1]] * (len(trainees) - first_load)
+                place(trial, ids[duty_key], [
+                    *({'person_id': pid, 'participation': 'supervisor', 'fixed': True} for pid in supervisors),
+                    *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor, 'fixed': True}
+                      for pid, supervisor in zip(trainees, pairs, strict=True)),
+                ])
+            original = copy.deepcopy(trial)
+            result = generate(trial, 5, workers=1, feasibility_only=True)
+            assert result['solver_status'] == ('FEASIBLE' if feasible else 'INFEASIBLE'), (mode, gap, loads, result)
+            assert evaluate(trial)['valid'] is feasible, (mode, gap, loads)
+            assert trial == original
+        return replacement
+
+    levelled = check_mode('levelled', 1, False)
+    same_gap = check_mode('maximum_gap', 1, False)
+    wider = check_mode('maximum_gap', wider_gap, True)
+    assert not weakens_safety_rules([levelled], [same_gap])
+    assert not weakens_safety_rules([same_gap], [levelled])
+    assert weakens_safety_rules([levelled], [wider])
+    assert not weakens_safety_rules([wider], [levelled])
+
+
 @pytest.mark.parametrize('selected_supervision_case', ['zero_gap'], indirect=True)
 @pytest.mark.parametrize('action,role,status,code', [
     ('submit', 'coordinator', 422, 'VALIDATION_FAILED'),

@@ -124,8 +124,6 @@
     "kind.max_hours.include_overtime",
     "kind.max_hours.window",
     "kind.max_hours.window_days",
-    "kind.run_length",
-    "kind.run_length.maximum",
     "kind.run_length.minimum",
     "kind.shift_succession",
     "kind.shift_succession.from_type_ids",

@@ -2,7 +2,7 @@
  *  every visible contact as a row (tap to copy, Call / Message where configured), and More with what this reader may see. Everything comes from
  *  GET /api/people/{id}/card (sections and contacts the server permits) and the contact-type rows; nothing about a
  *  type, label or visibility is decided here. */
-import {el,button,icon,iconButton,note,notify,formatDate,formatTime,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend} from './dom.js';
+import {el,button,icon,iconButton,note,notify,formatDate,formatTime,formatDutySpan,toLocal,field,select,formDialog,routineReason,grants,legend,type Child,type Legend} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,sessionChanged,sessionKey} from './api.js';
 import {skeleton} from './loading.js';
@@ -11,7 +11,7 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
-import {contactAutocomplete,contactVisibleTo} from './contacts.js';
+import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -58,7 +58,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const names=(key:string)=>((person[key]||[]) as Row[]).map(r=>String(r.name));
   const sub=[...names('categorys'),...names('programmes')].join(' · ');
   if(sub)hooks.sub?.(sub);
-  const time=(d:PersonCardDuty)=>`${formatTime(d.start,zone)}–${formatTime(d.end,zone)}`;
+  const time=(d:PersonCardDuty)=>formatDutySpan(d.start,d.end,zone,{weekday:true,omitSameDayDate:true});
   const what=(d:PersonCardDuty)=>[d.duty_type,d.location&&d.location!==d.duty_type?d.location:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');
   // The card's own key (the shared legend, as the session panel's): today's team boxes, as drawn (every mark has one).
   const key=legend('Key'),today=card.today.map(d=>el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},time(d)),' · '+what(d)),team(ctx,p,d,key)));
@@ -129,13 +129,13 @@ function contactRows(ctx:Context,p:Row,name:string,contacts:VisibleContact[],typ
   if(!shown.length&&!empty.length)return {list:null,add:null};
   const copy=async(c:VisibleContact)=>{try{await navigator.clipboard.writeText(c.value);notify('Copied.');}catch{notify(`Copying is blocked here. ${c.name} ${c.value}`,'info');}};
   // Like a native contact card: label over the value (tap it to copy), then Copy and the kind's action on the right.
-  const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c);
-    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${c.name} ${c.value}`,'data-tip':'Copy'},el('small',{},c.name),el('span',{class:'mono'},c.value));
+  const row=(c:VisibleContact)=>{const t=types.find(x=>x.id===c.contact_type_id),act=actionOf(c),label=contactTypeLabel(c);
+    const value=el('button',{type:'button',class:'pc-value','aria-label':`Copy ${label} ${c.value}`,'data-tip':'Copy'},el('small',{},label),el('span',{class:'mono'},c.value));
     value.addEventListener('click',()=>void copy(c));
     return el('li',{class:'pc-contact'},value,el('span',{class:'pc-contact-actions'},
-      c.can_edit&&t?iconButton('Edit '+c.name,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
-      iconButton('Copy '+c.name,'copy',()=>void copy(c),{class:'pc-act'}),
-      act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${c.name} ${c.value}`,'data-tip':`${act.verb} ${c.name}`},icon(act.icon)):''));};
+      c.can_edit&&t?iconButton('Edit '+label,'edit',()=>contactForm(p,[t],own,c),{class:'pc-act pc-quiet'}):'',
+      iconButton('Copy '+label,'copy',()=>void copy(c),{class:'pc-act'}),
+      act?el('a',{class:'icon-button pc-act pc-dial',href:c.dial_target!,'aria-label':`${act.verb} ${name}, ${label} ${c.value}`,'data-tip':`${act.verb} ${label}`},icon(act.icon)):''));};
   return {list:shown.length?el('ul',{class:'pc-contacts','aria-label':'Contact'},...shown.map(row)):null,
     add:empty.length?button('Add contact',()=>contactForm(p,empty,own),'',{class:'link-button'}):null};
 }

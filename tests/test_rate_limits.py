@@ -1,17 +1,21 @@
 """Commands, exports and private calendar links have per-identity/per-link ceilings shared through the database."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import re
 from threading import Event
+from unittest.mock import Mock
 import uuid
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import event, func, select, text
 from apps.api import models as m
-from apps.api import db
+from apps.api import db, main, oidc
 from apps.api.auth import digest, login_digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.rate_limit import counter_key, enforce
+from apps.api.services import auth_configuration
+from packages.contracts.schemas import AuthSettings
 from .clock_support import freeze_clock
 
 
@@ -174,6 +178,90 @@ def test_exports_are_limited_per_identity(h, monkeypatch):
     assert [client.get(path).status_code for _ in range(2)] == [200, 200]
     assert client.get(path).status_code == 429 and client.get(path.replace("csv", "json")).status_code == 429
     assert h.client("approver").get(path).status_code == 200
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("method,path,operation,allowed_status", [
+    ("GET", "/auth/start", "start_flow", 303),
+    ("GET", "/auth/callback?state=unused-state&code=unused-code", "consume_flow", 303),
+    ("GET", "/auth/oidc/departments?continuation=unused-state", "department_choices", 401),
+    ("POST", "/auth/oidc/department", "choose_department", 401),
+    ("POST", "/auth/oidc/cancel", "cancel_flow", 200),
+], ids=["start", "callback", "departments", "department", "cancel"])
+def test_public_oidc_routes_limit_peers_before_provider_and_flow_work(h, monkeypatch, method, path, operation, allowed_status):
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, 44, 50, tzinfo=timezone.utc))
+    limit(h, password_login_address_limit=2, password_login_window_seconds=900)
+    configured = AuthSettings(mode="both", institutional_enabled=True, issuer="https://idp.test",
+                              client_id="synthetic-client", allowed_hosts=["idp.test"])
+    with transaction(h.app.state.engine, write=True) as session:
+        session.add(m.AuthConfiguration(id=auth_configuration.SINGLETON, data=configured.model_dump(mode="json")))
+    document = Mock(return_value={"authorization_endpoint": "https://idp.test/authorize"})
+    oidc_work = Mock(wraps=getattr(oidc, operation))
+    flow_write = Mock(wraps=main.liveness_write)
+    monkeypatch.setattr(oidc, "document", document)
+    monkeypatch.setattr(oidc, operation, oidc_work)
+    monkeypatch.setattr(main, "liveness_write", flow_write)
+
+    options = {}
+    if method == "POST":
+        options["json"] = {"continuation": "unused-state"}
+        if operation == "choose_department":
+            options["json"]["department_id"] = h.seed["department_id"]
+    headers = {"origin": h.settings.public_origin}
+    with TestClient(h.app, base_url=h.settings.public_origin, headers=headers, follow_redirects=False) as client:
+        assert [client.request(method, path, **options).status_code for _ in range(2)] == [allowed_status] * 2
+        assert oidc_work.call_count == 2
+        counts = document.call_count, oidc_work.call_count, flow_write.call_count
+        blocked = client.request(method, path, **options)
+        assert blocked.status_code == 429
+        assert blocked.headers["retry-after"] == "10"
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+        assert (document.call_count, oidc_work.call_count, flow_write.call_count) == counts
+        assert "set-cookie" not in blocked.headers
+
+    with TestClient(h.app, base_url=h.settings.public_origin, headers=headers, follow_redirects=False,
+                    client=("192.0.2.1", 50000)) as other_peer:
+        assert other_peer.request(method, path, **options).status_code == allowed_status
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+def test_audit_csv_shares_export_limit_and_refuses_before_querying_history(h, monkeypatch):
+    limit(h, rate_exports_per_minute=2)
+    auditor, operator = h.client("auditor"), h.client("operator")
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 9, 44, 50, tzinfo=timezone.utc))
+    path = "/api/audit.csv?action=auth"
+
+    audit_query = re.compile(r'\s*(?:SELECT|WITH)\b.*\b(?:FROM|JOIN)\s+"?audit_events\b', re.IGNORECASE | re.DOTALL)
+    audit_reads = 0
+
+    def count_audit_reads(connection, cursor, statement, parameters, context, many):
+        nonlocal audit_reads
+        if audit_query.match(statement):
+            audit_reads += 1
+
+    engine = h.app.state.engine
+    event.listen(engine, "before_cursor_execute", count_audit_reads)
+    try:
+        for _ in range(2):
+            previous_reads = audit_reads
+            response = auditor.get(path)
+            assert response.status_code == 200 and response.headers["content-type"].startswith("text/csv")
+            assert audit_reads > previous_reads
+
+        previous_reads = audit_reads
+        blocked = auditor.get(path)
+        assert blocked.status_code == 429
+        assert blocked.headers["retry-after"] == "10"
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+        assert audit_reads == previous_reads
+
+        assert auditor.get("/api/reports/missing-publication?format=csv").status_code == 429
+        assert auditor.get("/api/audit?people=false").status_code == 200
+        previous_reads = audit_reads
+        assert operator.get(path).status_code == 200
+        assert audit_reads > previous_reads
+    finally:
+        event.remove(engine, "before_cursor_execute", count_audit_reads)
 
 
 def test_calendar_link_is_limited_per_link_and_per_address(h, monkeypatch):

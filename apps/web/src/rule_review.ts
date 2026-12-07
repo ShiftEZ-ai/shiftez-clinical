@@ -1,4 +1,4 @@
-import {get,command,request,ApiError,rotaMeta} from './api.js';
+import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessionReset} from './api.js';
 import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
@@ -109,13 +109,17 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
     };
     const reason=area('Reason');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     let loading=false,timer:number|undefined,checksRequired=false,lastOpenKey='';
+    const generation=sessionKey();
+    const stopPoll=()=>{window.clearTimeout(timer);timer=undefined;};
+    const offReset=onSessionReset(stopPoll);
+    onClose(()=>{stopPoll();offReset();});
     const run=async(w:Row)=>{
       const current=(await rotaMeta(w.id)).workspace;
       const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),...(factFamily?{fact_changes:lines.map(p=>({fact_id:p.id,expected_revision:p.revision}))}:unsaved?{proposed_rule:policy}:{rule_changes:lines.map(p=>({policy_id:p.id,expected_revision:p.revision}))})},undefined,current.revision);
       if(unsaved)unsavedJobs.set(w.id,queued.job.id);
     };
     const load=async()=>{
-      if(loading||!body.isConnected)return;
+      if(loading||!body.isConnected||generation!==sessionKey())return;
       loading=true;window.clearTimeout(timer);
       try{
         // Every rota at once (each its own reads); progress shows per rota.
@@ -127,7 +131,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
           const trialId=trials.get(w.id);
           if(trialId)trialResults.set(w.id,(await get('/api/jobs/'+trialId)).job);
         }));
-        if(!body.isConnected)return;
+        if(!body.isConnected||generation!==sessionKey())return;
         // Beside Activate: the rotas this review has not checked (Activate names no review that did not happen).
         const notChecked=work.filter(w=>{const j=results.get(w.id);return !j||j.check_stale||j.status!=="succeeded";}).length;
         unchecked.textContent=notChecked?`${plural(notChecked,"rota")} not checked`:"";
@@ -248,7 +252,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
         if(!gate.hidden&&due.length)gate.append(el('span',{},`Activation needs a fresh check of ${rotas(due)} first. `),canCheck?button(`Check ${rotas(due)}`,async()=>{await Promise.all(due.map(run));await load();},'primary small'):el('span',{},'Ask a coordinator to check it.'));
         else if(!gate.hidden)gate.append(`Checking ${rotas(busy)}. Activate when it finishes.`);
         updateActivation();
-      }catch(e){status.textContent=(e as Error).message;}finally{loading=false;}
+      }catch(e){if(!sessionChanged(e)&&generation===sessionKey())status.textContent=(e as Error).message;}finally{loading=false;}
     };
     // What the approver is deciding on, before the checks: the rule in one sentence and where it comes from.
     if(summary)body.append(el('p',{class:'rule-review-summary'},el('strong',{},summary),policy.source?el('span',{class:'muted'},' · Source: '+policy.source):''));

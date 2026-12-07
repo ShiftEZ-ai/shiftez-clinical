@@ -412,3 +412,56 @@ def test_clash_dialog_primary_is_back(browser, live_server):
         expect(dialog.get_by_role('button', name='Save with these double bookings', exact=True)).not_to_have_class(re.compile(r'\bprimary\b'))
     finally:
         context.close()
+
+
+def test_inline_times_and_days_popovers_do_not_steal_focus_after_open(browser, live_server, h):
+    """Opening inline Times or Days editors must not steal focus back after focus moves to another control."""
+    types = duty_types(h)
+    series(h, 'Fictional Clinic · Afternoon', types['pm'], h.seed['locations'][1], h.seed['services'][1], [2, 3])
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_recurring(page)
+        layout(page, 'Table')
+        row = page.locator('[data-table="catalogue-recurring_series"] tbody tr[data-row]').filter(has_text='Review clinic')
+        expect(row).to_have_count(1)
+        expect(row.locator('td[data-col=times]')).to_have_text('13:00–16:00')
+
+        # Open Times popover and synchronously move focus to End before any queued macrotask runs.
+        moved_end = row.locator('td[data-col=times]').evaluate("""cell => {
+          cell.click();
+          const inputs = [...document.querySelectorAll('.popover .sr-times-edit input')];
+          if (inputs.length < 2) return false;
+          inputs[0].value = '13:30';
+          inputs[0].dispatchEvent(new Event('input', {bubbles: true}));
+          inputs[1].focus();
+          return document.activeElement === inputs[1];
+        }""")
+        assert moved_end is True
+        # Wait for queued macrotasks and frames to flush; focus must stay on End, not jump back to Start.
+        still_on_end = page.evaluate("""() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const inputs = [...document.querySelectorAll('.popover .sr-times-edit input')];
+          resolve({onEnd: document.activeElement === inputs[1], startValue: inputs[0]?.value, endValue: inputs[1]?.value});
+        })))""")
+        assert still_on_end == {'onEnd': True, 'startValue': '13:30', 'endValue': '16:00'}, still_on_end
+        page.keyboard.press('Control+a')
+        page.keyboard.type('16:30')
+        page.get_by_role('button', name='Save', exact=True).click()
+        expect(row.locator('td[data-col=times]')).to_have_text('13:30–16:30')
+
+        # Open Days popover and synchronously move focus to a later weekday checkbox before queued tasks run.
+        moved_day = row.locator('td[data-col=days]').evaluate("""cell => {
+          cell.click();
+          const boxes = [...document.querySelectorAll('.popover .sr-day-boxes input[type="checkbox"]')];
+          if (boxes.length < 4) return false;
+          boxes[3].focus();
+          return document.activeElement === boxes[3];
+        }""")
+        assert moved_day is True
+        still_on_later = page.evaluate("""() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const boxes = [...document.querySelectorAll('.popover .sr-day-boxes input[type="checkbox"]')];
+          resolve(document.activeElement === boxes[3]);
+        })))""")
+        assert still_on_later is True
+    finally:
+        context.close()
+
