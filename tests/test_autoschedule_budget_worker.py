@@ -407,72 +407,81 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
         rota_write_settings=replace(pg.settings, command_lock_timeout_ms=100, command_write_budget_ms=1_000))
     assert engine.dialect.name == 'postgresql'
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
-    monkeypatch.setattr(worker, 'heartbeat', lambda *args, **kwargs: None)
-    monitor_ready = threading.Event()
-    main_attempted = threading.Event()
-    checkpoint_started = threading.Event()
-    done = threading.Event()
-    timed_out = threading.Event()
+    heartbeat_at_writer = threading.Event()
+    checkpoint_waiting = threading.Event()
+    checkpoint_returned = threading.Event()
+    solver_thread = threading.current_thread()
+    committed = []
     errors = []
-    worker_thread_id = []
-    gate_lock = threading.Lock()
-    gate_used = False
-    main_seen = False
-    heartbeat_job = worker.heartbeat_job
     retry_write = worker.retry_write
 
-    def tracked_heartbeat_job(db, claim, progress):
-        nonlocal gate_used
-        result = heartbeat_job(db, claim, progress)
-        if threading.get_ident() != worker_thread_id[0]:
-            with gate_lock:
-                first = not gate_used
-                gate_used = True
-            if first:
-                monitor_ready.set()
-                main_attempted.wait(.5)
+    def require_progress(condition, message):
+        if not condition:
+            # The worker handles exceptions from the monitor and solver itself.
+            errors.append(message)
+            raise AssertionError(message)
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            if self.lock.acquire(blocking=False):
+                return
+            if threading.current_thread() is solver_thread and heartbeat_at_writer.is_set():
+                checkpoint_waiting.set()
+            require_progress(self.lock.acquire(timeout=5), 'Checkpoint and heartbeat deadlocked on a worker lock')
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    def tracked_retry_write(*args, context=None, **kwargs):
+        phase = (context or {}).get('job_phase')
+        first_heartbeat = phase == 'heartbeat' and not heartbeat_at_writer.is_set()
+        if first_heartbeat:
+            # The worker holds its checkpoint mutex here. Wait for actual contention
+            # before starting the PostgreSQL transaction and its write budget.
+            heartbeat_at_writer.set()
+            require_progress(checkpoint_waiting.wait(5), 'Checkpoint did not wait on the heartbeat mutex')
+        if phase == 'checkpoint':
+            require_progress('heartbeat' in committed, 'Checkpoint entered the writer before the heartbeat committed')
+        try:
+            result = retry_write(*args, context=context, **kwargs)
+        except DatabaseWriteTimeout:
+            errors.append(f'PostgreSQL write timed out in {phase or "an unlabelled write"}')
+            raise
+        if first_heartbeat or phase == 'checkpoint':
+            committed.append(phase)
         return result
 
-    def tracked_retry_write(*args, **kwargs):
-        nonlocal main_seen
-        if (worker_thread_id and threading.get_ident() == worker_thread_id[0]
-                and checkpoint_started.is_set() and not main_seen):
-            main_seen = True
-            assert monitor_ready.wait(5), 'Heartbeat did not reach its writer transaction'
-            main_attempted.set()
-        try:
-            return retry_write(*args, **kwargs)
-        except DatabaseWriteTimeout:
-            timed_out.set()
-            raise
+    def hold_followup_heartbeat(*args, **kwargs):
+        if threading.current_thread() is not solver_thread and heartbeat_at_writer.is_set():
+            # A later heartbeat can coalesce the pending checkpoint. Let the
+            # solver's own writer exercise the lock order first.
+            require_progress(checkpoint_returned.wait(5), 'Solver did not return from the checkpoint callback')
 
-    monkeypatch.setattr(worker, 'heartbeat_job', tracked_heartbeat_job)
-    monkeypatch.setattr(worker, 'retry_write', tracked_retry_write)
+    state = {'key': 'lock-order', 'hint': [1]}
 
     def solving(snapshot, *, checkpoint, **kwargs):
-        assert monitor_ready.wait(5), 'Heartbeat did not reach its writer transaction'
-        checkpoint_started.set()
-        checkpoint({'key': 'lock-order', 'hint': [1]})
+        try:
+            require_progress(heartbeat_at_writer.wait(5), 'Heartbeat did not reach the writer')
+            checkpoint(state)
+        finally:
+            checkpoint_returned.set()
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
 
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(
+        Lock=ObservedLock, Event=threading.Event, Thread=threading.Thread))
+    monkeypatch.setattr(worker, 'heartbeat', hold_followup_heartbeat)
+    monkeypatch.setattr(worker, 'retry_write', tracked_retry_write)
     monkeypatch.setattr(cp_sat, 'generate', solving)
-
-    def run_worker():
-        worker_thread_id.append(threading.get_ident())
-        try:
-            worker.process_one(engine, settings=replace(pg.settings, generation_engine='cp_sat'))
-        except BaseException as exc:
-            errors.append(exc)
-        finally:
-            done.set()
-
-    thread = threading.Thread(target=run_worker, daemon=True)
-    thread.start()
-    assert done.wait(5), 'Checkpoint and heartbeat deadlocked'
+    assert worker.process_one(engine, settings=replace(pg.settings, generation_engine='cp_sat'))
     assert not errors
-    assert gate_used and main_seen and not timed_out.is_set()
+    assert committed == ['heartbeat', 'checkpoint']
     with transaction(engine) as db:
-        assert db.get(m.Job, job_id).status == 'succeeded'
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded', row.error_code
+        assert saved_state(row) == state
 
 
 @pytest.mark.parametrize('lost_ownership', ['new_attempt', 'cancelled', 'access_revoked'])
