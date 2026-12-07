@@ -141,7 +141,7 @@ def test_shard_reuses_only_the_bound_checks_plan(tmp_path, monkeypatch):
     # Append cases to keep pytest's positional IDs for existing label lists.
     ("apps/api/services/test_large_owner.py", [], False),
 ])
-def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, path, labels, full):
+def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp_path, path, labels, full):
     monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
     import trusted_ci
     import trusted_verdict
@@ -157,7 +157,7 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
              "pull_request": {"base": {"ref": "main"}, "labels": labels}}
     unit_inventory = set(files) - {browser}
     small = not full and path == "apps/api/services/test_owner.py"
-    unit_seconds = 24 if small else 70
+    unit_seconds = 24 if small else 130
 
     def owners(paths, inventory, *, direct_only, optional_unowned):
         assert set(paths) == changed and inventory == set(files)
@@ -206,9 +206,22 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, pat
     assert plan["replicas"] == [1]
     assert plan["suites"]["browser"]["shards"] == []
     shards = plan["suites"]["unit"]["shards"]
-    assert len(shards) == (1 if small else 4 if full else 3)
+    assert len(shards) == (1 if small else 2)
     expected = unit_inventory if full else required
     assert {path for shard in shards for path in shard["files"]} == expected
+
+    output = tmp_path / "output"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CI_PR_UNIT_ONLY", "true")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
+    trusted_ci.main()
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    affected = values.get("affected_unit_files", "")
+    if full:
+        assert affected == ""
+    else:
+        assert json.loads(affected) == sorted(expected)
 
     inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
     counts = {"unit": 25, "browser": 28}
@@ -253,6 +266,165 @@ def test_duration_shards_respects_the_cap_and_avoids_unhelpful_runners(monkeypat
     shards = duration_shards(list(seconds), seconds, cap, smaller_count)
     assert len(shards) == expected
     assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
+
+
+@pytest.mark.parametrize(("seconds", "cap", "smaller_count", "workers", "expected"), [
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 2, 3),
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 4, 2),
+    ({"a": 240, "b": 240, "c": 240}, 4, 2, 8, 1),
+    ({"a": 1021, "b": 100, "c": 100, "d": 100}, 4, 1, 4, 3),
+    ({"a": 500, "b": 500, "c": 500, "d": 500}, 2, 2, 4, 2),
+])
+def test_duration_shards_accounts_for_pytest_workers(monkeypatch, seconds, cap, smaller_count, workers, expected):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    shards = duration_shards(list(seconds), seconds, cap, smaller_count, workers=workers)
+    assert len(shards) == expected
+    assert sorted(path for shard in shards for path in shard["files"]) == sorted(seconds)
+    assert all(row["expected_seconds"] == sum(seconds[path] for path in row["files"]) for row in shards)
+
+
+@pytest.mark.parametrize("workers", [0, False, -1, "4"])
+def test_duration_shards_rejects_invalid_worker_count(monkeypatch, workers):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    from trusted_ci import duration_shards
+
+    with pytest.raises(ValueError, match="^Worker count must be a positive integer$"):
+        duration_shards(["a"], {"a": 100}, 2, 2, workers=workers)
+
+
+@pytest.mark.parametrize(("width", "emitted"), [(140, True), (141, False), (220, False)])
+def test_plan_output_bounds_affected_units_in_combined_needs_json(monkeypatch, tmp_path, width, emitted):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+
+    files = [f"tests/test_{'x' * width}_{i}.py" for i in range(300)]
+    base = "a" * 40
+    plan = {"base_sha": base, "replicas": [1], "selection": trusted_ci.PR_UNIT_ONLY,
+            "suites": {"unit": {"shards": [{"files": files}]}, "browser": {"shards": []}}}
+    monkeypatch.setattr(trusted_ci, "plan", lambda *args, **kwargs: plan)
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files + ["tests/test_unrelated.py"])
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
+    trusted_ci.main()
+    assert ("affected_unit_files=" in output.read_text()) == emitted
+
+
+@pytest.mark.parametrize("case", [
+    "removal", "append", "browser-only", "owned-change", "unowned-change", "protected-change", "full-label",
+    "no-removal", "addition", "expiry-edit", "reencoded-row", "reordered-registry", "invalid-base", "invalid-head",
+    "unreadable-head", "missing-target", "ledger-only", "ledger-pruned", "ledger-unmatched", "ledger-invalid",
+    "ledger-reencoded", "ledger-reordered", "missing-browser-target",
+])
+def test_pr_unit_scopes_only_proven_quarantine_removals(monkeypatch, case):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED
+
+    unit = "tests/test_retired_unit.py"
+    browser = "tests/test_browser_retired.py"
+    owner = "tests/test_owner.py"
+    unrelated = "tests/test_unrelated.py"
+    source = "apps/web/src/example.ts"
+    files = set(trusted_ci.test_inventory()) | {unit, browser, owner, unrelated}
+    unit_node = unit + "::TestFixture::test_recovered[case-" + "a" * 64 + "]"
+    browser_node = browser + "::test_recovered"
+    survivor = "tests/test_surviving.py::test_known"
+    older = ["tests/test_old.py::test_one", "tests/test_old.py::test_two"]
+
+    def row(node):
+        return {"nodeid": node, "reason": "baseline: reviewed", "owner": "maintainers", "issue": 1,
+                "blocker": False, "added": "2000-01-01", "expires": "2000-01-02"}
+
+    before = [row(node) for node in (unit_node, browser_node, survivor, *older)]
+    after = before[2:]
+    ledger = older
+    changed = {QUARANTINE}
+    labels = []
+    if case in {"append", "owned-change", "unowned-change", "protected-change", "full-label", "ledger-only",
+                "ledger-pruned", "ledger-unmatched", "ledger-invalid", "ledger-reencoded", "ledger-reordered"}:
+        changed.add(QUARANTINE_RETIRED)
+        ledger = [*older, unit_node, browser_node]
+    if case in {"owned-change", "unowned-change"}:
+        changed.add(source)
+    if case == "protected-change":
+        changed.add(".github/workflows/ci.yml")
+    if case == "full-label":
+        labels.append({"name": "full-ci"})
+    if case == "ledger-only":
+        changed.remove(QUARANTINE)
+    if case == "missing-target":
+        files.remove(unit)
+    if case == "missing-browser-target":
+        files.remove(browser)
+    after = {"browser-only": before[:1] + after, "no-removal": before, "ledger-only": before,
+             "addition": [*after, row("tests/test_other.py::test_new")],
+             "expiry-edit": [{**after[0], "expires": "2000-01-03"}, *after[1:]],
+             "reordered-registry": after[::-1], "invalid-head": [*after, after[0]]}.get(case, after)
+    ledger = {"append": [*older, unit_node], "ledger-pruned": ledger[1:], "ledger-unmatched": [*older, survivor],
+              "ledger-invalid": [*ledger, 0], "ledger-reordered": [*older[::-1], unit_node]}.get(case, ledger)
+    registry_after = json.dumps(after, sort_keys=case == "reencoded-row").encode()
+    ledger_after = json.dumps(ledger).encode()
+    if case == "ledger-reencoded":
+        ledger_after = ledger_after.replace(b"tests/test_old", rb"tests\/test_old")
+    revisions = {
+        QUARANTINE: (b"{" if case == "invalid-base" else json.dumps(before).encode(), registry_after),
+        QUARANTINE_RETIRED: (json.dumps(older).encode(), ledger_after),
+    }
+
+    def read_file(revision, path):
+        if case == "unreadable-head" and revision == "candidate":
+            raise subprocess.CalledProcessError(1, "git")
+        return revisions.get(path, (b"pass\n", b"pass\n"))[revision == "candidate"]
+
+    def owners(paths, inventory, *, direct_only, optional_unowned):
+        assert paths == [source] and inventory == files and direct_only and not optional_unowned
+        return {owner} if case == "owned-change" else None
+
+    monkeypatch.setattr(trusted_ci.policy, "read_file", read_file)
+    monkeypatch.setattr(trusted_ci.policy, "control_inventory", lambda revision: {
+        "helpers": set(), "product_imports": set(),
+    })
+    monkeypatch.setattr(trusted_ci.runpy, "run_path", lambda path: {"direct_test_owners": owners})
+    selected = trusted_ci.pr_unit_files(changed, files, base="base", candidate="candidate", trusted_sha="base",
+                                        labels=labels)
+    if case in {"removal", "append", "browser-only", "owned-change"}:
+        assert unrelated not in selected
+        assert {"tests/test_quarantine_validity.py", "tests/test_retry_quarantine.py",
+                "tests/test_known_failures.py", "tests/test_working_policy.py"} <= selected
+        expected = trusted_ci.QUARANTINE_GUARDS | (trusted_ci.PR_SMOKE - {trusted_ci.PR_BROWSER_SMOKE})
+        if case != "browser-only":
+            expected |= {unit}
+        if case == "owned-change":
+            expected |= {owner}
+        assert selected == expected
+    else:
+        assert selected == {path for path in files if not Path(path).name.startswith("test_browser")}
+
+
+@pytest.mark.parametrize(("blocker", "reason"), [(True, "baseline: reviewed"), (False, "unstable: reviewed")])
+def test_quarantine_removal_falls_back_when_policy_refuses_the_retirement(monkeypatch, blocker, reason):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED
+
+    test_file = "tests/test_retired_unit.py"
+    node = test_file + "::test_recovered"
+    entry = {"nodeid": node, "reason": reason, "owner": "maintainers", "issue": 1,
+             "blocker": blocker, "added": "2000-01-01", "expires": "2000-01-02"}
+    revisions = {"base": {QUARANTINE: [entry], QUARANTINE_RETIRED: []},
+                 "candidate": {QUARANTINE: [], QUARANTINE_RETIRED: [node]}}
+    monkeypatch.setattr(trusted_ci.policy, "read_file",
+                        lambda revision, path: json.dumps(revisions[revision][path]).encode())
+
+    assert trusted_ci.quarantine_removal_files("base", "candidate") is None
+    files = trusted_ci.PR_SMOKE | trusted_ci.QUARANTINE_GUARDS | {test_file, "tests/test_unrelated.py"}
+    selected = trusted_ci.pr_unit_files({QUARANTINE, QUARANTINE_RETIRED}, files,
+                                        base="base", candidate="candidate", trusted_sha="base")
+    assert selected == files - {trusted_ci.PR_BROWSER_SMOKE}
 
 
 @pytest.mark.parametrize(("changed", "drift", "deleted", "reads_owners"), [
@@ -561,7 +733,7 @@ def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, 
     pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
     pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
     pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
-    pytest.param([1], False, "pull_request", "main", "main", "browser", "2", id="browser-workers"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "3", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):
