@@ -2113,7 +2113,7 @@ GENERATION_CONTROL_DEFAULTS = GenerationControls().model_dump()
 GENERATION_RUNTIME_ALIASES = {'fair_share_stop_without_improvement_seconds': 'fairness_plateau_seconds'}
 GENERATION_RUNTIME_OPTIONS = frozenset({'search_minutes', 'max_search_minutes', 'stop_without_improvement_seconds',
                                       'fairness_plateau_seconds', 'target_gap_percent', 'target_score', 'stop_by',
-                                      'on_conflict', 'generation_stop_grace_seconds'})
+                                      'on_conflict', 'generation_stop_grace_seconds', 'first_round_fill_time_share'})
 GENERATION_SEARCH_FINISHED_STAGES = ('validating', 'summarizing', 'ready', 'explaining')
 GENERATION_PROGRESS_STAGES = {'queued': 'Queued', 'checking': 'Checking rules', 'preparing': 'Preparing',
     'finding': 'Searching', 'improving': 'Improving', 'searching': 'Searching', 'scoring': 'Scoring',
@@ -2171,6 +2171,9 @@ class GenerationOptions(Schema):
     fill_tier_time_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False,
         title='Fill-priority time share (0–1)',
         description='Maximum share of time remaining after coverage and mandatory minima for fill-priority steps; the rest improves schedule quality. 0 skips fill-priority search.')
+    first_round_fill_time_share: float = Field(default=0, ge=0, le=0.5, allow_inf_nan=False,
+        title='First-round fill time share (0–0.5)',
+        description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
