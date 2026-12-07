@@ -554,7 +554,7 @@ def test_fair_share_search_keeps_the_incumbent_and_reports_why_the_weighted_stag
     warnings = details['warnings']
     if infeasible:
         [warning] = [w for w in warnings if 'Solver inconsistency' in w]
-        assert 'INFEASIBLE' in warning and 'The incumbent was kept' in warning
+        assert 'INFEASIBLE' in warning and 'The attempt kept the incumbent' in warning
         assert not any('time allowance' in w.lower() or 'more time' in w.lower() for w in warnings)
     else:
         assert 'Fair share search exhausted its time allowance; a better distribution may still exist.' in warnings
