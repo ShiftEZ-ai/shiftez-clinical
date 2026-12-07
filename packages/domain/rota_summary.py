@@ -254,6 +254,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         family, level = identity[:2]
         keys = sorted({issue_key(findings[i]) for i in indices})
         evidence, lines, who, pids, sids, starts, ends, rule_names, templates = [], {}, {}, set(), set(), [], [], set(), []
+        closure_messages = []
         prefills = {}
         leave_duties = set()
         acknowledgeable = level == 'must'
@@ -335,6 +336,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]
                 cause = observation_cause
                 reason = observation.get('message')
+                if observation['code'] == 'CALENDAR_CLOSED' and (observation.get('display') or {}).get('closed_days'):
+                    closure_messages.append(reason)
                 if observation['code'] in COVERAGE_CODES and cause:
                     services = ', '.join(sorted({name for session in session_evidence for name in session['service_names']})) or 'these sessions'
                     period = human_date_range(*[str(context['workspace'][key]) for key in ('starts_on', 'ends_on')]) if all(
@@ -449,6 +452,11 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
         if codes == {'LEAD_COUNT_CONFLICT'}:
             cause_sentence = evidence[0]['message']
+        # A calendar cause can group several closures and ordinary gaps. Keep the
+        # recorded names intact and retain the usual sentence for any ordinary gap.
+        if closure_messages and len(closure_messages) < len(evidence):
+            closure_messages.append(cause_sentence + '.')
+        display_sentence = ' '.join(dict.fromkeys(closure_messages)) or session_words(fact_sentence or cause_sentence)
         session_findings = {}
         for row in evidence:
             for sid in row['shift_ids']:
@@ -457,7 +465,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
-            'sentence': session_words(fact_sentence or cause_sentence),
+            'sentence': display_sentence,
             'meta': session_words(' · '.join(part for part in meta.split(' · ') if part)),
             **facts, 'session_findings': session_findings,
             'action': fixes[0], 'fixes': fixes, 'eligible_people': eligible,
@@ -715,8 +723,10 @@ def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
         return check
+    from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
-    check = {key: value for key, value in check.items() if key not in INTERNAL_CHECK_KEYS}
+    check = {key: value for key, value in check.items()
+             if key not in INTERNAL_CHECK_KEYS and key != PENDING_ASSIGNMENT_COVERAGE}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:
@@ -731,7 +741,6 @@ def normalized_check(check):
             and not any(row['status'] not in {'cancelled', 'closed'} for row in check['coverage'])):
         score = None
     if 'coverage' in result:
-        from .coverage import coverage_rows
         result = {**result, 'coverage': coverage_rows(result)}
     return {**result, 'score': score} if 'score' in check else result
 

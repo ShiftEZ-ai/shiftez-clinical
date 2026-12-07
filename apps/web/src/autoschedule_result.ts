@@ -453,9 +453,10 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   const open=decided.filter(d=>d.kind==='open_rule');
   if(open.length)decisions.push(row(open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
     el('span',{class:'actions'},...open.map(d=>button(open.length>1&&d.line!=null?`Line ${d.line+1}`:'Open',()=>h.openRule(d.rule_id),'secondary small',{'aria-label':`Open ${h.ruleName(d.rule_id)}${d.line!=null?' line '+(d.line+1):''}`})))));
-  // Every further cause: what it is, where and when, and its smallest fix.
+  // Every further cause: what it is, where and when, and its smallest fix. Never show incomplete total-not-established jargon.
   const others=((conflict.causes||[]) as Row[]).slice(1).map(c=>{const at=where(c,h);
-    return el('li',{},el('span',{},el('strong',{},String(c.message||c.evidence?.message||'')),at?el('small',{},at):''),smallestFix(c,h)||'');});
+    const noteText=String(c.message||(c.evidence?.complete&&c.evidence?.message)||'These requirements cannot all be met together.');
+    return el('li',{},el('span',{},el('strong',{},noteText),at?el('small',{},at):''),smallestFix(c,h)||'');});
   const at=where(cause,h);
   // The limit of the proof, in the server's words: these requirements are enough to conflict, not shown to be the only cause.
   return el('section',{class:'auto-clash','aria-label':'Clash'},pair,at?el('p',{class:'clash-where muted'},at):'',math?el('p',{class:'clash-math'},math):'',

@@ -46,12 +46,12 @@ def test_the_fix_list_page_rereads_when_the_complete_check_lands(browser, live_s
         navigate(page, 'home')
         # The complete check lands (the worker): the stored check is newer, the revision is not. Its live change reaches
         # this tab: Home, which shows rotas, reads again.
-        # The worker runs in this test process: on SQLite its change is not pushed across processes (live.py signal), so
-        # the stream's own recompute brings it (main.py /api/events: at most every 20 s). Wait past that, not 15 s.
+        # The SQLite worker cannot push to the forked API. The stream's periodic pulse picks up the committed check.
         with page.expect_request(lambda r: r.method == 'GET' and urlsplit(r.url).path.startswith('/api/home'), timeout=30000):
             while process_one(h.app.state.engine):
                 pass
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
+        assert h.detail(w)['workspace']['revision'] == w['revision']
         with page.expect_request(fix_list):
             navigate(page, route)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')

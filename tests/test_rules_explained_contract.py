@@ -1,5 +1,7 @@
 """Focused contracts for the department-wide Why projection."""
 
+import re
+from copy import deepcopy
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
@@ -310,6 +312,53 @@ def test_rota_explainer_keeps_clipped_workspace_dates(h):
     result = explain_rules(h.snapshot(workspace))
     sentence = next(rule['summary_sentence'] for rule in result['rules'] if rule['rule_id'] == policy['id'])
     assert '11 November 2026–12 November 2026, every day' in sentence
+
+
+@pytest.mark.parametrize(('rota', 'dates'), [
+    (False, '4 October 2026–10 October 2026'),
+    (True, '6 October 2026–8 October 2026'),
+], ids=['department', 'workspace'])
+def test_explained_overtime_offer_cap(h, rota, dates):
+    person_id = h.seed['people'][0]
+    service_id = h.seed['services'][0]
+    source = line(starts_on='2026-10-04', ends_on='2026-10-11', numbers={'apply': {'level': 'medium'}},
+                  where={'conditions': [{'field': 'service_ids', 'values': [service_id]}]})
+    pending = h.command('coordinator', 'person.overtime.propose', {
+        'kind': 'overtime_offer', 'catalogue_id': 'overtime_offers', 'person_id': person_id,
+        'line': source, 'overtime_duty_cap': 6, 'reason': 'Synthetic dated overtime offer',
+    })['fact']
+    approved = h.command('approver', 'person.overtime.activate', {'reason': 'Independent synthetic decision'},
+                         pending['id'], pending['revision'])['fact']
+    assert approved['status'] == 'active'
+
+    workspace = h.workspace('Dated overtime cap', '2026-10-06', '2026-10-09')
+    snapshot = h.snapshot(workspace)
+    [cap] = [policy for policy in snapshot['policies'] if policy.get('_overtime_cap_fact_id') == approved['id']]
+    path = (f'/api/workspaces/{workspace["id"]}/rules-explained' if rota
+            else '/api/rules-explained?at=2026-10-07')
+    rules = {row['rule_id']: row for row in h.get('coordinator', path)['rules']}
+    row = rules[cap['id']]
+    assert row['unexplained'] is False
+    assert row['level'] == 'mandatory'
+    assert row['line_ids'] == rules[approved['id']]['line_ids'] == [source['id']]
+    assert rules[approved['id']]['level'] == 'advisory'
+    assert dates in row['summary_sentence']
+    assert snapshot['people'][person_id]['display_name'] in row['summary_sentence']
+    assert snapshot['services'][service_id]['name'] in row['summary_sentence']
+    for prose in (row['summary_sentence'], row['summary_short']):
+        assert 'at most 6 overtime duties' in prose
+        assert not re.search(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', prose, re.IGNORECASE)
+
+    if rota:
+        [sentence] = row['sentences']
+        assert sentence['level'] == 'mandatory' and sentence['weight'] is None
+        assert sentence['source_line_ids'] == [source['id']]
+        assert dates in sentence['when']
+        assert 'at most 6 overtime duties, until 10 Oct' in sentence['cell']
+        before = deepcopy(snapshot)
+        explained = next(rule for rule in explain_rules(snapshot)['rules'] if rule['rule_id'] == cap['id'])
+        assert explained == row
+        assert snapshot == before
 
 
 def test_existing_why_stale_revision_still_fails_closed(h):

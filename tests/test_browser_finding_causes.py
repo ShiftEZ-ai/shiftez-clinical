@@ -6,10 +6,11 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_config, planner_tool  # noqa: F401
+from .test_browser import form_submit, route_fetch, browser, live_server, sign_in, navigate, open_rota, open_session, open_config, pick_view, planner_tool  # noqa: F401
 from .test_finding_cause_api import minimum
 from .test_browser_source_parity import person_name
 from .test_browser_schedule_views import IN_SIGHT, PHONE
+from .test_resources_calendars import inherited_calendar
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 1000}
@@ -52,6 +53,22 @@ def other_fixes(row):
     """The cause's evidence and other fixes, behind ▾."""
     row.get_by_role('button', name='Show evidence', exact=True).click()
     return row.locator('.fix-detail')
+
+
+def test_inherited_closure_names_the_parent_on_the_session_and_fix_list(browser, live_server, h):
+    _, message = inherited_calendar(h, 'override')
+    workspace = h.shift(h.workspace(), location=1)['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        open_rota(page, workspace['id'])
+        pick_view(page, 'List')
+        open_session(page)
+        expect(page.locator('.wk-panel .iss-row.error').filter(has_text=message)).to_be_visible()
+        row = fix_row(page, workspace['id'])
+        expect(row).to_contain_text(message)
+        expect(other_fixes(row)).to_contain_text(message)
+    finally:
+        context.close()
 
 
 def test_rota_without_the_sessions_a_rule_needs_explains_the_breach_and_adds_them(browser, live_server, h):

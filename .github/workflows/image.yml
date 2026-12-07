@@ -215,7 +215,7 @@ jobs:
             raise SystemExit(f"ci-gate did not complete successfully in CI run {ci_id} attempt {ci_attempt}")
         steps = {step["name"]: step["conclusion"] for step in gates[0].get("steps", [])}
         if (steps.get("Trusted source/node/canary/allowance verdict") != "success"
-                or steps.get("Verify reused merge-group reports") != "skipped"):
+                or steps.get("Verify reused merge-group reports") not in (None, "skipped")):
             raise SystemExit("The candidate needs a full-suite CI run at the exact tag commit. "
                              "Run CI on its protected branch before tagging.")
 

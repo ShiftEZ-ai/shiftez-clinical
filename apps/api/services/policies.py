@@ -305,7 +305,7 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.SupervisionLimit):
         for category_id in definition.rule.trainee_category_ids:
             scoped(db, m.Category, category_id, actor)
-    if isinstance(definition.rule, s.BlockQuota):
+    if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
     if isinstance(definition.rule, s.TravelBuffer):
