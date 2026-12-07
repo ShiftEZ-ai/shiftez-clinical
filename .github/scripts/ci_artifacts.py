@@ -159,7 +159,8 @@ class GitHubAPI:
         self.origin = https_origin(base)
         if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*/?", urlsplit(base).path) or "?" in base:
             raise ValueError("Invalid GitHub API base URL")
-        self.actions = f"{base.rstrip('/')}/repos/{repo}/actions/"
+        self.repository_url = f"{base.rstrip('/')}/repos/{repo}"
+        self.actions = self.repository_url + "/actions/"
         token = os.getenv("GH_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()
         if not token or not re.fullmatch(r"[!-~]+", token):
             raise ValueError("A GitHub API token is required")

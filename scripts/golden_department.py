@@ -381,7 +381,7 @@ def main():
             if not token or not csrf:
                 parser.error(f'Set {prefix}_SESSION and {prefix}_CSRF from a signed-in session')
             clients[role] = stack.enter_context(httpx.Client(base_url=origin, timeout=180,
-                cookies={'__Host-rota': token, 'rota_session': token, 'rota_csrf': csrf},
+                cookies={'__Host-rota': token, 'rota_session': token},
                 headers={'Origin': origin, 'X-CSRF-Token': csrf}))
 
         def read(role, path):

@@ -131,7 +131,8 @@ class V33Tests(unittest.TestCase):
                         self.assertNotIn(job_id, saves)
                         saves[job_id] = step['if']
         self.assertEqual(restores, {('ci.yml', 'checks')})
-        self.assertEqual(saves, {('ci.yml', 'checks'): "github.event_name == 'push' && github.ref == "
+        self.assertEqual(saves, {('ci.yml', 'checks'): "(github.event_name == 'push' || github.event_name == 'schedule' "
+                                "|| github.event_name == 'workflow_dispatch') && github.ref == "
                                 "format('refs/heads/{0}', github.event.repository.default_branch) && "
                                 "steps.dependency-cache.outputs.cache-hit != 'true'"})
         self.assertEqual(keys, {"public-ci-${{ runner.os }}-${{ runner.arch }}-"
@@ -142,7 +143,7 @@ class V33Tests(unittest.TestCase):
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)
-        shard_job = ordinary + " && needs.checks.outputs.queue_run == ''" + no_scope
+        shard_job = ordinary + no_scope
         self.assertEqual(doc['jobs']['unit']['if'], shard_job
                          + " && (needs.checks.outputs.pr_unit_only != 'true' || needs.checks.outputs.unit_count != '1')"
                          + " && needs.checks.outputs.unit_count != '0'")

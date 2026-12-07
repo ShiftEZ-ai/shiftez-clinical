@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, wait_until, wait_held  # noqa: F401
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, fill_sign_in, reconnect, wait_until, wait_held, expect_loaded  # noqa: F401
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser
@@ -260,4 +260,151 @@ def test_a_stream_pulse_while_a_live_update_is_applied_still_reads_the_new_messa
         holding.clear()
         while held:
             held.pop().continue_()
+        context.close()
+
+
+@pytest.mark.parametrize(
+    'viewport,scheme',
+    [
+        pytest.param({'width': 1440, 'height': 900}, 'light', id='desktop-light'),
+        pytest.param({'width': 390, 'height': 844}, 'dark', id='phone-dark'),
+    ],
+)
+def test_notification_arriving_between_startup_and_first_stream_pulse_shows_one_toast(
+    browser, live_server, h, viewport, scheme,
+):
+    """Issue 2427: start-up records the unread baseline from its pulse read, so a notification arriving before
+    the live stream's first pulse still counts as a rise and shows one toast without re-toasting earlier unread rows."""
+    recipient = h.get('coordinator', '/api/me')['identity_id']
+    with transaction(h.app.state.engine, write=True) as db:
+        notification(db, h, recipient, 'Earlier unread notice')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport, color_scheme=scheme)
+    held_events, hold_events = [], [True]
+
+    def release_events():
+        hold_events.clear()
+        while held_events:
+            held_events.pop(0).continue_()
+
+    try:
+        # Sign out and sign back in so boot() runs from a clean unread baseline with /api/events held before its first pulse.
+        page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
+        page.get_by_role('menuitem', name='Sign out', exact=True).click()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+
+        page.route('**/api/events*', lambda route: held_events.append(route) if hold_events else route.continue_())
+        fill_sign_in(page, 'coordinator')
+        expect_loaded(page, 'home')
+        wait_held(page, held_events)
+        toasts = page.locator('#toast-tray .toast')
+        expect(toasts).to_have_count(0)
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', 'Inbox · 1 unread')
+
+        with transaction(h.app.state.engine, write=True) as db:
+            notification(db, h, recipient, 'Arrival before first stream pulse')
+        with page.expect_response(
+            lambda r: urlsplit(r.url).path == '/api/notifications' and not urlsplit(r.url).query,
+            timeout=10000,
+        ) as read:
+            release_events()
+        assert read.value.ok
+        new_toast = toasts.filter(has_text='Arrival before first stream pulse')
+        expect(new_toast).to_have_count(1)
+        expect(new_toast).to_be_visible()
+        expect(new_toast.get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
+        expect(toasts.filter(has_text='Earlier unread notice')).to_have_count(0)
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', 'Inbox · 2 unread')
+    finally:
+        release_events()
+        context.close()
+
+
+@pytest.mark.parametrize(
+    'order,viewport,scheme',
+    [
+        pytest.param('first-finishes-first', {'width': 1440, 'height': 900}, 'light', id='in-order-desktop-light'),
+        pytest.param('second-finishes-first', {'width': 390, 'height': 844}, 'dark', id='out-of-order-phone-dark'),
+    ],
+)
+def test_back_to_back_notification_arrivals_while_first_read_is_in_flight_show_both_toasts(
+    browser, live_server, h, order, viewport, scheme,
+):
+    """Issue 2427: a second unread rise while the first /api/notifications read is still in flight starts a fresh
+    read rather than reusing the older one, showing each arrival's toast once regardless of response order."""
+    recipient = h.get('coordinator', '/api/me')['identity_id']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport, color_scheme=scheme)
+    held, holding = [], [True]
+    notifications_exact = re.compile(r'/api/notifications$')
+
+    def intercept(route):
+        if not holding:
+            route.continue_()
+            return
+        held.append((route, route_fetch(route)))
+
+    def release_all():
+        holding.clear()
+        while held:
+            route, resp = held.pop(0)
+            route.fulfill(response=resp)
+
+    try:
+        navigate(page, 'home')
+        # Switch cleanly to the 10 s pulse fallback so two consecutive rises occur 10 s apart (well inside READ_TIMEOUT)
+        # without triggering reconnect/readAfresh.
+        page.route('**/api/events*', lambda route: route.abort())
+        page.evaluate("dispatchEvent(new Event('offline'))")
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/api/pulse', timeout=15000):
+            page.clock.run_for(50_000)
+        expect(page.locator('#connection')).to_have_accessible_name('Connected')
+
+        page.route(notifications_exact, intercept)
+
+        with transaction(h.app.state.engine, write=True) as db:
+            notification(db, h, recipient, 'First close arrival')
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/api/pulse', timeout=15000):
+            page.clock.run_for(10_000)
+        wait_until(page, lambda: len(held) >= 1, 'First notification rise did not request /api/notifications')
+        assert len(held) == 1
+
+        # Second arrival and pulse 10 s later while the first /api/notifications read is still held in flight.
+        with transaction(h.app.state.engine, write=True) as db:
+            notification(db, h, recipient, 'Second close arrival')
+        with page.expect_response(lambda r: urlsplit(r.url).path == '/api/pulse', timeout=15000):
+            page.clock.run_for(10_000)
+        wait_until(
+            page,
+            lambda: len(held) >= 2,
+            'Second rise reused the in-flight /api/notifications read instead of starting a fresh read',
+            seconds=10,
+        )
+        assert len(held) == 2
+
+        first_route, first_resp = held.pop(0)
+        second_route, second_resp = held.pop(0)
+        holding.clear()
+
+        toasts = page.locator('#toast-tray .toast')
+        if order == 'first-finishes-first':
+            first_route.fulfill(response=first_resp)
+            expect(toasts.filter(has_text='First close arrival')).to_have_count(1)
+            second_route.fulfill(response=second_resp)
+        else:
+            second_route.fulfill(response=second_resp)
+            expect(toasts.filter(has_text='First close arrival')).to_have_count(1)
+            expect(toasts.filter(has_text='Second close arrival')).to_have_count(1)
+            first_route.fulfill(response=first_resp)
+            page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        page.unroute(notifications_exact)
+
+        first_toast = toasts.filter(has_text='First close arrival')
+        second_toast = toasts.filter(has_text='Second close arrival')
+        expect(first_toast).to_have_count(1)
+        expect(first_toast).to_be_visible()
+        expect(second_toast).to_have_count(1)
+        expect(second_toast).to_be_visible()
+        expect(second_toast.get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
+        expect(page.locator('.topbar .bell')).to_have_attribute('aria-label', 'Inbox · 2 unread')
+    finally:
+        release_all()
         context.close()

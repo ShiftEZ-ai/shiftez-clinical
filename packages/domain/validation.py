@@ -1348,6 +1348,24 @@ def requirement_window(shift, requirement):
             aware(shift['end']) if stop is None else start + timedelta(minutes=stop))
 
 
+def participation_coverage_boundaries(data, shift, participant, a, b, *, intervals=None):
+    """Coverage cuts added by one attendee to the shared duty boundaries."""
+    pid = participant['person_id']
+    if intervals is None:
+        try:
+            intervals = presence_intervals(participant)
+        except ValueError:
+            intervals = []
+    points = {t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b}
+    points.update(t for pair in intervals for t in pair if a < t < b)
+    for absence in person_rows(data, 'availability', pid):
+        points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
+    for policy in blocking_restrictions(data, pid, shift, a, b):
+        points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
+                      for t in pair if a < t < b)
+    return points
+
+
 def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     """Shared cuts for factual presence, availability, qualification and leadership counts."""
     a, b = aware(a), aware(b)
@@ -1356,21 +1374,8 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     for req in effective_type_definition(data, shift)['requirements']:
         points.update(t for t in requirement_window(shift, req) if a < t < b)
     for participant in shift['participants']:
-        pid = participant['person_id']
-        points.update(t for t in (aware(participant['start']), aware(participant['end'])) if a < t < b)
-        if presence is None:
-            try:
-                intervals = presence_intervals(participant)
-            except ValueError:
-                intervals = []
-        else:
-            intervals = presence[(shift['id'], pid)]
-        points.update(t for pair in intervals for t in pair if a < t < b)
-        for absence in person_rows(data, 'availability', pid):
-            points.update(t for t in (aware(absence['start']), aware(absence['end'])) if a < t < b)
-        for policy in blocking_restrictions(data, pid, shift, a, b):
-            points.update(t for pair in applicable_restriction_intervals(data, policy, pid, shift, a, b)
-                          for t in pair if a < t < b)
+        intervals = presence[(shift['id'], participant['person_id'])] if presence is not None else None
+        points.update(participation_coverage_boundaries(data, shift, participant, a, b, intervals=intervals))
     for weekdays, start_time, end_time in clocks:
         for lo, hi in scope_intervals(data, {'weekdays': weekdays, 'start_time': start_time, 'end_time': end_time}, None, a, b):
             points.update((lo, hi))
@@ -1385,6 +1390,19 @@ def coverage_eligible(data, shift, definition, person_id, a, b):
         definition = effective_type_definition(data, shift)
     return (qualified(data, person_id, shift, definition, a, b)
             and not restriction_blocks(data, person_id, shift, a, b))
+
+
+INELIGIBLE_DUTY_MESSAGE = 'Active membership, allowed category and service eligibility must cover the full participation interval'
+
+
+def attendance_blockers(data, shift, definition, person_id, a, b):
+    """Safe to recite for one booked interval, without private absence details."""
+    if not qualified(data, person_id, shift, definition, a, b):
+        yield 'NOT_ELIGIBLE', INELIGIBLE_DUTY_MESSAGE, a, b
+    if rotation_blocks(data, person_id, a, b):
+        yield 'EXTERNAL_ROTATION', 'An away rotation makes this person unavailable to the department', a, b
+    for _, lo, hi in unavailability_overlaps(data, person_id, a, b):
+        yield 'UNAVAILABLE', 'Known unavailability overlaps the scheduled participation; no private reason is disclosed', lo, hi
 
 
 def duty_requirements(definition, start, end, a, b):
@@ -2605,20 +2623,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if not leadership.covers_required(data, participant, shift):
                     requirements = [r for r in leadership.requirements(data, shift, start, end)
                                     if r['continuity'] == 'whole_duty']
-                    add('LEAD_NOT_QUALIFIED', 'This team lead must cover every required interval of the duty',
+                    add('LEAD_NOT_QUALIFIED', leadership.LEAD_CONTINUITY_MESSAGE,
                         sid, pid, a, b, rule=requirements[0].get('policy'),
                         extra={'lead_sources': [leadership.source(r) for r in requirements]})
                 for lo, hi, requirements in leadership.segments(data, shift, a, b, people=[pid]):
                     for requirement in requirements:
                         if not leadership.matches(data, pid, shift, requirement, lo, hi):
-                            add('LEAD_NOT_QUALIFIED', 'This team lead does not meet who may lead this duty', sid, pid, lo, hi,
+                            add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                 rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
-            if not qualified(data, pid, shift, definition, a, b):
-                add("NOT_ELIGIBLE", "Active membership, allowed category and service eligibility must cover the full participation interval", sid, pid, a, b)
-            if rotation_blocks(data, pid, a, b):
-                add("EXTERNAL_ROTATION", "An away rotation makes this person unavailable to the department", sid, pid, a, b)
-            for _, lo, hi in unavailability_overlaps(data, pid, a, b):
-                add("UNAVAILABLE", "Known unavailability overlaps the scheduled participation; no private reason is disclosed", sid, pid, lo, hi)
+            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+                add(code, message, sid, pid, lo, hi)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):
@@ -2815,7 +2829,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if lead:
                 for requirement, people in lead.get('_outside_selected_group', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', 'This team lead is outside the first eligible group on this duty',
+                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
                             sid, pid, a, b, rule=requirement.get('policy'),
                             extra={'lead_sources': [leadership.source(requirement)]})
                 for requirement in lead['_requirements']:
