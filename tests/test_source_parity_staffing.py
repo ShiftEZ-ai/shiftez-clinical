@@ -106,7 +106,7 @@ def test_pooled_credit_requires_companions_on_the_same_duty(h):
 def test_conditional_credit_reacts_to_dated_membership_and_partial_companion_presence(h):
     data = cover_world(h, assigned=True)
     shift = data['shifts'][0]
-    shift.update(start='2026-10-04T23:00:00+03:00', end='2026-10-05T03:00:00+03:00')
+    shift.update(start='2026-10-04T23:00:00+02:00', end='2026-10-05T03:00:00+02:00')
     for row in shift['participants']:
         row.update(start=shift['start'], end=shift['end'])
     shift['participants'] = shift['participants'][:2]
@@ -117,17 +117,17 @@ def test_conditional_credit_reacts_to_dated_membership_and_partial_companion_pre
     rule = data['policies'][0]['definition']['rule']
     rule.update(minimum=2, credit_conditions=tree('programme_ids', programme))
     gaps = [f for f in evaluate(data)['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP']
-    assert len(gaps) == 1 and aware(gaps[0]['start']) == aware('2026-10-05T00:00:00+03:00'), gaps
+    assert len(gaps) == 1 and aware(gaps[0]['start']) == aware('2026-10-05T00:00:00+02:00'), gaps
     assert gaps[0]['detail']['available'] == 1
     data = cover_world(h, assigned=True)
-    data['shifts'][0]['participants'][-1]['end'] = '2026-10-04T10:00:00+03:00'
+    data['shifts'][0]['participants'][-1]['end'] = '2026-10-04T10:00:00+02:00'
     gaps = [f for f in evaluate(data)['findings'] if f['code'] == 'SCOPED_COVERAGE_GAP']
-    assert len(gaps) == 1 and aware(gaps[0]['start']) == aware('2026-10-04T10:00:00+03:00'), gaps
+    assert len(gaps) == 1 and aware(gaps[0]['start']) == aware('2026-10-04T10:00:00+02:00'), gaps
     assert gaps[0]['detail']['available'] == 1
 
 
 def day_entries(markers):
-    start = datetime.fromisoformat('2026-10-04T08:00:00+03:00')
+    start = datetime.fromisoformat('2026-10-04T08:00:00+02:00')
     return [({'id': str(n)}, {'overtime': overtime}, start + timedelta(days=n),
              start + timedelta(days=n, hours=4)) for n, overtime in enumerate(markers)]
 
@@ -170,7 +170,7 @@ def run_world(h, markers, settings, *, exceptions=False, severity='mandatory'):
     workspace = h.workspace()
     person = h.seed['people'][0]
     for day, overtime in enumerate(markers, 4):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, typ=typ['id'],
             people=[{'person_id': person, 'start': start, 'end': end, 'overtime': overtime, 'fixed': True}])['workspace']
     data = h.snapshot(workspace)

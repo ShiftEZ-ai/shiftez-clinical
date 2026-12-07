@@ -25,7 +25,7 @@ def test_approved_leave_names_the_draft_duty_only_for_coordinators(database):
     h = database
     w = h.shift(h.workspace('Duty needing replacement'))['workspace']
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0],
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Confidential synthetic reason'})['record']
     assert 'leave_conflicts' not in keys(h.get('coordinator', '/api/home'))
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'},
@@ -51,11 +51,11 @@ def test_fix_list_uses_the_home_leave_classification_and_offers_cover(database):
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
               'metric': 'duties', 'comparison': 'minimum', 'amount': 3}, {'person_id': person})
     request = h.command('staff', 'request.create', {'person_id': person,
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'private_reason': 'Confidential synthetic reason'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'},
               request['id'], request['revision'])
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     # Exercise the zero-cover fallback with recorded unavailability for each replacement.
     for peer in h.seed['people'][1:]:
         h.command('coordinator', 'availability.record', {'person_id': peer, 'kind': 'recorded_leave',

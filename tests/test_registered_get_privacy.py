@@ -80,7 +80,8 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     samples = {
         **dict.fromkeys(('batch_id', 'consent_id', 'content_id', 'conversion_id', 'entry_id', 'event_id', 'exception_id',
                          'image_id', 'import_id', 'job_id', 'notification_id', 'occurrence_id', 'policy_id',
-                         'publication_id', 'report_id', 'request_id', 'result_id', 'series_id', 'swap_id'), MISSING_ID),
+                         'publication_id', 'report_id', 'request_id', 'result_id', 'sequence_id', 'series_id', 'swap_id'),
+                        MISSING_ID),
         'catalogue_id': 'people_per_session', 'kind': 'services', 'object_id': h.seed['services'][0],
         'operation_key': MISSING_ID, 'person_id': person, 'shift_id': shift,
         'token': MISSING_TOKEN, 'workspace_id': workspace['id'],
@@ -172,7 +173,7 @@ WISH_REASON = 'Synthetic competing preference evidence'
 def recorded_leave(h, role, person, date, note):
     return h.command(role, 'availability.record', {
         'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': date + 'T00:00:00+03:00', 'end': date + 'T18:00:00+03:00', 'private_reason': note,
+        'start': date + 'T00:00:00+02:00', 'end': date + 'T18:00:00+02:00', 'private_reason': note,
     })['record']
 
 
@@ -204,7 +205,7 @@ def scope_data(request):
         'name': 'Synthetic sibling rota', 'starts_on': START, 'ends_on': END,
     })['workspace']
     draft = h.workspace('Synthetic job draft', start='2026-10-18', end='2026-10-25')
-    draft = h.shift(draft, start='2026-10-18T08:00:00+03:00', end='2026-10-18T12:00:00+03:00')['workspace']
+    draft = h.shift(draft, start='2026-10-18T08:00:00+02:00', end='2026-10-18T12:00:00+02:00')['workspace']
     job = h.command('coordinator', 'job.create', {'kind': 'generation', 'workspace_id': draft['id']},
                     revision=draft['revision'])['job']
 

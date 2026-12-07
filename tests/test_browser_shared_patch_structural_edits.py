@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.parametrize('h', [pytest.param('p
 def test_structural_edit_cancel_and_escape_guards_preserve_saved_data(browser, live_server, h, width, scheme, kind):
     if kind == 'operating_calendars':
         record = h.configure(kind, {'name': 'Fictional copy-hours regression', 'starts_on': '2020-01-01',
-            'definition': {'timezone': 'Asia/Riyadh', 'week': [
+            'definition': {'timezone': 'Etc/GMT-2', 'week': [
                 {'weekday': day, 'windows': [{'start_time': '08:00', 'end_time': '16:00' if day == 6 else '12:00'}]}
                 for day in range(7)]}})['record']
         path, title = 'configuration/opening-hours', 'Edit opening hours'

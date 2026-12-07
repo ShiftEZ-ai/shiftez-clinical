@@ -74,7 +74,7 @@ def test_staff_publication_coverage_omits_rule_findings(database):
     h = database
     pid = published_rota(h)
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-        'start': '2026-10-04T10:00:00+03:00', 'end': '2026-10-04T11:00:00+03:00',
+        'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T11:00:00+02:00',
         'kind': 'actual_absence', 'private_reason': 'Synthetic private reason'})
     path = f'/api/publications/{pid}/coverage'
     operator = h.get('coordinator', path)['evaluation']

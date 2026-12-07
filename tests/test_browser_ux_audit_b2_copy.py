@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, new_draft, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
-TODAY = '2026-10-03T09:00:00+03:00'
+TODAY = '2026-10-03T09:00:00+02:00'
 DESKTOP = {'width': 1440, 'height': 1000}
 
 
@@ -29,7 +29,7 @@ def set_day(dialog, label, day):
 
 def test_copy_previous_preselects_the_rota_before_and_copies_a_fortnight(browser, live_server, h):
     a = h.workspace('Fortnight A', start='2026-10-04', end='2026-10-18')
-    h.shift(a, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+    h.shift(a, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     h.workspace('Fortnight B', start='2026-10-18', end='2026-11-01')
     context, page, dialog = open_new_draft(browser, live_server)
     try:
@@ -120,8 +120,8 @@ def test_days_in_no_rota_are_named_with_one_click_to_use_them(browser, live_serv
 def test_a_week_limit_reaching_before_the_rota_says_it_looks_back(browser, live_server, h):
     h.policy({'kind': 'max_duties', 'window': 'week', 'maximum': 1}, scope={'person_id': h.seed['people'][0]})
     w = h.workspace('Look-back week', start='2026-10-05', end='2026-10-12')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
