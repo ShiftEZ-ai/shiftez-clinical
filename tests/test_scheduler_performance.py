@@ -396,11 +396,51 @@ def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_
             runs.append({'implementation': name, 'wall_seconds': wall, 'cpu_seconds': cpu,
                          'checkpoint_sha256': hashlib.sha256(encoded['data'].encode('ascii')).hexdigest()})
             del packed, encoded
+    assert len({run['checkpoint_sha256'] for run in runs}) == 1
+
+    # Format 19 packed every JSON node; format 20 stores each JSON-only field as one JSON string.
+    def format_19_state(key, prepared):
+        return {**state, 'prepared': old_pack({name: value for name, value in prepared.items() if name != 'model'})}
+
+    states, restored = [], {}
+    for pair in (('format_19', 'format_20'), ('format_20', 'format_19'), ('format_19', 'format_20')):
+        for name in pair:
+            encode = format_19_state if name == 'format_19' else solver_resume.prepared_state
+            gc.collect()
+            started, cpu_started = time.perf_counter(), time.process_time()
+            checkpoint = encode(key, prepared)
+            pack_wall, pack_cpu = time.perf_counter() - started, time.process_time() - cpu_started
+            started, cpu_started = time.perf_counter(), time.process_time()
+            encoded = solver_resume.compress_state(checkpoint)
+            compress_wall, compress_cpu = time.perf_counter() - started, time.process_time() - cpu_started
+            if name not in restored:
+                started, cpu_started = time.perf_counter(), time.process_time()
+                restored[name] = solver_resume.restore(solver_resume.decompress_state(encoded), key)
+                restore_wall, restore_cpu = time.perf_counter() - started, time.process_time() - cpu_started
+            else:
+                restore_wall = restore_cpu = None
+            states.append({'format': name, 'pack_wall_seconds': pack_wall, 'pack_cpu_seconds': pack_cpu,
+                           'compress_wall_seconds': compress_wall, 'compress_cpu_seconds': compress_cpu,
+                           'restore_wall_seconds': restore_wall, 'restore_cpu_seconds': restore_cpu,
+                           'compressed_bytes': len(encoded['data'])})
+            del checkpoint, encoded
     request.node.user_properties.append(('generation_checkpoint_packing', json.dumps({
         'people': len(data['people']), 'sessions': len(data['shifts']), 'seed': 7, 'resume_key': key,
         'variables': len(model.proto.variables), 'constraints': len(model.proto.constraints), 'runs': runs,
+        'checkpoints': states,
     })))
-    assert len({run['checkpoint_sha256'] for run in runs}) == 1
+    # Both formats restore the same model and the same preparation, field for field.
+    old, new = restored['format_19'], restored['format_20']
+    assert str(old['model'].proto) == str(new['model'].proto) == state['model']
+    assert old.keys() == new.keys()
+    assert (solver_resume.pack({name: value for name, value in old.items() if name != 'model'})
+            == solver_resume.pack({name: value for name, value in new.items() if name != 'model'}))
+    for name, value in new.items():
+        if isinstance(value, set):
+            # Sets restore in their own iteration order in either format.
+            assert solver_resume.pack(sorted(value)) == solver_resume.pack(sorted(payload[name]))
+        elif name != 'model':
+            assert solver_resume.pack(value) == solver_resume.pack(payload[name]), name
 
 
 @pytest.mark.cpu_budget

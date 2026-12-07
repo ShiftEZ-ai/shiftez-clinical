@@ -1,5 +1,8 @@
 """Truthful exhausted attempts and bounded lease/checkpoint reconstruction work."""
+from collections import defaultdict
 from copy import deepcopy
+import gc
+import json
 import re
 import threading
 
@@ -184,6 +187,156 @@ def test_prepared_roundtrip_preserves_model_expressions_and_legacy_text(compress
     assert list(expression.coeffs) == [2, 1] and expression.offset == 3
     assert solver_resume.restore(state, 'changed-input-or-version') is None
     assert state == original
+
+
+def _json_fields_preparation():
+    model = cp_model.CpModel()
+    x, y = model.new_int_var(0, 3, 'x'), model.new_bool_var('y')
+    model.add(x >= y)
+    model.minimize(x + 2 * y)
+    program = {'prefix_size': 2, 'ops': [[2, 'min', [{'offset': 0, 'terms': [[0, 1]]}, 1]]],
+               'components': {'coverage': [{'offset': 1, 'terms': [[1, -1]]}, 7], 'unused': None},
+               '_transient': object(), '_scoped_cover_key': 'kept'}
+    return model, x, y, {
+        'model': model, 'score_program': program, 'evidence': [{'label': 'عيادة تجريبية', 'scores': [1.5, True, None]}],
+        'context_changed': False, 'vars': [x, y], 'expression': 2 * x + y + 3,
+        'data': {'rows': [{'id': 'a'}], 'mixed': {(1, 'tuple'): {2, 3}}, '_check_budget': object()},
+        'ordered': defaultdict(list, {'a': [1]}), '_cache': {'dropped': object()},
+    }
+
+
+def test_json_only_preparation_fields_skip_per_node_wrappers_and_roundtrip():
+    model, x, y, prepared = _json_fields_preparation()
+    caller = {name: value for name, value in prepared.items() if name not in {'model', 'vars', 'expression'}}
+    before = deepcopy(caller)
+    state = solver_resume.prepared_state('semantic-key', prepared)
+    fields = state['prepared']['mapping']
+    # JSON-only fields become one JSON string, minus transient keys; anything typed keeps pack()'s encoding.
+    assert json.loads(fields['score_program']['json']) == {
+        'prefix_size': 2, 'ops': [[2, 'min', [{'offset': 0, 'terms': [[0, 1]]}, 1]]],
+        'components': {'coverage': [{'offset': 1, 'terms': [[1, -1]]}, 7], 'unused': None},
+        '_scoped_cover_key': 'kept'}
+    assert fields['evidence'] == {'json': '[{"label":"عيادة تجريبية","scores":[1.5,true,null]}]'}
+    assert fields['context_changed'] is False
+    assert fields['data'] == solver_resume.pack(prepared['data'])
+    assert fields['ordered'] == solver_resume.pack(prepared['ordered'])
+    assert fields['vars'] == [{'variable': x.index}, {'variable': y.index}]
+    assert '_cache' not in fields
+    restored = solver_resume.restore(solver_resume.decompress_state(solver_resume.compress_state(state)), 'semantic-key')
+    assert str(restored['model'].proto) == str(model.proto)
+    assert restored['score_program'] == solver_resume.unpack(solver_resume.pack(prepared['score_program']), None)
+    assert restored['evidence'] == prepared['evidence']
+    assert restored['data'] == {'rows': [{'id': 'a'}], 'mixed': {(1, 'tuple'): {2, 3}}}
+    assert restored['ordered'] == {'a': [1]} and restored['context_changed'] is False
+    assert [variable.index for variable in restored['vars']] == [x.index, y.index]
+    # Restoring an uncompressed state twice yields independent data the solver may annotate.
+    first, second = solver_resume.restore(state, 'semantic-key'), solver_resume.restore(state, 'semantic-key')
+    first['evidence'][0]['label'] = 'changed'
+    first['score_program']['_check_budget'] = object()
+    assert second['evidence'] == prepared['evidence'] and '_check_budget' not in second['score_program']
+    json.dumps(state)
+    with pytest.raises(ValueError):
+        solver_resume.restore({**state, 'prepared': {'json': ['not', 'a', 'string']}}, 'semantic-key')
+    # The caller's preparation is read, never rewritten.
+    assert solver_resume.pack(caller) == solver_resume.pack(before)
+    assert '_transient' in prepared['score_program'] and '_check_budget' in prepared['data'] and '_cache' in prepared
+
+
+@pytest.mark.parametrize('compressed', [False, True])
+def test_format_19_checkpoint_restores_the_same_preparation(compressed):
+    model, _, _, prepared = _json_fields_preparation()
+    fields = {name: value for name, value in prepared.items() if name != 'model'}
+    # Format 19 wrapped every node with pack() beside the protobuf text model.
+    legacy = {'key': 'key', 'model': str(model.proto), 'prepared': solver_resume.pack(fields),
+              'hint': [], 'has_solution': False}
+    current = solver_resume.prepared_state('key', prepared)
+    assert current['model'] == legacy['model']
+    if compressed:
+        legacy, current = (solver_resume.decompress_state(solver_resume.compress_state(state)) for state in (legacy, current))
+    old, new = solver_resume.restore(legacy, 'key'), solver_resume.restore(current, 'key')
+    assert str(old['model'].proto) == str(new['model'].proto) == str(model.proto)
+    assert old.keys() == new.keys()
+    assert (solver_resume.pack({name: value for name, value in old.items() if name != 'model'})
+            == solver_resume.pack({name: value for name, value in new.items() if name != 'model'}))
+
+
+def test_checkpoint_pause_restores_the_callers_cycle_collection():
+    model, _, _, prepared = _json_fields_preparation()
+    state = solver_resume.prepared_state('key', prepared)
+    assert gc.isenabled()
+    with pytest.raises(ValueError):
+        solver_resume.restore({**state, 'prepared': {'variable': 999}}, 'key')
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        assert solver_resume.restore(state, 'key') is not None
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def _paused_until(entered, leave):
+    with solver_resume._paused_cycle_collection():
+        entered.set()
+        assert leave.wait(5)
+
+
+@pytest.mark.parametrize('first_out', [0, 1])
+def test_overlapping_checkpoint_pauses_keep_collection_off_until_the_last_exits(first_out):
+    # The worker's check lane decodes while the main thread packs; either may finish first.
+    entered, leave = [threading.Event() for _ in range(2)], [threading.Event() for _ in range(2)]
+    threads = [threading.Thread(target=_paused_until, args=(entered[i], leave[i])) for i in range(2)]
+    assert gc.isenabled()
+    try:
+        for thread, started in zip(threads, entered):
+            thread.start()
+            assert started.wait(5)
+            assert not gc.isenabled()
+        leave[first_out].set()
+        threads[first_out].join(5)
+        assert not threads[first_out].is_alive()
+        assert not gc.isenabled()
+        assert solver_resume._pause_count == 1
+    finally:
+        for event_ in leave:
+            event_.set()
+        for thread in threads:
+            thread.join(5)
+    assert solver_resume._pause_count == 0
+    assert gc.isenabled()
+
+
+def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
+    with solver_resume._paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+            assert solver_resume._pause_count == 2
+            raise RuntimeError('pack failed')
+        assert solver_resume._pause_count == 1
+        assert not gc.isenabled()
+    assert solver_resume._pause_count == 0
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+            raise RuntimeError('pack failed')
+        assert solver_resume._pause_count == 0
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def test_only_compressed_checkpoint_reads_pause_collection(monkeypatch):
+    checked = []
+    def check():
+        checked.append(gc.isenabled())
+    assert solver_resume.decompress_state(None, check=check) is None
+    assert solver_resume.decompress_state({'plain': 1}, check=check) == {'plain': 1}
+    assert checked == [True, True, True]
+    paused, load = [], json.load
+    monkeypatch.setattr(json, 'load', lambda source: paused.append(not gc.isenabled()) or load(source))
+    assert solver_resume.decompress_state(solver_resume.compress_state({'key': 'key'})) == {'key': 'key'}
+    assert paused == [True]
+    assert gc.isenabled()
 
 
 def test_restore_reuses_only_this_models_referenced_variables(monkeypatch):
