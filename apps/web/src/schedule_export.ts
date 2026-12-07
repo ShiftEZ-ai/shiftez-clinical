@@ -6,13 +6,13 @@
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,button,withIcon,select,check,field,notify,showDialog,popover,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
-import {ApiError} from './api.js';
+import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue} from './date_picker.js';
 import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
-import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
@@ -74,6 +74,8 @@ export interface ExportHost{
    *  ones first; `filtered` false holds everyone), whether a view draws People × Days (null: the one on screen), and
    *  whether this role reads leave. */
   groups?:{views:{id:string;name:string;filtered:boolean}[];people:(view_id:string|null)=>boolean;leave:boolean};
+  /** Server-side schedule export (3-sheet .xlsx workbook and grouped CSV via POST /api/schedule/export). */
+  serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
    *  settings it keeps for the session, and the pages or text for settings. Range, Page break, Scale, Colour and saved
    *  presets are not offered. */
@@ -82,6 +84,141 @@ export interface ExportHost{
 }
 /** A host's drawing: the pages to print (`doc`) or the text to save, the summary and the file name. */
 export type Paged={doc?:HTMLElement;text?:string;summary:string;name:string};
+export type ExportFormat=Print['format']|'xlsx';
+export type ScheduleExportGrouping=NonNullable<ScheduleExportInput['grouping']>;
+export type CsvRows='list'|ScheduleExportGrouping;
+export type ServerExportWhat='rota'|'shown'|'mine';
+export type ServerExportRangeMode='rota'|'view'|'dates';
+export interface ServerExportShiftRef{
+  id:string;
+  /** Local date (YYYY-MM-DD) when the session starts, for intersecting Shown here with a chosen sub-range. */
+  day?:string;
+  /** Inclusive local end date (YYYY-MM-DD) of the session, for overnight overlap checks. */
+  endDay?:string;
+}
+export interface ServerExportRota{
+  source:ScheduleExportDraft|ScheduleExportPublished;
+  name:string;
+  /** Inclusive first day of the rota (YYYY-MM-DD). */
+  starts_on:string;
+  /** Exclusive end day of the rota (YYYY-MM-DD): ends_on for drafts, in_force_until for publications. */
+  ends_on:string;
+  draft:boolean;
+}
+export interface ServerExportContext{
+  rota:ServerExportRota|null;
+  unavailableReason?:string;
+  teamRead:boolean;
+  myPersonId:string|null;
+  filteredPersonId?:string|null;
+  filteredPersonName?:string;
+  shownShifts:readonly ServerExportShiftRef[];
+  myShownShifts:readonly ServerExportShiftRef[];
+  screenDays:[string,string];
+  download?:(path:string,options?:BinaryDownloadOptions)=>Promise<BinaryDownloadResult>;
+}
+export interface ServerExportRequestOptions{
+  rota:ServerExportRota;
+  format:'csv'|'xlsx';
+  grouping?:ScheduleExportGrouping;
+  what:ServerExportWhat;
+  rangeMode:ServerExportRangeMode;
+  screenDays?:[string,string];
+  customDates?:[string,string];
+  teamRead:boolean;
+  myPersonId?:string|null;
+  filteredPersonId?:string|null;
+  shownShifts?:readonly (string|ServerExportShiftRef)[];
+  myShownShifts?:readonly (string|ServerExportShiftRef)[];
+}
+export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
+export const WORKBOOK_SHEETS:[ScheduleExportGrouping,string,string][]=[
+  ['day','By day','Chronological by session date and time'],
+  ['person','By person','Grouped by assigned person'],
+  ['service','By service','Grouped by service'],
+];
+const GROUPING_LABELS:Record<ScheduleExportGrouping,string>={day:'By day',person:'By person',service:'By service'};
+const shiftIsoDay=(day:string,delta:number)=>new Date(Date.parse(day+'T12:00:00Z')+delta*864e5).toISOString().slice(0,10);
+/** Convert a generated PublishedScheduleSource (carrying `sequence` and `in_force_until`) into the export source contract. */
+export function publishedExportSource(src:Pick<PublishedScheduleSource,'id'|'sequence'|'in_force_until'>,current=true):ScheduleExportPublished{
+  return {kind:'published',id:src.id,sequence:src.sequence,current,in_force_until:src.in_force_until};
+}
+/** True when the chosen format + CSV row grouping uses POST /api/schedule/export rather than client-side list export. */
+export const isServerScheduleExport=(format:ExportFormat,csvRows:CsvRows):boolean=>format==='xlsx'||(format==='csv'&&csvRows!=='list');
+/** Build the exact POST /api/schedule/export JSON body: omits `grouping` for .xlsx, preserves `sequence` on published
+ *  sources, uses exclusive `range.end`, omits `shift_ids` for whole-rota / my-duties exports, and enforces staff scope. */
+export function buildScheduleExportRequest(opts:ServerExportRequestOptions):ScheduleExportInput{
+  if(opts.format==='csv'&&!opts.grouping)throw new Error('Choose a row grouping for CSV');
+  const body:ScheduleExportInput={source:opts.rota.source,format:opts.format};
+  if(opts.format==='csv'&&opts.grouping)body.grouping=opts.grouping;
+  let range:ScheduleExportRange|undefined;
+  if(opts.rangeMode==='dates'&&opts.customDates){
+    range={start:opts.customDates[0],end:shiftIsoDay(opts.customDates[1],1)};
+  }else if(opts.rangeMode==='view'&&opts.screenDays){
+    const rawStart=opts.screenDays[0],rawEnd=shiftIsoDay(opts.screenDays[1],1);
+    if(rawStart<opts.rota.ends_on&&rawEnd>opts.rota.starts_on){
+      const start=rawStart<opts.rota.starts_on?opts.rota.starts_on:rawStart;
+      const end=rawEnd>opts.rota.ends_on?opts.rota.ends_on:rawEnd;
+      if(start!==opts.rota.starts_on||end!==opts.rota.ends_on)range={start,end};
+    }else{
+      range={start:rawStart,end:rawEnd};
+    }
+  }
+  if(range)body.range=range;
+  if(!opts.teamRead){
+    if(opts.myPersonId)body.person_id=opts.myPersonId;
+  }else if(opts.what==='mine'&&opts.myPersonId){
+    body.person_id=opts.myPersonId;
+  }else if(opts.what==='shown'&&opts.filteredPersonId){
+    body.person_id=opts.filteredPersonId;
+  }
+  if(opts.what==='shown'){
+    const raw=opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]);
+    const ids:string[]=[],seen=new Set<string>();
+    for(const item of raw){
+      const ref:ServerExportShiftRef=typeof item==='string'?{id:item}:item;
+      if(!ref.id||seen.has(ref.id))continue;
+      if(range&&ref.day){
+        const endDay=ref.endDay||ref.day;
+        if(endDay<range.start||ref.day>=range.end)continue;
+      }
+      seen.add(ref.id);ids.push(ref.id);
+    }
+    body.shift_ids=ids;
+  }
+  return body;
+}
+function retryAfterSeconds(details:unknown,nowMs:number):number|null{
+  if(!details||typeof details!=='object')return null;
+  const raw=(details as {retry_after?:unknown;retryAfter?:unknown}).retry_after??(details as {retryAfter?:unknown}).retryAfter;
+  if(raw===undefined||raw===null||raw==='')return null;
+  const asNum=Number(raw);
+  if(Number.isFinite(asNum)&&asNum>0)return Math.ceil(asNum);
+  const parsed=Date.parse(String(raw));
+  if(Number.isFinite(parsed)){const sec=Math.ceil((parsed-nowMs)/1000);return sec>0?sec:null;}
+  return null;
+}
+/** Map POST /api/schedule/export errors (403, 404, 409 STALE_REVISION, 422 EXPORT_LIMIT/EXPORT_RANGE, 429 RATE_LIMITED) to clear dialog messages. */
+export function scheduleExportErrorMessage(error:unknown,nowMs=Date.now()):string{
+  if(error instanceof ApiError){
+    if(error.status===409||error.code==='STALE_REVISION')return 'The rota changed. Reload the schedule and try again.';
+    if(error.code==='EXPORT_LIMIT')return `This download exceeds the limit (${SCHEDULE_EXPORT_MAX_SHIFTS.toLocaleString('en-GB')} sessions or 25,000 rows). Choose a shorter date range or fewer sessions and try again.`;
+    if(error.code==='EXPORT_RANGE')return 'Choose dates within the selected rota.';
+    if(error.status===429||error.code==='RATE_LIMITED'){
+      const sec=retryAfterSeconds(error.details,nowMs);
+      return sec?`Too many downloads right now. Try again in ${plural(sec,'second')}.`:'Too many downloads right now. Try again in a moment.';
+    }
+    if(error.status===403)return error.message||'You do not have permission to download this schedule.';
+    if(error.status===404)return 'This rota or one of its sessions is no longer available. Reload the schedule and try again.';
+    return error.message||'The download failed. Try again.';
+  }
+  return error instanceof Error&&error.message?error.message:'The download failed. Try again.';
+}
+/** Safe fallback filename when a server response has no Content-Disposition filename. */
+export function fallbackScheduleExportFilename(rota:Pick<ServerExportRota,'name'|'draft'|'starts_on'|'ends_on'>,format:'csv'|'xlsx',grouping?:ScheduleExportGrouping):string{
+  const parts=['rota',rota.draft?'draft':'published',rota.name,grouping||'',rota.starts_on,rota.ends_on].filter(Boolean);
+  return fileName(`${parts.join('-')}.${format}`);
+}
 const TOO_LARGE='The image is too large for this browser. Choose a lower image quality or a smaller paper, or save a PDF.';
 
 type Paper=Print['paper'];
@@ -889,6 +1026,13 @@ export function exportDialog(host:ExportHost){
   const opening=paged?kept.last:openingPrint(host.kept,session.last),fresh=!opening;
   let presets:View[]=[],defaults:TableViewDefaults|undefined,presetId=opening?.id||builtIns[0].id;
   let s:Print={...(opening?.print||builtIns[0].print)},sources:ExportSource[]=[],drawn='',serial=0,closed=false;
+  const serverCtx=!paged?host.serverExport:undefined;
+  let exportFormat:ExportFormat=s.format,csvRows:CsvRows='list';
+  const serverMode=()=>!!serverCtx&&isServerScheduleExport(exportFormat,csvRows);
+  let serverWhat:ServerExportWhat=serverCtx?.teamRead?'rota':'mine',serverRange:ServerExportRangeMode='rota';
+  const rotaLastDay=(r:ServerExportRota)=>shiftIsoDay(r.ends_on,-1);
+  let serverDates:[string,string]=serverCtx?.rota?[serverCtx.rota.starts_on,rotaLastDay(serverCtx.rota)]:[...host.days];
+  let serverError='',serverAbort:AbortController|null=null;
   const presetPrint=()=>builtIns.find(b=>b.id===presetId)?.print||normalise(presets.find(v=>v.id===presetId)?.definition.print);
   const presetName=()=>builtIns.find(b=>b.id===presetId)?.name||presets.find(v=>v.id===presetId)?.name||builtIns[0].name;
   // Sets: each view chosen in What (in the order picked) × each date range (Choose dates), else × the one Range.
@@ -896,7 +1040,7 @@ export function exportDialog(host:ExportHost){
   let views=paged?[]:chosen.views.filter(v=>v===null||viewOf(v)),dates=chosen.dates.length?chosen.dates.map(d=>[...d] as [string,string]):[[...host.days] as [string,string]],datesOn=!paged&&chosen.datesOn;
   if(views.length<2)views=[s.view_id];
   // Images for › Each group: a People × Days image of each saved view's group (the view × dates × group sets).
-  const G=host.groups,groupable=()=>!!G&&s.format==='png'&&views.every(id=>G.people(id)),grouped=()=>groupable()&&!!s.groups;
+  const G=host.groups,groupable=()=>!!G&&exportFormat==='png'&&views.every(id=>G.people(id)),grouped=()=>groupable()&&!!s.groups;
   const groupName=(id:string)=>G?.views.find(v=>v.id===id)?.name||'';
   const groupIds=()=>grouped()?s.groups!.view_ids.filter(id=>G!.views.some(v=>v.id===id)):[];
   let keptGroups:NonNullable<Print['groups']>=s.groups||{view_ids:[],everyone_else:false},drawnGroups:ExportGroups|undefined,groupPages:number|null=null,nobody=false;
@@ -918,8 +1062,9 @@ export function exportDialog(host:ExportHost){
     const saved=(e:Event)=>{if(String((e as CustomEvent).detail?.kind).startsWith('table_view.'))void reload().catch(()=>{});};
     if(!paged)window.addEventListener('rota-saved',saved);
     // The Schedule is put back once, as the dialog closes (by any way); a preview still drawing then is dropped.
-    onClose(()=>{closed=true;serial++;window.removeEventListener('rota-saved',saved);host.restore();});
+    onClose(()=>{closed=true;serial++;serverAbort?.abort();serverAbort=null;window.removeEventListener('rota-saved',saved);host.restore();});
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
+    const serverAlert=el('div',{class:'export-server-error',role:'alert',hidden:true});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing
     const summary=el('span',{class:'export-summary',role:'status',id:'export-summary'});
     const go=withIcon(button('Print…',()=>void run(),'primary'),'printer');
@@ -932,7 +1077,7 @@ export function exportDialog(host:ExportHost){
       case 'waiting':return [icon('clock'),'Waiting'];case 'drawing':return [el('span',{class:'spinner','aria-hidden':'true'}),p.page||'Drawing…'];
       case 'ready':return [icon('check'),'Ready'];case 'failed':return [icon('alert'),'Not drawn'];case 'later':return [icon('pause'),'Not started'];default:return [];}};
     function paintSets(){
-      setBox.hidden=sets.length<2;
+      setBox.hidden=serverMode()||sets.length<2;
       setList.replaceChildren(...(setBox.hidden?[]:sets.map((x,i)=>{const d=daysOf(x,i),n=d&&d.asked.length?dayAccount(d.asked,d.shown):null,p=info[i];
         return el('div',{class:'export-set'+(i===at?' on':''),role:'option','aria-selected':String(i===at),tabindex:i===at?0:-1,'data-set':String(i)},
           el('span',{class:'export-set-view'},x.group_name?`${x.group_name} · ${x.name}`:x.name),
@@ -978,9 +1123,15 @@ export function exportDialog(host:ExportHost){
       sync();redrawMenu();});};
 
     // Controls, rebuilt when a preset is chosen (each reads `s` and redraws the preview on change).
-    // A new format changes which settings apply (CSV is data: no paper, look or inclusions), so the form is redrawn.
+    // A new format changes which settings apply (tabular formats have no paper, look or inclusions), so the form is redrawn.
     // A paged host's own formats (Plain words) stay as chosen: stored settings never hold them, so normalise does not know them.
-    const change=(next:Partial<Print>,redraw=true)=>{if(closed||bundling)return;applyDefault=false;const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format){refresh();build();}else sync();if(redraw)void draw();};
+    const change=(next:Partial<Print>,redraw=true)=>{if(closed||bundling)return;applyDefault=false;serverError='';const format=next.format&&next.format!==s.format;s={...normalise({...s,...next}),...(paged?{format:next.format||s.format}:{})};if(format){exportFormat=s.format;refresh();build();}else sync();if(redraw)void draw();};
+    const setExportFormat=(next:ExportFormat)=>{
+      if(closed||bundling||saving||next===exportFormat)return;
+      applyDefault=false;serverError='';exportFormat=next;
+      if(next!=='xlsx')s=normalise({...s,format:next});
+      refresh();build();void draw();
+    };
     // Groups change the sets; more than the download holds is refused, never cut short.
     const setGroups=(g:Print['groups'])=>{
       if(closed||bundling)return;
@@ -1049,36 +1200,145 @@ export function exportDialog(host:ExportHost){
           dates.length>1?iconButton('Remove these dates','trash',()=>{if(closed||bundling)return;applyDefault=false;dates.splice(i,1);refresh();rebuild();void draw();}):'');}),
         withIcon(button('Add dates',()=>{if(closed||bundling)return;applyDefault=false;dates.push(monthAfter(dates.at(-1)![1]));refresh();rebuild();},'secondary small'),'plus')]:[];
       const short=phoneQuery.matches;
+      const tabular=exportFormat==='csv'||exportFormat==='xlsx',serverTabular=serverMode();
+      const formatOpts:[ExportFormat,string][]=serverCtx
+        ?(short?[['print','PDF'],['png','Image'],['csv','CSV'],['xlsx','Excel']]:[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)'],['xlsx','Excel (.xlsx)']])
+        :(short?[['print','PDF'],['png','Image'],['csv','CSV']]:[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)']]);
+      const format=segment('Format',formatOpts,exportFormat,k=>setExportFormat(k as ExportFormat));
+      if(formatOpts.length>3)format[1].classList.add('export-seg-2col');
+      const rowsChoice=serverCtx&&exportFormat==='csv'?segment('Rows',CSV_ROWS,csvRows,k=>{
+        if(closed||bundling||saving)return;
+        serverError='';csvRows=k as CsvRows;refresh();build();void draw();
+      }):[];
+      if(rowsChoice.length)rowsChoice[1].classList.add('export-seg-2col');
+      if(serverTabular){
+        const whatOpts:[ServerExportWhat,string][]=serverCtx!.teamRead
+          ?[['rota','Whole rota'],['shown','Shown here'],...(serverCtx!.myPersonId?[['mine','My duties'] as [ServerExportWhat,string]]:[])]
+          :[['mine','My duties'],['shown','Shown here']];
+        if(!whatOpts.some(([k])=>k===serverWhat))serverWhat=whatOpts[0][0];
+        const whatSeg=segment('What',whatOpts,serverWhat,k=>{
+          if(closed||saving)return;
+          serverError='';serverWhat=k as ServerExportWhat;renderServerPreview();sync();
+        });
+        const rangeSel=select('Range',[{value:'rota',label:'This rota'},{value:'view',label:'As on screen'},{value:'dates',label:'Choose dates'}],serverRange);
+        rangeSel.input.addEventListener('change',()=>{
+          if(closed||saving)return;
+          serverError='';serverRange=rangeSel.input.value as ServerExportRangeMode;
+          rebuild();renderServerPreview();sync();
+        });
+        const dateFields:HTMLElement[]=[];
+        if(serverRange==='dates'){
+          const first=field('First day','date',serverDates[0]),last=field('Last day','date',serverDates[1]);
+          const applyDates=()=>{
+            if(closed||saving)return;
+            const p=dateValue(first.input),q=dateValue(last.input);
+            if(p&&q){
+              if(q<p){last.input.setCustomValidity('Choose a last day on or after the first day.');last.input.reportValidity();}
+              else if(last.input.validationMessage)last.input.setCustomValidity('');
+              serverDates=[p,q];serverError='';renderServerPreview();sync();
+            }
+          };
+          first.input.addEventListener('change',applyDates);last.input.addEventListener('change',applyDates);
+          dateFields.push(el('div',{class:'export-dates-row'},dateRange('Dates',first,last,{maxDays:366})));
+        }
+        form.replaceChildren(section('Content',...format,...rowsChoice,...whatSeg,rangeSel.wrap,...dateFields));
+        sync();return;
+      }
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
       const scale=sel('Scale','scale',SCALES);scale.querySelector('select')!.addEventListener('change',()=>{pct.wrap.hidden=s.scale!=='custom';});
       const includes=INCLUDES.map(([k,label])=>{const c=check(label,s.include.includes(k));
         c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
       const repeat=check('Repeat column headers on every page',s.repeat_headers);repeat.input.addEventListener('change',()=>change({repeat_headers:repeat.input.checked}));
-      const csv=s.format==='csv',people=host.people,each=grouped();
-      const format=seg('Format','format',short?[['print','PDF'],['png','Image'],['csv','CSV']]:[['print','Print / PDF'],['png','Image (PNG)'],['csv','Data (CSV)']]);
+      const people=host.people,each=grouped();
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
       const whatField=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'What'),what.wrap);
       const peopleField=people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'';
-      const pageBreak=csv?'':sel('Page break','page_break',BREAKS);
-      const paper=csv?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
+      const pageBreak=tabular?'':sel('Page break','page_break',BREAKS);
+      const paper=tabular?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
           el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
-          ...(s.format==='png'?[...segment('Image quality',Object.entries(PRINT_IMAGE_DPI),String(dpiOf(s)),k=>change({image_dpi:Number(k) as Print['image_dpi']},false)),pageSlot]:[]));
-      const look=csv?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']]));
-      const include=csv?'':section('Include',el('div',{class:'export-checks'},...includes),repeat.wrap);
-      const preset=el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton);
+          ...(exportFormat==='png'?[...segment('Image quality',Object.entries(PRINT_IMAGE_DPI),String(dpiOf(s)),k=>change({image_dpi:Number(k) as Print['image_dpi']},false)),pageSlot]:[]));
+      const look=tabular?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']]));
+      const include=tabular?'':section('Include',el('div',{class:'export-checks'},...includes),repeat.wrap);
+      const preset=tabular?'':el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton);
       paintGroups();
       // A phone by group: the choices that make the groups first, every other setting in More settings in its usual order.
       if(short&&each)form.replaceChildren(preset,section('Content',...format,...imagesFor,groupBox),
         el('details',{class:'export-more'},el('summary',{},'More settings'),whatField,range.wrap,...rows,peopleField,pageBreak,adjust||'',paper,look,include));
-      else form.replaceChildren(preset,section('Content',...format,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,pageBreak,adjust||''),paper,look,include);
+      else form.replaceChildren(preset,section('Content',...format,...rowsChoice,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,pageBreak,adjust||''),paper,look,include);
       sync();
+    }
+    const serverPayloadNow=():ScheduleExportInput|null=>{
+      if(!serverCtx?.rota||!serverMode())return null;
+      return buildScheduleExportRequest({
+        rota:serverCtx.rota,format:exportFormat==='xlsx'?'xlsx':'csv',
+        grouping:exportFormat==='csv'&&csvRows!=='list'?csvRows:undefined,
+        what:serverWhat,rangeMode:serverRange,screenDays:serverCtx.screenDays,customDates:serverDates,
+        teamRead:serverCtx.teamRead,myPersonId:serverCtx.myPersonId,filteredPersonId:serverCtx.filteredPersonId,
+        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,
+      });
+    };
+    const serverScopeWords=(payload:ScheduleExportInput|null)=>{
+      if(serverWhat==='mine')return 'My duties';
+      if(serverWhat==='shown'){
+        const count=payload?.shift_ids?.length??0;
+        const base=`Shown here (${plural(count,'session')})`;
+        return serverCtx?.teamRead&&serverCtx.filteredPersonId&&serverCtx.filteredPersonName?`${base} · ${serverCtx.filteredPersonName}`:base;
+      }
+      return 'Whole rota';
+    };
+    const serverRangeWords=(rota:ServerExportRota,payload:ScheduleExportInput|null)=>{
+      const start=payload?.range?.start||rota.starts_on,end=payload?.range?.end||rota.ends_on;
+      return start<end?datesLabel(start,shiftIsoDay(end,-1)):`${start} – ${end}`;
+    };
+    const paintServerAlert=()=>{
+      const show=serverMode()&&!!serverError;
+      serverAlert.hidden=!show;
+      if(show)serverAlert.replaceChildren(icon('alert'),el('span',{},serverError));
+      else serverAlert.replaceChildren();
+    };
+    function renderServerPreview(){
+      paintServerAlert();
+      if(!serverCtx?.rota){
+        stage.replaceChildren(emptyLine(serverCtx?.unavailableReason||'No active draft or published rota is in view.',null,'export-wait'));
+        return;
+      }
+      const rota=serverCtx.rota,payload=serverPayloadNow(),isXlsx=exportFormat==='xlsx';
+      const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
+      const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
+      const details=isXlsx
+        ?el('div',{class:'export-tabular-sheets'},
+            el('p',{class:'export-tabular-lead'},'Includes three sheets using the same session and presence data:'),
+            el('ul',{class:'export-tabular-list'},...WORKBOOK_SHEETS.map(([,label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
+        :el('p',{class:'export-tabular-lead'},`UTF-8 CSV (with BOM and CRLF) with one row per presence interval, sorted ${GROUPING_LABELS[csvRows as ScheduleExportGrouping].toLowerCase()}.`);
+      const scopeLine=el('dl',{class:'export-tabular-facts'},
+        el('div',{},el('dt',{},'Rota'),el('dd',{},`${rota.name} (${statusText})`)),
+        el('div',{},el('dt',{},'What'),el('dd',{},serverScopeWords(payload))),
+        el('div',{},el('dt',{},'Dates'),el('dd',{},serverRangeWords(rota,payload))),
+        ...(!serverCtx.teamRead?[el('div',{},el('dt',{},'Access'),el('dd',{},'Includes only your own published duties.'))]:[]));
+      stage.replaceChildren(el('div',{class:'export-tabular-card'},
+        el('div',{class:'export-tabular-head'},el('h4',{class:'export-tabular-title'},heading),
+          el('span',{class:'export-status'+(rota.draft?' draft':'')},statusText)),
+        details,scopeLine));
     }
     /** The preset button (name, and "changed" when the settings differ from it), the action and the summary. */
     function sync(){
       const changed=paged?!samePrint(presetPrint(),s)||presetPrint().format!==s.format:!samePreset(presetPrint(),s);
       presetButton.replaceChildren(el('span',{class:'truncate'},presetName()),changed?el('span',{class:'badge'},'Changed'):'');
       presetButton.setAttribute('aria-label',`Preset: ${presetName()}${changed?', changed':''}`);
+      const serverTabular=serverMode();
+      paintServerAlert();
+      if(serverTabular){
+        if(!saving)go.lastChild!.textContent=exportFormat==='xlsx'?'Save Excel (.xlsx)':'Save CSV';
+        pageSlot.hidden=true;groupSlot.hidden=true;setBox.hidden=true;able();
+        if(saving)return;
+        if(serverError){summary.textContent=serverError;return;}
+        if(!serverCtx?.rota){summary.textContent=serverCtx?.unavailableReason||'No active draft or published rota is in view.';return;}
+        const payload=serverPayloadNow();
+        const lead=exportFormat==='xlsx'?'3 sheets (By day, By person, By service)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
+        summary.textContent=[lead,serverScopeWords(payload),serverRangeWords(serverCtx.rota,payload)].join(' · ');
+        return;
+      }
       const many=sets.length>1,short=phoneQuery.matches,each=grouped();
       if(!saving)go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='text'?'Save TXT':'Save CSV';
       kept.last={id:presetId,print:s};
@@ -1109,7 +1369,15 @@ export function exportDialog(host:ExportHost){
       f.input.addEventListener('change',()=>{pick=f.input.value==='all'?'all':Number(f.input.value);sync();});pageSlot.replaceChildren(f.wrap);};
     // Save is offered when the preview is drawn and no save is running (a preview finishing mid-save never re-offers it).
     // bundling: a save of several sets draws each set itself, so the preview does not draw meanwhile.
-    let ready=false,saving=false,bundling=false;const able=()=>{const none=grouped()&&(nobody||!sets.some(x=>x.group));
+    let ready=false,saving=false,bundling=false;const able=()=>{
+      if(serverMode()){
+        const badDates=serverRange==='dates'&&(!serverDates[0]||!serverDates[1]||serverDates[0]>serverDates[1]);
+        const unavailable=!serverCtx?.rota||badDates;
+        go.disabled=saving||unavailable;
+        if(unavailable)go.setAttribute('aria-describedby',summary.id);else go.removeAttribute('aria-describedby');
+        return;
+      }
+      const none=grouped()&&(nobody||!sets.some(x=>x.group));
       go.disabled=saving||!ready||sets.length>MAX_SETS||none;if(none)go.setAttribute('aria-describedby',summary.id);else go.removeAttribute('aria-describedby');};
     // Each group: one page at a time, chosen by group and page ("Group · page 1 of 2").
     const groupSlot=el('div',{class:'export-page-pick export-group-pick'});groupSlot.hidden=true;
@@ -1145,6 +1413,7 @@ export function exportDialog(host:ExportHost){
     };
     async function draw(){
       if(closed||bundling)return;
+      if(serverMode()){serial++;ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
       if(paged){const mine=++serial;ready=false;able();
         try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
@@ -1280,8 +1549,35 @@ export function exportDialog(host:ExportHost){
         if(!closed){for(const c of locked)c.disabled=false;const syncMenu=pendingPresets;pendingPresets=false;build();paintSets();if(syncMenu)redrawMenu();drawn='';void draw();}
       }
     };
+    const runServerExport=async()=>{
+      const payload=serverPayloadNow();
+      if(!payload||!serverCtx?.rota)return;
+      const rota=serverCtx.rota;
+      serverError='';paintServerAlert();
+      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
+      for(const c of locked)c.disabled=true;
+      const abort=new AbortController();serverAbort=abort;
+      go.lastChild!.textContent='Saving…';
+      summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},payload.format==='xlsx'?'Preparing Excel (.xlsx)…':'Preparing CSV…'));
+      try{
+        const downloader=serverCtx.download||downloadBlob;
+        const result=await downloader(SCHEDULE_EXPORT_PATH,{method:'POST',body:payload,signal:abort.signal});
+        if(closed)return;
+        download(result.blob,result.filename||fallbackScheduleExportFilename(rota,payload.format,payload.grouping??undefined));
+        close();
+      }catch(error){
+        if(closed||sessionChanged(error))return;
+        serverError=scheduleExportErrorMessage(error);
+        renderServerPreview();
+      }finally{
+        if(serverAbort===abort)serverAbort=null;
+        saving=false;
+        if(!closed){for(const c of locked)c.disabled=false;able();sync();}
+      }
+    };
     const run=async()=>{
       if(saving||go.disabled)return;saving=true;applyDefault=false;able();
+      if(serverMode()){await runServerExport();return;}
       // Each group always saves one ZIP, even of one group.
       if(sets.length>1||grouped()){await bundle();return;}
       const print={...s},from=sources,page=pick,count=pages;
@@ -1330,7 +1626,7 @@ export function exportDialog(host:ExportHost){
       }catch(error){if(!closed)notify((error as Error).message,'error',undefined,error);}
       finally{saving=false;if(!closed){const syncMenu=pendingPresets;pendingPresets=false;able();sync();if(syncMenu)redrawMenu();}}
     };
-    body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
+    body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},serverAlert,setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
       host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());

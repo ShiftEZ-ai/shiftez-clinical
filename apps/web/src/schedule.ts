@@ -7,7 +7,7 @@ import {get,keptRead,pageReadSignal,request} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
-import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type ScheduleWindow} from './generated.js';
+import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
 import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
@@ -257,7 +257,8 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
-type Source={id:string;kind:'published'|'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:string|null;checked:boolean};
+type DraftScheduleSource={id:string;kind:'draft';workspace_id:string;name:string;status:string;starts_on:string;ends_on:string;in_force_until:null;sequence:null;checked:boolean};
+type Source=PublishedScheduleSource|DraftScheduleSource;
 // `open`: sessions with a gap (legacy); `places_open`: open places, the rota summary's unit that the labels say.
 // A session short of a skill (not of people) has a gap but no open place: then the sessions are said.
 const placesOf=(e:{open:number;places_open?:number})=>e.places_open?plural(e.places_open,'open place'):plural(e.open,'session')+' short';
@@ -272,6 +273,8 @@ export interface CalendarOptions{
   read?:(path:string)=>Promise<unknown>;
   /** false: check facts are withheld from this reader (/api/schedule/days staff view). */
   checks?:boolean;
+  /** Reports published sources loaded by `/api/schedule/days` (carrying `sequence` and `in_force_until`). */
+  onSources?:(sources:PublishedScheduleSource[])=>void;
 }
 const MONTHS=Array.from({length:12},(_,i)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(Date.UTC(2026,i,15))));
 /** Draws Year or Month; resolves with the number of days that need attention (for the footer). */
@@ -280,6 +283,7 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
   const first=o.view==='year'?o.anchor.slice(0,4)+'-01-01':weekOf(monthStart(o.anchor),ws);
   const end=o.view==='year'?`${Number(o.anchor.slice(0,4))+1}-01-01`:addDays(first,42);
   const path=`/api/schedule/days?start=${first}&end=${end}`,data=await (o.read?o.read(path):get(path)) as Days;
+  o.onSources?.(data.sources.filter((s):s is PublishedScheduleSource=>s.kind==='published'));
   const sources=new Map(data.sources.map(s=>[s.id,s]));
   const shown=(e:DayEntry)=>{const s=sources.get(e.source);return !!s&&(s.kind==='published'||o.drafts.includes(s.id));};
   const entriesOf=(day:string)=>(data.days[day]||[]).filter(shown);

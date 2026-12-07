@@ -400,16 +400,6 @@
     "blocker": false
   },
   {
-    "nodeid": "tests/test_browser_be18_check.py::test_a_take_over_that_fails_too_says_the_check_has_not_started",
-    "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 967,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
     "nodeid": "tests/test_browser_bidi_names.py::test_mixed_script_names_keep_render_order_and_raw_values",
     "reason": "unstable: Different measured outcomes between replicas in run 44114266718, attempt 1.",
     "owner": "maintainers",
@@ -456,16 +446,6 @@
     "added": "2026-11-19",
     "expires": "2026-12-17",
     "issue": 959,
-    "milestone": "v0.2.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_edit_delta.py::test_an_edit_and_its_undo_redraw_from_the_delta_without_reading_the_rota",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 832,
     "milestone": "v0.2.0",
     "blocker": false
   },
@@ -577,16 +557,6 @@
     "expires": "2026-12-17",
     "issue": 89,
     "milestone": "v0.1.0",
-    "blocker": false
-  },
-  {
-    "nodeid": "tests/test_browser_loading.py::test_schedule_forward_action_applies_in_place_with_two_requests[case-kjikidfnckdbaocffgpkkajibcfedbkmkipgbjdabafmmajfckdjkiikbgiicfgp]",
-    "reason": "baseline: Measured assertion failure in both replicas of run 44114266718, attempt 1.",
-    "owner": "maintainers",
-    "added": "2026-11-19",
-    "expires": "2026-12-10",
-    "issue": 952,
-    "milestone": "v0.2.0",
     "blocker": false
   },
   {
