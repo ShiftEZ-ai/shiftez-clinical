@@ -458,6 +458,12 @@ def test_month_navigation_keeps_two_month_grid_reachable_by_tab_and_announces_ch
     context, page, dialog = open_new_draft(browser, live_server, {'width': 1440, 'height': 900})
     try:
         first, last = dialog.get_by_label('First day', exact=True), dialog.get_by_label('Last day', exact=True)
+        # New rota now starts after the latest rota (#2960), which moves with the seed: fix the dates the grid opens on.
+        first.fill('27 Sep 2026')
+        last.fill('3 Oct 2026')
+        dialog.get_by_label('Rota name', exact=True).click()
+        expect(first).to_have_value('Sun 27 Sep 2026')
+        expect(last).to_have_value('Sat 3 Oct 2026')
         pop = calendar(page, dialog)
         expect(pop.locator('table')).to_have_count(2)
         expect(pop.locator('caption')).to_have_text(['September 2026', 'October 2026'])
