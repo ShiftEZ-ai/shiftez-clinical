@@ -76,18 +76,20 @@ def fresh_golden_harness(tmp_path, database_template):
 
 
 def ensure_compiled_scenario(cache_dir, spec, database_template):
-    """Compile a golden scenario once per pytest session and persist its SQLite DB + receipt atomically."""
+    """Compile a golden scenario once per pytest session and persist its SQLite DB, receipt, and seed atomically."""
     scenario_id = spec["id"]
     cache_dir = Path(cache_dir)
     db_path = cache_dir / f"{scenario_id}.db"
     meta_path = cache_dir / f"{scenario_id}.json"
 
     if db_path.is_file() and meta_path.is_file():
-        return db_path, json.loads(meta_path.read_text(encoding="utf-8"))
+        cached = json.loads(meta_path.read_text(encoding="utf-8"))
+        return db_path, cached["compiled"], cached["seed"]
 
     with _scenario_lock(cache_dir / f"{scenario_id}.lock"):
         if db_path.is_file() and meta_path.is_file():
-            return db_path, json.loads(meta_path.read_text(encoding="utf-8"))
+            cached = json.loads(meta_path.read_text(encoding="utf-8"))
+            return db_path, cached["compiled"], cached["seed"]
 
         pid = os.getpid()
         build_dir = cache_dir / f".build-{scenario_id}-{pid}"
@@ -111,10 +113,10 @@ def ensure_compiled_scenario(cache_dir, spec, database_template):
             harness.clients.clear()
             harness.app.state.engine.dispose()
             _backup_sqlite(work_db, db_tmp)
-            meta_tmp.write_text(json.dumps(compiled), encoding="utf-8")
+            meta_tmp.write_text(json.dumps({"compiled": compiled, "seed": seed}), encoding="utf-8")
             os.replace(db_tmp, db_path)
             os.replace(meta_tmp, meta_path)
-            return db_path, compiled
+            return db_path, compiled, seed
         finally:
             for client in harness.clients.values():
                 client.close()
@@ -131,8 +133,7 @@ def ensure_compiled_scenario(cache_dir, spec, database_template):
 @contextmanager
 def compiled_golden_harness(tmp_path_factory, database_template, spec):
     """Restore a private SQLite copy of the compiled golden scenario and yield (harness, compiled_receipt)."""
-    db_path, compiled = ensure_compiled_scenario(cache_root(tmp_path_factory), spec, database_template)
-    _, seed = database_template
+    db_path, compiled, seed = ensure_compiled_scenario(cache_root(tmp_path_factory), spec, database_template)
     work_dir = tmp_path_factory.mktemp("golden-" + spec["id"])
     private_db = work_dir / "test.db"
     _backup_sqlite(db_path, private_db)
