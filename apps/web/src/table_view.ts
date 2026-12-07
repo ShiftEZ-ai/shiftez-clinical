@@ -1,4 +1,4 @@
-import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,unavailableNote,departmentToday,plural,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -112,6 +112,8 @@ export interface TableSpec<T>{
   rowButtons?:(row:T)=>Child[];
   /** A row clicked (or ↑ ↓ in its side panel): `position` is where it is among the rows shown, in the order drawn. */
   onOpen?:(row:T,position?:PanelPosition)=>void;
+  /** Concise accessible name for a focusable clickable card (`role="button"`). Defaults to "Open <card title>". */
+  openLabel?:(row:T)=>string;
   /** A stored number to display while panel navigation follows the table order. */
   panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
@@ -961,6 +963,8 @@ export function openTableState(id:string,state:{filters?:Record<string,string[]>
  *  drawn, they wait for that draw, so its other defaults (sort) stay. */
 export type TableColumns={hidden:string[];order:string[];wrap:string[];widths?:Record<string,number>};
 const pendingColumns=new Map<string,TableColumns>();
+/** Saved views control focus carried across a full table rebuild triggered by "Open <view>" after a Retry. */
+const pendingSavedFocus=new Map<string,{hash:string;session:number}>();
 // Widths by key name: a saved definition comes back from the server with its keys reordered.
 const columnsOf=(id:string,c:Partial<TableColumns>|undefined):TableColumns=>{const w=viewWidths(id,c?.widths);
   return {hidden:[...c?.hidden||[]],order:[...c?.order||[]],wrap:[...c?.wrap||[]],...(w?{widths:Object.fromEntries(Object.entries(w).sort(([a],[b])=>a<b?-1:1))}:{})};};
@@ -969,7 +973,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
@@ -1348,7 +1352,11 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Only a control inside the row keeps the click; a table placed inside <details> (a collapsible section) still opens rows.
     const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(!inner||!node.contains(inner))openRow(r);});
     // A card opens from the keyboard too, and is where focus returns when its panel closes.
-    if(node.tagName==='ARTICLE'){node.tabIndex=0;node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
+    if(node.tagName==='ARTICLE'){node.tabIndex=0;node.setAttribute('role','button');
+      const titleText=(node.querySelector('.dt-card-title')?.textContent||'').replace(/\s+/g,' ').trim()||spec.noun[0];
+      const label=(spec.openLabel?.(r)||`Open ${titleText}`).trim();
+      if(label)node.setAttribute('aria-label',label);
+      node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
   const actionsOf=(r:T)=>[...(spec.rowButtons?.(r)||[]),moreMenu(r)];
   // Grouped by a column whose cells are only the group's name as plain text: the group header already says it, so the
   // column is not repeated (AC-02). Badges (a tone, a tooltip), richer cells and the first column stay.
@@ -1546,7 +1554,8 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(c.key===group&&said!==null&&list(c.facet?.(r)).includes(said.trim()))return [];
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
-        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
+        const emptyNode=val instanceof Element&&!said?.trim()&&!val.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]');
+        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()||emptyNode?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
       buttons.length?el('div',{class:'dt-card-actions'},...buttons):null),r);
   }
   // A group's heading counts, and its box selects, the whole group on every page, not only the rows on this page.
@@ -1621,7 +1630,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const {layout,groupKey}=layoutNow();
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
-    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;
+    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;
     v.scroll={scope,left,top:keepTop?top:0};
     // shortcut: a calendar shows every matching row (no pages), so a group is never split across pages; page it when
     // one list's calendar outgrows a few hundred rows.
@@ -1729,6 +1738,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],
       page:0,viewId:id,chosen:!!id});
     save(stateId,v);if(bar.search)bar.search.value=v.q;presetOn()?.onApply?.();if(!took)draw();  // a list that reads its rows for the day draws once they are read
+    return took;
   }
   tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));
   // A list draws once with the view it opens on (issue 2414): drawn first and again on the views' arrival, a dated view
@@ -1745,14 +1755,17 @@ export function dataTable<T>(spec:TableSpec<T>){
   const retryViews=async()=>{
     let outcome:ReadOutcome<SavedView<Definition>[]>;
     try{outcome=await readViews<Definition>(spec.id,saved);}catch(err){if(sessionChanged(err))return;throw err;}
+    if(!alive(root))return;
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar.sync();return;}
     viewsError=null;saved=outcome.data;
     const n=missedNotice;missedNotice=null;
-    if(n&&n.isConnected){
+    if(n&&alive(n)){
       const had=n.contains(document.activeElement);
       const d=defaultView(spec.id,saved),back=d!==undefined?d:saved.find(x=>x.id===v.viewId);let next:HTMLElement|null|undefined;
-      if(back){const b=note('Saved views are back.','info');next=button('Open '+back.name,()=>{const mine=b.contains(document.activeElement);b.remove();apply(back.definition,back.id);
-        if(mine&&document.activeElement===document.body)savedControl()?.focus({preventScroll:true});},'secondary small');b.append(' ',next);n.replaceWith(b);}
+      if(back){const b=note('Saved views are back.','info');next=button('Open '+back.name,()=>{const mine=b.contains(document.activeElement);b.remove();
+        if(mine)pendingSavedFocus.set(stateId,{hash:location.hash,session:sessionKey()});
+        const rebuilt=apply(back.definition,back.id);
+        if(!rebuilt){pendingSavedFocus.delete(stateId);if(mine&&document.activeElement===document.body)savedControl()?.focus({preventScroll:true});}},'secondary small');b.append(' ',next);n.replaceWith(b);}
       else{n.remove();next=savedControl();}
       if(had&&document.activeElement===document.body)next?.focus({preventScroll:true});
     }
@@ -1767,6 +1780,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   let stilled:(HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement)[]=[];
   const still=(on:boolean)=>{if(on){stilled=[...bar.root.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('button,input,select,textarea')].filter(c=>!c.disabled);for(const c of stilled)c.disabled=true;}
     else{for(const c of stilled)c.disabled=false;stilled=[];}};
+  const endWait=()=>{if(!waiting)return false;waiting=false;still(false);body.querySelector(':scope>.loading')?.removeAttribute('aria-busy');unsay(WAIT_WORDS.savedViews);return true;};
   let waiting=own&&!missed&&(!!v.viewId&&!v.hydrated||!preset&&!givenDay&&awaitsViews(spec.id,v));const ready=own&&(waiting||!openedLists.has(spec.id))?viewsIn(spec.id):undefined;
   if(ready){waiting=false;saved=ready;reportedSearch=searchKey();const open=opening(spec.id,ready,v,!!preset||givenDay);openedLists.add(spec.id);
     if(open!==undefined&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;const d=open?open.definition:defaultDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
@@ -1774,8 +1788,13 @@ export function dataTable<T>(spec:TableSpec<T>){
       else if(open){if(!v.q&&!normalSearch(v.search_options)){v.q=open.definition.q||'';v.search_options=normalSearch(open.definition.search_options);}
         if(!givenDay)v.as_of=open.definition.as_of||'';if(bar.search)bar.search.value=v.q;}
       v.hydrated=true;presetOn()?.onApply?.();draw();}}
-  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));}
+  else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));
+    whenPageMounts(root,()=>{if(!waiting||!alive(root))return;const sk=body.querySelector<HTMLElement>(':scope>.loading');if(sk&&!sk.classList.contains('sk-wait'))say(WAIT_WORDS.savedViews);});}
   else{if(missed)viewsMissed(viewsError);presetOn()?.onApply?.();draw();}
+  const savedFocus=pendingSavedFocus.get(stateId);
+  if(savedFocus){pendingSavedFocus.delete(stateId);
+    if(savedFocus.session===sessionKey()&&savedFocus.hash===location.hash)
+      whenPageMounts(root,()=>{if(!document.activeElement||document.activeElement===document.body)savedControl()?.focus({preventScroll:true});});}
   // Saved views come from the server; a list with no named view to take works at once and picks them up when they arrive.
   // The rows do not depend on them: only the toolbar updates, unless the remembered view no longer exists (then the
   // table redraws with its defaults). Redrawing every row here replaced what the person was reading or about to click.
@@ -1783,13 +1802,14 @@ export function dataTable<T>(spec:TableSpec<T>){
   // The view state is shared by every table of this list: an earlier render (replaced before the views arrived) may have
   // taken the search already, so this table compares with the search it last reported, not with an empty `v.q`.
   if(own&&!missed)void readViews<Definition>(spec.id,saved).then(outcome=>{
+    if(!alive(root))return;
     if(outcome.status==='unavailable'){
       viewsError=outcome.error;
-      if(waiting){waiting=false;still(false);viewsMissed(outcome.error);draw();}
+      if(endWait()){viewsMissed(outcome.error);draw();}
       else bar.sync();
       return;
     }
-    viewsError=null;saved=outcome.data;const was=waiting;if(was){waiting=false;still(false);}
+    viewsError=null;saved=outcome.data;const was=endWait();
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
     if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
