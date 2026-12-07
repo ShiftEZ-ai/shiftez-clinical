@@ -1188,6 +1188,10 @@ class GenerationFinishChanged(Exception):
     """Reacquire completion inputs outside the writer."""
 
 
+class GenerationSearchCloseTimedOut(Exception):
+    """Leave the attempt for lease recovery when Add time cannot be reconciled."""
+
+
 def generation_finish_row(db, claim, *, expected_version=None):
     final = expected_version is not None
     postgres = db.get_bind().dialect.name == 'postgresql'
@@ -2215,26 +2219,37 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             with control_lock:
                 return dict(search_controls)
         def close_search(extension_after, search_seconds):
-            nonlocal lease_deadline, search_controls
-            # Keep an older heartbeat from replacing the controls returned by the closing write.
-            with checkpoint_write_lock:
-                with progress_lock:
-                    current_progress = {**elapsed_progress(progress, time.monotonic() - progress_reported_at),
-                                        'search_elapsed_seconds': search_seconds}
-                renewed_at = time.monotonic()
+            nonlocal lease_deadline, progress, search_controls
+            # Use the lease at entry so heartbeat renewals cannot prolong closing retries indefinitely.
+            deadline = lease_deadline
+            delay = .1
+            with progress_lock:
+                progress = {**progress, 'search_elapsed_seconds': search_seconds}
+            while not stopped.is_set() and time.monotonic() < deadline:
                 try:
-                    controls = retry_write(engine, lambda db: close_generation_search(
-                        db, claim, current_progress, extension_after), deadline=lease_deadline, serialize=False)
+                    # Keep an older heartbeat from replacing controls returned by the closing write.
+                    with checkpoint_write_lock:
+                        with progress_lock:
+                            current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
+                        renewed_at = time.monotonic()
+                        controls = retry_write(engine, lambda db: close_generation_search(
+                            db, claim, current_progress, extension_after), deadline=deadline, serialize=False,
+                            context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'search_close'})
+                        if controls is None:
+                            stopped.set()
+                        else:
+                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            with control_lock:
+                                search_controls = controls
+                        return
                 except (DatabaseWriteTimeout, OperationalError) as exc:
                     log.warning('job_search_close_deferred', extra={'job_id': claim['id'],
                                 'error_code': type(exc).__name__})
-                    return
-                if controls is None:
-                    stopped.set()
-                else:
-                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                    with control_lock:
-                        search_controls = controls
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        stopped.wait(min(delay, remaining))
+                        delay = min(delay * 2, heartbeat_seconds)
+            raise GenerationSearchCloseTimedOut()
         def renew(db, snapshot, current_progress):
             alive = heartbeat_job(db, claim, current_progress)
             if alive and snapshot is not None:
@@ -2288,6 +2303,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         monitor = threading.Thread(target=maintain_lease, daemon=True)
         monitor.start()
         solver_started = solver_finished = None
+        defer_finish = False
         try:
             if error is not None:
                 pass  # A preparation refusal must reach the job receipt without running the solver.
@@ -2519,6 +2535,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     read.clear()  # Keep only the window, not the whole snapshot, through the finish.
                     claim['check_stamp'] = (since, preparation_stamp(db, workspace),
                                             selection and (selection['start'], selection['end']))
+        except GenerationSearchCloseTimedOut:
+            # The next owner will read the durable allowance before attempting search again.
+            defer_finish = True
         except Exception as exc:
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
@@ -2576,6 +2595,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return stored
 
         try:
+            if defer_finish:
+                return True
             if claim['kind'] == 'feasibility' and result is not None and not error:
                 from apps.api.serialization import job_read_metadata, job_result_projection
                 feasibility_projection = (job_read_metadata(claim['input'], result),

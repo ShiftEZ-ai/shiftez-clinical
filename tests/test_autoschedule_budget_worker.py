@@ -336,22 +336,41 @@ def assert_add_time_exhaustion_order(budget_h, monkeypatch, extension_first, exi
 
 
 def test_search_close_write_timeout_keeps_the_job_result(h, monkeypatch, caplog):
+    _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, extend=False)
+
+
+def test_search_close_write_timeout_keeps_the_job_result_after_extension(h, monkeypatch, caplog):
+    _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, extend=True)
+
+
+def _assert_search_close_write_timeout_keeps_job_result(h, monkeypatch, caplog, *, extend):
     job_id = unscoped_generation_job(h)
     write = worker.retry_write
+    close = worker.close_generation_search
     write_options = threading.local()
     serialized_close = []
 
     def record_write(engine, operation, *args, **kwargs):
         write_options.serialize = kwargs.get('serialize', True)
-        return write(engine, operation, *args, **kwargs)
+        try:
+            return write(engine, operation, *args, **kwargs)
+        except DatabaseWriteTimeout:
+            if extend and serialized_close == [False]:
+                reply = h.command('coordinator', 'job.add_time', {'minutes': 1, 'reason': 'Allow more search'}, job_id)
+                assert reply['job']['search_control']['minutes'] == 6
+            raise
 
     def time_out(db, claim, progress, extension_after):
         serialized_close.append(write_options.serialize)
-        raise DatabaseWriteTimeout()
+        if len(serialized_close) == 1:
+            raise DatabaseWriteTimeout()
+        return close(db, claim, progress, extension_after)
 
     def solve(snapshot, *, close_search, search_control, **kwargs):
         close_search(300, 300)
-        assert search_control()['minutes'] == 5
+        assert search_control()['minutes'] == (6 if extend else 5)
+        if extend:
+            close_search(360, 360)
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
 
     monkeypatch.setattr(worker, 'retry_write', record_write)
@@ -359,10 +378,65 @@ def test_search_close_write_timeout_keeps_the_job_result(h, monkeypatch, caplog)
     monkeypatch.setattr(cp_sat, 'generate', solve)
     engine = h.app.state.engine
     assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
-    assert serialized_close == [False] and 'job_search_close_deferred' in caplog.text
+    assert serialized_close == [False] * (3 if extend else 2)
+    assert 'job_search_close_deferred' in caplog.text
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.result['status'] == 'needs_more_time'
+        assert row.search_control['spent_seconds'] == (360 if extend else 300)
+
+
+def test_search_close_with_expired_lease_leaves_added_time_for_recovery(h, monkeypatch):
+    job_id = unscoped_generation_job(h)
+    engine = h.app.state.engine
+    settings = replace(h.settings, generation_engine='cp_sat')
+    write, close = worker.retry_write, worker.close_generation_search
+    time = worker.time
+    offset, returned, timed_out = [0], [], []
+
+    def record_write(engine, operation, *args, **kwargs):
+        try:
+            return write(engine, operation, *args, **kwargs)
+        except DatabaseWriteTimeout:
+            reply = h.command('coordinator', 'job.add_time', {'minutes': 1, 'reason': 'Allow more search'}, job_id)
+            assert reply['job']['search_control']['minutes'] == 6
+            offset[0] += JOB_LEASE_SECONDS
+            raise
+
+    def time_out(db, claim, progress, extension_after):
+        timed_out.append(True)
+        raise DatabaseWriteTimeout()
+
+    def interrupted(snapshot, *, progress, close_search, **kwargs):
+        progress({'stage': 'finding', 'search_elapsed_seconds': 300})
+        close_search(300, 300)
+        returned.append(True)
+        return {'status': 'needs_more_time', 'additions': [], 'removals': []}
+
+    def resume(snapshot, *, close_search, search_control, **kwargs):
+        assert search_control()['minutes'] == 6
+        close_search(360, 360)
+        return {'status': 'needs_more_time', 'additions': [], 'removals': []}
+
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0]))
+    monkeypatch.setattr(worker, 'retry_write', record_write)
+    monkeypatch.setattr(worker, 'close_generation_search', time_out)
+    monkeypatch.setattr(cp_sat, 'generate', interrupted)
+    assert worker.process_one(engine, settings=settings)
+    assert timed_out == [True] and returned == []
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.result is None and row.search_control['minutes'] == 6
+
+    monkeypatch.setattr(worker, 'time', time)
+    monkeypatch.setattr(worker, 'retry_write', write)
+    monkeypatch.setattr(worker, 'close_generation_search', close)
+    monkeypatch.setattr(cp_sat, 'generate', resume)
+    assert worker.process_one(engine, settings=settings, recover_owned=True)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.attempts == 2
+        assert row.search_control['minutes'] == 6 and row.search_control['spent_seconds'] == 360
 
 
 @pytest.mark.postgres
