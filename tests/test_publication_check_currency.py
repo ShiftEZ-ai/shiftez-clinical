@@ -490,3 +490,40 @@ def test_stored_quota_reach_reads_the_evaluated_period_without_changing_it():
         before = copy.deepcopy(definition)
         assert stored_quota_reach_days(definition) == days, definition
         assert definition == before
+
+
+@pytest.mark.parametrize('database', DATABASES)
+@pytest.mark.parametrize('wide', ['block', 'window'])
+def test_a_converted_quota_line_stored_past_its_bounds_never_checks_a_reader(database, request, wide):
+    """A converted quota with a person row is read through its bound catalogue line. Stored past the authoring bound,
+    the line was read as a 517-day block or a 500-day window: a reader rota 457 days before a later one captured it and
+    its check stayed current, beyond the 366 days isolation reaches. The line is refused instead of read."""
+    from tests.test_rule_catalogue_v2_api import proposed
+    h = request.getfixturevalue(database)
+    shape = {'window_days': 28, 'repeat': True} if wide == 'window' else {}
+    proposal = h.command('coordinator', 'policy.create', {'name': 'Synthetic quota', 'owner': 'Test policy owner',
+        'source': 'Constructed fixture', 'starts_on': '2020-01-01', 'definition': {
+            'rule': quota_rule(amount=1, **shape), 'scope': {}, 'severity': 'mandatory', 'exception_allowed': False,
+            'per_person': [{'person_id': h.seed['people'][0], 'amount': 1}]}})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'}, proposal['id'], proposal['revision'])
+    change = proposed(h)
+    h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'}, change['id'], change['revision'])
+    later = month(h, 'Later month', '2028-02-01', '2028-03-01', '2028-02-09')
+    later = h.lifecycle(h.lifecycle(later, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    table = m.Policy.__table__
+    with transaction(h.app.state.engine, write=True) as db:
+        [(ident, definition)] = db.execute(select(table.c.id, table.c.definition).where(
+            table.c.status == 'active', table.c.definition['rule']['id'].as_string() == 'workload_limit')).all()
+        definition['rule']['lines'][0]['settings']['block_quota'].update(
+            WIDE if wide == 'block' else {'window_days': 500})
+        db.execute(update(table).where(table.c.id == ident).values(definition=definition))
+    revision = input_revision(h)
+
+    refused = h.command('coordinator', 'workspace.create', {'name': 'First month', 'starts_on': '2026-10-01',
+                                                            'ends_on': '2026-11-01', 'base_publication_id': None}, status=422)
+
+    assert refused['error']['code'] == 'SCHEMA_INVALID' and '366' in refused['error']['details'][0]['message']
+    rows = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+    assert 'First month' not in {row['name'] for row in rows}
+    assert h.lifecycle(later, 'publish', status=422)['error']['code'] == 'SCHEMA_INVALID'
+    assert input_revision(h) == revision
