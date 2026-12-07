@@ -14,6 +14,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.logging_setup import JsonFormatter
 from packages.contracts.schemas import AuthSettings
+from .clock_support import freeze_clock
 from .test_signin_oidc import isolated_keys, provider, signing_material  # noqa: F401  shared synthetic IdP fixtures
 
 SENSITIVE = "synthetic-provider-detail-and-token-do-not-disclose"
@@ -228,6 +229,29 @@ def test_denied_callback_does_not_cancel_other_flows_or_destroy_an_existing_sess
         assert not other.used
     replay = client.get("/auth/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False)
     assert replay.status_code == 303 and replay.headers["location"] == "/?signin_error=expired"
+
+
+def test_rate_limited_callback_can_resume_the_same_flow_in_the_next_window(h, callback, monkeypatch):
+    client, state = callback
+    moment = freeze_clock(monkeypatch)
+    object.__setattr__(h.settings, "password_login_address_limit", 1)
+    object.__setattr__(h.settings, "password_login_window_seconds", 60)
+    monkeypatch.setattr(oidc, "exchange", lambda *args: ({"sub": "hospital-subject"}, None))
+    with TestClient(h.app, base_url=h.settings.public_origin) as same_peer:
+        expired = same_peer.get("/auth/callback", follow_redirects=False)
+        assert expired.headers["location"] == "/?signin_error=expired"
+
+    params = {"state": state, "code": "synthetic-code"}
+    blocked = client.get("/auth/callback", params=params, follow_redirects=False)
+    assert blocked.status_code == 429
+    assert "location" not in blocked.headers and "set-cookie" not in blocked.headers
+    assert not client.cookies.get("rota_session")
+
+    freeze_clock(monkeypatch, moment + timedelta(seconds=60))
+    completed = client.get("/auth/callback", params=params, follow_redirects=False)
+    assert completed.status_code == 303 and completed.headers["location"] == "/#planner"
+    assert client.cookies["rota_session"] and client.cookies["rota_csrf"]
+    assert client.get("/api/me").json()["identity_id"] == h.seed["identities"]["staff"]
 
 
 def test_callback_audit_outage_still_returns_safe_redirect(h, callback, monkeypatch, caplog):

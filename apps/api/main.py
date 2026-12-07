@@ -763,8 +763,13 @@ def create_app(settings: Settings | None = None, engine=None):
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
+    def limit_oidc_peer(request, scope):
+        enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
+                settings.password_login_window_seconds, "Too many attempts; try again later")
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
@@ -797,6 +802,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        # Keep rate refusals outside the sign-in error handler to preserve the pending flow and cookies.
+        limit_oidc_peer(request, "oidc-callback")
         request.state.database.write_intent = True
         phase = "callback"
         try:
@@ -868,6 +875,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
+        limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
@@ -875,6 +883,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
@@ -893,6 +902,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
@@ -3109,12 +3119,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
+    def limit_exports(request):
+        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
+                "Too many reports or exports in a short time; wait a minute and try again")
+
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
                service_ids: list[str] | None = Query(None, max_length=32)):
-        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
-                "Too many reports or exports in a short time; wait a minute and try again")
+        limit_exports(request)
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -4425,6 +4438,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
+        limit_exports(request)
         import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import safe_cell
