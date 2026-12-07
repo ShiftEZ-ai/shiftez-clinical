@@ -10580,7 +10580,7 @@ window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).
 window.addEventListener('rota-saved',e=>{const {activity:a,kind,result}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
     if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;}
   if(typeof result?.unread_total==='number'&&String(kind).startsWith('notification.'))setUnreadBaseline(result.unread_total);
-  else if(['notification.read','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
+  else if(['notification.ack','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
 // check stays as a fallback: every minute while the stream is alive, every 10 seconds when it is not.
 let liveActivity:number|undefined;
@@ -10662,6 +10662,7 @@ async function inboxPulse(unread:number){
   const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;throw e;});
   if(inboxAlerts!==alerts)return;
   const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
+  seenUnread=alerts.seen;
   if(!arrivals.length)return;
   if(document.hidden&&tabAlertsOn()){
     const worker=await navigator.serviceWorker?.getRegistration().catch(()=>undefined);

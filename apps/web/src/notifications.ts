@@ -52,9 +52,10 @@ export function setInboxBaseline(state:InboxAlertState,unread:number|null){
 /** Update the seen unread count for a live pulse; return rise metadata only when unread rose above the prior baseline. */
 export function beginInboxRise(state:InboxAlertState,unread:number):{before:number;seq:number}|null{
   const before=state.seen;
+  // A first pulse or a drop in unread supersedes any pre-drop in-flight read so a late reply cannot raise `toasted` above `seen`.
+  if(before===null||unread<before){setInboxBaseline(state,unread);return null;}
   state.seen=unread;
-  if(before===null){state.toasted=unread;return null;}
-  if(unread<=before){if(state.toasted===null||unread<state.toasted)state.toasted=unread;return null;}
+  if(unread===before){if(state.toasted===null||unread<state.toasted)state.toasted=unread;return null;}
   if(state.toasted===null)state.toasted=before;
   return {before,seq:++state.readSeq};
 }
@@ -76,6 +77,7 @@ export function takeInboxArrivals<T extends InboxAlertItem>(
   const count=Math.max(0,replyUnread-baseline);
   state.settledSeq=seq;
   state.toasted=Math.max(baseline,replyUnread);
+  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
   if(!count)return [];
   const fresh:T[]=[];
   for(const item of reply.notifications){

@@ -533,6 +533,8 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
+    assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
+    assert "'notification.read'" not in source
     inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread\) \{.*?\n\})\n')
     got = node(
         "globalThis.document={cookie:'',hidden:false};"
