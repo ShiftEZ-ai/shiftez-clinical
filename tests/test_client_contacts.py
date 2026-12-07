@@ -54,3 +54,18 @@ def test_contact_autocomplete_marks_only_own_contact_kinds(client_modules):
     assert got['keys'] == kinds
     assert got['own'] == {'email': 'email', 'extension': 'tel-extension', 'pager': 'off', 'phone': 'tel'}
     assert got['other'] == {k: 'off' for k in kinds}
+
+
+def test_contact_label_helpers_align_list_and_card_labels(client_modules):
+    """S-43: People list columns and person card rows read the same configured contact-type label."""
+    default_phone = next(t['name'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone')
+    got = run(client_modules,
+              '{fromDisclosed:m.legacyContactLabel("work_phone",input.disclosed,input.types,input.fallback),'
+              'fromType:m.legacyContactLabel("work_phone",[],input.types,input.fallback),'
+              'fromFallback:m.legacyContactLabel("work_phone",[],[],input.fallback),'
+              'card:m.contactTypeLabel(input.disclosed[0],"Fallback")}',
+              {'disclosed': [{'legacy_field': 'work_phone', 'name': 'On-call mobile'}],
+               'types': [{'legacy_field': 'work_phone', 'name': 'Configured phone'}],
+               'fallback': default_phone})
+    assert got == {'fromDisclosed': 'On-call mobile', 'fromType': 'Configured phone',
+                   'fromFallback': default_phone, 'card': 'On-call mobile'}
