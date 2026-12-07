@@ -162,6 +162,9 @@ def _common_inputs(data):
     context = {key: value for key, value in data.items()
                if not key.startswith('_') and key not in ('workspace', 'baseline', 'fingerprint', 'input_manifest',
                                                            'focus_ids', 'shifts', 'score_baseline', 'place_capacity')}
+    # A manual rota and one with an unrestricted Apply receipt use the same scoring audience.
+    if context.get('applied_planning_population') is None:
+        context.pop('applied_planning_population', None)
     context['external_shifts'] = [row for row in data['shifts'] if row['id'] not in focus]
     capacity = place_capacity_inputs(data, data['shifts'])
     duties = capacity['duties']
