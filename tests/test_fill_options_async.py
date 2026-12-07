@@ -348,14 +348,15 @@ def run_fill_options(monkeypatch, data, target, replaced, **kwargs):
     from types import SimpleNamespace
     from apps.api.services import published_changes
 
-    workspace = SimpleNamespace(**{**data['workspace'], 'status': 'draft'}, revision=1)
+    workspace = SimpleNamespace(**{**data['workspace'], 'status': 'draft', 'revision': 1})
     actor = SimpleNamespace(department_id=workspace.department_id, permits=lambda *roles: True)
     monkeypatch.setattr(staffing, 'scoped', lambda *args, **kw: workspace)
     monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kw: copy.deepcopy(data))
     monkeypatch.setattr(staffing, 'assignment_stamp', lambda *args: s.ASSIGNMENT_STAMP_PREFIX + 'a' * 64)
     monkeypatch.setattr(published_changes, 'validation_scope', lambda *args, **kw: None)
     return staffing.fill_options(SimpleNamespace(scalar=lambda *args: None), actor, s.FillOptionsInput(
-        workspace_id=workspace.id, expected_revision=1, shift_id=target['id'], replace_assignment_id=replaced['id']),
+        workspace_id=workspace.id, expected_revision=1, shift_id=target['id'],
+        replace_assignment_id=replaced['id'] if replaced else None),
         **kwargs)
 
 

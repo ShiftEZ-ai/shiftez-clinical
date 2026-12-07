@@ -90,6 +90,18 @@ def _candidate_finding_key(finding):
             counting_key(detail), snapshot_hash(detail_identity))
 
 
+def _placement_findings(shared, trial, unchanged):
+    """What a placement adds: the trial's findings that no check without the candidate already holds. `shared` is the
+    session baseline every candidate shares; only what it leaves is compared with `unchanged()`, the same check on the
+    same sessions without the candidate, because a week's spread, pooled cover, work apart or lead turns can span the
+    candidate's other duties. Both are fixed per candidate, so a verdict never depends on who was checked before."""
+    new = _new_candidate_findings(shared, trial)
+    if new:
+        left = {(_candidate_finding_key(f), f['severity']) for f in _new_candidate_findings(unchanged(), trial)}
+        new = [f for f in new if (_candidate_finding_key(f), f['severity']) in left]
+    return new
+
+
 def _new_candidate_findings(before, after):
     """Return new/worsened observations; existing baseline errors do not block a candidate."""
     from packages.domain.feasibility import compare_findings
@@ -928,10 +940,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         return {**checked, 'findings': [*findings.values(), *quota]}
 
     def safety_baseline():
-        """Compute one complete session baseline only when a candidate needs it."""
+        """One session baseline shared by every candidate, computed once and only when a candidate needs it."""
         nonlocal baseline
-        if index.get('supervision_baseline') is not None:
-            return index['supervision_baseline']
         if baseline is None:
             # Keep the replaced seat in the baseline so a lost lead or other session safety
             # fact is visible; candidate trials remain scoped to the candidate's own duties.
@@ -1168,15 +1178,21 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                        _participation_cache={}, _series_candidate_cache={}, _categories_cache={}, _capabilities_cache={},
                        _staffing_selection_source=index['fast'])
         base_trial = {**reduced, 'shifts': keep}
-        candidate_commitments = _trial_supervision_commitments(
-            {**base_trial, '_supervision_commitments': supervision_commitments(base_trial)},
-            shift, candidate_participants)
+        base_trial.update(_supervision_commitments=supervision_commitments(base_trial),
+                          _reuse_supervision_commitments=True)
+        candidate_commitments = _trial_supervision_commitments(base_trial, shift, candidate_participants)
         target = dict(shift, participants=candidate_participants)
         trial_data = {**reduced, '_supervision_commitments': candidate_commitments,
                       '_reuse_supervision_commitments': True,
                       'shifts': [target if row['id'] == shift['id'] else row for row in keep]}
         base_quota = quota_findings(subjects)
         baseline = with_person_baseline(safety_baseline(), pid, mine, finding_observations(base_quota))
+
+        def unchanged(view, marker, quota=()):
+            """The same check on the same sessions without the candidate; with_person_baseline drops goal rows."""
+            return with_person_baseline(evaluate({**view, '_staffing_baseline': marker}, explain_findings=False,
+                                                 session_cache=session_cache_for(view['policies']),
+                                                 trial_cache=trial_cache), pid, mine, quota)
         # Proration needs all scheduled days, and replacement counts also need the outgoing person's other duties.
         quota_source = None
         if index['fast']['_quota_policies']:
@@ -1203,7 +1219,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         trial = evaluate(trial_data, quota_source=quota_source, goal_source=goal_source,
                          explain_findings=False, session_cache=session_cache_for(reduced['policies']),
                          trial_cache=trial_cache)
-        new = _new_candidate_findings(baseline, trial)
+        # Quotas and goals keep their own shared baseline (base_quota).
+        new = _placement_findings(baseline, trial, lambda: unchanged(
+            {**base_trial, 'quota_subjects': ()}, 'candidate_baseline', finding_observations(base_quota)))
         if replaced and (removed := outgoing_changes()):
             seen = {(_candidate_finding_key(f), f['severity']) for f in new}
             new.extend(f for f in removed if (_candidate_finding_key(f), f['severity']) not in seen)
@@ -1228,7 +1246,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             covered = evaluate({**trial_data, **full},
                                explain_findings=False, session_cache=session_cache_for(full['policies']),
                                trial_cache=trial_cache)
-            covered_new = _new_candidate_findings(covered_baseline, covered) if strict_session_safety else []
+            covered_new = _placement_findings(covered_baseline, covered, lambda: unchanged(
+                {**base_trial, **full}, 'candidate_covered_baseline')) if strict_session_safety else []
             seen = {(_candidate_finding_key(f), f.get('severity')) for f in new}
             for covered_finding in covered_new:
                 key = (_candidate_finding_key(covered_finding), covered_finding.get('severity'))
