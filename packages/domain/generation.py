@@ -1022,7 +1022,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     def can_fill_cover(finding, shift, pid):
         if finding['code'] != 'SCOPED_COVERAGE_GAP':
             return True
-        policy = finding['_scoped_cover_policy']
+        policy = finding.get('_scoped_cover_policy')
+        if policy is None:
+            # A rule ID can identify several differently scoped copies of one rule line.
+            raise RuntimeError('Greedy scheduling requires the scoped cover gap hook to identify the resolved rule copy.')
         rule = policy['definition']['rule']
         return (rule.get('companion_count') == 'supervisor' or not cover_trigger_ids(data, rule, shift, [pid])) and (
             scope_matches_throughout(data, policy['definition']['scope'], pid, shift, aware(finding['start']), aware(finding['end'])))

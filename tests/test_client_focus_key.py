@@ -12,8 +12,11 @@ def same(client_modules, had, found):
     return json.loads(out.stdout)
 
 
-def key(kind, name, row=''):
-    return {'kind': kind, 'name': name, 'row': row}
+def key(kind, name, row='', focus_key=None):
+    item = {'kind': kind, 'name': name, 'row': row}
+    if focus_key is not None:
+        item['key'] = focus_key
+    return item
 
 
 def test_the_same_control_is_found_by_kind_and_name(client_modules):
@@ -45,3 +48,21 @@ def test_a_control_renamed_by_the_redraw_is_found_as_the_only_one_of_its_kind_in
     assert same(client_modules, key('a', 'Gone', 'a2'), found) == -1
     # A control that kept its name still wins over a renamed one in its row.
     assert same(client_modules, key('button', 'Person A, Clinic session', 'a2'), found) == 0
+
+
+def test_a_renamed_toolbar_or_header_control_is_found_by_its_stable_focus_key(client_modules):
+    had = key('button', 'View settings: Calendar, Week', focus_key='schedule:View settings')
+    found = [
+        key('button', 'Filter: Active (1 active)', focus_key='schedule:Filter'),
+        key('button', 'View settings: List, Week', focus_key='schedule:View settings'),
+    ]
+    assert same(client_modules, had, found) == 1
+    # Never guessed when the key repeats or the kind differs.
+    assert same(client_modules, had, found + [key('button', 'View settings', focus_key='schedule:View settings')]) == -1
+    assert same(client_modules, key('a', 'View settings', focus_key='schedule:View settings'), found) == -1
+    # Row disambiguates a repeated key inside two rows.
+    row_found = [
+        key('button', 'Current rank', 'r1', focus_key='col:rank'),
+        key('button', 'Current rank', 'r2', focus_key='col:rank'),
+    ]
+    assert same(client_modules, key('button', 'Current rank (sorted)', 'r2', focus_key='col:rank'), row_found) == 1

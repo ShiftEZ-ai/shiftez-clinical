@@ -5,7 +5,9 @@ import pytest
 
 from apps.api import main as api, models as m
 from apps.api.db import transaction
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
+from .test_bulk import preview as bulk_preview
+from .test_catalogue_preview import preview as catalogue_preview
 from .test_schedule_window import published_rota
 
 
@@ -50,6 +52,54 @@ def test_publication_rechecks_dated_qualifications_added_after_draft_capture(h):
                for row in live['findings'])
     assert [row['places_filled'] for row in live['coverage']] == [0]
     assert h.get('coordinator', path)['original_validation'] == original
+
+
+def test_rebuilt_published_snapshot_uses_dated_live_qualifications(h):
+    saved, credential = draft_with_late_qualifications(h)
+    publication = h.publish(saved['workspace'])
+    path = '/api/publications/' + publication['publication_id']
+    issued = h.get('coordinator', path)
+
+    snapshot = h.snapshot(publication['workspace'])
+    assert snapshot['operational'] is False
+    assert evaluate(snapshot)['valid']
+
+    end_clinic_authorisation(h, credential)
+    current = evaluate(h.snapshot(publication['workspace']))
+    assert any(row['code'] == 'NOT_ELIGIBLE' and row['severity'] == 'error' and row['shift_id'] == saved['shift_id']
+               for row in finding_observations(current))
+    assert [row['places_filled'] for row in current['coverage']] == [0]
+
+    reread = h.get('coordinator', path)
+    assert reread['snapshot'] == issued['snapshot']
+    assert reread['original_validation'] == issued['original_validation']
+
+
+@pytest.mark.parametrize('preview_kind', ['catalogue', 'bulk'])
+def test_published_preview_counts_qualification_added_after_draft_capture(h, preview_kind):
+    saved, _ = draft_with_late_qualifications(h)
+    workspace = h.publish(saved['workspace'])['workspace']
+    [duty] = h.detail(workspace)['shifts']
+    typ = next(row for row in h.get('admin', '/api/catalogues')['assignment_types']
+               if row['id'] == duty['assignment_type_id'])
+    definition = typ['definition']
+    [requirement] = definition['requirements']
+    payload = {'catalogue': 'assignment_types', 'value': {'name': typ['name'], 'starts_on': typ['starts_on'],
+        'definition': {**definition, 'requirements': [{**requirement, 'minimum': 2}]}},
+        'reason': 'Check the proposed cover minimum'}
+    target = {'target_id': typ['id'], 'expected_revision': typ['revision'], 'payload': payload}
+
+    if preview_kind == 'catalogue':
+        result = catalogue_preview(h, {'kind': 'catalogue.update', **target})
+    else:
+        result = bulk_preview(h, 'admin', {'item_kind': 'catalogue.update', 'items': [target], 'reason': payload['reason']})
+
+    [impact] = result['impacts']
+    assert impact['workspace_id'] == workspace['id'] and impact['status'] == 'published'
+    assert impact['before_error_count'] == 0
+    [gap] = [row for row in impact['introduced'] if row['code'] == 'COVERAGE_GAP']
+    assert gap['shift_id'] == duty['id'] and gap['severity'] == 'error'
+    assert gap['detail']['required'] == 2 and gap['detail']['available'] == 1
 
 
 def test_approval_refuses_a_submitted_check_when_clinic_authorisation_ends(h):

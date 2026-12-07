@@ -11,7 +11,7 @@ from ortools.sat.python import cp_model
 
 from apps.api.settings import Settings
 from packages.contracts.schemas import TypeDefinition
-from packages.domain import cp_sat, solver_control
+from packages.domain import cp_sat, proposal_reconciliation, solver_control
 from packages.domain.proposal_reconciliation import comparison, overlay, reconcile, retain_bundles
 from packages.domain.solver_control import SolverControl, TimeLimit
 from packages.domain.validation import evaluate
@@ -47,6 +47,29 @@ def retention(h):
         'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}], 'removals': []}
     bundles = {'addition:0': {'shift_id': shift['id'], 'addition_indexes': [0], 'removal_indexes': []}}
     return current, result, bundles
+
+
+@pytest.mark.parametrize('percent', [-1, 0, 100, 101, False, True, 1.0, '20', None])
+def test_retention_rejects_invalid_subset_search_percent(monkeypatch, percent):
+    def unexpected_search(*args):
+        pytest.fail('An invalid subset search percentage reached the solver')
+
+    monkeypatch.setattr(proposal_reconciliation, '_retain_bundles', unexpected_search)
+    with pytest.raises(ValueError, match='subset_search_percent must be an integer from 1 to 99'):
+        retain_bundles({}, {}, {}, subset_search_percent=percent)
+
+
+@pytest.mark.parametrize(('percent', 'baseline_seconds'), [(1, 49.5), (99, 0.5)])
+def test_retention_accepts_subset_search_percent_boundaries(monkeypatch, percent, baseline_seconds):
+    def retain(current, result, bundles, control, options, deadline):
+        assert deadline - control.started == pytest.approx(50)
+        assert control.deadline - control.started == pytest.approx(baseline_seconds)
+        return [], True, 'OPTIMAL'
+
+    monkeypatch.setattr(proposal_reconciliation, '_retain_bundles', retain)
+    current = {'generation_options': {'diagnostic_seconds': 50}}
+    selected, optimal, status, _ = retain_bundles(current, {}, {}, subset_search_percent=percent)
+    assert (selected, optimal, status) == ([], True, 'OPTIMAL')
 
 
 @pytest.mark.parametrize('phase', ['baseline', 'maximize'])

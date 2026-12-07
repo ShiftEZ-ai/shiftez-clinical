@@ -195,6 +195,29 @@ def test_session_basis_includes_empty_planned_publications(working_data, stored)
     assert (row['proration']['planned_days'], row['proration']['window_days']) == (14, 21), row
 
 
+def test_session_basis_counts_earlier_sessions_when_draft_start_overlaps_publication(working_data):
+    data, pid = working_data
+    data['workspace']['starts_on'] = '2026-10-01'
+    current = data['shifts'][0]
+    earlier_workspace = uid('overlapping-publication-workspace')
+    overnight = {**current, 'id': uid('earlier-overnight-duty'), 'workspace_id': earlier_workspace,
+                 'start': '2026-09-30T22:00:00+02:00', 'end': '2026-10-01T02:00:00+02:00'}
+    same_day = {**overnight, 'id': uid('earlier-duty-on-draft-start'),
+                'start': '2026-10-01T04:00:00+02:00', 'end': '2026-10-01T07:00:00+02:00'}
+    data['shifts'] += [overnight, same_day]
+    data['quota_context']['publications'] = [{'publication_id': uid('overlapping-publication'),
+                                             'sequence': 1, 'workspace_id': earlier_workspace}]
+    data['quota_context']['planned_publication_intervals'] = [('2026-09-27', '2026-10-02')]
+    add_quota(data, pid, ends_on='2026-10-18', window_alignment='rolling', amount=18,
+              proration_basis='countable_session_days')
+
+    _, row = checked_row(data)
+    proration = row['proration']
+    assert (proration['planned_days'], proration['window_days']) == (7, 21)
+    assert (proration['working_days'], proration['full_working_days']) == (1, 2)
+    assert row['amount'] == 3
+
+
 @pytest.mark.parametrize('weekdays,planned,window,amount', [
     (None, 3, 21, 1),
     ([0, 3], 1, 6, 1),

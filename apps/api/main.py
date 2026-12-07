@@ -763,8 +763,13 @@ def create_app(settings: Settings | None = None, engine=None):
         liveness_write(engine, operation, context={"route": "auth.password_change"})
         return outcome
 
+    def limit_oidc_peer(request, scope):
+        enforce(engine, scope, [peer_key(request)], settings.password_login_address_limit,
+                settings.password_login_window_seconds, "Too many attempts; try again later")
+
     @app.get("/auth/start")
     def oidc_start(request: Request, next: str = "", identifier: str = Query(default="", max_length=255), remember_me: bool = False):
+        limit_oidc_peer(request, "oidc-start")
         request.state.database.write_intent = True
         try:
             with transaction(engine) as db:
@@ -797,6 +802,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/callback")
     def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
+        # Keep rate refusals outside the sign-in error handler to preserve the pending flow and cookies.
+        limit_oidc_peer(request, "oidc-callback")
         request.state.database.write_intent = True
         phase = "callback"
         try:
@@ -868,6 +875,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/auth/oidc/departments", response_model=s.OIDCDepartmentChoices)
     def oidc_departments(request: Request, continuation: str = Query(min_length=1, max_length=500)):
+        limit_oidc_peer(request, "oidc-departments")
         with transaction(engine) as db:
             configured = auth_configuration.effective(db, settings)
             auth_configuration.require_institutional(configured)
@@ -875,6 +883,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/department", response_model=s.OIDCDepartmentSession)
     def oidc_department(data: s.OIDCDepartmentChoice, request: Request):
+        limit_oidc_peer(request, "oidc-department")
         request.state.database.write_intent = True
         def redeem(db):
             configured = auth_configuration.effective(db, settings)
@@ -893,6 +902,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.post("/auth/oidc/cancel")
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
+        limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
         liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
             request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
@@ -963,18 +973,31 @@ def create_app(settings: Settings | None = None, engine=None):
             zone = db.get(m.Organisation, actor.organisation_id).timezone
             return {"instants": [resolve(local, zone) for local in value.locals], "timezone": zone}
 
+    def authorize_live_scope(db, actor, workspace_id, job_ids):
+        if workspace_id:
+            require_role(actor, 'coordinator')
+            scoped(db, m.Workspace, workspace_id, actor)
+        if not job_ids:
+            return
+        from .services.generation_sequence import KIND as SEQUENCE_KIND, require_read_access as require_sequence_read_access
+        watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
+            .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
+        require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
+        for row in watched:
+            if row.kind == SEQUENCE_KIND:
+                try:
+                    require_sequence_read_access(db, actor, row.id)
+                except Problem as exc:
+                    if exc.status != 404:
+                        raise
+                    raise Problem(404, 'NOT_FOUND', 'Job not found') from exc
+            else:
+                require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+
     def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            if workspace_id:
-                require_role(actor, 'coordinator')
-                scoped(db, m.Workspace, workspace_id, actor)
-            if job_ids:
-                watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                    .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                for row in watched:
-                    require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+            authorize_live_scope(db, actor, workspace_id, job_ids)
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1019,15 +1042,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def authorize_stream():
             with transaction(engine) as db:
                 actor = actor_for(request, db)
-                if workspace_id:
-                    require_role(actor, 'coordinator')
-                    scoped(db, m.Workspace, workspace_id, actor)
-                if job_ids:
-                    watched = db.execute(select(m.Job.id, m.Job.kind).join(m.Workspace, m.Workspace.id == m.Job.workspace_id)
-                        .where(m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids))).all()
-                    require({row.id for row in watched} == set(job_ids), 'NOT_FOUND', 'Job not found', 404)
-                    for row in watched:
-                        require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
+                authorize_live_scope(db, actor, workspace_id, job_ids)
                 return {'department_id': actor.department_id, 'roles': sorted(actor.roles)}
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
@@ -3109,12 +3124,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
 
+    def limit_exports(request):
+        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
+                "Too many reports or exports in a short time; wait a minute and try again")
+
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
                service_ids: list[str] | None = Query(None, max_length=32)):
-        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
-                "Too many reports or exports in a short time; wait a minute and try again")
+        limit_exports(request)
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
@@ -3839,7 +3857,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (complete_validation_delta, current_source_digest,
-                                              generation_currency, result_stale, status_metadata)
+                                              generation_currency, metadata, result_stale, status_metadata)
+            from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
             found = db.execute(select(m.Job, superseded_flag(db, m.Job)).where(m.Job.id == job_id)
@@ -3850,7 +3869,13 @@ def create_app(settings: Settings | None = None, engine=None):
             require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
-            projection = status_metadata(db, job.id)
+            if job.kind == 'fill_options':
+                # Candidate read metadata is already small, and contains no generated rota evidence.
+                projection = metadata(job, load_legacy=False)
+                input_fingerprint = effective_input_fingerprint(job, projection=projection)
+            else:
+                projection = status_metadata(db, job.id)
+                input_fingerprint = projection.get('input_fingerprint')
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
             if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
@@ -3859,7 +3884,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     m.Job.id == job.id)) or []}
             value = job_record(job, include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=projection.get('input_fingerprint'), include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4429,6 +4454,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/audit.csv")
     def audit_csv(request: Request, f: dict = Depends(audit_filters)):
+        limit_exports(request)
         import csv, io
         from .streaming import ClosingStreamingResponse as StreamingResponse
         from packages.domain.reports import safe_cell

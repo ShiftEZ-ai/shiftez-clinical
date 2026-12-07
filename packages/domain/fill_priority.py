@@ -669,6 +669,7 @@ class FillPriority:
                 movable_supply.append(quantity * (effective_chosen - fixed_chosen))
                 movable_upper += quantity
         capacity = amount * active
+        # A shared credit budget lets the ordered objectives decide how to divide credit among tiers.
         model.add(sum(all_credits) <= capacity)
         achievable_fixed = None
         if fixed_credits:

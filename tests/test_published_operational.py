@@ -89,7 +89,10 @@ def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
 
 
 @pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
-def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted):
+def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted, monkeypatch):
+    from apps.api import snapshots
+    from apps.api.services import planning
+
     pub, amendment = two_person_duty_amendment(h)
     if submitted:
         amendment = h.lifecycle(amendment, 'submit')['workspace']
@@ -100,7 +103,22 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
 
     role = 'approver' if submitted else 'coordinator'
-    view = h.get(role, url + ('/review' if submitted else ''))
+    rebuilt, checked = [], []
+    build, revalidate = snapshots._domain_snapshot, planning.revalidate
+
+    def counted_build(db, workspace, *args, **kwargs):
+        rebuilt.append(workspace.id)
+        return build(db, workspace, *args, **kwargs)
+
+    def counted_check(db, workspace, *args, **kwargs):
+        checked.append(workspace.id)
+        return revalidate(db, workspace, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, '_domain_snapshot', counted_build)
+        patch.setattr(planning, 'revalidate', counted_check)
+        view = h.get(role, url + ('/review' if submitted else ''))
+    assert rebuilt == checked == [amendment['id']]
     validation = view['workspace']['validation']
     assert view['change_diff']['sessions'] == []
     assert not view['workspace']['validation_current']
@@ -128,6 +146,10 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
         assert h.lifecycle(amendment, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
         amendment = h.lifecycle(amendment, 'reopen')['workspace']
     else:
+        [home] = [row for row in h.get('coordinator', '/api/home')['attention']
+                  if row.get('rota_id') == amendment['id'] and row['key'] in {'unchecked', 'blocking'}]
+        assert home['key'] == 'unchecked' and home['checked'] is False
+        amendment = h.lifecycle(amendment, 'validate')['workspace']
         home = next(row for row in h.get('coordinator', '/api/home')['attention']
                     if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
         assert home['fix_list']['summary']['places_filled'] == 1
@@ -311,6 +333,10 @@ def assert_qualification_loss_and_replacement(h, pub, amendment, code):
     must = [cause for cause in fix['causes'] if cause['level'] == 'must']
     assert {code, 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
     assert all(not cause['acknowledgeable'] for cause in must)
+    [home] = [row for row in h.get('coordinator', '/api/home')['attention']
+              if row.get('rota_id') == amendment['id'] and row['key'] in {'unchecked', 'blocking'}]
+    assert home['key'] == 'unchecked' and home['checked'] is False
+    amendment = h.lifecycle(amendment, 'validate')['workspace']
     home = next(row for row in h.get('coordinator', '/api/home')['attention']
                 if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
     assert home['fix_list']['summary']['places_filled'] == 1
@@ -995,6 +1021,22 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
         monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', published_changes.PUBLISHED_CHECK_VERSION + 1)
         assert set(cheap_fingerprints(db, workspaces, checks=checks)) == {ordinary.id}
         assert current_check(db, ordinary) and not current_check(db, changed)
+
+
+def test_amendment_rechecks_when_a_change_list_takes_ownership(h):
+    _, publication_id, [shift_id] = issue(h, days=(4,))
+    amendment = h.workspace(base=publication_id)
+    before = h.detail(amendment)
+    assert before['workspace']['validation_current']
+    assert before['workspace']['validation']['scope'] == 'published_changes'
+
+    h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': shift_id,
+        'reason': 'Cancel the issued session'}, target=publication_id)
+
+    after = h.detail(amendment)
+    assert after['current_fingerprint'] == before['current_fingerprint']
+    assert not after['workspace']['validation_current']
+    assert after['workspace']['validation'].get('scope') != 'published_changes'
 
 
 @pytest.mark.parametrize('kind', ['leave', 'pattern', 'recorded'])
