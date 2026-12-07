@@ -65,3 +65,76 @@ console.log(JSON.stringify({{rules:[...laps.keys()],lines:[...laps.get('rest').e
     assert words['lines'] == 'Lines #1, #2 and #3 overlap.'
     assert '#' not in words['text'] + words['why']  # a folded row never numbers lines
     assert out['other'] is None and out['silent'] is None
+
+
+def test_a_selected_person_displays_server_binding_value_and_reason_without_client_resolution(client_modules):
+    # The client renders the server's resolved per-person binding sentence and reason directly, without comparing
+    # numbers or resolving rules itself, mentions overlap at most once, and keeps line numbers out of the collapsed row.
+    told = {
+        'rule_id': 'rest',
+        'sentences': [
+            {'text': 'Everyone: at least 11 hours of rest between duties', 'source_line_ids': ['l1']},
+            {'text': 'Practitioners: at least 8 hours of rest between duties', 'source_line_ids': ['l2']},
+            {'text': 'Dr A: at least 12 hours of rest between duties', 'source_line_ids': ['l3']},
+        ],
+        'person_bindings': {
+            'p-a': {
+                'sentence': 'Dr A: at least 12 hours of rest between duties (11 November 2026–12 November 2026, every day).',
+                'number': 'at least 12 hours of rest between duties',
+                'reason': 'All 3 overlapping lines apply, so the strictest binds.',
+                'winning_line_id': 'l3',
+                'line_ids': ['l1', 'l2', 'l3'],
+                'line_refs': [1, 2, 3],
+            },
+            'p-b': {
+                'sentence': 'Everyone: at least 11 hours of rest between duties (11 November 2026–12 November 2026, every day).',
+                'number': 'at least 11 hours of rest between duties',
+                'reason': 'Both overlapping lines apply, so the strictest binds.',
+                'winning_line_id': 'l1',
+                'line_ids': ['l1', 'l2'],
+                'line_refs': [1, 2],
+            },
+            # Sentinel proving zero client-side resolution: client echoes the server's binding verbatim.
+            'p-sentinel': {
+                'sentence': 'Server sentinel binding: at least 99 hours of rest between duties',
+                'number': 'at least 99 hours of rest between duties',
+                'reason': 'Server decided this overlap.',
+                'winning_line_id': 'l2',
+                'line_ids': ['l1', 'l2'],
+                'line_refs': [1, 2],
+            },
+        },
+    }
+    script = f"""const m=await import({json.dumps((client_modules/'planner_rules.js').as_uri())});
+const told=JSON.parse(process.argv[1]);
+console.log(JSON.stringify({{
+  a:m.personBindingWords(told,'p-a'),
+  b:m.personBindingWords(told,'p-b'),
+  c:m.personBindingWords(told,'p-c'),
+  none:m.personBindingWords(told,undefined),
+  sentinel:m.personBindingWords(told,'p-sentinel'),
+}}));"""
+    result = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(told)],
+                            capture_output=True, text=True, check=True, timeout=15)
+    out = json.loads(result.stdout)
+    assert out['a'] == {
+        'text': 'Dr A: at least 12 hours of rest between duties (11 November 2026–12 November 2026, every day).',
+        'why': 'All 3 overlapping lines apply, so the strictest binds.',
+        'number': 'at least 12 hours of rest between duties',
+        'lines': 'Lines #1, #2 and #3 apply here.',
+        'winning_line_id': 'l3',
+    }
+    assert out['b'] == {
+        'text': 'Everyone: at least 11 hours of rest between duties (11 November 2026–12 November 2026, every day).',
+        'why': 'Both overlapping lines apply, so the strictest binds.',
+        'number': 'at least 11 hours of rest between duties',
+        'lines': 'Lines #1 and #2 apply here.',
+        'winning_line_id': 'l1',
+    }
+    for key in ('a', 'b'):
+        combined = (out[key]['text'] + ' ' + out[key]['why'] + ' ' + out[key]['lines']).lower()
+        assert combined.count('overlap') == 1
+        assert '#' not in out[key]['text'] + out[key]['why']
+    assert out['sentinel']['text'] == 'Server sentinel binding: at least 99 hours of rest between duties.'
+    assert out['sentinel']['why'] == 'Server decided this overlap.'
+    assert out['c'] is None and out['none'] is None

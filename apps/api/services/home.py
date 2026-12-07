@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 11
+_HOME_PROJECTION_VERSION = 12
 
 
 def _home_stamp(db, actor, now):
@@ -74,7 +74,8 @@ def rota_strip(db, actor, start, end, limit, offset):
     require(0 < (end - start).days <= 366, 'INVALID_RANGE', 'Choose a period of at most one year')
     W = m.Workspace
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
-        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues, W.submitted_fingerprint)).where(
+        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues,
+        W.context_draft_id, W.submitted_fingerprint)).where(
         W.department_id == actor.department_id, W.archived_at.is_(None),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
@@ -150,6 +151,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         return db.scalar(select(func.count()).select_from(cls).where(cls.department_id == dept, *where)) or 0
 
     rotas = None
+    review_rotas = []
     review_workspace_id = None
     if can("coordinator", "approver", "programme_lead", "auditor"):
         W = m.Workspace
@@ -161,7 +163,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         near_until = today + timedelta(days=max_days)
         live = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
-            W.return_note,
+            W.return_note, W.context_draft_id,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
             W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
             or_(W.status.in_(('submitted', 'approved')),
@@ -176,6 +178,12 @@ def _home_uncached(db, actor, *, max_days, now=None):
         # Drafts with stale checks stay unchecked until a current check is saved.
         current_inputs = cheap_fingerprints(db, drafts, checks=checks, confirm_catalogue_changes=True)
         _, outdated = reviews.read_input_status(db, live, checks=checks)
+        review_rotas = [
+            {'id': w.id, 'name': names[w.id], 'status': w.status,
+             'starts_on': w.starts_on.isoformat(), 'ends_on': w.ends_on.isoformat(),
+             'base_publication_id': w.base_publication_id, 'outdated': w.id in outdated}
+            for w in live if w.status == 'submitted'
+        ]
         fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
         def health(w):
@@ -424,7 +432,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
             mine.append(summary)
 
     return {"attention": [item for _, item in sorted(items, key=lambda x: x[0])], "rotas": rotas,
-            "my_requests": mine, "recent_changes": recent,
+            "review_rotas": review_rotas, "my_requests": mine, "recent_changes": recent,
             **({'_review_expires_at': aware(review_expires_at).isoformat()} if review_expires_at else {})}
 
 
