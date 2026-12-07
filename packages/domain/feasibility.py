@@ -416,13 +416,19 @@ def check(snapshot, *, progress=None, cancelled=None):
             if repair is None:
                 comparison.update(comparison_complete=False, no_new_problems=False)
     elif ({baseline, proposed} <= {'candidate_feasible', 'requirements_conflict', 'unknown_time_limit'}
-          and (baseline != 'candidate_feasible' or proposed != 'candidate_feasible')):
+          and (baseline != 'candidate_feasible' or proposed != 'candidate_feasible')
+          and all('shifts' in snapshot[phase] for phase in ('baseline', 'proposed'))):
         # Fact approval still needs the mandatory findings on the saved assignments when search
         # cannot establish feasibility. Solver diagnostics and candidate pools are separate evidence.
         for phase, result in results.items():
-            result['findings'] = evaluate(copy.deepcopy(snapshot[phase]))['findings']
+            data = copy.deepcopy(snapshot[phase])
+            if (data.get('workspace') or {}).get('status') == 'published':
+                for shift in data['shifts']:
+                    shift['locked'] = True
+            result['findings'] = evaluate(data)['findings']
         comparison = compare_findings({'findings': results['baseline']['findings']},
-                                      {'findings': results['proposed']['findings']})
+                                      {'findings': results['proposed']['findings']},
+                                      protect_intervals=False)
     feasible = proposed == 'candidate_feasible'
     conflict = proposed == 'requirements_conflict'
     protected_conflicts = []

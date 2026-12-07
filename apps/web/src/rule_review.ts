@@ -1,5 +1,5 @@
 import {get,command,request,ApiError,rotaMeta} from './api.js';
-import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,formatDate,formatTime,bidi} from './dom.js';
+import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
 import {ruleConditionFields,safetyRule,type Context} from './forms.js';
@@ -23,7 +23,7 @@ export function findingsDiff(result:Row,name:(kind:string,id:string)=>string,zon
   const items=(phase:string):Finding[]=>{const c=result.checks?.[phase];if(!c)return [];
     const short=(c.diagnostics||[]).map((d:Row,index:number)=>({key:'d|'+JSON.stringify([d.requirement_name,d.capability_name,d.service_ids,d.start,d.end]),index,phase,item:d,worse:false,
       text:[[d.requirement_name,d.capability_name,...(d.service_ids||[]).map((id:string)=>name('services',id))].filter(Boolean).join(' · ')||'A staffing requirement',
-        d.start&&d.end?`${formatDate(d.start,zone)} ${formatTime(d.start,zone)}–${formatTime(d.end,zone)}`:'',
+        d.start&&d.end?spanLabel(d.start,d.end,zone):'',
         d.required!=null?`needs ${d.required}, ${Number(d.available_upper_bound)===0?'nobody can work it':`at most ${d.available_upper_bound} can work it`}`:''].filter(Boolean).join(' · ')}));
     const errors=[...(c.issues||[]),...(c.validation?.findings||[]).filter((f:Row)=>f.severity==='error')].map((f:Row,index:number)=>({key:'e|'+f.message,index,phase,item:f,worse:false,text:String(f.message)}));
     return [...short,...errors];};
@@ -41,13 +41,16 @@ function factSolverStatus(result:Row):string{
   const status=result.checks?.proposed?.solver_status;
   return typeof status==='string'&&SOLVER_STATUSES.has(status)?status:'';
 }
-/** Server-evaluated mandatory findings for a fact check; older stored results without new_or_worse_findings fall back to findingsDiff. */
+const hasSavedComparison=(result:Row)=>Array.isArray(result.new_or_worse_findings)
+  &&Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings);
+/** Server-evaluated mandatory findings for a fact check; older stored results without saved-assignment comparison fall back to findingsDiff. */
 function factFindings(result:Row,diff:{added:Finding[];existing:Finding[]},name:(kind:string,id:string)=>string,zone:string):FactFinding[]{
-  if(!Array.isArray(result.new_or_worse_findings))return diff.added.map(f=>({message:f.text,person:'',when:'',worse:f.worse}));
+  if(!Array.isArray(result.new_or_worse_findings)||(!result.new_or_worse_findings.length&&!hasSavedComparison(result)))
+    return diff.added.map(f=>({message:f.text,person:'',when:'',worse:f.worse}));
   return (result.new_or_worse_findings as Row[]).filter(f=>!f.severity||f.severity==='error').map(f=>{
     const message=String(f.message||f.code||'');
     const person=f.person_id?name('people',String(f.person_id)):'';
-    const when=typeof f.start==='string'&&f.start?(typeof f.end==='string'&&f.end?`${formatDate(f.start,zone)} ${formatTime(f.start,zone)}–${formatTime(f.end,zone)}`:formatDate(f.start,zone)):'';
+    const when=typeof f.start==='string'&&f.start?spanLabel(f.start,typeof f.end==='string'?f.end:undefined,zone):'';
     return {message,person:person&&!message.includes(person)?person:'',when,worse:f.change==='worse'};
   });
 }
@@ -57,17 +60,23 @@ function factUnresolvedLabel(result:Row):string{
   return solver?`Feasibility unresolved (${solver})`:'Feasibility unresolved';
 }
 function factUnresolvedDetail(result:Row,added:number):string{
-  const solver=factSolverStatus(result);
+  const solver=factSolverStatus(result),compared=hasSavedComparison(result);
   if(result.newly_introduced_contradiction)return `This change makes a previously feasible rota impossible (${solver||'INFEASIBLE'}). Adjust the change before approving.`;
-  if(result.status==='inconclusive'||solver==='UNKNOWN')return added
-    ?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time. Try Extended, or review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
-    :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility. Try Extended before approving.`;
-  if(result.status==='requirements_conflict'||solver==='INFEASIBLE')return added
-    ?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. The ${plural(added,'new mandatory problem')} below show what this change breaks on the saved assignments.`
-    :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. No new mandatory problems were found on the saved assignments.`;
-  return added
-    ?`Feasibility unresolved${solver?` (${solver})`:''}. Review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
-    :`Feasibility unresolved${solver?` (${solver})`:''}. Full feasibility was not established for this rota.`;
+  if(result.status==='inconclusive'||solver==='UNKNOWN')return compared
+    ?(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time. Try Extended, or review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
+      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility. Try Extended before approving.`)
+    :(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time, and this stored check did not compare saved assignments. Try Extended, or review the ${plural(added,'problem')} below.`
+      :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility, and this stored check did not compare saved assignments. Run a fresh check or try Extended before approving.`);
+  if(result.status==='requirements_conflict'||solver==='INFEASIBLE')return compared
+    ?(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. The ${plural(added,'new mandatory problem')} below show what this change breaks on the saved assignments.`
+      :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. No new mandatory problems were found on the saved assignments.`)
+    :(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Review the ${plural(added,'problem')} below or run a fresh check before approving.`
+      :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Run a fresh check before approving.`);
+  return compared
+    ?(added?`Feasibility unresolved${solver?` (${solver})`:''}. Review the ${plural(added,'new mandatory problem')} on the saved assignments below.`
+      :`Feasibility unresolved${solver?` (${solver})`:''}. Full feasibility was not established for this rota.`)
+    :(added?`Feasibility unresolved${solver?` (${solver})`:''}, and this stored check did not compare saved assignments. Review the ${plural(added,'problem')} below or run a fresh check before approving.`
+      :`Feasibility unresolved${solver?` (${solver})`:''}, and this stored check did not compare saved assignments. Run a fresh check before approving.`);
 }
 /** Review one rule, or several lines of one rule together (checked and approved in one decision). */
 export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canApprove:boolean,refresh:()=>Promise<void>,name:(kind:string,id:string)=>string,zone:string,unsaved=false,replaces:Row[]=[],title='',summary='',context?:Context,factFamily=''){
@@ -210,7 +219,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
             if(!items.length&&!unresolved)continue;
             const rota=w.name||'this rota';
             sections.push(el('div',{class:'review-fact-rota'},
-              el('h3',{},items.length?`New mandatory findings on ${rota} (${items.length})`:`Feasibility check on ${rota}`),
+              el('h3',{},items.length?(hasSavedComparison(result)?`New mandatory findings on ${rota} (${items.length})`:`Problems from stored check on ${rota} (${items.length})`):`Feasibility check on ${rota}`),
               unresolved?note(factUnresolvedDetail(result,items.length),result.newly_introduced_contradiction?'error':'warning'):'',
               items.length?el('ul',{class:'review-findings'},...items.map(f=>el('li',{class:'review-finding'},
                 el('span',{class:'review-result err'},icon('alert'),el('span',{},f.worse?'Worse: ':'',f.message,
