@@ -62,8 +62,9 @@ const tagIndex=new WeakMap<object,Map<string,Row[]>>();
 const tagsOf=(ctx:Context)=>{const k=(ctx.catalogues.tag_members||ctx.catalogues) as object;let m=tagIndex.get(k);if(!m){m=personTags(ctx.catalogues);tagIndex.set(k,m);}return m;};
 
 /** One thing an item says: its property, words and form (a tag also carries its record, for its colour; a grid chip's
- *  short code carries the name it stands for, its tip and accessible name). */
-export type ItemPart={key:PropKey;text:string;form:PropForm;record?:Row;name?:string};
+ *  short code carries the name it stands for, its tip and accessible name; `rows`: the records a grid chip's place or
+ *  service names, each by its code where it has one). */
+export type ItemPart={key:PropKey;text:string;form:PropForm;record?:Row;name?:string;rows?:(Row|undefined)[]};
 /** What an item says, in the view's order: each shown property that has words for it. `pid`: one person's duty (their
  *  times, TL, OT and tags); empty: the session (its people). `only`: the properties this item draws here (the rest are
  *  its row's, or another layout's). An item with nothing shown is its colour alone (the key names it). */
@@ -73,8 +74,8 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
   const dense=o.only===ITEM_DRAWS.chip,said=(r:Row|undefined)=>dense&&r?.short_code?String(r.short_code):labelOf(r);
   for(const x of props){
     if(!x.on||o.only&&!o.only.has(x.key))continue;
-    const add=(text:string,record?:Row,name?:string)=>{if(text)parts.push({key:x.key,text,form:x.form as PropForm,...(record?{record}:{}),...(name&&name!==text?{name}:{})});};
-    const named=(rs:(Row|undefined)[])=>add(rs.map(said).join(' + '),undefined,rs.map(r=>labelOf(r)).join(' + '));
+    const add=(text:string,record?:Row,name?:string,rows?:(Row|undefined)[])=>{if(text)parts.push({key:x.key,text,form:x.form as PropForm,...(record?{record}:{}),...(name&&name!==text?{name}:{}),...(rows?{rows}:{})});};
+    const named=(rs:(Row|undefined)[])=>add(rs.map(said).join(' + '),undefined,rs.map(r=>labelOf(r)).join(' + '),dense?rs:undefined);
     switch(x.key){
       case 'code':add(sessionCode(ctx,s));break;
       case 'time':add(p?`${formatTime(p.start,zone)}–${formatTime(p.end,zone)}`:dutyTime(s,zone));break;
@@ -91,8 +92,10 @@ export function itemParts(ctx:Context,s:Row,pid:string,zone:string,props:ViewPro
   }
   return parts;
 }
-/** Whether a grid's chips say more than a code and marks (their day columns then widen to fit; app.css .it-words). */
-export const itemSaysWords=(props:ViewProperty[])=>props.some(p=>p.on&&ITEM_DRAWS.chip.has(p.key)&&!['label','code','lead','overtime','supervisor','leave'].includes(p.key));
+/** Whether a drawn grid chip says more than codes and marks (its grid's day columns then widen to fit; app.css
+ *  .it-words): a place or service whose every record has a short code says codes; a blank code says a name. */
+const COMPACT=new Set<PropKey>(['label','code','lead','overtime','supervisor','leave']);
+export const itemSaysWords=(parts:ItemPart[])=>parts.some(x=>!COMPACT.has(x.key)&&!x.rows?.every(r=>r?.short_code));
 /** The words an item's accessible name adds (TL and OT by their full names; a short code by the name it stands for). */
 export const itemWords=(parts:ItemPart[])=>parts.map(x=>x.key==='lead'?legendMark('lead').label:x.key==='overtime'?legendMark('ot').label:x.name??x.text);
 
@@ -121,8 +124,11 @@ export function itemNodes(parts:ItemPart[],key:Legend,cls:(x:ItemPart)=>string,o
       n=x.form==='text'?el('span',{class:cls(x)+' pchip-tags'},tags.map(t=>t.text).join(' '))
         :el('span',{class:'pchip-tags'},...tags.map(t=>el('span',{class:`tag-chip duty-${colourOf(t.record)}`,'data-lg-self':''},t.text)));  // a tag names itself
     }else{
-      n=el(x===head?'b':'span',{class:cls(x)+(x.form==='chip'&&x!==head?' it-chip':''),...(x.name?{'data-tip':x.name}:{})},x.text);  // a grid chip's head is the chip
+      // A grid chip's head is the chip. `data-words`: the names a coded part stands for, what a spreadsheet cell says.
+      n=el(x===head?'b':'span',{class:cls(x)+(x.form==='chip'&&x!==head?' it-chip':''),...(x.name?{'data-tip':x.name}:{}),...(x.rows&&x.name?{'data-words':x.name}:{})},x.text);
       if(x.key==='code'&&o.codeKey)key.mark(n,'code',el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},'M'),PROPERTY_NAMES.code);
+      // Each place or service drawn by its code is an entry of the key: the code beside the name it stands for.
+      for(const r of x.rows||[])if(r?.short_code)key.mark(n,`${x.key}-code:${r.short_code}:${r.id}`,el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},String(r.short_code)),labelOf(r),2);
     }
     n.dataset.part=x.key;out.push(n);
   }

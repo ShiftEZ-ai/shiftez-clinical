@@ -387,7 +387,10 @@ and a desktop window narrowed below it gets the same rule at once.
 - Short codes (Places & services): a service or location may carry an optional short code by the duty type's rule (A–Z
   and 0–9, up to 6; `ShortCode` in the contracts), set in its form or in place on one row or many, with Undo; a grid
   chip says the code while its tip and accessible name keep the name, a schedule image copies the drawn grid, and a
-  blank code shows the name.
+  blank code shows the name. On paper and images the key pairs each service and location code with its name, listing
+  only the codes that page or image draws (a group image keys its own); a spreadsheet cell holds the full name, never
+  the code; a People × Days or Timeline day column widens for a name only when a drawn chip shows one, and a saved
+  column width still wins.
 - Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty

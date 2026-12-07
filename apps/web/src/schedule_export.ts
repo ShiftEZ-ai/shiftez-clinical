@@ -688,9 +688,10 @@ export const csvText=(rows:string[][])=>rows.map(r=>r.map(csvCell).join(',')).jo
 /** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
 export function csvOf(view:HTMLElement):string|null{
   const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
-  // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ".
-  // A team's rows are people too: one per "; ", without the "Sup" word.
+  // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ", a place or service
+  // drawn by its code as its name (data-words). A team's rows are people too: one per "; ", without the "Sup" word.
   const text=(n:Element)=>{const c=n.cloneNode(true) as Element;c.querySelectorAll('.sr-only,.tm-sup-word').forEach(x=>x.remove());
+    c.querySelectorAll<HTMLElement>('[data-words]').forEach(x=>{x.textContent=x.dataset.words!;});
     c.querySelectorAll('.tm-row+.tm-row').forEach(x=>x.before('; '));
     c.querySelectorAll('*').forEach(x=>x.after(x.classList.contains('pill-item')&&x.nextElementSibling?.classList.contains('pill-item')?'; ':' '));
     return (c.textContent||'').replace(/\s+/g,' ').replace(/ ;/g,';').trim();};
@@ -771,9 +772,9 @@ export function groupsSaved(images:number,skipped:string[]):{text:string;tone:'s
   return {text:`${n} saved. No one in ${names} for these days.`,tone:'warning'};
 }
 /** What a group image draws (an allow-list: any layer added to the view later stays out until it is added here): key
- *  entries for duty type, Colour by, the duty code, weekends and the supervisor line; a duty's label, time, code, place,
- *  type, service and hours, and a trainee's supervisor line (`.pr`) when the People image drew it. */
-const GROUP_KEYS=/^(?:t:|c:)|^(?:weekend|code|pair)$/,GROUP_PARTS=new Set(['label','time','code','location','duty','service','hours']),GROUP_ATTRS=new Set(['class','aria-hidden','data-part']);
+ *  entries for duty type, Colour by, the duty code, place and service codes, weekends and the supervisor line; a duty's
+ *  label, time, code, place, type, service and hours, and a trainee's supervisor line (`.pr`) when the People image drew it. */
+const GROUP_KEYS=/^(?:t:|c:|(?:service|location)-code:)|^(?:weekend|code|pair)$/,GROUP_PARTS=new Set(['label','time','code','location','duty','service','hours']),GROUP_ATTRS=new Set(['class','aria-hidden','data-part']);
 const keyOf=(token:string)=>token.slice(token.indexOf(':')+1),hues=(n:Element|null|undefined)=>[...n?.classList||[]].filter(k=>k.startsWith('duty-'));
 const allowed=(v:string|null)=>(v||'').split(' ').filter(x=>x&&GROUP_KEYS.test(keyOf(x)));
 /** A copy holding only plain attributes and the allowed key stamps. */
