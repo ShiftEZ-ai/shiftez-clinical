@@ -41,6 +41,7 @@ _KIND_LABELS = {
     'supervision_limit': ('trainees', 'maximum'), 'team_lead_requirement': ('team leads', 'minimum'),
     'run_length': ('working days in a row', 'maximum'), 'days_off_run': ('days off together', 'minimum'),
 }
+_OVERTIME_LABELS = {'only': 'overtime', 'exclude': 'non-overtime'}
 
 
 def _tree_values(tree, fields, *, positive_only=False):
@@ -586,12 +587,14 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         value = int(value)
     unit, direction = _KIND_LABELS.get(kind, (number.get('unit') or rule.get('metric') or 'units', None))
     unit = {'session_units': 'session units', 'duties': 'duties', 'hours': 'hours'}.get(unit, unit)
+    overtime = _OVERTIME_LABELS.get(rule.get('overtime')) if kind == 'block_quota' else None
+    prefix = f'{overtime} ' if overtime else ''
     if exact:
-        return f'exactly {value:g} {_singular(unit, value)}'
+        return f'exactly {value:g} {prefix}{_singular(unit, value)}'
     if line_numbers and line_comparison(line_numbers) == 'range':
         minimum = line_numbers['min']['value']
         maximum = line_numbers['max']['value']
-        return f'between {minimum:g} and {maximum:g} {_singular(unit, maximum)}'
+        return f'between {minimum:g} and {maximum:g} {prefix}{_singular(unit, maximum)}'
     if kind == 'block_quota':
         direction = {'minimum': 'at least', 'maximum': 'at most', 'target': 'aim for'}.get(rule.get('comparison'), 'aim for')
     else:
@@ -600,9 +603,7 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         return f'priority {value}'
     if kind == 'balance_goal':
         return f'aim for {value:g} {unit}'
-    if kind == 'block_quota' and rule.get('comparison') == 'target':
-        return f'{direction} {value:g} {_singular(unit, value)}'
-    return f'{direction} {value:g} {_singular(unit, value)}'
+    return f'{direction} {value:g} {prefix}{_singular(unit, value)}'
 
 
 def rule_value_summary(policies, labels):
@@ -651,38 +652,31 @@ def _short_number(numbers):
     return None
 
 
-def _cell_text(copy, data, number, where, source_line=None, source_rule=None):
+def _cell_text(copy, number, where, period, rule, line):
     """Short cell wording built from the same number/scope/date inputs as the explainer sentence."""
-    rule = source_rule or copy['definition']['rule']
-    line = source_line or copy.get('template_line') or {
-        'where': copy['definition'].get('scope', {}),
-        'weekdays': copy['definition'].get('scope', {}).get('weekdays'),
-        'start_time': copy['definition'].get('scope', {}).get('start_time'),
-        'end_time': copy['definition'].get('scope', {}).get('end_time'),
-    }
     from packages.domain.rule_lines import measure, when
 
     catalogue_rule = rule.get('kind') == 'catalogue'
-    measured = measure(rule, line, block=True) if catalogue_rule else {rule.get('kind'): rule}
-    quota = measured.get('block_quota') or {}
-    limit = measured.get('max_duties') or measured.get('max_hours') or {}
-    settings = quota or limit
-    overtime = settings.get('overtime')
-    period = _period_words(rule, line)
+    effective_rule = copy['definition']['rule']
+    quota = effective_rule.get('kind') == 'block_quota'
+    if quota:
+        settings = effective_rule
+    else:
+        measured = measure(rule, line, block=True) if catalogue_rule else {rule.get('kind'): rule}
+        settings = measured.get('block_quota') or measured.get('max_duties') or measured.get('max_hours') or {}
+    overtime = _OVERTIME_LABELS.get(settings.get('overtime'))
     parts = []
     if where != 'All clinics and duties':
         parts.append(where)
-    if overtime == 'only':
-        parts.append('overtime')
-    elif overtime == 'exclude':
-        parts.append('non-overtime')
+    if overtime and not quota:
+        parts.append(overtime)
     rendered_number = _number_with_period(number, period)
     rendered = ' '.join([*parts, rendered_number]) if parts else rendered_number
     _, ends_on = when(rule, line) if catalogue_rule else (line.get('starts_on'), line.get('ends_on') or copy.get('ends_on'))
     if ends_on:
         end = date.fromisoformat(str(ends_on)) - timedelta(days=1)
         rendered += f', until {end.day} {end:%b}'
-    qualified = bool(parts or period or ends_on)
+    qualified = bool(parts or overtime or period or ends_on)
     return rendered, qualified
 
 
@@ -900,7 +894,7 @@ def _scope_reaches_person(data, scope, person_id, first, last):
         return scope_applies(data, scope, person_id, None, first, last)
 
 
-def _effective_scope(copy, authored_lines=None):
+def _effective_scope(copy, source_line):
     """Keep authored line predicates alongside resolver-added internal predicates.
 
     ``rule_lines.scope_of`` intentionally flattens simple positive predicates into
@@ -908,10 +902,6 @@ def _effective_scope(copy, authored_lines=None):
     line's trees to explain negative, grouped, or otherwise non-flat conditions.
     """
     scope = copy['definition']['scope']
-    source_id = (copy.get('template_line') or {}).get('id')
-    if not source_id or not authored_lines:
-        return scope
-    source_line = authored_lines.get((copy.get('id'), source_id)) or authored_lines.get(source_id)
     if not source_line:
         return scope
     trees = [source_line.get(key) for key in ('who', 'where') if source_line.get(key)]
@@ -931,20 +921,22 @@ def _effective_scope(copy, authored_lines=None):
 
 
 def _authored_line_index(policies):
-    """Index catalogue source lines once so explanation rendering stays bounded."""
+    """Index authored lines by their owning catalogue policy and line identity.
+
+    Generated policies can reuse another policy's line ID as provenance.
+    """
     index = {}
     for policy in policies:
-        if policy.get('definition', {}).get('rule', {}).get('kind') != 'catalogue':
+        rule = policy.get('definition', {}).get('rule', {})
+        if rule.get('kind') != 'catalogue':
             continue
-        for line in policy.get('definition', {}).get('rule', {}).get('lines') or ():
+        for line in rule.get('lines') or ():
             line_id = line.get('id')
             if line_id:
-                index[(policy.get('id'), line_id)] = line
-                index.setdefault(line_id, line)
+                index[(policy['id'], line_id)] = line
             source_id = line.get('_source_identity')
             if source_id:
-                index[(policy.get('id'), source_id)] = line
-                index.setdefault(source_id, line)
+                index[(policy['id'], source_id)] = line
     return index
 
 
@@ -1007,9 +999,13 @@ def explain_rules(data, *, who=None, where=None, rota=True):
     order = []
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
-        if copy.get('id') not in originals or not within_dates(copy, first, last, zone):
+        original = originals.get(copy['id'])
+        if original is None or not within_dates(copy, first, last, zone):
             continue
-        scope = _effective_scope(copy, authored_lines)
+        template_line = copy.get('template_line') or {}
+        source_id = template_line.get('id')
+        source_line = authored_lines.get((original['id'], source_id))
+        scope = _effective_scope(copy, source_line)
         if not _where_matches(data, scope, where_tokens):
             continue
         if tokens:
@@ -1020,11 +1016,10 @@ def explain_rules(data, *, who=None, where=None, rota=True):
                 continue
         else:
             matches = set()
-        original = originals[copy['id']]
-        source_id = (copy.get('template_line') or {}).get('id')
-        kind = copy['definition']['rule'].get('kind')
         original_rule = (original.get('definition') or {}).get('rule') or {}
-        definition = copy.get('definition') or {}
+        definition = copy['definition']
+        rule = definition['rule']
+        kind = rule.get('kind')
         sentence_level = definition.get('severity', 'mandatory')
         level = 'mandatory' if sentence_level == 'mandatory' else 'advisory'
         question_group = QUESTION_GROUPS['who_where']
@@ -1040,23 +1035,18 @@ def explain_rules(data, *, who=None, where=None, rota=True):
             sentence_who = _who_text(data, scope, matches,
                                      {token.partition(':')[2] for token in tokens if token.startswith('rank:')})
             restriction_allowed = _restriction_allowed(data, scope, kind)
-            source_line = authored_lines.get((copy.get('id'), source_id)) or authored_lines.get(source_id)
-            sentence_when = _when_text(copy, workspace, zone, source_line, original.get('definition', {}).get('rule'), rota=rota)
+            sentence_when = _when_text(copy, workspace, zone, source_line, original_rule, rota=rota)
             sentence_where = _where_text(data, scope, kind=kind)
             line_numbers = source_line.get('numbers') if source_line else None
             exact = bool(line_numbers and line_comparison(line_numbers) == 'exact')
-            number = _number_text(copy['definition']['rule'], data, exact=exact, line_numbers=line_numbers)
+            number = _number_text(rule, data, exact=exact, line_numbers=line_numbers)
             weight = None if sentence_level == 'mandatory' else copy['definition'].get('strength')
-            period = _period_words(original_rule or copy['definition']['rule'], source_line or copy.get('template_line') or {
-                'where': copy['definition'].get('scope', {}),
-                'weekdays': copy['definition'].get('scope', {}).get('weekdays'),
-                'start_time': copy['definition'].get('scope', {}).get('start_time'),
-                'end_time': copy['definition'].get('scope', {}).get('end_time'),
-            })
+            display_rule = original_rule if source_line is not None else rule
+            display_line = source_line if source_line is not None else template_line
+            period = _period_words(display_rule, display_line)
             condition = _condition_text(data, scope.get('conditions'), restriction_allowed=restriction_allowed)
             question_group = _question_group(data, original, scope, kind, sentence_level)
-            cell, qualified = _cell_text(copy, data, number, sentence_where, source_line,
-                                         original_rule)
+            cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       condition=condition, level=level, weight=weight,
                                       restriction_allowed=restriction_allowed, period=period),
