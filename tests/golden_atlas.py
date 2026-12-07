@@ -597,11 +597,23 @@ def check_rota_adjustment(data, ids, spec):
     split['policies'] = [scoped_adjusted_rule(row, entry) if row['id'] == rule_id else row for row in split['policies']]
     assert not finding(split, cap['code'], outside, None, rule_id)
 
+    uncapped = deepcopy(crowded)
+    uncapped_rule = policy(uncapped, rule_id)
+    for line in uncapped_rule['definition']['rule']['lines']:
+        if 'max' in line['numbers']:
+            line['numbers']['max']['value'] = None
+    assert not finding(uncapped, cap['code'], outside, None, rule_id)
+    new_cap = {**entry, 'person_id': None}
+    uncapped['policies'] = [adjusted_rules(row, [new_cap]) if row['id'] == rule_id else row for row in uncapped['policies']]
+    [new_limit] = finding(uncapped, cap['code'], outside, None, rule_id)
+    assert new_limit['severity'] == 'error' and new_limit['detail']['maximum'] == expected['new_cap']['maximum']
+    assert not finding(uncapped, cap['code'], duty, None, rule_id)
+
     filled = set()
     for seed in expected['seed_robustness']['seeds']:
         candidate = feasible(data, solve(data, seed))
         people = {p['person_id'] for p in shift(candidate, duty)['participants']}
         assert len(people) == tightened['required'] and {ids['p0'], ids['p1']} <= people, people
         filled.add(duty)
-    return {'assertions': {'tightened', 'boundary', 'person_cap', 'seed_robustness'},
+    return {'assertions': {'tightened', 'boundary', 'person_cap', 'new_cap', 'seed_robustness'},
             'bindings': {'cover': len(filled) + len(over)}}
