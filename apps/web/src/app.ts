@@ -20,6 +20,7 @@ import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRe
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedule_export.js';
+import {buildPrintData} from './schedule_print.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
@@ -3336,9 +3337,10 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const activeView=plannerSaved.find(x=>x.id===plannerViewId);
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||null) as typeof exportRota;
+  let exportPrintData:ExportSource['data'];
   scheduleExport=()=>({title:activeView?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
-    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!});
+    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData});
   const toolbarSlot=el('div',{class:'planner-toolbar'});
   target.append(toolbarSlot);
   // B7: a check that stopped says why, under the toolbar, with Check again (the results shown are the previous check's).
@@ -3540,6 +3542,12 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(draftData)markDiff(viewPanel,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
   const calendarLayout=viewPanel.querySelector<HTMLElement>(':scope>.pv-range');
   const calendarGrid=['week','day','month'].includes(schedView)&&(!phone||weekLayoutNow()==='grid');
+  if(!sideBySide&&!useGrid()&&!(failed&&!draftData)&&calendarGrid&&(schedView==='week'||schedView==='month')){
+    const printCtx=sctx();
+    exportPrintData=buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
+      mode:period.unit==='month'?'month':'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),
+      proposal:draftData?proposal:null,tallies:weekHooks.tallies,checks:weekHooks.checks});
+  }
   const opt=(key:string,label:string)=>({key,label});
   // Each level's own order (group_sort) and Collapse all / Expand all over the heads drawn (the toolbar's Group).
   const groupOrder={value:()=>weekView.groupSort,set:(k:SortKey[])=>{weekView.groupSort=k;void redraw();}};

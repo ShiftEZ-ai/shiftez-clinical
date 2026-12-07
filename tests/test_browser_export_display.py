@@ -285,10 +285,10 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
         zoom.fill('200'); zoom.dispatch_event('change')
         pages = preview.locator('.export-page')
         expect(pages.nth(1)).to_be_visible()
-        # One key per page, between the rows and the footer, inside the sheet.
-        placed = pages.evaluate_all('''ps=>ps.map(p=>{const k=p.querySelectorAll('.view-legend'),b=p.querySelector('.export-body');
-            if(k.length!==1)return k.length;const r=k[0].getBoundingClientRect(),s=p.getBoundingClientRect();
-            return r.top>=b.getBoundingClientRect().bottom-1&&r.bottom<=p.querySelector('.export-foot').getBoundingClientRect().top+1
+        # One compact key per page, below the rows and sharing the bottom baseline with the footer & Page N of M.
+        placed = pages.evaluate_all('''ps=>ps.map(p=>{const k=p.querySelectorAll('.view-legend'),b=p.querySelector('.export-body'),f=p.querySelector('.export-foot');
+            if(k.length!==1||!f)return k.length;const r=k[0].getBoundingClientRect(),s=p.getBoundingClientRect(),fr=f.getBoundingClientRect();
+            return r.top>=b.getBoundingClientRect().bottom-1&&r.bottom<=fr.bottom+1&&Math.abs(r.bottom-fr.bottom)<=4
                 &&r.left>=s.left-1&&r.right<=s.right+1&&k[0].innerText.trim()!=='';})''')
         assert len(placed) >= 2 and all(p is True for p in placed), placed
         dialog.get_by_role('checkbox', name='Key', exact=True).uncheck()
@@ -848,10 +848,16 @@ def test_department_week_prints_on_few_pages_and_fits_one_page_when_asked(browse
         count = pages.count()
         record_property('print_pages', count)
         print(f'print_pages={count}')
-        # Pills share lines: more pills than lines in a busy cell (one pill per line was the old 17-page layout).
-        shared = preview.evaluate('''p=>[...p.querySelectorAll('.wk-cell')].some(c=>{const tops=new Set([...c.querySelectorAll(':scope>.pchip')]
-            .map(x=>Math.round(x.getBoundingClientRect().top)));return c.querySelectorAll(':scope>.pchip').length>tops.size;})''')
-        assert shared, 'no cell put two pills on one line'
+        # Paper Week cells flow multi-person pills in compact wrapping flex rows with unclipped names (never stacked
+        # one-per-line at screen padding into 17+ pages).
+        flow = preview.evaluate('''p=>{const cells=[...p.querySelectorAll('.sp-grid.sp-week .sp-cell')];
+            const busy=cells.filter(c=>c.querySelectorAll('.pchip').length>=4);
+            const rowWrap=busy.length>0&&busy.every(c=>{const cs=getComputedStyle(c);
+                return cs.display.includes('flex')&&cs.flexDirection==='row'&&cs.flexWrap==='wrap';});
+            const compactRows=busy.some(c=>{const ps=[...c.querySelectorAll('.pchip')];
+                const h=c.getBoundingClientRect().height;return ps.length>=4&&h/ps.length<=24;});
+            return {cells:cells.length,busy:busy.length,rowWrap,compactRows};}''')
+        assert flow['busy'] > 0 and flow['rowWrap'] and flow['compactRows'], flow
         # shortcut: provisional budget (AGENTS › Limits: measure before limits); set it to the recorded count plus one
         # once CI has measured it at this scale.
         assert 1 <= count <= 6, count
