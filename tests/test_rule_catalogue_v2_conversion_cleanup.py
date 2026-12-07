@@ -29,7 +29,8 @@ SAFETY_SLOTS = [(entry, key, slot) for entry in RULE_CATALOGUE
 def test_safety_slot_requires_mandatory_level_to_convert(entry, key, slot, level):
     settings = copy.deepcopy(entry['default_settings'])
     for kind, fields in entry['needs'].items():
-        settings.setdefault(kind, {}).update({field: [uid(600), uid(601)] if field.endswith('_ids') else uid(600)
+        settings.setdefault(kind, {}).update({field: 2 if field == 'run_days'
+                                             else [uid(600), uid(601)] if field.endswith('_ids') else uid(600)
                                              for field in fields})
     settings.setdefault(slot['kind'], {}).update(slot['fixed'])
     if slot['fixed'].get('mode') == 'allowed_ranks':

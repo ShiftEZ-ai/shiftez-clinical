@@ -1810,6 +1810,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # live previews, but expose the actual write scope for context baselines.
     data['_generation_editable'] = editable
     add_workload_limits(model, data, by_person, pairings, penalise)
+    from .duty_runs import add_duty_run_constraints
+    add_duty_run_constraints(model, data, choices, participants, decisions)
     control.check()
     from .cp_sat_quotas import add_quotas
     quota_demand = set()
