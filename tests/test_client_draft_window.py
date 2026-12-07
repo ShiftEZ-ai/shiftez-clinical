@@ -461,3 +461,45 @@ console.log(JSON.stringify({
         'staleCurrent': False,
         'omittedHasCurrent': False,
     }, got
+
+
+def test_clear_settled_check_preserves_same_revision_refused_or_explicit_stop(client_modules):
+    """clearSettledCheck reconciles stale checking state on a fresh complete read while never wiping a same-revision
+    refused or explicit checkStop (still clearing older revisions and recovered non-refused non-explicit stops)."""
+    got = node(r"""
+let autoChecking=true,autoCheckKey='w:5:pending',checkSync=true,checkExplicit=false;
+let checkJob={id:'j1',key:'w:5:pending',activity:9},checkCancelled='w:5:pending',checkUnstarted='w:5:pending',checkGone='',lastJobs={id:'w',jobs:{jobs:[{kind:'validation',status:'queued'}]}};
+let checkStop=null,checkDueTimer=0;
+const checksEnded=new Set(),woken=[],noted=[],adopted=[],window={clearTimeout(){}};
+const checkWake=id=>woken.push(id),noteCheckActivity=(id,a)=>noted.push([id,a]),adoptCheckActivity=id=>adopted.push(id);
+""" + app_function(client_modules, 'clearSettledCheck') + r"""
+// 1. Same-revision refused checkStop is preserved while stale job/checking state still clears.
+checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'refused',refused:true,explicit:false};
+clearSettledCheck('w',5);
+const afterRefusedSameRev={autoChecking,autoCheckKey,checkJob,checkGone,woken:[...woken],stop:checkStop?.cause??null,lastJobs};
+
+// 2. Same-revision explicit checkStop is also preserved.
+checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'explicit',refused:false,explicit:true};
+clearSettledCheck('w',5);
+const afterExplicitSameRev=checkStop?.cause??null;
+
+// 3. Same-revision non-refused non-explicit stop clears once a complete check lands.
+checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'transient',refused:false,explicit:false};
+clearSettledCheck('w',5);
+const afterTransientSameRev=checkStop;
+
+// 4. Older-revision refused checkStop clears when the draft moves to a newer revision.
+checkStop={rota:'w',revision:5,lead:'The check stopped',cause:'old-refused',refused:true,explicit:true};
+clearSettledCheck('w',6);
+const afterNewerRev=checkStop;
+
+console.log(JSON.stringify({afterRefusedSameRev,afterExplicitSameRev,afterTransientSameRev,afterNewerRev}));""")
+    assert got == {
+        'afterRefusedSameRev': {
+            'autoChecking': False, 'autoCheckKey': '', 'checkJob': None,
+            'checkGone': 'j1', 'woken': ['j1'], 'stop': 'refused', 'lastJobs': None,
+        },
+        'afterExplicitSameRev': 'explicit',
+        'afterTransientSameRev': None,
+        'afterNewerRev': None,
+    }, got

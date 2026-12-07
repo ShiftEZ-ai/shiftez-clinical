@@ -142,7 +142,8 @@ def test_a_check_refused_for_the_persons_own_access_only_says_so(h, browser, liv
     context, page = sign_in(browser, live_server, 'coordinator')
     checks = []
     try:
-        page.clock.install()
+        # Keep the browser clock aligned with the job's pinned server timestamp instead of jumping to wall-clock time.
+        page.clock.install(time=datetime.fromisoformat(job['created_at']))
         page.on('request', lambda r: checks.append(r.post_data_json['kind']) if r.method == 'POST' and COMMANDS.match(r.url)
                 and (r.post_data_json or {}).get('kind') in ('job.create', 'workspace.validate') else None)
         with holding(page) as held:
