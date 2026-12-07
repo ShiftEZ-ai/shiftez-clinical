@@ -405,3 +405,47 @@ const workspaceId='w',scheduleCache={drafts:new Map(heldRevision?[['w',{workspac
   rotaMeta=async()=>{throw new Error('no read expected');};
 """ + draft_on_screen + "\nconsole.log(JSON.stringify((await draftOnScreen()).revision));")
     assert got == revision
+
+
+def test_apply_edit_delta_clears_provisional_scope_when_reply_returns_complete_check(client_modules):
+    """Issue 3092: applyEditDelta must not inherit provisional check fields (scope, stale_since, stale_shift_ids) from
+    the previous draft validation when an Undo or edit reply carries a complete check without those fields."""
+    got = node(
+        f"const {{applyEditDelta}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+        + r"""
+const base={
+  workspace:{id:'w',revision:4,validation_current:false,validation:{
+    fingerprint:'old',scope:'command_changes',stale_since:'2026-10-04T08:00:00+00:00',stale_shift_ids:['s1'],
+    error_count:1,findings:[],coverage:[]}},
+  shifts:[{id:'s1',start:'2026-10-04T08:00:00+00:00',participants:[]}],
+  current_fingerprint:'fp4',current_input_revision:1,current_availability_revision:1,
+};
+const completeReply={
+  workspace:{id:'w',revision:5,validation:{fingerprint:'fp5',error_count:0,evaluated_at:'2026-10-04T08:00:05+00:00'}},
+  health:{open_places:0},
+  delta:{base_revision:4,revision:5,current_fingerprint:'fp5'},
+};
+const complete=applyEditDelta(base,completeReply);
+const provisionalReply={
+  workspace:{id:'w',revision:6,validation:{fingerprint:'fp5',scope:'command_changes',stale_since:'2026-10-04T08:00:06+00:00',stale_shift_ids:['s1'],error_count:0}},
+  health:{open_places:0},
+  delta:{base_revision:5,revision:6,current_fingerprint:'fp6'},
+};
+const provisional=applyEditDelta(complete,provisionalReply);
+console.log(JSON.stringify({
+  complete:{
+    scope:complete.workspace.validation.scope??null,
+    stale_since:complete.workspace.validation.stale_since??null,
+    stale_shift_ids:complete.workspace.validation.stale_shift_ids??null,
+    current:complete.workspace.validation_current,
+  },
+  provisional:{
+    scope:provisional.workspace.validation.scope??null,
+    stale_since:provisional.workspace.validation.stale_since??null,
+    current:provisional.workspace.validation_current,
+  },
+}));""")
+    assert got == {
+        'complete': {'scope': None, 'stale_since': None, 'stale_shift_ids': None, 'current': True},
+        'provisional': {'scope': 'command_changes', 'stale_since': '2026-10-04T08:00:06+00:00', 'current': False},
+    }, got

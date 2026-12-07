@@ -54,7 +54,7 @@ import {setupGuidePage,setupSteps,dataHealth,missingSetup,stepDone,setupCounts,t
 /** SW3-D-11: the last read of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:RankCodeClash[]=[];
 import {staffImportSection} from './staff_import.js';
-import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
+import {keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,type UndoEdit,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,type BulkAction,type SelectionValue} from './bulk.js';
@@ -556,7 +556,7 @@ class TickedSet extends Set<string>{
   override delete(v:string){const had=super.delete(v);if(had)this.#note();return had;}
   override clear(){if(this.size){super.clear();this.#note();}}
 }
-let selected:Set<string>=new TickedSet(()=>selectTicked([...selected])),renderSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
+let selected:Set<string>=new TickedSet(()=>selectTicked([...selected])),renderSerial=0,renderedSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
 // On a phone (phone scope, maintenance): Home, the published Schedule (your duties; no planning), Requests (ask, decide), the
 // Inbox and approvals open for every account that may open them; `phone` below is the one place that decides. Every
 // other page (planning, Configuration, Rules…) is for a desktop.
@@ -746,8 +746,8 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
-  autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;
-  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();jobWorkers.clear();workerReads.clear();
+  autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;
+  checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
@@ -2221,7 +2221,7 @@ async function drawPage(live=false,readsBefore?:number){
   if(serial===renderSerial&&frameShown&&(readerBusy()||savedMeanwhile)){if(savedMeanwhile)void refresh(true);if(frameShown.title)document.querySelector('.topbar .page-title')?.replaceWith(frameShown.title);
     document.querySelector('.topbar .page-actions')?.replaceChildren(...frameShown.actions);document.querySelector('.app-footer .page-status')?.replaceChildren(...frameShown.status);
     leaveCheck=frameShown.leave;main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);redrawOwed=refreshSkipped=true;return;}
-  if(serial===renderSerial){pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
+  if(serial===renderSerial){renderedSerial=serial;pageFailed=false;renderedHash=location.hash;liftHeader(content);liftFooterStatus(content);
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       const rehover=keepHover();body.inert=false;body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
@@ -2478,6 +2478,13 @@ const heldCheck=(id:string)=>{const row=checkRows.get(id);return row?{...row,res
 /** Terminal validation jobs whose compact delta was just applied; their paired
  * workspace pulse must not start a second refresh. */
 const checkSettled=new Map<string,number>();
+/** Activity counters seen on worker completion pulses while their job was still awaited (promoted to seenActivity only once settled). */
+const checkActivities=new Map<string,number>();
+const noteCheckActivity=(id:string,activity?:number)=>{if(typeof activity!=='number')return;
+  checkActivities.set(id,Math.max(checkActivities.get(id)??0,activity));
+  while(checkActivities.size>16)checkActivities.delete(checkActivities.keys().next().value!);};
+const adoptCheckActivity=(id?:string|null)=>{if(!id)return;const a=checkActivities.get(id);checkActivities.delete(id);
+  if(typeof a==='number'&&seenActivity!==null&&a>seenActivity)seenActivity=a;};
 /** The rota checks this page saw end (their last status row, by job id; the latest 16, in memory). A job list read before
  *  the end still lists such a check as queued: it is never joined again (autoCheck) nor offered Cancel, and every list the
  *  Auto-schedule panel draws, the kept one included, shows it as it ended (withEnded). */
@@ -2497,9 +2504,24 @@ const checkStopFor=(w:Row)=>checkStop?.rota===w.id&&checkStop.revision===Number(
 /** A rota check runs as a validation job when a worker is serving jobs (maintenance): Cancel then stops it on the server
  *  (job.cancel, audited) and the saved results stay as they were. Without a worker the check is the synchronous
  *  workspace.validate, which cannot be cancelled, so no Cancel is offered. */
-let checkJob:{id:string;key:string;status:string;since:number;w:Row}|null=null;
+let checkJob:{id:string;key:string;status:string;since:number;w:Row;activity?:number}|null=null;
 /** The check in hand is the synchronous one (no job): this page's own request is the check, so it is running. */
-let checkSync=false;
+let checkSync=false,checkExplicit=false;
+/** Reconciles client check state when a fresh read already carries a current, complete server check for this draft. */
+function clearSettledCheck(id:string,revision:number){
+  const prefix=id+':',revPrefix=`${id}:${revision}:`;
+  if(checkExplicit&&checkJob?.key.startsWith(revPrefix)&&!checksEnded.has(checkJob.id))return;
+  if(autoCheckKey.startsWith(prefix)){autoChecking=false;autoCheckKey='';checkSync=false;checkExplicit=false;}
+  if(checkJob?.key.startsWith(prefix)){
+    const job=checkJob;checkJob=null;window.clearTimeout(checkDueTimer);
+    noteCheckActivity(job.id,job.activity);adoptCheckActivity(job.id);
+    checkGone=job.id;checkWake(job.id);
+  }
+  if(checkCancelled.startsWith(prefix))checkCancelled='';
+  if(checkUnstarted.startsWith(prefix))checkUnstarted='';
+  if(checkStop?.rota===id&&checkStop.revision<=revision)checkStop=null;
+  if(lastJobs?.id===id&&((lastJobs.jobs.jobs||[]) as Row[]).some(j=>j.kind==='validation'&&['queued','running'].includes(j.status)))lastJobs=null;
+}
 /** The one automatic fallback (rule_check_api.ts checkTakeover). `checkTaken`: the jobs and rota versions already taken
  *  over, so it happens once and never loops; `checkOwn`: the take-over in hand; `checkGone`: the job it stopped watching;
  *  `checkUnstarted`: the rota version whose take-over failed too ("Check hasn't started · Check again"). */
@@ -2601,8 +2623,9 @@ const checkSeen=(j:Row)=>{if(checkJob?.id!==j.id||checkJob.status===j.status)ret
 class CheckJobStopped extends ApiError{constructor(job:Row,details?:unknown){super(String(job.error_code||'CHECK_FAILED'),checkStoppedWords(job.error_code),409,details);}}
 async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
   await probeWorkers();
-  if(existing){checkStoppable(existing,key,w);const last=await waitCheck(existing,key);if(checkJob?.id===existing.id)checkJob=null;
-    return last&&checkEnded(last,w,key);}
+  if(existing){checkStoppable(existing,key,w);
+    try{const last=await waitCheck(existing,key);return last&&checkEnded(last,w,key);}
+    finally{if(checkJob?.id===existing.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}}
   // maintenance: a provisional check (scope command_changes) means the server already queued the complete check for a live
   // worker; join that job (job.create coalesces) instead of a second, synchronous whole-rota check.
   if(!workersKnown()&&!serverChecking(w.validation)){checkSync=true;sayCheck();await command('workspace.validate',{reason:'Automatic rota check',automatic:true},w.id,w.revision);return null;}
@@ -2612,8 +2635,8 @@ async function runCheck(w:Row,key:string,existing?:Row):Promise<Row|null>{
     .catch(e=>{if(e instanceof ApiError&&e.code==='STALE_REVISION')return {job:null};throw e;})).job;
   if(!job)return null;
   checkStoppable(job,key,w);if(checkCancelled===key){void stopJob(job.id);return null;}
-  const last=await waitCheck(job,key);if(!last)return null;if(checkJob?.id===job.id)checkJob=null;
-  return checkEnded(last,w,key);
+  try{const last=await waitCheck(job,key);if(!last)return null;return checkEnded(last,w,key);}
+  finally{if(checkJob?.id===job.id){noteCheckActivity(checkJob.id,checkJob.activity);checkJob=null;}}
 }
 /** The joined job ended. Set aside by someone else (their Cancel, or a take-over from another page on this rota): the
  *  rota's check is read first, and only one that is not current stopped (rule_check_api.ts checkEndedStopped, DL-024).
@@ -2726,33 +2749,42 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   if(w.archived_at||w.status!=='draft')return;
   // The save response and the first full read can carry different fingerprints for the same pending revision.
   const key=`${w.id}:${w.revision}:${pending?'pending':data.current_fingerprint}`;
-  if(existing&&checksEnded.has(String(existing.id)))return;  // a list read before it ended: it is over, not joined again
+  if(existing&&(checksEnded.has(String(existing.id))||checkGone===String(existing.id)||checkTaken.has(String(existing.id))||checkUnstarted===key||checkCancelled===key))return;  // ended, set aside, or already failed take-over: not joined again
   // A job the server already has is new proof about the workers; without one the remembered probe stands.
   if(existing)void reprobeWorkers(String(existing.id));else probeWorkers();
   if(existing?(autoChecking||checkJob?.id===existing.id):autoCheckKey===key)return;
   // #1436: one clock, from the moment the rota went out of date (the server's stale_since), not from this page's start.
-  autoCheckKey=key;autoChecking=true;checkStarted=Date.parse(w.validation?.stale_since)||(existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
+  if(!existing&&checkJob&&checkJob.key!==key){window.clearTimeout(checkDueTimer);checkJob=null;}
+  autoCheckKey=key;autoChecking=true;checkExplicit=!!existing&&!pending&&w.validation_current===true;
+  checkStarted=Date.parse(w.validation?.stale_since)||(existing?Date.parse(existing.started_at||existing.created_at)||Date.now():Date.now());checkStop=null;checkCancelled='';checkUnstarted='';
   checkSync=!existing&&!workersKnown()&&!serverChecking(w.validation);  // runCheck's own choice, known before the footer draws
+  // Superseded by a newer edit's check, another rota, or a fresh complete read that already cleared this check.
+  const superseded=()=>autoCheckKey!==key;
   // Show the result without disturbing someone mid-task: wait while a dialog is open or a field has focus.
-  const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me||checkViewDraft()!==w.id)return;
+  const settle=(job?:Row|null,clearedBefore?:number)=>{if(!me)return;
     // The result is taken in as it lands (its job is this page's own from now: onPulse skips its pulse); only the redraw
     // waits for someone mid-task.
     // The check landed: replies kept for opening pages predate it, so the next opening (the Fix list) reads them again
     // (api.ts keptEpoch). Its pulse never says so: it is skipped as this page's own and moves no revision.
-    if(job)forgetReads(new Set());
+    if(job||clearedBefore!==undefined)forgetReads(new Set());
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
     const patched=job&&applyCheckDelta(scheduleCache.drafts.get(w.id),job);
-    if(job?.id)checkSettled.set(String(job.id),Date.now());
+    const jobId=job?.id?String(job.id):undefined;
+    if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}else forgetSchedule();
+    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}
+    else if(checkViewDraft()===w.id)forgetSchedule();
+    else{scheduleCache.drafts.delete(w.id);forgetWholeRead(w.id);}
     // Either way, never join a read begun before the check landed (kept replies are marked outdated above).
     readAfresh();
-    // A draw begun since it landed (the person's own view change) read the checked rota and shows it: no second one.
-    const landed=renderSerial;
-    const show=()=>{if(!me||checkViewDraft()!==w.id||renderSerial!==landed&&!redrawOwed)return;
+    if(checkViewDraft()!==w.id)return;
+    // Only a render that actually mounted after this check landed (and left no checking footer) supersedes the redraw.
+    const settled=renderSerial;
+    const show=()=>{if(!me||checkViewDraft()!==w.id)return;
+      if(renderedSerial>settled&&!redrawOwed&&!refreshFailed&&!document.querySelector('.app-footer [data-check-line]')){adoptCheckActivity(jobId);return;}
       // Working in a session panel counts too: a redraw would rebuild it under the person.
       // The rota's Workload targets dock is not busy: its refresh redraws only the targets. Nor is the Fix list panel: it is
       // drawn again in place with the checked counts, keeping the focus where it was (drawFixPanel), so the footer, the
@@ -2760,17 +2792,19 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
-      void redraw();};
-    if(clearedBefore===undefined)show();else void sayChecked(data,clearedBefore,()=>autoCheckKey===key).then(show,show);
+      void redraw().then(()=>{
+        if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
+        else if(renderedSerial<=settled&&transientRead(drawFailure?.cause))redrawOwed=true;
+      });};
+    // Redraw immediately instead of blocking the footer behind sayChecked's Fix list read (which can drop or stall).
+    show();
+    if(clearedBefore!==undefined)void sayChecked(data,clearedBefore,()=>!autoCheckKey||autoCheckKey===key);
     void loadNavBadges(true,['workspace.validate']);};
   // A refused check is said once for this version of the rota (SR-19), not left as a silent "Needs a check".
   // A cancelled check's late answer is left alone: the person chose to go on with the previous results.
   if(existing){checkStoppable(existing,key,w);void redraw();}  // the footer shows it now, not at the next draw
-  // Superseded by a newer edit's check on this rota (autoCheckKey moved on): this one's result is dropped, never drawn,
-  // and the checking state stays the newer check's.
-  const superseded=()=>autoCheckKey!==key&&autoCheckKey.startsWith(w.id+':');
-  void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;keepCheckRow(job);
-    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;autoChecking=false;
+  void runCheck(w,key,existing).then(job=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;keepCheckRow(job);
+    settle(job,fixCache.get(w.id)?.list.summary.since?.cleared||0);}).catch(e=>{if(checkCancelled===key||superseded())return;autoChecking=false;checkExplicit=false;
     // The page's own take-over failed too: the check hasn't started (the footer pill says so), with why.
     if(checkUnstarted===key){if(!sessionChanged(e))reportError(e);}
     // It names what stopped it (maintenance's cause) above the grid with Check again, never a toast that goes away (B7).
@@ -3212,7 +3246,10 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
-  if(draft&&draftData&&(!checkCurrent||serverChecking(w!.validation)))autoCheck(draftData);
+  if(draft&&draftData){
+    if(!checkCurrent||serverChecking(w!.validation))autoCheck(draftData);
+    else clearSettledCheck(w!.id,Number(w!.revision));
+  }
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
   // Add session starts on the first day in view that is in the rota, not the rota's first day (LIVE-37).
@@ -3401,7 +3438,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       if(refused)validate.setAttribute('aria-describedby',CHECK_STOPPED_WHY);}  // DL-007: a disabled control says why (the line above the grid)
     else if(cancelled){validate.classList.replace('warn','neutral');validate.lastElementChild!.textContent='Not checked';}
     // A recheck keeps the last counts with a spinner (R1: counts never blank) beside its elapsed time and Cancel (B7).
-    const checking=autoChecking&&draft&&(!fresh||!!checkJob||serverChecking(w.validation))&&!stalled,longCheck=checkLine;
+    const activeJob=checkJob?.key.startsWith(w.id+':')?checkJob:null;
+    const checking=autoChecking&&draft&&(!fresh||!!activeJob||serverChecking(w.validation))&&!stalled,longCheck=checkLine;
     // maintenance: a stored check that covers only the last edit (someone's, its complete check queued with the workers) is
     // said to be checking, in the editor's words, with its counts kept, never shown as current; this page runs no check.
     // D-062 + Master 10 Nov: the scope only says a job exists to look at; the words are that job's own status, read
@@ -5241,9 +5279,10 @@ async function fixPage(target:HTMLElement,id:string){
   let closureReadError:unknown;
   const [,data]=await Promise.all([ensureCatalogues(),wholeRota(id,true,false).catch(e=>{closureReadError=e;return scheduleCache.drafts.get(id)||null;})]);
   if(mySerial!==renderSerial)return;
-  if(data?.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)
-      &&editableDraft(data.workspace,me!.identity_id)&&serverChecking(data.workspace.validation)){
-    workspaceId=id;autoCheck(data);}
+  if(data?.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)&&editableDraft(data.workspace,me!.identity_id)){
+    if(serverChecking(data.workspace.validation)){workspaceId=id;autoCheck(data);}
+    else if(data.workspace.validation_current===true)clearSettledCheck(id,Number(data.workspace.revision));
+  }
   const day=String(data?.workspace.starts_on||departmentToday());
   // A saved view is a scheduling group (R2): people by rank, programme or tag, as the person is on the rota's first day.
   const facts=(kind:string,key:string)=>{const by=new Map<string,string[]>();for(const m of rows(kind))if(activeOn(m,day))by.set(m.person_id,[...(by.get(m.person_id)||[]),String(m[key])]);return by;};
@@ -10610,9 +10649,11 @@ function listen(){
     sayLiveChanges(pulse);
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
-    streamResumed=streamLost&&pulse.changes===null;streamLost=false;
+    const resumed=streamLost&&pulse.changes===null;
+    streamResumed=resumed;streamLost=false;
     if(pulse.changes===null||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:pulse.changes===null||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
     streamResumed=false;
+    if(resumed&&(refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]')))redrawOwed=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     if(pulse.changes?.length)queuePulse(pulse);else void onPulse(pulse);});
@@ -10716,6 +10757,7 @@ async function onPulse(given?:Row){
     // A worker completion names its validation job on the workspace change.
     // The waiting check consumes that job's compact delta; do not spend a full
     // workspace refresh before the settle path applies it.
+    const awaitingCheck=rawChanges?.some(c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&!checkSettled.has(c.job_id)&&autoChecking&&checkJob?.id===c.job_id);
     const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&
       (checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id),moved);
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
@@ -10748,10 +10790,11 @@ async function onPulse(given?:Row){
     const adopt=()=>{me!.organisation.input_revision=pulse.input_revision;me!.organisation.availability_revision=pulse.availability_revision;};
     // Nothing on this page changed: no read at all, only the counts in the navigation those changes can move. An update
     // still waiting (a form open) takes these changes with it.
-    if(checkOnly){adopt();seenActivity=pulse.activity;}
+    const recordActivity=()=>{if(awaitingCheck)checkJob!.activity=pulse.activity;else seenActivity=pulse.activity;};
+    if(checkOnly){adopt();recordActivity();}
     else if(stale&&changes&&!rolesChanged&&!needed!.length){
       if(deferredPulse)hold(pulse);
-      else{adopt();seenActivity=pulse.activity;const scopes=new Set(changes.map(c=>c.scope));
+      else{adopt();recordActivity();const scopes=new Set(changes.map(c=>c.scope));
         // The Schedule's own edit: its check, once it lands, reads the counts (autoCheck settle), as the redraw did before.
         // Requests' own save already refreshed in place and updated its nav badge from counts.to_decide.
         if(!(ownPulse&&(view==='schedule'&&plannerMemo||view==='requests'))&&Object.values(BADGE_SOURCES).some(b=>b.live.some(s=>scopes.has(s))))void loadNavBadges(true,[],scopes);}}
