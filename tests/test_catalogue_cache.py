@@ -49,6 +49,32 @@ def test_conditional_catalogue_etag_reads_creator_stamp_without_building_lists(h
     assert sum('SELECT DISTINCT policy_exceptions.created_by' in sql for sql in cold_sql) == 1
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_conditional_catalogue_counts_track_active_announcements(h, monkeypatch):
+    freeze_clock(monkeypatch)
+    value = {'name': 'Synthetic announcement', 'kind': 'announcement', 'starts_on': '2020-01-01', 'active': True}
+    notice = h.configure('department_content', value, role='coordinator')['record']
+    client = h.client('coordinator')
+    path = '/api/catalogues?include=department_content&counts_only=true'
+    first = client.get(path)
+    assert first.status_code == 200
+    assert first.json()['counts'] == {'department_content': 1}
+    headers = {'If-None-Match': first.headers['etag']}
+    unchanged = client.get(path, headers=headers)
+    assert unchanged.status_code == 304 and not unchanged.content
+
+    h.configure('department_content', {**value, 'active': False}, notice['id'], notice['revision'], role='coordinator')
+    expected = {'counts': {'department_content': 0}, 'rules_in_force': first.json()['rules_in_force']}
+    assert client.get(path).json() == expected
+    changed = client.get(path, headers=headers)
+    assert changed.status_code == 200
+    assert changed.json() == expected
+    assert changed.headers['etag'] != first.headers['etag']
+    assert changed.headers['cache-control'] == unchanged.headers['cache-control'] == 'private, no-cache'
+    current = client.get(path, headers={'If-None-Match': changed.headers['etag']})
+    assert current.status_code == 304 and not current.content
+
+
 def test_non_rotation_catalogues_keep_the_2000_row_bound(h):
     from datetime import date
     from apps.api import models as m
