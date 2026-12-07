@@ -77,4 +77,8 @@ def test_sign_in_screen_clears_the_session():
     show_login = app[app.index("async function showLogin("):]
     assert "forgetSession()" in show_login[:show_login.index("\nasync function ", 1)]
     forget = app[app.index("function forgetSession("):]
-    assert "clearSessionState()" in forget[:forget.index("\n/**")]
+    body = forget[:forget.index("\n/**")]
+    assert "clearSessionState()" in body
+    for name in ("scheduleExport", "scheduleSettings", "exportRota", "plannerTargets"):
+        assert re.search(rf"\b{name}\s*=\s*null", body), f"app.ts: forgetSession() does not clear {name}"
+    assert re.search(r"\bexportSessions\s*=\s*\[\]", body), "app.ts: forgetSession() does not clear exportSessions"

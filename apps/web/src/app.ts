@@ -759,7 +759,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;
   retiredRules=null;effectiveSources={};retiredVisit++;
-  forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
+  forgetSchedule();scheduleExport=null;scheduleSettings=null;exportRota=null;exportSessions=[];plannerTargets=null;wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';rulesPreset='';resetFairness();
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;
   plannerViewId='';plannerPreset='';

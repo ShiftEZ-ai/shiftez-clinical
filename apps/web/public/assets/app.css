@@ -2562,7 +2562,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-card.dt-open{cursor:pointer}
 .dt-card-head{display:flex;align-items:flex-start;gap:8px}
 .dt-card-title{min-width:0;flex:1;font-size:14px}.dt-card-title .ct-main{min-width:0}
-.dt-card-props{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin:0;font-size:12.5px}
+.dt-card-props{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:4px 10px;margin:0;font-size:12.5px}
 /* A long chip (a clinic name) wraps inside a narrow card instead of running past its edge. */
 .dt-card-props :is(.badge,.role-chip,.tag-chip),.dt-card-props .tag-row>*,.dt-card-props .pill-item,.dt-card-props .pill-item>*{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .dt-card-props:empty{display:none}
