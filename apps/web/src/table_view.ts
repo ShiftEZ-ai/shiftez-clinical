@@ -1,5 +1,5 @@
 import {ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,armed,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,departmentToday,plural,alive,whenPageMounts,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
-import {dateInput,showDay} from './date_picker.js';
+import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
@@ -1280,8 +1280,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const input=el('input',{value:v.as_of||departmentToday(),'aria-label':'As of'}) as HTMLInputElement,box=dateInput(input);
     // A day picked in the toolbar settles the opening choice before the page reads rows again for that day.
     const chooseDay=(day:string)=>{openedLists.add(spec.id);setAsOf(day);v.page=0;draw();changed();};
-    input.addEventListener('change',()=>{if(input.value)chooseDay(input.value===departmentToday()?'':input.value);});
-    const reset=iconButton('Back to today','close',()=>{input.value=departmentToday();chooseDay('');},{class:'bare cond-x'});
+    input.addEventListener('change',()=>{const day=dateValue(input);if(day)chooseDay(day===departmentToday()?'':day);});
+    const reset=iconButton('Back to today','close',()=>{setDateValue(input,departmentToday());chooseDay('');},{class:'bare cond-x'});
     return el('div',{class:'cond-line dt-as-of'},el('span',{class:'cond-where'},'As of'),el('span',{class:'dt-as-of-op muted'},'is'),box,reset);};
   // Search options (search.ts). A list searched here offers what its columns can tell apart: Search in needs a column of
   // related records, Find a record a column naming that kind's ids (and the server's suggestions for the list's
@@ -1568,8 +1568,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(e.kind==='select'){const f=select(c.label,e.options?.()||[],String(current??''),!!e.required);return {node:f.input as HTMLElement,read:()=>f.input.value};}
     if(e.kind==='multi'){const f=multiPick(c.label,e.options?.()||[],(current as string[])||[],undefined,'None',!!e.creatable);setTimeout(()=>{if(f.wrap.isConnected)f.open();},0);return {node:f.wrap,read:()=>f.values()};}
     const input=el('input',{type:e.kind==='number'?'number':e.kind==='date'?'date':'text',value:String(current??''),'aria-label':c.label,...(e.maxLength?{maxLength:e.maxLength}:{}),...(e.min!==undefined?{min:e.min}:{}),...(e.max!==undefined?{max:e.max}:{}),...(e.step!==undefined?{step:e.step}:{}),...(e.required?{required:true}:{})}) as HTMLInputElement;
-    // A date is the shared date picker (date_picker.ts); its value stays ISO.
-    return {node:e.kind==='date'?dateInput(input):input as HTMLElement,read:()=>e.kind==='number'?(input.value===''?null:Number(input.value)):input.value};
+    // A date is the shared date picker (date_picker.ts); dateValue() reads ISO.
+    return {node:e.kind==='date'?dateInput(input):input as HTMLElement,read:()=>{const v=dateValue(input);return e.kind==='number'?(v===''?null:Number(v)):v;}};
   }
   /** Tab / Shift+Tab: the next or previous editable cell (across rows) opens once this edit is kept. */
   function moveFrom(r:T,c:Column<T>,dir:1|-1){

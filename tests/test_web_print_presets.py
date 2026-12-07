@@ -225,7 +225,7 @@ def test_image_quality_is_a_preset_setting_with_the_generated_default(run):
         assert out == [dpi, dpi, False]
     # An unknown quality falls back to the default (as the contract refuses it).
     assert run('return p.normalise({image_dpi:72}).image_dpi;') is None
-    assert run('return p.BUILT_INS.map(b=>b.print.image_dpi);') == [None] * 4
+    assert run('return p.BUILT_INS.map(b=>b.print.image_dpi);') == [None] * 5
 
 
 @pytest.mark.parametrize('stored', [True, False, None, 'line'])
@@ -277,3 +277,104 @@ def test_export_notes_never_advises_fit_width_when_fit_mode_is_active(run):
         ' · wider than the page: choose Fit width',
     ]
     assert all('choose Fit width' not in note for note in out[:5])
+
+
+def test_wall_sheet_preset_and_preset_application_preserves_what_range_and_format(run):
+    wall = run('return p.BUILT_INS.find(b=>b.id==="builtin:wall");')
+    assert wall is not None
+    assert wall['name'] == 'Wall sheet · A3 · by week'
+    assert wall['print'] == {
+        'schema_version': 1, 'paper': 'a3', 'orientation': 'landscape', 'scale': 'fit_page',
+        'scale_percent': None, 'margins': 'narrow', 'colour': 'colour', 'text_size': 'normal',
+        'include': ['title', 'period', 'status', 'key', 'page_numbers', 'printed_by'],
+        'repeat_headers': True, 'page_break': 'week', 'range': 'view', 'view_id': None,
+        'format': 'print', 'image_dpi': None, 'groups': None,
+    }
+    # Applying any preset (built-in or saved) keeps the user's current What, Range and Format (and PNG groups).
+    applied = run('''
+        const cur = p.normalise({view_id: "v-1", range: "month", format: "png", groups: {view_ids: ["g-1"], everyone_else: true}, paper: "a4", margins: "wide"});
+        const wall = p.BUILT_INS.find(b => b.id === "builtin:wall").print;
+        const next = p.applyPreset(cur, wall);
+        const saved = p.normalise({paper: "letter", orientation: "portrait", colour: "greyscale", image_dpi: 300, format: "print", range: "week", view_id: "other"});
+        const nextSaved = p.applyPreset(cur, saved);
+        return {next, nextSaved, sameWall: p.samePreset(wall, next), sameSaved: p.samePreset(saved, nextSaved),
+                diffDpi: p.samePreset(saved, {...nextSaved, image_dpi: null})};
+    ''')
+    assert applied['next']['view_id'] == 'v-1'
+    assert applied['next']['range'] == 'month'
+    assert applied['next']['format'] == 'png'
+    assert applied['next']['groups'] == {'view_ids': ['g-1'], 'everyone_else': True}
+    assert applied['next']['paper'] == 'a3' and applied['next']['margins'] == 'narrow'
+    assert applied['next']['scale'] == 'fit_page' and applied['next']['page_break'] == 'week'
+    assert applied['sameWall'] is True and applied['sameSaved'] is True and applied['diffDpi'] is False
+    assert applied['nextSaved']['view_id'] == 'v-1' and applied['nextSaved']['range'] == 'month'
+    assert applied['nextSaved']['format'] == 'png' and applied['nextSaved']['image_dpi'] == 300
+
+
+def test_readability_floor_validation_and_floor_notice_notes(run):
+    out = run('''return [
+        x.floorOf(undefined), x.floorOf(null), x.floorOf(NaN), x.floorOf(0.5), x.floorOf(1.1),
+        x.floorOf(0.6), x.floorOf(0.75), x.floorOf(1.0),
+        x.exportNotes({scale: "fit_page", orientation: "landscape", paper: "a4"}, false, 0, 3),
+        x.exportNotes({scale: "fit_page", orientation: "landscape", paper: "a3"}, false, 0, 3),
+        x.exportNotes({scale: "fit_page", orientation: "landscape", paper: "a4"}, false, 0, 1),
+    ];''')
+    assert out[:5] == [contract.PRINT_MIN_SCALE_DEFAULT] * 5
+    assert out[5:8] == [0.6, 0.75, 1.0]
+    assert out[8] == " · Doesn't fit on one page at a readable size: 3 pages · Try A3 paper."
+    assert out[9] == " · Doesn't fit on one page at a readable size: 3 pages"
+    assert out[10] == ''
+
+
+def test_day_ranges_packs_whole_calendar_weeks_and_splits_oversized_weeks_equally(run):
+    out = run('''
+        const dec = x.daysFrom('2026-12-01', '2026-12-31'); // Tue 1 Dec .. Thu 31 Dec (weeks: 6, 7, 7, 7, 4 with Mon start)
+        const fourWeeks = x.daysFrom('2026-10-05', '2026-11-01'); // 4 whole Mon-Sun weeks (28 days)
+        const oneWeek = x.daysFrom('2026-10-05', '2026-10-11'); // 7 days Mon-Sun
+        return {
+            empty: x.dayRanges([], 7, 0),
+            fitsAll: x.dayRanges(oneWeek, 7, 0),
+            packTwoWeeks: x.dayRanges(fourWeeks, 14, 0),
+            packOneWeekEach: x.dayRanges(fourWeeks, 10, 0),
+            decMon14: x.dayRanges(dec, 14, 0),
+            decMon10: x.dayRanges(dec, 10, 0),
+            decSun10: x.dayRanges(dec, 10, 6),
+            splitWeekCap5: x.dayRanges(oneWeek, 5, 0),
+            splitWeekCap3: x.dayRanges(oneWeek, 3, 0),
+            splitTwoWeeksCap5: x.dayRanges(fourWeeks.slice(0, 14), 5, 0),
+        };
+    ''')
+    assert out['empty'] == []
+    assert [len(r) for r in out['fitsAll']] == [7]
+    # Whole calendar weeks pack up to capacity (14 -> 2×14; 10 -> 4×7, never cutting mid-week).
+    assert [len(r) for r in out['packTwoWeeks']] == [14, 14]
+    assert [len(r) for r in out['packOneWeekEach']] == [7, 7, 7, 7]
+    assert [r[0] for r in out['packOneWeekEach']] == ['2026-10-05', '2026-10-12', '2026-10-19', '2026-10-26']
+    # Partial month weeks (Mon start: 6, 7, 7, 7, 4): cap 14 packs 6+7=13, 7+7=14, 4; cap 10 keeps each week whole.
+    assert [len(r) for r in out['decMon14']] == [13, 14, 4]
+    assert [len(r) for r in out['decMon10']] == [6, 7, 7, 7, 4]
+    # Sunday week start (weekStart=6): Tue 1 Dec..Sat 5 Dec (5), Sun 6..Sat 12 (7), Sun 13..19 (7), Sun 20..26 (7), Sun 27..31 (5).
+    assert [len(r) for r in out['decSun10']] == [5, 7, 7, 7, 5]
+    assert out['decSun10'][1][0] == '2026-12-06'
+    # Single week exceeding capacity splits into fewest equal parts (7 @ cap 5 -> [4, 3], NOT [5, 2]; 7 @ cap 3 -> [3, 2, 2]).
+    assert [len(r) for r in out['splitWeekCap5']] == [4, 3]
+    assert [len(r) for r in out['splitWeekCap3']] == [3, 2, 2]
+    # Two weeks where each week exceeds capacity split each week independently (never mixing days across week boundary).
+    assert [len(r) for r in out['splitTwoWeeksCap5']] == [4, 3, 4, 3]
+    assert out['splitTwoWeeksCap5'][2][0] == '2026-10-12'
+
+
+def test_time_slicer_yields_cooperatively_and_respects_cancellation(client_modules):
+    import shutil, subprocess, json
+    node = shutil.which('node')
+    script = (
+        f"const x = await import({json.dumps((client_modules / 'schedule_export.js').as_uri())});"
+        "let stopped = false;"
+        "const step = x.timeSlicer(0, () => stopped);"
+        "const a = await step();"
+        "stopped = true;"
+        "const b = await step();"
+        "console.log(JSON.stringify({a, b, budget: x.FRAME_BUDGET_MS}));"
+    )
+    out = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == {'a': True, 'b': False, 'budget': 16}

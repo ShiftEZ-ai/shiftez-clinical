@@ -49,7 +49,8 @@ def test_staff_add_wishes_within_their_points(browser, live_server, h):
         dialog.get_by_label('I would like', exact=True).select_option('prefer_shift_type')
         expect(dialog.get_by_label('Duty type', exact=True)).to_be_visible()
         dialog.get_by_label('Duty type', exact=True).select_option(label=h.get('staff', '/api/wishes')['duty_types'][0]['name'])
-        first = dialog.get_by_label('From', exact=True).evaluate('n => n.value')  # ISO; the field shows 'Sat 3 Oct 2026'
+        first = dialog.get_by_label('From', exact=True).evaluate(
+            "async n => (await window.importBundle('date_picker.js')).dateValue(n)")  # ISO; the field shows 'Sat 3 Oct 2026'
         dialog.get_by_label('From', exact=True).fill(first[:8] + '20')
         dialog.get_by_label('To (included)', exact=True).fill(first[:8] + '22')
         dialog.get_by_label('Points', exact=True).select_option('3')

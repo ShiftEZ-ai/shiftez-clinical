@@ -1389,3 +1389,137 @@ def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_serve
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         context.close()
+
+
+def test_readability_floor_setting_horizontal_week_splitting_and_page_subtitles(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 900})
+    try:
+        # 1. Department settings UI: edit Minimum print scale (%), save with audit reason, and Undo back to 80%.
+        navigate(page, 'configuration/department')
+        scale_field = page.get_by_label('Minimum print scale (%)', exact=True)
+        expect(scale_field).to_have_value('80')
+        scale_field.fill('85')
+        page.get_by_role('button', name='Save settings', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Save department settings', exact=True)
+        confirm.get_by_label('Reason', exact=True).fill('Raise minimum print scale')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json.get('kind') == 'department.settings') as saved:
+            confirm.get_by_role('button', name='Save settings', exact=True).click()
+        assert saved.value.ok
+        assert saved.value.json()['department']['print_min_scale'] == 0.85
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                  and r.request.post_data_json.get('kind') == 'department.settings') as undone:
+            page.get_by_role('button', name='Undo', exact=True).click()
+        assert undone.value.ok
+        assert undone.value.json()['department']['print_min_scale'] == 0.8
+
+        # 2. Wide month in People × Days under Fit on one page enforces the 0.8 readability floor, splits into
+        #    week-aware horizontal day ranges with per-page subtitles, and shows the floor notice + A3 suggestion.
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Range', exact=True).select_option('month')
+        dialog.get_by_label('Scale', exact=True).select_option('fit_page')
+        status = dialog.get_by_role('status')
+        expect(status).to_contain_text(re.compile(r"Doesn't fit on one page at a readable size: \d+ pages"))
+        expect(status).to_contain_text('Try A3 paper.')
+        pages = preview.locator('.export-page')
+        page_count = pages.count()
+        assert page_count >= 2
+        info = preview.evaluate('''p => [...p.querySelectorAll('.export-page')].map(sheet => ({
+            zoom: parseFloat(getComputedStyle(sheet.querySelector('.export-body')).zoom || '1'),
+            subtitle: sheet.querySelector('.export-subtitle')?.textContent || '',
+            days: [...sheet.querySelectorAll('.pg-head .pg-day')].map(d => d.getAttribute('aria-label') || d.textContent),
+        }))''')
+        assert all(row['zoom'] >= 0.8 - 1e-3 for row in info), info
+        assert all(f'Part {idx + 1} of {page_count}' in row['subtitle'] for idx, row in enumerate(info)), info
+        assert len({row['subtitle'] for row in info}) == page_count, info
+        # Switching to A3 removes the "Try A3 paper." suggestion.
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        expect(status).to_contain_text('A3 landscape')
+        expect(status).not_to_contain_text('Try A3 paper.')
+        # A single week fits on one page without partial-range subtitles or floor notice.
+        dialog.get_by_label('Range', exact=True).select_option('week')
+        expect(pages).to_have_count(1)
+        expect(preview.locator('.export-subtitle')).to_have_count(0)
+        expect(status).not_to_contain_text("Doesn't fit on one page at a readable size")
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+def test_wall_sheet_preset_applies_a3_weekly_layout_and_preserves_what_range_and_format(browser, live_server, h):
+    checked_rota(h)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Wall check view',
+        'definition': {'planner': {'mode': 'week', 'range': 'week', 'week_start': 0}}})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, _ = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_role('button', name=re.compile('^What:')).click()
+        picker = page.locator('.picker')
+        picker.get_by_role('option', name='Wall check view', exact=True).check()
+        picker.get_by_role('option', name='Current view', exact=True).uncheck()
+        page.keyboard.press('Escape')
+        dialog.get_by_label('Range', exact=True).select_option('2weeks')
+        # Pick built-in Wall sheet preset: A3 landscape, narrow margins, Fit on one page, Colour, Each week.
+        preset(page, dialog, 'Wall sheet · A3 · by week').click()
+        expect(dialog.get_by_role('button', name='Preset: Wall sheet · A3 · by week', exact=True)).to_be_visible()
+        expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a3')
+        expect(dialog.get_by_label('Orientation', exact=True)).to_have_value('landscape')
+        expect(dialog.get_by_label('Scale', exact=True)).to_have_value('fit_page')
+        expect(dialog.get_by_label('Page break', exact=True)).to_have_value('week')
+        expect(dialog.get_by_role('radiogroup', name='Margins').get_by_role('radio', name='Narrow', exact=True)).to_have_attribute('aria-checked', 'true')
+        expect(dialog.get_by_role('radiogroup', name='Colour').get_by_role('radio', name='Colour', exact=True)).to_have_attribute('aria-checked', 'true')
+        # What, Range, and Format remain preserved across built-in preset switches.
+        expect(dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True)).to_have_attribute('aria-checked', 'true')
+        expect(dialog.get_by_role('button', name=re.compile('^What: Wall check view$'))).to_be_visible()
+        expect(dialog.get_by_label('Range', exact=True)).to_have_value('2weeks')
+        preset(page, dialog, 'Handout').click()
+        expect(dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True)).to_have_attribute('aria-checked', 'true')
+        expect(dialog.get_by_role('button', name=re.compile('^What: Wall check view$'))).to_be_visible()
+        expect(dialog.get_by_label('Range', exact=True)).to_have_value('2weeks')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live_server, h, tmp_path):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    downloads = []
+    page.on('download', lambda d: downloads.append(d))
+    try:
+        navigate(page, 'schedule/week'); settled(page)
+        page.evaluate('''() => {
+            window.__pngHold = [];
+            const orig = HTMLCanvasElement.prototype.toBlob;
+            HTMLCanvasElement.prototype.toBlob = function(cb, ...args) {
+                orig.call(this, blob => {
+                    window.__pngHold.push(() => cb(blob));
+                }, ...args);
+            };
+        }''')
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Range', exact=True).select_option('2weeks')
+        dialog.get_by_label('Page break', exact=True).select_option('week')
+        expect(preview.locator('.export-page')).to_have_count(2)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='Image quality').get_by_role('radio', name=s.PRINT_IMAGE_DPI[96], exact=True).click()
+        dialog.get_by_label('Page to save', exact=True).select_option('all')
+        dialog.get_by_role('button', name='Save PNG', exact=True).click()
+        # Single cancellable progress line tracks each page ("Making images · i of N").
+        page.wait_for_function('() => window.__pngHold.length === 1')
+        expect(dialog.get_by_role('status')).to_have_text('Making images · 1 of 2')
+        page.evaluate('() => window.__pngHold.shift()()')
+        page.wait_for_function('() => window.__pngHold.length === 1')
+        expect(dialog.get_by_role('status')).to_have_text('Making images · 2 of 2')
+        # Cancel mid-render aborts cleanly with zero partial downloads.
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        page.evaluate('async () => { while (window.__pngHold.length) window.__pngHold.shift()(); await new Promise(r => setTimeout(r, 20)); }')
+        assert downloads == []
+        expect(page.locator('.export-offscreen')).to_have_count(0)
+    finally:
+        context.close()

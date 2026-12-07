@@ -12532,6 +12532,20 @@
         ],
         "default": null
       },
+      "print_min_scale": {
+        "anyOf": [
+          {
+            "maximum": 1.0,
+            "minimum": 0.6,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Print Min Scale"
+      },
       "bulk_settings": {
         "anyOf": [
           {
@@ -96324,6 +96338,181 @@
       "date_set_markers"
     ],
     "title": "ScheduleWindow",
+    "type": "object"
+  },
+  "ScheduleExportInput": {
+    "$defs": {
+      "ScheduleExportDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "draft",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ],
+        "title": "ScheduleExportDraft",
+        "type": "object"
+      },
+      "ScheduleExportPublished": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "published",
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "in_force_until": {
+            "format": "date",
+            "title": "In Force Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "sequence",
+          "current",
+          "in_force_until"
+        ],
+        "title": "ScheduleExportPublished",
+        "type": "object"
+      },
+      "ScheduleExportRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "ScheduleExportRange",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "discriminator": {
+          "mapping": {
+            "draft": "#/$defs/ScheduleExportDraft",
+            "published": "#/$defs/ScheduleExportPublished"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ScheduleExportDraft"
+          },
+          {
+            "$ref": "#/$defs/ScheduleExportPublished"
+          }
+        ],
+        "title": "Source"
+      },
+      "format": {
+        "enum": [
+          "csv",
+          "xlsx"
+        ],
+        "title": "Format",
+        "type": "string"
+      },
+      "grouping": {
+        "anyOf": [
+          {
+            "enum": [
+              "day",
+              "person",
+              "service"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Grouping"
+      },
+      "range": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScheduleExportRange"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "shift_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 2000,
+        "title": "Shift Ids",
+        "type": "array"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
+      }
+    },
+    "required": [
+      "source",
+      "format"
+    ],
+    "title": "ScheduleExportInput",
     "type": "object"
   },
   "DepartmentContentPage": {

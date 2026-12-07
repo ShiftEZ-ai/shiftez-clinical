@@ -10,7 +10,6 @@ from packages.contracts.schemas import ParticipantInput
 from .time import aware
 
 
-@cache
 def _presence_intervals(person_id, start, end, participation, overtime, segments):
     segment_values = []
     for kind, value in segments:
@@ -21,13 +20,17 @@ def _presence_intervals(person_id, start, end, participation, overtime, segments
     return tuple((part.start, part.end) for part in value.segments) or ((value.start, value.end),)
 
 
-def presence_intervals(participant: dict) -> list[tuple]:
+_cached_presence_intervals = cache(_presence_intervals)
+
+
+def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
     raw_segments = participant.get('segments', [])
     segments = (tuple(('dict', tuple(segment.items())) for segment in raw_segments)
                 if isinstance(raw_segments, list) and all(isinstance(segment, dict) for segment in raw_segments)
                 else (('invalid', repr(raw_segments)),))
-    return list(_presence_intervals(participant.get('person_id'), participant.get('start'), participant.get('end'),
-                                   participant.get('participation'), participant.get('overtime'), segments))
+    intervals = _cached_presence_intervals if cache_result else _presence_intervals
+    return list(intervals(participant.get('person_id'), participant.get('start'), participant.get('end'),
+                          participant.get('participation'), participant.get('overtime'), segments))
 
 
 def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:

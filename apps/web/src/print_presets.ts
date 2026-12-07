@@ -25,6 +25,7 @@ export const dpiOf=(s:Pick<PrintSettings,'image_dpi'>):number=>s.image_dpi??PRIN
 export const BUILT_INS:{id:string;name:string;print:Print}[]=[
   {id:'builtin:standard',name:'Standard · A4 landscape',print:STANDARD},
   {id:'builtin:notice',name:'Notice board · A3 landscape, colour',print:{...STANDARD,paper:'a3',text_size:'large',include:['title','period','status','key','page_numbers'],page_break:'week'}},
+  {id:'builtin:wall',name:'Wall sheet · A3 · by week',print:{...STANDARD,paper:'a3',orientation:'landscape',margins:'narrow',scale:'fit_page',colour:'colour',page_break:'week',include:['title','period','status','key','page_numbers','printed_by']}},
   {id:'builtin:handout',name:'Handout · A4 landscape, greyscale',print:{...STANDARD,colour:'greyscale',margins:'narrow',text_size:'small'}},
   {id:'builtin:signoff',name:'Sign-off copy · A4 portrait',print:{...STANDARD,orientation:'portrait',colour:'greyscale',include:['title','period','status','key','filters','page_numbers','printed_by','signature']}},
 ];
@@ -55,6 +56,19 @@ function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
 /** Two settings print the same (key order and include order aside). */
 export const samePrint=(a:PrintSettings,b:PrintSettings)=>{const x=normalise(a),y=normalise(b);
   return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):x[k]===y[k]);};
+/** Apply a preset's page, layout and appearance settings while preserving the user's current What, Range and Format. */
+export const applyPreset=(current:Print,preset:PrintSettings):Print=>normalise({
+  ...normalise(preset),
+  view_id:current.view_id,
+  range:current.range,
+  format:current.format,
+  groups:current.format==='png'?current.groups:null,
+});
+/** Whether two settings match on all preset-controlled page/appearance fields (ignoring What, Range and Format). */
+export const samePreset=(a:PrintSettings,b:PrintSettings)=>samePrint(
+  {...normalise(a),view_id:null,range:'view',format:'print',groups:null},
+  {...normalise(b),view_id:null,range:'view',format:'print',groups:null},
+);
 
 /** The preset a dialog opens with: this session's last settings, else the personal default for this screen size, else the department's,
  *  else the built-in Standard. A default set to `null` (`*_set` true) explicitly chooses Standard. */

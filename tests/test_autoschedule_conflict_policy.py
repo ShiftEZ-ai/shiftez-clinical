@@ -113,6 +113,10 @@ def test_continue_anyway_switches_a_reported_conflict_to_flagged_mode(h):
     assert continued['revision'] > reported['revision']
     assert continued['effective_options']['on_conflict'] == 'continue_flagged'
     assert continued['diagnostic_proposal']
+    # The planner counts this phase's attempts and times its new queue wait from these (issue 422).
+    assert continued['search_control']['attempts_before_requeue'] == reported['attempts']
+    assert continued['search_control']['requeued_at']
+    assert 'spent_seconds' not in continued['search_control']
     prior_search = reported['search_stop']['search_seconds']
     assert continued['continuation'] == {'from_job_id': job['id'], 'previous_search_seconds': prior_search,
                                          'search_seconds': 0, 'total_search_seconds': prior_search}

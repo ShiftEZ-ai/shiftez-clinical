@@ -1,4 +1,5 @@
 import {WEEKDAYS,WEEKEND_DAYS,weekOrder,el,field,area,select,multiPick,button,iconButton,note,labelOf,inlineCheck} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {entryChoices} from './date_sets.js';
 import {withUnavailableEntries} from './conditions.js';
 import type {Context} from './forms.js';
@@ -45,7 +46,7 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
     const windows=windowsBuilder('override',value?.windows||[]);
     const row=el('fieldset',{class:'nested-card'},el('legend',{},'Date-specific replacement'),el('div',{class:'mini-grid'},day.wrap,label.wrap),
       el('p',{class:'muted'},'Leave hours empty to close this date. Added hours replace the usual weekly hours.'),windows.wrap);
-    const read=()=>({on:day.input.value,label:label.input.value,windows:windows.read()});reads.push(read);
+    const read=()=>({on:dateValue(day.input),label:label.input.value,windows:windows.read()});reads.push(read);
     row.append(button('Remove date override',()=>{reads.splice(reads.indexOf(read),1);row.remove();},'ghost'));exceptions.append(row);
   }
   definition.overrides?.forEach(addOverride);

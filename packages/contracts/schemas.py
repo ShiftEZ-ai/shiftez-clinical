@@ -2344,6 +2344,8 @@ COVER_ALERT_LEAD_TIMES = {'default': [24, 2], 'min_hours': 1, 'max_hours': 168, 
 CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
     ge=COVER_ALERT_LEAD_TIMES['min_hours'], le=COVER_ALERT_LEAD_TIMES['max_hours'], strict=True)]],
     Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
+PRINT_MIN_SCALE_DEFAULT = 0.8
+PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2351,6 +2353,13 @@ class DepartmentSettingsInput(Schema):
     score_check_enabled: bool | None = Field(default=None, strict=True)
     agent_access_enabled: bool | None = Field(default=None, strict=True)
     autoschedule_animation: AutoscheduleAnimationSettings | None = None
+    print_min_scale: float | None = Field(
+        default=None,
+        ge=PRINT_MIN_SCALE_LIMITS["minimum"],
+        le=PRINT_MIN_SCALE_LIMITS["maximum"],
+        allow_inf_nan=False,
+        strict=True,
+    )
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -11848,6 +11857,47 @@ class ScheduleWindow(ReadProjection):
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]
+
+
+SCHEDULE_EXPORT_PATH = "/api/schedule/export"
+SCHEDULE_EXPORT_MAX_SHIFTS = 2000
+ScheduleExportGrouping = Literal["day", "person", "service"]
+
+
+class ScheduleExportDraft(Schema):
+    kind: Literal["draft"]
+    id: ID
+    revision: int = Field(ge=1, strict=True)
+
+
+class ScheduleExportPublished(Schema):
+    kind: Literal["published"]
+    id: ID
+    sequence: int = Field(ge=1, strict=True)
+    current: bool = Field(strict=True)
+    in_force_until: date
+
+
+class ScheduleExportRange(Schema):
+    start: date
+    end: date
+
+
+class ScheduleExportInput(Schema):
+    source: Annotated[ScheduleExportDraft | ScheduleExportPublished, Field(discriminator="kind")]
+    format: Literal["csv", "xlsx"]
+    grouping: ScheduleExportGrouping | None = None
+    range: ScheduleExportRange | None = None
+    shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
+    person_id: ID | None = None
+
+    @model_validator(mode="after")
+    def download_scope(self):
+        if (self.format == "csv") != (self.grouping is not None):
+            raise ValueError("Choose a row grouping for CSV only")
+        if len(self.shift_ids) != len(set(self.shift_ids)):
+            raise ValueError("Only select each session once")
+        return self
 
 
 class DepartmentContentReceipt(ReadRecord):
