@@ -19,7 +19,7 @@
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
  */
-import {distinct, el, icon, openerOf, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
+import {alive, distinct, el, icon, openerOf, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
 
 export type PickerConfig = {
   label: string;
@@ -55,15 +55,88 @@ export type PickerConfig = {
   emptyText?: string;
 };
 
+/** Replacement host and callbacks when a redraw replaces an open picker's opener control (multiPick, toolbar pickers). */
+export type PickerAdoption = {
+  host?: HTMLElement;
+  onPick?: (value: string) => void;
+  onToggle?: (values: string[], on: boolean) => void;
+  onCreate?: (text: string) => void;
+  selected?: Set<string>;
+};
+
 /** One threshold for every dropdown: a list longer than this gets recent picks, group chips and (in forms) a picker. */
 export const LONG_LIST = 7;
 const LIMIT = 200;
-let current: {close: () => void; anchor: HTMLElement; key?: string; adopt: (anchor: HTMLElement | null) => void} | null = null;
+let current: {
+  close: (refocus?: boolean) => void;
+  anchor: HTMLElement;
+  panel: HTMLElement;
+  key?: string;
+  opened: boolean;
+  adopt: (anchor: HTMLElement | null, next?: PickerAdoption) => void;
+} | null = null;
+let pendingAdopt: {key: string; anchor: HTMLElement; next?: PickerAdoption} | null = null;
+let awaited: {key: string} | null = null;
 let sequence = 0;
 
-/** A missing replacement closes the picker when its view is left. */
-export function adoptPicker(key: string, anchor: HTMLElement | null) {
-  if (current?.key === key) current.adopt(anchor);
+/** A redraw hands an open keyed picker to its replacement anchor; passing null closes it when its view is left.
+ *  When the replacement is built before mounting (or while the old anchor is still mounted), adoption waits for
+ *  closeOrphanPicker, the next microtask, or the next animation frame. */
+export function adoptPicker(key: string, anchor: HTMLElement | null, next?: PickerAdoption) {
+  if (!current || current.key !== key) {
+    if (!anchor && pendingAdopt?.key === key) pendingAdopt = null;
+    return;
+  }
+  if (!anchor) {
+    if (pendingAdopt?.key === key) pendingAdopt = null;
+    current.adopt(null);
+    return;
+  }
+  if (current.anchor === anchor && current.panel.isConnected) return;
+  if (current.anchor.isConnected || !anchor.isConnected) {
+    pendingAdopt = {key, anchor, next};
+    const settle = () => {
+      if (pendingAdopt?.anchor === anchor && anchor.isConnected && current?.key === key && (!current.anchor.isConnected || !current.panel.isConnected)) {
+        const p = pendingAdopt; pendingAdopt = null;
+        current.adopt(p.anchor, p.next);
+      }
+    };
+    queueMicrotask(settle);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(settle);
+    return;
+  }
+  if (pendingAdopt?.key === key) pendingAdopt = null;
+  current.adopt(anchor, next);
+}
+
+/** After a redraw: an open picker whose anchor or panel detached moves to its queued replacement with the same key,
+ *  waits if adoption is awaited or still inside the page being built, or closes cleanly instead of floating orphaned. */
+export function closeOrphanPicker() {
+  const next = pendingAdopt; pendingAdopt = null;
+  if (!current) return;
+  if (current.anchor.isConnected && current.panel.isConnected) return;
+  if (next && next.key === current.key && next.anchor.isConnected) {
+    current.adopt(next.anchor, next.next);
+    return;
+  }
+  if (awaited && awaited.key === current.key) { pendingAdopt = next; return; }
+  if (alive(current.anchor) && alive(current.panel)) { pendingAdopt = next; return; }
+  current.close(false);
+}
+
+/** Keep a keyed picker open across a redraw whose replacement anchor mounts after an async read. */
+export function awaitPickerAdoption(key: string): () => void {
+  if (current?.key !== key) return () => {};
+  const mine = {key}; awaited = mine;
+  return () => {
+    if (awaited !== mine) return;
+    awaited = null;
+    queueMicrotask(() => {
+      if (current?.key === key && (!current.anchor.isConnected || !current.panel.isConnected) && pendingAdopt?.key !== key) {
+        current.close(false);
+      }
+    });
+  };
 }
 
 // Recently used values per list, kept in this browser only (cleared at sign-out) and never sent anywhere.
@@ -125,8 +198,10 @@ export function sheetHead(label: string, close: () => void): HTMLElement {
 
 /** Open the picker under `anchor`; the panel is placed inside `host` (a descendant of any open dialog). */
 export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerConfig): () => void {
-  current?.close();
-  const trigger = openerOf(anchor);
+  current?.close(false);
+  let trigger = openerOf(anchor);
+  const opened = anchor.isConnected;
+  let adopting = false;
   // Same-named choices told apart, in place: what the caller reads back (a pick's label) says the same.
   const told = distinct(cfg.choices);
   if (told !== cfg.choices) cfg.choices.splice(0, cfg.choices.length, ...told);
@@ -324,7 +399,12 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   }
   // Esc is handled before dialogs and outer popovers: first clear the search, then close this list only.
   function onEscape(e: KeyboardEvent) {
-    if (!panel.isConnected) { close(false); return; }
+    if (!panel.isConnected) {
+      if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {
+        const p = pendingAdopt; pendingAdopt = null;
+        state.adopt(p.anchor, p.next);
+      } else { close(false); return; }
+    }
     if (e.key !== 'Escape') return;
     e.preventDefault(); e.stopPropagation();
     if (search.value) { search.value = ''; draw(); return; }
@@ -334,7 +414,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const onBackdrop = (e: Event) => { const p = e as PointerEvent, r = panel.getBoundingClientRect();
     return e.target === panel && (p.clientY < r.top || p.clientY > r.bottom || p.clientX < r.left || p.clientX > r.right); };
   const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t)) || onBackdrop(e)) close(false); };
-  const dialog = host.closest('dialog');
+  let dialog = host.closest('dialog');
   const keepDialog = (e: Event) => e.preventDefault();
   // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall, below while 260px
   // fit there; a phone sheet is laid out by CSS. Started once the panel is shown.
@@ -342,7 +422,13 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const place = () => placer?.place();
   function close(refocus: boolean) {
     if (current !== state) return;
+    if (!anchor.isConnected && cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {
+      anchor = pendingAdopt.anchor;
+      trigger = openerOf(anchor);
+      pendingAdopt = null;
+    }
     current = null;
+    if (pendingAdopt?.key === cfg.key) pendingAdopt = null;
     window.removeEventListener('keydown', onEscape, true); document.removeEventListener('pointerdown', onDown, true);
     window.removeEventListener('scroll', reposition, true);
     dialog?.removeEventListener('cancel', keepDialog);
@@ -354,17 +440,63 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       else if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) returnFocus(trigger);
     }
   }
-  // A page redraw that took the panel away closes it (the engine follows scrolling itself).
-  const reposition = () => { if (!panel.isConnected) close(false); };
-  const state = {close: () => close(false), anchor, key: cfg.key, adopt(next: HTMLElement | null) {
-    if (!next || !host.contains(next) || !panel.isConnected) { close(false); return; }
-    if (next === anchor) return;
+  // A page redraw that took the panel away adopts its replacement or closes it (the engine follows scrolling itself).
+  const reposition = () => {
+    if (panel.isConnected) return;
+    if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {
+      const p = pendingAdopt; pendingAdopt = null;
+      state.adopt(p.anchor, p.next);
+      return;
+    }
+    if ((awaited && awaited.key === cfg.key) || alive(panel)) return;
+    close(false);
+  };
+  const state = {close: (refocus = false) => close(refocus), anchor, panel, key: cfg.key, opened, adopt(next: HTMLElement | null, opts?: PickerAdoption) {
+    if (!next || !next.isConnected) { close(false); return; }
+    if (next === anchor && panel.isConnected) return;
+    const targetHost = opts?.host && opts.host.isConnected
+      ? opts.host
+      : host.isConnected && host.contains(next)
+        ? host
+        : next.closest<HTMLElement>('.pick,.topbar,dialog') || next.parentElement || document.body;
+    if (!targetHost.isConnected) { close(false); return; }
+    if (opts?.onPick) cfg.onPick = opts.onPick;
+    if (opts?.onToggle) cfg.onToggle = opts.onToggle;
+    if (opts?.onCreate) cfg.onCreate = opts.onCreate;
+    if (opts?.selected) cfg.selected = opts.selected;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const hadFocus = panel.contains(activeEl);
+    const caret = activeEl === search ? [search.selectionStart, search.selectionEnd] as const : null;
     anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open');
     state.anchor = anchor = next;
+    trigger = openerOf(next);
+    if (panel.parentElement !== targetHost || !panel.isConnected) {
+      adopting = true;
+      try {
+        dialog?.removeEventListener('cancel', keepDialog);
+        host = targetHost;
+        dialog = host.closest('dialog');
+        dialog?.addEventListener('cancel', keepDialog);
+        host.append(panel);
+        if ('showPopover' in panel) {
+          panel.setAttribute('popover', 'manual');
+          try { (panel as HTMLElement & {showPopover: () => void}).showPopover(); } catch { /* already open */ }
+        }
+        if (hadFocus) {
+          if (activeEl && panel.contains(activeEl) && activeEl.isConnected) activeEl.focus({preventScroll: true});
+          else search.focus({preventScroll: true});
+          if (caret && document.activeElement === search && caret[0] !== null && caret[1] !== null) {
+            try { search.setSelectionRange(caret[0], caret[1]); } catch { /* unsupported */ }
+          }
+        }
+      } finally {
+        adopting = false;
+      }
+    }
     next.setAttribute('aria-expanded', 'true'); place();
   }};
   // Tab moves through the search, the action buttons and out; leaving the panel closes it (no focus trap).
-  const onLeave = (e: FocusEvent) => { const to = e.relatedTarget as Node | null; if (to && !panel.contains(to) && to !== anchor) close(false); };
+  const onLeave = (e: FocusEvent) => { if (adopting) return; const to = e.relatedTarget as Node | null; if (to && !panel.contains(to) && to !== anchor) close(false); };
 
   // Matches from cfg.lookup replace the list while the search has text; an older answer never overwrites a newer one.
   let looked: {query: string; items: Item[]; more?: boolean} | null = null, asked = 0, lookTimer = 0, lookFailed = '';
@@ -390,8 +522,18 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
   if (cfg.query) lookUp();
   placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => {
-    if (cfg.key && !panel.isConnected) close(false);
-    return current === state;
+    if (current !== state) return false;
+    if (!panel.isConnected || (opened && !anchor.isConnected)) {
+      if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {
+        const p = pendingAdopt; pendingAdopt = null;
+        state.adopt(p.anchor, p.next);
+        return current === state;
+      }
+      if ((awaited && awaited.key === cfg.key) || (alive(anchor) && alive(panel))) return true;
+      close(false);
+      return false;
+    }
+    return true;
   }); draw();
   anchor.setAttribute('aria-expanded', 'true');
   window.addEventListener('keydown', onEscape, true); document.addEventListener('pointerdown', onDown, true);
@@ -422,6 +564,7 @@ function openFor(select: HTMLSelectElement, query = '') {
   if (select.disabled || select.multiple) return;
   const host = select.parentElement || document.body;
   openPicker(select, host, {label: labelOf(select), choices: choicesOf(select), multiple: false, selected: new Set([select.value]), query,
+    ...(select.dataset.pickerKey ? {key: select.dataset.pickerKey} : {}),
     onPick: value => { if (select.value === value) return; select.value = value; select.dispatchEvent(new Event('input', {bubbles: true})); select.dispatchEvent(new Event('change', {bubbles: true})); }});
 }
 

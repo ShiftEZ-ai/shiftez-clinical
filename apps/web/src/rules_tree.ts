@@ -3,7 +3,7 @@
  *  select-all, one selection bar, and the Needs attention view. A rule row is its name and one count line. Every change goes into
  *  the rules' drafts and is proposed together ("Propose N changes"): one version per rule, each approved by another
  *  person. */
-import {el,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,type Child,popup} from './dom.js';
+import {el,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
 import {command,sessionKey,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
@@ -267,7 +267,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       {label:WAITING,count:waitingCount(all,older),on:!viewId&&!attention&&s.filters.state?.join()===WAITING,apply:()=>open('rules',{state:[WAITING]})}];
     const on=()=>builtins().find(b=>b.on);
     const facets=properties(attention);
-    const t=collectionToolbar({label:'Rules',
+    const t=collectionToolbar({label:'Rules',key:'rule-tree',
       saved:{name:()=>saved.find(x=>x.id===viewId)?.name||(on()&&on()!.label!=='All rules'?on()!.label:''),defaultName:()=>on()?.label||'Custom view',
         // What needs attention stays on the button in any view, one click from its list (DESIGN: built-in views).
         // In lines, as the rule's own badge and the footer say (attentionWords): one unit for one list.
@@ -298,7 +298,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           panel.append(el('div',{class:'dt-pop-label'},'Layout'),segmented<'open'|'collapsed'>('Layout',[['open','Open all rules'],['collapsed','Collapsed']],openAll?'open':'collapsed',v=>{setOpen(ids,v==='open');done();}));return;}
         panel.append(wrapAllColumns(allWrapped(),on=>{setWrapAll(on);done();}));
         if(Object.keys(s.widths).length)panel.append(button('Reset column widths',()=>{s.widths={};save();redraw();toolbar.sync();done();},'ghost small',{class:'dt-reset-widths'}));}}});
-    holder.replaceChildren(t.root,body,keyRoot,bar.root);
+    keepFocus(holder,()=>{holder.replaceChildren(t.root,body,keyRoot,bar.root);});
+    if(holder.isConnected)closeOrphanPopover();
     return t;
   }
   function definition():Saved{return definitionOf(s);}
@@ -654,11 +655,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           get resetWidth(){return s.widths[c.key]?()=>{setWidth(c.key,undefined);draw();}:undefined;},
           keep:`.rt-body thead [data-key="column:${CSS.escape(c.key)}"]`});
         button.dataset.key='column:'+c.key;
+        button.dataset.focusKey='rule-tree:col:'+c.key;
         const h=el('th',{scope:'col','aria-label':c.label,'data-col':c.key,class:wrapped(c.key).trim()},button,grip(c.key,c.label));sized(h,s.widths[c.key]);return h;
       }))),tbody))
       :shown.length?empty('No matching issues','Clear the search or a filter.',null,'check')
       :s.mode==='acknowledged'?empty('Nothing acknowledged','Issues someone acknowledged show here for everyone, with who and when, until their lines change.',null,'check')
       :empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'));
+    if(body.isConnected)closeOrphanPopover();
     // Every issue picked, also one a search or filter hides now: the bar's count and its actions agree.
     const chosenIssues=()=>shown.filter(x=>picked.has(x.id));
     const detail=[...new Set(chosenIssues().map(x=>KINDS[x.kind]?.label))].join(' · ');

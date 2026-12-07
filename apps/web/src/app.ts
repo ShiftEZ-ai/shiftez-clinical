@@ -8,7 +8,7 @@ import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
-import {probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
+import {FOCUS_CONTROLS,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,footerAct,duration,desktopNotice,helpButton,closeDialogs,brandEmblem,bootEmblem,brandRow,brandShort,envBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,empty,emptyLine,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -132,7 +132,7 @@ import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,chang
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
-import {adoptPicker,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
+import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel} from './accounts.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
@@ -1937,28 +1937,9 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
-/** Swap part of the page that may hold keyboard focus (the Schedule's top bar and body, redrawn in place): a control
- *  that had focus (button, link, checkbox, radio, select, text field) hands it to the same control in what replaced it,
- *  by kind and name and, where the name repeats, its row (focus_key.ts sameControl), instead of dropping it to the page.
- *  A text field keeps its caret. Nothing focused there: focus is left alone. */
-const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
 /** A Schedule redraw that found its grid off screen (another redraw's or the load's skeleton) rebuilds the frame, which
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
 let lostFocus:ControlKey|null=null;
-/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
-const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n instanceof HTMLInputElement?':'+n.type:''),
-  name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
-  row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(',')))});
-function keepFocus(old:Element,swap:()=>void){
-  const a=document.activeElement as HTMLElement|null,had=a&&a.matches(FOCUS_CONTROLS)&&old.contains(a)?a:null;
-  const key=had&&controlKey(had),caret=had instanceof HTMLInputElement||had instanceof HTMLTextAreaElement?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
-  swap();
-  if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
-  if(!next)return;next.focus({preventScroll:true});
-  if(caret!==null&&(next instanceof HTMLInputElement||next instanceof HTMLTextAreaElement))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
-}
 /** What a page kept on screen while the next one loads may not be used: a Configuration section's pane (its nav stays
  *  live), else everything kept. */
 const staleShown=(kept:HTMLElement)=>kept.querySelector<HTMLElement>('.config-pane')||kept;
@@ -1990,7 +1971,7 @@ async function drawPage(live=false){
   // scope, and the next page would keep the previous one alive through it (SH-01).
   const activeName=active?nameOf(active):'';
   const kept=view!=='schedule'&&!changedPage&&!focus&&active&&active!==document.body&&active.closest('#main')&&active.matches('button,a[href]')
-    ?{tag:active.tagName.toLowerCase(),name:activeName,nth:[...document.querySelectorAll(`#main ${active.tagName.toLowerCase()}`)].filter(n=>nameOf(n)===activeName).indexOf(active)}:null;
+    ?{tag:active.tagName.toLowerCase(),name:activeName,focusKey:active.getAttribute('data-focus-key'),nth:[...document.querySelectorAll(`#main ${active.tagName.toLowerCase()}`)].filter(n=>nameOf(n)===activeName).indexOf(active)}:null;
   const typingIn=!changedPage&&active instanceof HTMLInputElement&&active.type==='search'&&active.getAttribute('aria-label')?{label:active.getAttribute('aria-label')!,at:active.selectionStart??active.value.length}:null;
   const navKey=!changedPage&&active?.closest('.config-nav')?active.textContent:null; // a section switch keeps focus on its button
   // The frame stays across pages (SH-07): focus left on its nav item or top bar after a page change moves to the page too.
@@ -2004,7 +1985,9 @@ async function drawPage(live=false){
     else if(focus){const group=root.querySelectorAll(`[role=${focus.group}]`)[focus.index];[...group?.querySelectorAll<HTMLElement>(`[role=${focus.role}]`)||[]].find(n=>(n.getAttribute('aria-label')||n.textContent)===focus.label)?.focus();}
     // Any other control (a row button, a toolbar button): the same control in the redrawn page gets focus back; when it
     // is gone (the row approved away) the page keeps focus instead of dropping it to the document.
-    else if(kept){const same=[...main.querySelectorAll<HTMLElement>(kept.tag)].filter(n=>nameOf(n)===kept.name);(same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}};
+    else if(kept){const byKey=kept.focusKey?[...main.querySelectorAll<HTMLElement>(`[data-focus-key="${CSS.escape(kept.focusKey)}"]`)]:[];
+      const same=[...main.querySelectorAll<HTMLElement>(kept.tag)].filter(n=>nameOf(n)===kept.name);
+      ((byKey.length===1?byKey[0]:null)||same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}};
   // Moving to another page clears messages about the old one; anything offering Undo stays until it expires.
   // A new page: the reads of the one left are aborted (api.ts leavePage), so it stops building.
   // Another tab of a merged page (#system/audit → #system/imports) is leaving too: the tab left stops building.
@@ -2032,6 +2015,7 @@ async function drawPage(live=false){
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const sk=keep||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
+  const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;if(!keep){dropHoverCard();if(!changedPage&&view==='schedule'&&active?.matches(FOCUS_CONTROLS)&&active.closest('.topbar,#main'))lostFocus=controlKey(active);shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
   main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
@@ -2048,9 +2032,9 @@ async function drawPage(live=false){
       main.append(empty('Restricted page','This page needs another role. Your account does not have access to this page.',button('Go to Home',()=>navigate('home'),'secondary'),'lock'));
       main.setAttribute('data-loaded-view','restricted');
     }
-    orient();return;
+    waitDrafts();orient();return;
   }
-  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');orient();return;}
+  if(phoneLite()&&!fitsPhone(view,routeParts,routeQuery)){main.append(desktopOnly());main.setAttribute('data-loaded-view','desktop-only');waitDrafts();orient();return;}
   const body=el('div',{});
   // Another rota is loading: the previous rota's grid stays visible but cannot be used (a click there would act on the
   // rota being left, e.g. open a session panel the new rota then drops).
@@ -2133,7 +2117,7 @@ async function drawPage(live=false){
       endStalePreview();  // a rule row the old page showed is gone now; its preview goes with it (planner_rules.ts)
       buildingPage(null);sayCheck();sayCancel();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
       void liveModule?.then(m=>m.pageShown());  // the new footer replaced the run's strip: back in now, not at its next tick
-      closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);if(readsDone()>readsAtStart)refreshFailed=false;
+      waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);if(readsDone()>readsAtStart)refreshFailed=false;
       // Perf instrumentation (as rk-decorate): a page's render, start to drawn; requests included when it made any.
       // `keep`: a redraw of the page on screen (a save, a live update), which the PC measures read (PC-STEPS).
       performance.measure?.(`render:${view}${keep?':redraw':''}`,{start:renderStarted});
@@ -2155,7 +2139,7 @@ async function drawPage(live=false){
           if(routeQuery.get('panel')!=='session'){routeQuery.delete('shift');writeRoute();}
           const s=routeQuery.get('panel')==='session'?scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id):undefined;if(s)openSession(s);}
       });}}}
-  catch(e){if(serial===renderSerial){
+  catch(e){waitDrafts();if(serial===renderSerial){
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     drawFailure={what:failedPageName(),cause:e};
@@ -7117,7 +7101,7 @@ async function rulesPage(target:HTMLElement){
     warn:value==='attention'&&attention.length?needWords():undefined,apply:()=>{openView('');state.input.value=value;renderRules();}};});
   // The shared collection toolbar (table_view.ts), in its one order: Saved views (the status views first) → Effective on
   // (page scope) → Search → Filter → Group → Sort. Rules have one layout, so there are no View settings.
-  const toolbar=collectionToolbar({label:'Rules',scope:[effective.wrap],
+  const toolbar=collectionToolbar({label:'Rules',key:'rules',scope:[effective.wrap],
     saved:{name:()=>savedRules.find(x=>x.id===rulesViewId)?.name||'',defaultName:()=>TABS.find(([v])=>v===state.input.value)![1],
       dirty:()=>{const a=savedRules.find(x=>x.id===rulesViewId);return !!a&&dirty(a.definition);},
       warn:()=>attention.length&&state.input.value!=='attention'?needWords():'',
@@ -9604,7 +9588,7 @@ async function auditPage(target:HTMLElement){
   const people=[{value:'',label:'Everyone'},...(data.people as Row[]).map(p=>({value:p.id,label:p.display_name||'Account not available'})).sort(byLabel)];
   const exportCsv=button('Export CSV',()=>download('/api/audit.csv?'+auditQuery()),'secondary small',{'data-tip':'Download every change matching these filters'});
   // Filters go to the server, so they span all history rather than one loaded page of 100.
-  const bar=collectionToolbar({label:'Audit log',
+  const bar=collectionToolbar({label:'Audit log',key:'audit',
     search:{value:auditSearch,label:'Search history',placeholder:'Reason or person',wait:300,onInput:q=>{auditSearch=q;},apply:()=>void reload().catch(failed),
       options:{value:()=>auditOptions,set:o=>{auditOptions=o;},can:serverCapability('audit')!}},
     filter:{count:()=>[auditFilter,auditPerson,auditFrom,auditTo].filter(Boolean).length,clear:()=>{auditFilter=auditPerson=auditFrom=auditTo='';void reload().catch(failed);},
