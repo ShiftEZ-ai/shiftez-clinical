@@ -3,7 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList} from './issue_marker.js';
-import {el,icon,button,iconButton,withIcon,note,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,toLocal,reportError,needText,emptyLine} from './dom.js';
+import {el,icon,button,iconButton,withIcon,note,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine} from './dom.js';
 import {ApiError,onSessionReset} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
@@ -132,7 +132,7 @@ export function markChanges(root:HTMLElement,hooks:PublishedHooks){
   }
 }
 
-const sessionWhen=(s:Row,zone:string)=>`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
+const sessionWhen=(s:Row,zone:string)=>formatDutySpan(s.start,s.end,zone,{weekday:true,sameDaySep:' · '});
 const personOf=(s:Row,assignment?:string|null)=>s.participants.find((p:Row)=>p.id===assignment)?.person_id as string|undefined;
 
 /** The published session panel for a coordinator: the session's people, each with its ⋯ changes, and the steps

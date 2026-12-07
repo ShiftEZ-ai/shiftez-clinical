@@ -30,7 +30,19 @@ export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
 export const sessionKey=()=>sessionGeneration;
 function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
-function csrf():string {return decodeURIComponent(document.cookie.split('; ').find(v=>v.startsWith('rota_csrf='))?.split('=').slice(1).join('=') || '');}
+function csrf():string {
+  const legacy='rota_csrf=';
+  const cookies=document.cookie.split(';').map(cookie=>cookie.trimStart());
+  // A pre-rollout session still uses the legacy cookie until rotation. A present host cookie takes priority.
+  const cookie=cookies.find(value=>value.startsWith(`__Host-${legacy}`))??cookies.find(value=>value.startsWith(legacy));
+  if(!cookie)return '';
+  try {
+    const token=decodeURIComponent(cookie.slice(cookie.indexOf('=')+1));
+    return /[^!-~]/.test(token)?'':token;
+  } catch {
+    return '';
+  }
+}
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
@@ -122,6 +134,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
     throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
   }
+  // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
+  finally{if(!reading)inflight.clear();}
   requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
@@ -505,7 +519,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
-  'workspace.resolve_overlap':draftEdit('Rota dates changed'),'workspace.context':draftEdit('Earlier draft changed'),
+  'workspace.resolve_overlap':draftEdit('Rota dates changed'),
+  'workspace.context':(p,x)=>x?.workspace?.archived_at?{said:'',undo:[]}:draftEdit('Earlier draft changed')(p,x),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).
   'workspace.redo':draftEdit('Redone'),
   // Bulk draft edits keep the arrangement before them too (one server Undo for the whole batch).

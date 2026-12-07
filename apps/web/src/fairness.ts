@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dayOf,lastDayIncluded,showDay} from './date_picker.js';
 import {request,keptRead,keptAnswers,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -342,7 +342,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const show=(s:Section)=>!view.hidden.includes(s)&&(s!=='score'||planner);
     const slots=Object.fromEntries(SECTIONS.map(([k,title])=>[k,el('section',{class:'panel fx-section','data-section':k,'aria-busy':'true'},el('div',{class:'fx-head'},el('h2',{},title)),skeleton('lines',`Loading ${title.toLowerCase()}…`))])) as Record<Section,HTMLElement>;
     // Kept in place (never detached), so the date field being typed in keeps focus.
-    if(keepToolbar&&root.firstElementChild){while(root.lastElementChild!==root.firstElementChild)root.lastElementChild!.remove();bar?.sync();paintScope();}else root.replaceChildren(toolbar(first,last));
+    if(keepToolbar&&root.firstElementChild){while(root.lastElementChild!==root.firstElementChild)root.lastElementChild!.remove();bar?.sync();paintScope();}
+    else{keepFocus(root,()=>root.replaceChildren(toolbar(first,last)));if(root.isConnected)closeOrphanPopover();}
     const hasSections=SECTIONS.some(([k])=>show(k));
     if(!hasSections)root.append(empty('Every section is hidden','Choose sections to show under View.',null,'sliders'));
     const grid=el('div',{class:'fx-grid'});root.append(grid);
@@ -379,7 +380,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         if(!live())return;
         if(!workspace){
           unpublished=true;footScore.textContent='';
-          root.replaceChildren(nothingPublished(links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary'):null));
+          keepFocus(root,()=>root.replaceChildren(nothingPublished(links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary'):null)));
+          if(root.isConnected)closeOrphanPopover();
           root.dataset.renderMs=String(Math.round(renderMs));root.dataset.ready='true';return;
         }
         if(planner&&workspace.starts_on>today){

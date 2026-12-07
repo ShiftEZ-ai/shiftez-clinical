@@ -138,7 +138,7 @@ export const requestsWaiting=()=>wantedNow()?'The new request form opens once Re
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
-let panel:{id:string;close:()=>void;refresh:()=>void}|null=null;
+let panel:{id:string;close:()=>void;refresh:(row?:Row)=>void}|null=null;
 let liveRefresh:(()=>Promise<boolean>|undefined)|null=null;
 onSessionReset(()=>{liveRefresh=null;});
 /** Refresh the mounted Requests page in place (one list read, no full-page skeleton wipe). Undefined when unmounted. */
@@ -250,7 +250,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
   let everyStale=false;
-  const reload=async(append=false):Promise<boolean>=>{
+  const reload=async(append=false,resetScroll=!append):Promise<boolean>=>{
     if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
@@ -262,15 +262,15 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       const next=await read(keep?SIZE:state.shown,q,offset).finally(()=>{if(reading===mine)reading=0;});
       if(!next||q!==queryNow()||gone())return true;
       page=keep?{...next,items:[...page.items,...next.items]}:next;state.loaded=q;state.shown=Math.max(SIZE,next.offset+next.limit);
-      if(!keep)everyStale=true;
+      if(!keep&&every?.done)everyStale=true;
       if(wishes&&next.wishes)wishes.update(next.wishes);
-      fill();table.refresh(!keep);showMore();
-      if(!keep&&panel)panel.refresh();
+      fill();table.refresh(resetScroll&&!keep);showMore();
+      if(!keep&&panel)panel.refresh(page.items.find(r=>String(r.id)===panel!.id));
       return true;
     }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
       readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
   };
-  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false);
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -288,11 +288,11 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   const detailOf=(r:Row):string=>{const known=details.get(r);if(known!==undefined)return known;const d=String(detail(r,zone,ctx)||'');details.set(r,d);return d;};
   // What the server searches: people's names, the type and wish/weekly/swap notes, never private reasons (services/availability.py).
   // The whole list's stage counts while Waiting for you is shown (its own read counts only its rows): one read per query.
-  let every:{q:string;stages:Record<string,number>}|null=null;
+  let every:{q:string;stages:Record<string,number>;done?:boolean}|null=null;
   const everyStages=()=>{const q=serverQuery(ctx,key,link,!!person,forMe,false);
-    if(every?.q!==q){const asked={q,stages:every?.stages||{}};every=asked;
+    if(every?.q!==q){everyStale=false;const asked:{q:string;stages:Record<string,number>;done?:boolean}={q,stages:every?.stages||{}};every=asked;
       // This response only changes view counts. Rebuilding rows can interrupt Space on a focused checkbox.
-      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};table.refreshToolbar();}},()=>undefined);}
+      void load(1,q).then(p=>{if(every===asked){asked.stages=p.counts.stages||{};asked.done=true;table.refreshToolbar();}},()=>undefined);}
     return every.stages;};
   const table=dataTable<Row>({id:key,noun:['request','requests'],rows,rowId:r=>r.id,searchLabel:'Search requests',searchPlaceholder:readsOthers?'Person or type':'Request type',
     // Read-only readers (auditor, programme lead) see only proposed person facts here, never leave: nothing to ask for.
@@ -368,7 +368,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The footer says the server total; the table's own count of loaded rows ("100 requests" of 3000) would contradict it.
   table.root.querySelector('.dt-count')?.setAttribute('hidden','');
   // After an in-place refresh on Waiting for you, refresh other stage counts lazily only when the saved-views menu opens.
-  table.root.querySelector('.dt-saved')?.addEventListener('click',()=>{if(everyStale){everyStale=false;every=null;}});
+  table.root.querySelector('.dt-saved')?.addEventListener('click',()=>{if(everyStale&&every?.done){everyStale=false;every={q:'',stages:every.stages};}},true);
   if(wishes)table.root.querySelector('.dt-toolbar')!.after(wishes.calendar);
   list.append(readStatus,table.root,more);
   // #requests?open=<id> (notification links) opens one request; #requests?new=1[&type=…] opens New request (Home links to it).
@@ -900,7 +900,7 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
 function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null,onResolved?:()=>void){
   const zone=ctx.me.organisation.timezone;
   if(!row)d.body.append(skeleton('lines'));
-  const self={id,close:d.close,refresh:()=>{void fill();}};panel=self;
+  const self={id,close:d.close,refresh:(next?:Row)=>{if(next)draw(next);void fill();}};panel=self;
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;

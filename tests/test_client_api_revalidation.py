@@ -7,6 +7,34 @@ import subprocess
 import pytest
 
 
+@pytest.mark.parametrize(("cookies", "token"), [
+    ("rota_csrf=legacy", "legacy"),
+    ("__Host-rota_csrf=secure", "secure"),
+    ("rota_csrf=stale;\t__Host-rota_csrf=secure%3Dvalue", "secure=value"),
+    ("__Host-rota_csrf=secure; rota_csrf=%ZZ", "secure"),
+    ("other_rota_csrf=other; __Host-rota_csrf_backup=other; rota_csrf=local", "local"),
+    ("rota_csrf=legacy; __Host-rota_csrf=%ZZ", ""),
+    ("rota_csrf=legacy; __Host-rota_csrf=", ""),
+    ("rota_csrf=%ZZ", ""),
+    ("__Host-rota_csrf=%0D%0Ainvalid", ""),
+    ("__Host-rota_csrf=invalid%0A", ""),
+    ("unrelated=value", ""),
+])
+def test_mutation_uses_the_preferred_csrf_cookie_without_throwing(client_modules, cookies, token):
+    script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
+      globalThis.document={cookie:process.argv[1]};
+      globalThis.fetch=async(path,options)=>{
+        console.log(JSON.stringify(options.headers.get('X-CSRF-Token')));
+        return new Response('{}');
+      };
+      await api.request('/auth/refresh',{method:'POST'});
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script, cookies],
+                         capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == token
+
+
 def test_a_repeat_read_revalidates_with_its_etag_and_sign_out_forgets_it(client_modules):
     script = (f"const m=await import({json.dumps((client_modules/'api.js').as_uri())});"
               "globalThis.document={cookie:''};globalThis.window=globalThis;const sent=[];"
@@ -24,10 +52,10 @@ def test_a_repeat_read_revalidates_with_its_etag_and_sign_out_forgets_it(client_
                            {'tag': None, 'cache': 'no-store'}]
 
 
-@pytest.mark.parametrize("case", ["same", "different", "unchanged", "abandoned", "still-expired"])
+@pytest.mark.parametrize("case", ["same", "same-rollout", "different", "unchanged", "abandoned", "still-expired"])
 def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_modules, case):
     script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
-      const scenario=process.argv[1], sent=[], expired=[];
+      const scenario=process.argv[1], same=scenario.startsWith('same'), sent=[], expired=[];
       globalThis.document={cookie:'rota_csrf=original'};
       globalThis.window=new EventTarget();
       window.addEventListener('session-expired',e=>expired.push(e.detail.code));
@@ -50,13 +78,14 @@ def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_
       const streamSession=api.sessionRecovery();
       const owner=new AbortController();
       const read=api.request('/api/read',{signal:owner.signal}).catch(e=>e.code);
-      const write=scenario==='same'?api.request('/api/write',{method:'POST',body:'{}'}).catch(e=>e.message):null;
-      if(scenario!=='unchanged')document.cookie='rota_csrf=next';
+      const write=same?api.request('/api/write',{method:'POST',body:'{}'}).catch(e=>e.message):null;
+      if(scenario==='same-rollout')document.cookie='rota_csrf=original; __Host-rota_csrf=next';
+      else if(scenario!=='unchanged')document.cookie='rota_csrf=next';
       if(scenario==='abandoned')owner.abort();
       firstRead(fail());
       const readResult=await read;
       firstWrite?.(fail());
-      const stream=scenario==='same'?await streamSession():null;
+      const stream=same?await streamSession():null;
       console.log(JSON.stringify({sent,expired,read:readResult,write:await write,stream}));
     """
     out = subprocess.run(['node', '--input-type=module', '-e', script, case],
@@ -66,7 +95,7 @@ def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_
     opened = ['/api/me', 'GET', None, None]
     read = ['/api/read', 'GET', 'original-session', None]
     proof = ['/auth/session', 'HEAD', 'original-session', 'next']
-    if case == "same":
+    if case in {"same", "same-rollout"}:
         write = ['/api/write', 'POST', None, 'original']
         assert got == {'sent': [opened, read, write, proof, read], 'expired': [], 'read': {'data': True},
                        'write': 'Your sign-in was renewed. Try saving again.', 'stream': True}

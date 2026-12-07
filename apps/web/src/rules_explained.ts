@@ -4,9 +4,9 @@
 import {get,keptRead,forgetRead,type KeptReadOptions} from './api.js';
 import {el,icon} from './dom.js';
 import {TERMS} from './terms.js';
-import type {ExplainedConflict,ExplainedRule,RulesExplainedResponse,DepartmentRulesExplainedResponse,DepartmentExplainedRule,ExplainedPeopleTable} from './generated.js';
+import type {ExplainedConflict,ExplainedPersonBinding,ExplainedRule,RulesExplainedResponse,DepartmentRulesExplainedResponse,DepartmentExplainedRule,ExplainedPeopleTable} from './generated.js';
 
-export type {ExplainedRule,ExplainedPeopleTable};
+export type {ExplainedPersonBinding,ExplainedRule,ExplainedPeopleTable};
 /** Two rules that can't both hold (CONTRACT §6): the server's whole sentence, the two lines and rules, their
  *  department-wide line numbers (`line_refs`) and the sessions it reaches (`reach.sessions_count`). */
 export type Conflict=ExplainedConflict;
