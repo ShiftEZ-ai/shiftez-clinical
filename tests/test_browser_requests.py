@@ -670,9 +670,13 @@ def test_new_request_layout_and_a_kind_with_nothing_to_send(browser, live_server
         dialog.get_by_role('radio', name=re.compile('^Swap a duty')).check()
         expect(dialog.get_by_text('No colleague can receive a swap offer yet: offers go to colleagues whose staff sign-in is linked to their profile.')).to_be_visible()
         expect(dialog.get_by_role('button', name='Ask your coordinator instead', exact=True)).to_be_visible()
-        expect(dialog.get_by_role('button', name='Send offer', exact=True)).to_be_disabled()
+        send_offer = dialog.get_by_role('button', name='Send offer', exact=True)
+        expect(send_offer).to_be_disabled()
+        expect(dialog.locator('#' + send_offer.get_attribute('aria-describedby'))).to_have_text('Nothing to send for this request.')
         dialog.get_by_role('radio', name=re.compile('^Leave')).check()
-        expect(dialog.get_by_role('button', name='Send request', exact=True)).to_be_enabled()
+        send_request = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send_request).to_be_enabled()
+        expect(send_request).not_to_have_attribute('aria-describedby', re.compile('.+'))
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         page.get_by_role('button', name=re.compile('^Discard')).click()
         page.evaluate("id => location.hash = 'requests?open=' + id", made['id'])
@@ -1651,6 +1655,70 @@ def test_leave_balance_on_phone_and_negative_approval_confirmation(browser, live
         context.close()
 
 
+def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h):
+    """S-09: opening New request with no kind chosen explains why Send request is disabled, then clears the reason."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='New request', exact=True).click()
+        dialog = page.get_by_role('dialog', name='New request')
+        send = dialog.get_by_role('button', name='Send request', exact=True)
+        expect(send).to_be_disabled()
+        why_id = send.get_attribute('aria-describedby')
+        assert why_id
+        why = dialog.locator('#' + why_id)
+        expect(why).to_be_visible()
+        expect(why).to_have_text('Choose what you need first.')
+        dialog.get_by_role('radio', name=re.compile('^Leave')).check()
+        expect(send).to_be_enabled()
+        expect(why).to_be_hidden()
+        expect(send).not_to_have_attribute('aria-describedby', re.compile('.+'))
+    finally:
+        context.close()
+
+
+def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
+    """W-12: sending a request on desktop updates the Requests list in place without dropping back to
+    'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        expect(page.locator('#main .dt-toolbar')).to_be_visible()
+        page.evaluate("""() => {
+          document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
+          window._requestWipes = 0;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .page-sk') || document.querySelector('#main')?.textContent?.includes('Loading Requests'))
+              window._requestWipes++;
+          }).observe(document.querySelector('#main'), {childList: true, subtree: true});
+        }""")
+        dialog = new_request(page, 'Leave')
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day())
+        dialog.get_by_label('Last day', exact=True).fill(day())
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Conference travel')
+        post_save_reads = []
+        saved_flag = {'done': False}
+
+        def track(req):
+            if req.method == 'POST' and req.url.endswith('/api/commands') and 'request.create' in (req.post_data or ''):
+                saved_flag['done'] = True
+            elif saved_flag['done'] and req.method == 'GET' and '/api/requests/all' in req.url:
+                post_save_reads.append(req.url)
+
+        page.on('request', track)
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
+        expect(row(page, 'Annual')).to_be_visible()
+        page.clock.run_for(1200)
+        assert page.evaluate("document.querySelector('#main .dt-toolbar')?.dataset.kept") == 'yes', 'Requests page was rebuilt'
+        assert page.evaluate("window._requestWipes") == 0, 'Requests wiped to Loading Requests…'
+        assert len(post_save_reads) == 1, post_save_reads
+    finally:
+        context.close()
+
+
 def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdrawn(browser, live_server, h):
     """A swap offer declined by the invited colleague reads Declined with their name (and Declined in history),
     while the proposer withdrawing their own offer stays Withdrawn."""
@@ -1709,6 +1777,64 @@ def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdr
         context.close()
 
 
+def test_request_cards_have_button_semantics_and_accessible_name_on_phone(browser, live_server, h):
+    """S-34: clickable request cards expose role=button, a concise accessible name, keyboard Enter/Space open, and
+    independently operable inner buttons."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', PHONE)
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        card = page.locator('#main article.dt-card').filter(has_text='Leave').first
+        expect(card).to_be_visible()
+        expect(card).to_have_attribute('tabindex', '0')
+        expect(card).to_have_attribute('role', 'button')
+        expect(card).to_have_attribute('aria-label', re.compile(r'^Open .+'))
+        expect(card.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        card.focus()
+        page.keyboard.press('Enter')
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(card).to_be_focused()
+        page.keyboard.press('Space')
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_escape_closes_docked_request_panel_at_desktop_even_with_tooltip_visible(browser, live_server, h):
+    """S-35: at 1440 px, hovering the Close button tooltip ('Close · Esc') or another passive tooltip does not swallow
+    Escape before the docked request panel closes, while an open modal dialog still takes Escape first."""
+    leave(h)
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'requests')
+        whole_list(page)
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        panel = page.locator('.dock-panel.request-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).hover()
+        expect(page.locator('.help-tooltip')).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.help-tooltip')).to_have_count(0)
+        # Reopen and open Approve modal on top: Escape closes the modal first, then a second Escape closes the panel.
+        row(page, 'Leave').locator('td[data-col=type]').click()
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Approve', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(panel).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason(browser, live_server, h):
     """Editing a leave record and clicking Save without a reason (or with whitespace only) surfaces a visible
     error message and focuses the Reason field instead of failing silently."""
@@ -1763,6 +1889,37 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         expect(calendar).to_be_visible()
         assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
             saved.bounding_box(), calendar.bounding_box())
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
+    """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
+    collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        label = saved.locator('.dt-tool-label')
+        expect(saved).to_be_visible()
+        metrics = bar.evaluate("""t => {
+            const btn = t.querySelector('.dt-saved'), lbl = btn.querySelector('.dt-tool-label');
+            const br = btn.getBoundingClientRect(), lr = lbl.getBoundingClientRect();
+            return {
+                text: (lbl.textContent || '').trim(),
+                btnWidth: br.width,
+                labelWidth: lr.width,
+                labelScroll: lbl.scrollWidth,
+                labelClient: lbl.clientWidth,
+            };
+        }""")
+        assert len(metrics['text']) >= 8, metrics
+        assert metrics['labelWidth'] >= 80, metrics
+        assert metrics['labelScroll'] <= metrics['labelClient'] + 1, metrics
         no_horizontal_scroll(page)
     finally:
         context.close()

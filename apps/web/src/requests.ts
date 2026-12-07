@@ -6,7 +6,7 @@ import {readFailed,alive} from './dom.js';  // a failed read: refused (403) or a
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,disabledWhy} from './dom.js';
 import {get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,lastDayIncluded} from './date_picker.js';
 import {dataTable,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
@@ -30,8 +30,8 @@ import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
 import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
-/** What the page needs from the shell: the address query, a way to change it, and the published rota at a day. */
-export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void}
+/** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
+export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
 type Kind='leave'|'record'|'weekly'|'wish'|'swap'|'other'|'overtime';
 
 const TABLE='requests',SIZE=100;
@@ -138,7 +138,11 @@ export const requestsWaiting=()=>wantedNow()?'The new request form opens once Re
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
-let panel:{id:string;close:()=>void}|null=null;
+let panel:{id:string;close:()=>void;refresh:()=>void}|null=null;
+let liveRefresh:(()=>Promise<boolean>|undefined)|null=null;
+onSessionReset(()=>{liveRefresh=null;});
+/** Refresh the mounted Requests page in place (one list read, no full-page skeleton wipe). Undefined when unmounted. */
+export function refreshRequests():Promise<boolean>|undefined{return liveRefresh?.();}
 
 /** Search, filters and supported sorts read the full authorized history; grouping arranges the returned rows.
  *  A link's filter narrows what is read; the person's own filters still apply to the rows (both hold). */
@@ -237,15 +241,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   if(!person)target.append(total);
   const showMore=()=>{more.hidden=!page.has_more;more.replaceChildren(...(page.has_more?[el('span',{class:'muted'},`Showing ${page.items.length} of ${page.total}`),
     button('Show more',()=>reload(true),'secondary small')]:[]));
-    total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));};  // "Showing n of N" ends the list (C14)
+    total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
+    if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);
   // The newest read is on its way: an empty list meanwhile is loading, not empty (LIVE-48). Only the newest counts: an
   // obsolete read that settles later (newest() gives it undefined) must not hold the skeleton over a newer empty answer.
   let reading=0,latest=0;
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
-  const reload=async(append=false)=>{
-    if(visit!==sessionKey()||state.loadedSession!==visit||gone())return;
+  let everyStale=false;
+  const reload=async(append=false):Promise<boolean>=>{
+    if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
     try{
@@ -254,12 +260,17 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // A concurrent page refresh must include the window explicitly requested by Show more, even before it arrives.
       if(keep)state.shown=Math.max(state.shown,offset+SIZE);
       const next=await read(keep?SIZE:state.shown,q,offset).finally(()=>{if(reading===mine)reading=0;});
-      if(!next||q!==queryNow()||gone())return;
+      if(!next||q!==queryNow()||gone())return true;
       page=keep?{...next,items:[...page.items,...next.items]}:next;state.loaded=q;state.shown=Math.max(SIZE,next.offset+next.limit);
+      if(!keep)everyStale=true;
+      if(wishes&&next.wishes)wishes.update(next.wishes);
       fill();table.refresh(!keep);showMore();
+      if(!keep&&panel)panel.refresh();
+      return true;
     }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
       readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
   };
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -305,7 +316,21 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined}))];
       return decides?[{label:FOR_ME_LABEL,filters:forMe,count:page.counts.to_decide,warn:decide&&!mine?`${decide} waiting for you`:undefined,empty:['Nothing waiting for you','']},...stages]:stages;},
+    presets:[
+      {label:'Pending approval (oldest first)',definition:{filters:{status:[stageWord('waiting')]},sort:['proposed_at','asc'] as [string,'asc']}},
+      ...(team||canCreateRequest(ctx)?[
+        {label:'Affects published duties',definition:{filters:{},sort:['when','asc'] as [string,'asc']},where:(r:Row)=>Number(r.impact_count)>0},
+        {label:'Upcoming approved leave',definition:{filters:{type:[typeWord('leave')],status:[stageWord('approved')]},
+          conditions:{match:'all' as const,conditions:[{field:'start' as const,op:'on_or_after' as const,values:[],value:{kind:'relative' as const,token:'today' as const}}]},sort:['when','asc'] as [string,'asc']}},
+      ]:[]),
+      ...(team||me.staff_swap_access?[
+        {label:'Pending swaps',definition:{filters:{type:[typeWord('swap')],status:[stageWord('reply'),stageWord('accepted')]},sort:['when','asc'] as [string,'asc']}},
+      ]:[]),
+    ],
     onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position,()=>table.refresh(false)),
+    openLabel:r=>{const heading=title(r),who=many&&r.source!=='swap'?String(r.person_name||calendarOnly(r)||''):'';
+      const parts=[heading,who&&!heading.includes(who)?who:'',when(r,zone)].filter(Boolean);
+      return `Open ${parts.join(' · ')||'request'}`;},
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:r=>el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
@@ -322,7 +347,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       // Drawn while a loaded row has details (Show more or a search can bring one); what the server withheld leaves no column.
       {key:'detail',label:'Details',sort:false,text:detailOf,whenAny:r=>!!detailOf(r),cell:r=>detailOf(r)?el('span',{class:'request-detail','data-private':''},detailOf(r)):''},
       // Your own request says you are on duty then (neutral); a reviewer reads what approving opens (gold).
-      {key:'impact',label:'Schedule',sort:false,hidden:!rows.some(r=>r.impact_count!==undefined),text:r=>impactWords(r,ownRequest(ctx,r)),
+      {key:'impact',label:'Schedule',sort:false,whenAny:r=>r.impact_count!==undefined,text:r=>impactWords(r,ownRequest(ctx,r)),
         cell:r=>{if(!impactWords(r,ownRequest(ctx,r)))return '';const own=ownRequest(ctx,r)&&affects(r);
           return el('span',{class:'request-impact'+(affects(r)&&!own?' has-impact':'')},icon(own?'calendar':affects(r)?'alert':'check'),impactWords(r,ownRequest(ctx,r)));}},
       {key:'status',label:'Status',server:{field:'stage',value:l=>keyOf(STAGES,l)||l},facet:r=>stageWord(r.stage),options:ORDER.map(stageWord),ordered:ORDER.map(stageWord),
@@ -342,6 +367,8 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   refilter();
   // The footer says the server total; the table's own count of loaded rows ("100 requests" of 3000) would contradict it.
   table.root.querySelector('.dt-count')?.setAttribute('hidden','');
+  // After an in-place refresh on Waiting for you, refresh other stage counts lazily only when the saved-views menu opens.
+  table.root.querySelector('.dt-saved')?.addEventListener('click',()=>{if(everyStale){everyStale=false;every=null;}});
   if(wishes)table.root.querySelector('.dt-toolbar')!.after(wishes.calendar);
   list.append(readStatus,table.root,more);
   // #requests?open=<id> (notification links) opens one request; #requests?new=1[&type=…] opens New request (Home links to it).
@@ -411,14 +438,17 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
       const input=group.querySelector<HTMLInputElement>('input[value=swap]'),why=el('small',{class:'muted',id:'request-kind-swap-why'},'No upcoming published duty to offer');
       if(!input||input.checked)return;input.disabled=true;input.setAttribute('aria-describedby',why.id);input.closest('.request-kind')!.classList.add('disabled');input.closest('.request-kind')!.querySelector('.request-kind-text')!.append(why);},()=>{});
     const details=el('div',{class:'form-grid request-details'});
-    let save:(()=>Promise<void>)|null=null,serial=0,label='Send request',submitting=false;
+    let save:(()=>Promise<void>)|null=null,serial=0,label='Send request',submitting=false,why='Choose what you need first.';
     // While it sends, the form's busy button (loading.ts) owns the label and the spinner.
-    const relabel=()=>{const b=form.querySelector<HTMLButtonElement>('button[type=submit]');if(b){b.disabled=submitting||!save||b.hasAttribute('aria-busy')||b.hasAttribute('data-held');if(!b.hasAttribute('aria-busy'))b.textContent=label;}};
+    const relabel=()=>{const b=form.querySelector<HTMLButtonElement>('button[type=submit]');if(!b)return;
+      if(!b.hasAttribute('aria-busy'))b.textContent=label;
+      if(submitting||b.hasAttribute('aria-busy')||b.hasAttribute('data-held')){disabledWhy(b,'');b.disabled=true;return;}
+      disabledWhy(b,save?'':why);};
     const pick=async(k:Kind)=>{
       // The person chosen so far stays when the kind changes (LIVE-47): a single choice or the first of several.
       const held=details.querySelector<HTMLSelectElement>('select[name="Person"]')?.value||details.querySelector<HTMLSelectElement>('.pick select[multiple]')?.selectedOptions[0]?.value
         ||details.querySelector<HTMLInputElement>('fieldset[name="People"] input:checked')?.value||'';
-      const mine=++serial;label=labels[k];save=null;form.querySelector('button[type=submit]')?.removeAttribute('data-held');
+      const mine=++serial;label=labels[k];save=null;why='Waits until the request fields are ready.';form.querySelector('button[type=submit]')?.removeAttribute('data-held');
       relabel();queueMicrotask(relabel);  // the dialog adds its submit button after this first call
       details.replaceChildren(skeleton('panel','Loading the request…'));
       const box=el('div',{class:'form-grid'});
@@ -436,8 +466,10 @@ function newRequest(base:Context,kinds:KindChoice[],preset?:string,duty?:string,
         markFields(box);
         details.replaceChildren(box);
         // A kind with nothing to fill in (no duty or colleague to swap with, wishes switched off) cannot be sent.
-        save=box.querySelector('input:not([type=hidden]),select,textarea')?build:null;relabel();
+        save=box.querySelector('input:not([type=hidden]),select,textarea')?build:null;
+        why=save?'':'Nothing to send for this request.';relabel();
       }catch(e){if(mine===serial&&!sessionChanged(e)){  // SW3-C-20: tried again in place; the sheet and its kind stay
+        why='Retry above to open this request.';
         details.replaceChildren(readFailed(k==='swap'?'the swap options':'the request form',e,()=>void pick(k)));relabel();}}
     };
     group.addEventListener('change',e=>{const k=(e.target as HTMLInputElement).value as Kind;group.classList.remove('choosing');void pick(k);});
@@ -803,7 +835,8 @@ async function linkRota(ctx:Context,request:Row){
 let calendarOpen=false;
 function wishControls(ctx:Context,w:WishPoints){
   const own=w.used!==undefined;
-  const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'}),summary=own?wishSummary(w):null;
+  const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'});
+  let summary=own?wishSummary(w):null;
   // Open, the calendar's own meter (for the month it shows) is the one shown.
   const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
@@ -812,7 +845,8 @@ function wishControls(ctx:Context,w:WishPoints){
   const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'),el('span',{class:'dt-tool-label'},'Wish calendar'));
   calendar.addEventListener('click',()=>{calendarOpen=!calendarOpen;show();});
   show();
-  return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box};
+  const update=(next:WishPoints)=>{if(next.used!==undefined){const fresh=wishSummary(next);fresh.hidden=calendarOpen;if(summary)summary.replaceWith(fresh);else calendar.before(fresh);summary=fresh;}if(calendarOpen)show();};
+  return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box,update};
 }
 function wishSummary(w:WishPoints){
   return el('span',{class:'request-wish-summary'},el('meter',{min:0,max:w.budget_points,value:w.used,low:Math.ceil(w.budget_points*0.7),high:w.budget_points,optimum:0,'aria-label':`${w.used} of ${w.budget_points} wish points used in ${periodName(w.period,w.start)}`}),
@@ -866,7 +900,7 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
 function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null,onResolved?:()=>void){
   const zone=ctx.me.organisation.timezone;
   if(!row)d.body.append(skeleton('lines'));
-  const self={id,close:d.close};panel=self;
+  const self={id,close:d.close,refresh:()=>{void fill();}};panel=self;
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;

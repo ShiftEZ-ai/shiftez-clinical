@@ -2,7 +2,7 @@
  *  module. Types are the generated contracts (generated.ts); paths and command kinds are the backend's canonical ones
  *. Every change goes through /api/commands with the record's revision. */
 import {brand} from './brand.js';
-import {get,request,command,ApiError} from './api.js';
+import {get,request,command,ApiError,sessionChanged,sessionKey,onSessionReset} from './api.js';
 import {jobErrorWords} from './findings.js';
 import {SCORE_CHECK_LIMITS} from './generated.js';
 import type {ScoreImport,ImportSource,ImportCheck,CheckItem,ImportDecisionInput,ScoreImportTime,ScoreImportSaved,ScoreImportUpdateSource,
@@ -107,12 +107,19 @@ export const deleteProfile=async(p:AiProviderProfileRecord)=>{
 type ExtractionJob={id:string;state:string;error_code:string|null;result:{ok?:boolean;message?:string}|null};
 /** Tests are queued, audited worker jobs (a paid call never holds a lock or repeats): poll until the job finishes. */
 export async function testProfile(p:AiProviderProfileRecord,still:()=>boolean=()=>true):Promise<{ok:boolean;message:string}|null>{
+  const generation=sessionKey();
   const {job}=await command<{job:ExtractionJob}>('ai_provider.test',{reason:'Connection test'},p.id,p.revision);
-  for(let i=0;i<90;i++){if(!still())return null;  // the page was left: stop asking
-    const now=await get<ExtractionJob>(`/api/score-extraction-jobs/${encodeURIComponent(job.id)}`);
-    if(now.state==='completed'||now.state==='failed')return {ok:now.state==='completed'&&!!now.result?.ok,message:now.result?.message||jobErrorWords(now.error_code)};
-    await new Promise(r=>setTimeout(r,2000));}
-  return {ok:false,message:'No answer yet. Try again later.'};
+  let wake:(()=>void)|null=null;
+  const off=onSessionReset(()=>wake?.());
+  try{
+    for(let i=0;i<90;i++){if(generation!==sessionKey()||!still())return null;  // the page was left or signed out: stop asking
+      let now:ExtractionJob;
+      try{now=await get<ExtractionJob>(`/api/score-extraction-jobs/${encodeURIComponent(job.id)}`);}
+      catch(e){if(generation!==sessionKey()||sessionChanged(e))return null;throw e;}
+      if(now.state==='completed'||now.state==='failed')return {ok:now.state==='completed'&&!!now.result?.ok,message:now.result?.message||jobErrorWords(now.error_code)};
+      await new Promise<void>(r=>{const t=setTimeout(()=>{wake=null;r();},2000);wake=()=>{clearTimeout(t);wake=null;r();};});}
+    return {ok:false,message:'No answer yet. Try again later.'};
+  }finally{off();}
 }
 /** The providers a coordinator may read an import with (none: CSV, TSV and Excel without AI): id, revision, name, kind, host, model, default only. */
 export const providersForImport=()=>get<ScoreProviderChoices>('/api/score-imports/providers').then(s=>s.profiles);  // already filtered by the server

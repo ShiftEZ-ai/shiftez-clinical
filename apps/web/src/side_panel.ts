@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,openerOf,returnFocus,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -55,7 +55,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
   if(!o.dock)pagePanel(aside,o.key,o.dismiss);
-  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();o.close!();}});
+  if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open],.popover')){e.preventDefault();e.stopPropagation();o.close!();}});
   return aside;
 }
 
@@ -128,7 +128,9 @@ export type DockOptions={key:string;title:Child;sub?:Child;className?:string;wid
   /** Drawn again with fresh data (a live update), not opened: focus stays where it is unless it was inside. */
   refresh?:boolean;
   /** The rota the panel edits: it closes when the page no longer shows that rota (dockOutlived, D-139). */
-  rota?:string};
+  rota?:string;
+  /** The record or rule the panel edits, so discarding its draft closes matching panels even if stacked. */
+  scope?:string};
 type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:Opener|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;outlived?:string};
 let open:Open|null=null,pending:(()=>void)|null=null,sequence=0;
 let focusReturn:{mark:string;fallback:HTMLElement;route:string}|null=null;
@@ -138,7 +140,7 @@ const rowFocus=(row:Element|null)=>row?.matches('button,a[href],[tabindex]')?row
 export const dockRevision=()=>sequence;
 /** A page's own panel opened by the person (the Schedule's session panel) takes the slot too: a late read started before
  *  it then never opens over it, nor after it closes. Redraws of an open panel do not call this. */
-export const claimSlot=()=>{sequence++;};
+export const claimSlot=()=>{sequence++;suppressRestingHover();};
 const live=()=>open&&open.aside.isConnected?open:null;
 /* One panel slot per page reviewed. A page's own panel (sidePanel: the Schedule's session,
  * Auto-schedule and rules panels) and the docked panel never show side by side:
@@ -185,12 +187,12 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     if(!cur.g.dirty()){stack=[];finish(false);uncover();return;}
     aside.classList.add('slot-covered');covered={key,label:slotLabel(aside),back:false,dismiss};
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
-  // Drawn now: the page puts it in place in a moment. shortcut: polls up to ~2 s of frames for that; a page that
-  // attaches its panel later is not caught (none does).
-  let frames=120;const wait=()=>{if(aside.isConnected)check();else if(--frames>0)requestAnimationFrame(wait);};
-  if(live())requestAnimationFrame(wait);
   // Shown later by un-hiding it (the Auto-schedule button).
-  new MutationObserver(check).observe(aside,{attributes:true,attributeFilter:['hidden']});
+  let mounted=false;
+  const watch=new MutationObserver(()=>{if(mounted&&!aside.isConnected){watch.disconnect();return;}if(shown(aside))suppressRestingHover();check();});
+  watch.observe(aside,{attributes:true,attributeFilter:['hidden']});
+  // Drawn now (attached synchronously or when its building page mounts): coordinate once on screen.
+  whenPageMounts(aside,()=>{mounted=true;if(shown(aside))suppressRestingHover();check();},()=>watch.disconnect());
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
 export const rowMark=(id:string)=>`[data-row="${CSS.escape(id)}"]`;
@@ -221,6 +223,7 @@ export function dockPanel(o:DockOptions){
   show(o,how);
 }
 function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
+  if(!o.refresh)suppressRestingHover();
   stopRefocus?.();
   focusReturn=null;
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
@@ -289,11 +292,17 @@ function finish(back:boolean,leaving=false){
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('focusin',e=>{if(focusReturn&&e.target!==focusReturn.fallback)focusReturn=null;});
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('keydown',e=>{
   const cur=live(),t=e.target as HTMLElement|null;
-  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input,textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
+  if(e.key!=='Escape'||e.defaultPrevented||!cur||t?.closest?.('input:not([type=checkbox],[type=radio]),textarea,select,[contenteditable=true]')||document.querySelector('dialog[open],.popover'))return;
   e.preventDefault();pending=null;cur.g.tryClose();});
 /** Close the docked panel at once (after an action inside it, or when what it shows is gone); a page panel it covers
  *  comes back. */
 export const closeDock=()=>{stack=[];const back=!!covered;finish(!back);if(back)uncover(true);};
+/** Close the docked panel if it (or a panel stacked behind it) matches `key` (and `scope`, when given). */
+export function closeDockKey(key:string,scope?:string){
+  const hit=(o:DockOptions)=>o.key===key&&(scope===undefined||o.scope===scope);
+  const cur=live();
+  if(cur&&hit(cur.o)||stack.some(x=>hit(x.o)))closeDock();
+}
 /** Whether the docked panel holds unsaved changes (live updates wait). */
 export const dockDirty=()=>!!live()?.g.dirty();
 /** Navigation: a clean panel closes; one with unsaved changes asks first and the navigation waits for the answer.
