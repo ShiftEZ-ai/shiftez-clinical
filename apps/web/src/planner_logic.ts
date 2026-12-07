@@ -116,3 +116,26 @@ export function closureText(s:Row,name:(id:string)=>string):string{
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';
+
+export type StaffingSlot={required:number;available:number;open?:number};
+export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number};
+/** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
+ *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
+ *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */
+export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions=items.length):StaffingTally{
+  let have=0,need=0,filled=0,open=0;
+  for(const c of items){
+    if(!c)continue;
+    const req=Math.max(0,Number.isFinite(c.required)?c.required:0);
+    const avail=Math.max(0,Number.isFinite(c.available)?c.available:0);
+    const itemOpen=c.open!=null?Math.max(0,c.open,req-avail):Math.max(0,req-avail);
+    have+=avail;need+=req;open+=itemOpen;
+    filled+=Math.max(0,Math.min(req,avail,req-itemOpen));
+  }
+  const short=open>0||filled<need,over=need>0&&have>need;
+  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions?100:0;
+  return {have,need,filled,open,short,over,pct};
+}
+/** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
+export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>,sep=' · ')=>
+  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}`;

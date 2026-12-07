@@ -85,6 +85,71 @@ def test_a_rotas_explainer_is_dropped_by_a_change_to_that_rota_only(client_modul
                    'published': [4, 5, 1], 'rules': [5, 6, 2]}
 
 
+def test_department_rules_reuses_live_and_captured_sources_across_switches_and_invalidates_cleanly(client_modules):
+    """Live and captured department explained-rule reads share keptRead answers across source switches without evicting
+    each other, keep scoped ruleIds reads fresh, and invalidate on matching workspace changes, rule writes and reset."""
+    api, explained = ((client_modules/name).as_uri() for name in ('api.js', 'rules_explained.js'))
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "const sent=[];let failFor=null;"
+        "globalThis.fetch=async p=>{sent.push(p);"
+        "if(failFor&&p.includes(failFor))return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'boom'}}),{status:500});"
+        "return new Response(JSON.stringify({at:'2026-11-08',groups:[],rules:[],conflicts:[],fingerprint:'fp',person_exception_count:0}),{status:200});};"
+        f"const api=await import({json.dumps(api)}),x=await import({json.dumps(explained)});"
+        "const srcA={kind:'snapshot',workspace_id:'w-a',baseline_id:'b-a',captured_at:'2026-11-07T10:00:00Z'};"
+        "const srcB={kind:'snapshot',workspace_id:'w-b',baseline_id:'b-b',captured_at:'2026-11-07T11:00:00Z'};"
+        "const live=()=>x.departmentRules('2026-11-08');"
+        "const capA=()=>x.departmentRules('2026-11-08',api.get,srcA);"
+        "const capB=()=>x.departmentRules('2026-11-08',api.get,srcB);"
+        "const counts=()=>["
+        "sent.filter(p=>p==='/api/rules-explained?group_by=question&at=2026-11-08').length,"
+        "sent.filter(p=>p.includes('workspace_id=w-a&baseline_id=b-a')&&!p.includes('rule_ids=')).length,"
+        "sent.filter(p=>p.includes('workspace_id=w-b&baseline_id=b-b')&&!p.includes('rule_ids=')).length];"
+        "const all=async()=>{await live();await capA();await live();await capA();await capB();await live();await capA();};"
+        "const out={};"
+        # Concurrent calls + switching live -> A -> live -> A -> B -> live -> A: one read per source.
+        "await Promise.all([live(),live(),capA(),capA(),capB()]);await all();out.switches=counts();"
+        # Scoped ruleIds print reads stay fresh and never pollute full-source cache.
+        "await x.departmentRules('2026-11-08',api.get,srcA,['r1']);"
+        "await x.departmentRules('2026-11-08',api.get,srcA,['r1']);"
+        "out.scoped=sent.filter(p=>p.includes('rule_ids=r1')&&p.includes('workspace_id=w-a')).length;"
+        "await all();out.afterScoped=counts();"
+        # Scoped workspace invalidation drops only that captured source, never live or another draft.
+        "api.forgetReads(new Set(['workspace']),[{scope:'workspace',id:'w-b'}]);await all();out.otherRota=counts();"
+        # Unnamed workspace invalidation drops captured sources, never live.
+        "api.forgetReads(new Set(['workspace']));await all();out.anyRota=counts();"
+        # Rule scope invalidation drops live and every captured source.
+        "api.forgetReads(new Set(['rules']),[{scope:'rules',id:'r1'}]);await all();out.rules=counts();"
+        # Automatic validation save keeps everything; a real rule write drops everything.
+        "dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'workspace.validate'}}));await all();out.automatic=counts();"
+        "dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'rule.propose'}}));await all();out.saved=counts();"
+        # Session reset clears live and captured entries.
+        "api.clearSessionState();await all();out.reset=counts();"
+        # Targeted Retry drop forgets only the named captured source.
+        "x.forgetDepartmentRules('2026-11-08',srcA);await all();out.forgotA=counts();"
+        # A failed captured read is never kept: the next read retries and succeeds.
+        "x.forgetDepartmentRules('2026-11-08',srcB);failFor='workspace_id=w-b';"
+        "out.failed=await capB().then(()=>'ok',e=>e.code);failFor=null;await capB();out.afterFail=counts();"
+        "console.log(JSON.stringify(out));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got == {
+        'switches': [1, 1, 1],
+        'scoped': 2,
+        'afterScoped': [1, 1, 1],
+        'otherRota': [1, 1, 2],
+        'anyRota': [1, 2, 3],
+        'rules': [2, 3, 4],
+        'automatic': [2, 3, 4],
+        'saved': [3, 4, 5],
+        'reset': [4, 5, 6],
+        'forgotA': [4, 6, 6],
+        'failed': 'INTERNAL_ERROR',
+        'afterFail': [4, 6, 8],
+    }
+
+
 def test_any_live_change_stops_every_kept_reply_answering_a_page_opening(client_modules):
     """maintenance/maintenance (maintenance review): a page opened again answers from the replies this tab holds (keptReads). A reply carries more
     than the page that read it shows (/api/catalogues holds people and settings), so ANY live change (app.ts onPulse →
