@@ -58,7 +58,7 @@ from .services import agent_oauth
 from .services.leave_disclosure import disclose_leave
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
-from packages.web_assets import WEB, asset_url, available_bundle_version
+from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
 from .schema import supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
@@ -177,6 +177,24 @@ def _chain_shutdown_signal(sig, frame, previous, loop):
         signal.raise_signal(sig)
 
 
+def legacy_web_client(request, route):
+    """Why a signed-in browser request counts as from a bundle older than the client header: "missing" or "malformed".
+    ponytail: Stage C1 of issue 2977. Delivery counts the legacy_web_client log lines and Stage C2 drops the legacy cookie
+    twins after 72 h at zero, then removes this. Limit: it counts every bundle built before the header (Stage A and B
+    builds too), so zero means no older tab at all. The value is never logged, and nothing here names a person."""
+    # Only script calls can send the header: browsers mark them Sec-Fetch-Dest "empty", so a print page or an image the
+    # page loads by URL is left out (no header at all still counts). EventSource cannot send headers either; the same
+    # tab's other reads carry them.
+    if (not request.state.database.has_session_cookie or not getattr(request.state, "session_authenticated", False)
+            or request.headers.get("sec-fetch-dest", "empty") != "empty"
+            or route == "/api/events" or not route.startswith(("/api/", "/auth/"))):
+        return None
+    sent = request.headers.getlist("x-rota-client")
+    if not sent:
+        return "missing"
+    return None if len(sent) == 1 and is_bundle_id(sent[0]) else "malformed"
+
+
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
     settings.check(require_proxy=True)
@@ -190,7 +208,7 @@ def create_app(settings: Settings | None = None, engine=None):
     # Host-bound names come first and win when present. ponytail: the legacy twins (same value) keep pre-Stage-A tabs,
     # sign-ins started before the switch and a rollback to Stage A lossless (issue 2977). Until they go, a cookie planted
     # by a sibling host can still steer pre-Stage-A tabs and flows without a host return cookie, as before the switch.
-    # Stage C drops the legacy entries once pre-Stage-A bundles can be shown drained (needs a client build signal).
+    # Stage C2 drops the legacy entries once legacy_web_client (Stage C1) shows pre-Stage-A bundles drained.
     csrf_cookies = ("__Host-rota_csrf", "rota_csrf") if secure else ("rota_csrf",)
     oidc_return_cookies = (("__Host-rota_oidc_return", "/"), ("rota_oidc_return", "/auth")) if secure else (
         ("rota_oidc_return", "/auth"),)
@@ -388,6 +406,8 @@ def create_app(settings: Settings | None = None, engine=None):
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        if reason := legacy_web_client(request, path):
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.

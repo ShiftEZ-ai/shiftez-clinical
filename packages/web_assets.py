@@ -28,9 +28,14 @@ def asset_url(name, web=WEB):
     return '/' + (bundle_directory(web) / name).relative_to(web).as_posix()
 
 
+def is_bundle_id(value):
+    """A bundle's identity is the hex digest naming its asset directory (bundle_version)."""
+    return bool(re.fullmatch('[0-9a-f]{' + str(hashlib.sha256().digest_size * 2) + '}', value))
+
+
 def versioned_asset(path):
     version, separator, _ = path.lstrip('/').partition('/')
-    return bool(separator and re.fullmatch('[0-9a-f]{' + str(hashlib.sha256().digest_size * 2) + '}', version))
+    return bool(separator and is_bundle_id(version))
 
 
 def bundle_version(assets):
