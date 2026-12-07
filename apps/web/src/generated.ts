@@ -2936,7 +2936,7 @@ export type JobResult = {
   "allocation_quality"?: Array<AllocationQualityReceipt> | null;
   "conflict"?: SolverConflictExplanation | null;
   "on_conflict"?: "report" | "continue_flagged";
-  "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | null;
+  "stop_reason"?: "optimal" | "time_limit" | "plateau" | "target_gap" | "target_score" | "stop_by" | "slice_limit" | "operator_stop" | "conflict" | "failed" | null;
   "search_stop"?: GenerationSearchStop | null;
   "breaks"?: Array<SolverConflictBreak>;
   "continuation"?: GenerationContinuation | null;

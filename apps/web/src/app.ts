@@ -94,7 +94,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,keptExisting,nothingWhy} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,keptExisting,nothingWhy,fairShareStopWords} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -7257,9 +7257,6 @@ function linesTable(policy:Row):HTMLElement{
   return lineRows(lines,cols);
 }
 /** A line setting in words (people, ranks, the kind of supervision limit, a number); empty values say what they mean. */
-/** Why a run's fair share search stopped (solver_control `stop_reason`), in words. */
-const FAIR_STOP_WORDS:Record<string,string>={optimal:'the fairest result was found',plateau:'no further progress',time_limit:'the search time ran out',
-  slice_limit:'the search time ran out',operator_stop:'stopped by a person',not_reached:'not reached in the search time'};
 function settingWords(key:string,value:unknown,number:number):string{
   const ids=Array.isArray(value)?value as string[]:[];
   if(key==='mode')return value==='allowed_ranks'?MODE_LABELS.allowed_ranks:Number.isFinite(number)?`Up to ${number}`:'Up to the number';
@@ -8835,7 +8832,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   }
   // Why the fair share search stopped (its warning, when there is one, is with the other warnings above the details).
   const fair=r?.fair_share_search as Row|undefined;
-  if(fair?.stop_reason)details.append(el('p',{class:'muted run-fairness'},'Fair share search: '+(FAIR_STOP_WORDS[fair.stop_reason]||String(fair.stop_reason).replaceAll('_',' '))));
+  if(fair?.stop_reason)details.append(el('p',{class:'muted run-fairness'},'Fair share search: '+fairShareStopWords(String(fair.stop_reason))));
   if(result.error_code)body.append(runErrorNode(String(result.error_code),result.error_detail,String(result.id),close));
   if(!r){if(!result.error_code)body.append(outcome('neutral',result.status==='cancelled'?'This run was cancelled':'No completed result is available',result.status==='cancelled'?'No completed result is available.':''));body.append(details);return;}
   const receipt=solverReceipt(result);
