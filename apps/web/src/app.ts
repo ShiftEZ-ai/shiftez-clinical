@@ -24,6 +24,7 @@ import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,defaultRota,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {orderPublishedVersions,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
@@ -85,7 +86,7 @@ import {personProfilePanels,personSections,personTabs,profileSection,profileRow,
 import {bulkImpactDialog,comparePanel,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
-import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
+import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
@@ -101,7 +102,7 @@ import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,nothingPublished} from './fairness.js';
-import {wishesPanel,wishTypeSettingsFields} from './wishes.js';
+import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
@@ -142,7 +143,7 @@ import {menu,menuSource,opens} from './dom.js';  // the shared menu (UX › cont
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
-import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -983,6 +984,7 @@ const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a
 // The Names default (department, or the person's own choice) as a label; a view's Person label replaces it.
 // The names default (department, or the person's own choice) as the contract maps it to a label (NAME_LABEL_DEFAULTS).
 const NAME_LABEL=NAME_LABEL_DEFAULTS as unknown as Record<NameMode,PersonLabel>;
+const nameModeLabels:Record<NameMode,string>={code:'Short code',short:'Initial + family name',full:'Full name',number:'Staff number'};
 /** The department's display settings; with person labels on (an admin flag), its own Person label is the default (D75). */
 const displaySettings=()=>((me?.department as Row|undefined)?.display_settings||{}) as Row;
 const labelsDesigned=()=>displaySettings().person_labels_enabled===true;
@@ -2592,74 +2594,182 @@ function openRotaPanel(rotaId:string,ruleId=''){
   if(openRotaRulesFor(rotaId,ruleId))return;
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
-type BaselineRefreshPreview={workspace_id:string;revision:number;baseline:{snapshot_hash:string;included_sources?:string[];omitted_sources?:string[]};current_hash:string;changes:{source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety?:boolean;mandatory?:boolean}[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[]};
-const baselineDriftCache=new Map<string,Pick<BaselineRefreshPreview,'changes'>>();
+type BaselineRefreshPreview={
+  workspace_id:string;revision:number;baseline:{id:string;snapshot_hash:string;included_sources:string[];omitted_sources:string[]}|null;
+  current_hash:string;comparison_hash:string;
+  changes:BaselineChange[];
+  unknown_sources?:string[];unknown_omitted_sources?:string[];conflicts:string[];ready:boolean;captured_initial?:boolean;local_adjustments?:Row[];target_overrides?:Row[];
+};
+type RefreshPlan=ReturnType<typeof refreshPlan>;
+type BaselineDrift=RefreshPlan|{error:unknown};
+const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
-const baselinePreview=(w:Row)=>background<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
-/** The planner bar's drift control: one maker for the bar and for an answer that lands after the bar was drawn. */
-/** "N department changes": the one wording for the planner bar and the Rules page. */
-const departmentChanges=(n:number)=>plural(n,'department change');
-const driftName=(n:number)=>`${departmentChanges(n)} since this draft was created`;
-// Visible text, never icon-only: it changes what the draft is built on. A tight bar keeps icon + count (the count pills' step).
-const baselineDriftButton=(w:Row,changes:number)=>{
-  const b=el('button',{type:'button',class:'health-pill baseline-drift','aria-label':driftName(changes)},
-    icon('history'),el('span',{class:'num'},String(changes)),el('span',{class:'label'},`department change${changes===1?'':'s'}`));
-  b.addEventListener('click',()=>void refreshDraftBaseline(w,()=>refresh()).catch(reportError));return b;};
+const baselinePreview=(w:Row,read:typeof background=background)=>read<BaselineRefreshPreview>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/refresh-preview`);
+const canReviewBaseline=(w:Row)=>w.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR);
+/** The planner bar and rule detail use the same comparison and open the same review. */
+const baselineDriftButton=(w:Row,{count,missing}:RefreshPlan,inBar=true)=>{
+  const noun=missing?'confirmed department change':'department change';
+  const label=count?plural(count,noun):'Comparison incomplete';
+  const name=count?`${label} since this baseline was saved${missing?' · comparison incomplete':''}`:label;
+  const open=()=>refreshDraftBaseline(w,refresh).catch(reportError);
+  if(!inBar)return button(label,open,'secondary small baseline-drift',{'aria-label':name});
+  const b=el('button',{type:'button',class:'health-pill baseline-drift','aria-label':name},icon('history'),
+    ...(count?[el('span',{class:'num'},String(count)),el('span',{class:'label'},noun+(count===1?'':'s'))]:[label]));
+  b.addEventListener('click',open);return b;};
 /** D-053: a failed drift check says so with Retry (never nothing on the bar, which reads as "no department changes"). */
 const baselineDriftFailed=(e:unknown,retry:()=>void)=>{const n=failedNote('Couldn’t check department changes.',e,retry);
   n.classList.add('baseline-drift');n.querySelector('button')?.setAttribute('aria-label','Retry checking department changes');return n;};
-function requestBaselineDrift(w:Row,landed?:()=>void,failed?:(n:HTMLElement)=>void){
-  if(!w.baseline)return;
-  const key=baselineDriftKey(w);if(baselineDriftCache.has(key))return;
-  baselineDriftCache.set(key,{changes:[]});
-  void baselinePreview(w).then(preview=>{
-    // Only department changes are offered: a draft's own edits need no refresh (refreshPlan says the same).
-    const changes=(preview.changes||[]).filter(c=>c.status!=='draft');baselineDriftCache.set(key,{changes});
-    // The control joins the bar already drawn, after the rota's status. Never a page refresh: that read everything
-    // again on every opening and redrew the page under what the person was doing (a run just started lost its answer).
-    const bar=driftBar(w,key);bar?.querySelector('.baseline-drift.read-failed')?.remove();  // a Retry that answered
-    if(changes.length&&bar&&!bar.querySelector('.baseline-drift'))
-      (bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftButton(w,changes.length));
-    if(changes.length)landed?.();  // a caller without the planner bar (a rule's draft health) draws its own control
-  }).catch(e=>{
-    if(sessionChanged(e))return;const retry=()=>requestBaselineDrift(w,landed,failed),bar=driftBar(w,key);
-    if(bar){bar.querySelector('.baseline-drift')?.remove();(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(baselineDriftFailed(e,retry));}
-    failed?.(baselineDriftFailed(e,retry));
-  });
+function requestBaselineDrift(w:Row,landed?:(control:HTMLElement|null)=>void){
+  if(!canReviewBaseline(w))return;
+  const key=baselineDriftKey(w);
+  let state=baselineDriftCache.get(key);
+  if(!state){
+    const read=baselinePreview(w).then(refreshPlan).catch((error:unknown)=>({error}));
+    state=read;baselineDriftCache.set(key,read);
+    void read.then(result=>{
+      if(baselineDriftCache.get(key)!==read)return;
+      if('error' in result&&sessionChanged(result.error)){baselineDriftCache.delete(key);return;}
+      baselineDriftCache.set(key,result);
+      const bar=driftBar(w,key);
+      if(bar){bar.querySelector('.baseline-drift')?.remove();const control=baselineDriftFor(w);
+        if(control)(bar.querySelector(':scope>.rota-status')||bar.firstElementChild)?.after(control);}
+    });
+  }
+  if(landed&&state instanceof Promise)void state.then(()=>landed(baselineDriftFor(w,false,landed)));
 }
 /** The planner bar showing this draft at this baseline, if any. */
 const driftBar=(w:Row,key:string)=>{const bar=document.querySelector('.planner-bar.review-bar:not(.fix-bar)');
   return bar&&plannerRota?.id===w.id&&baselineDriftKey(plannerRota)===key?bar:null;};
-function baselineDriftFor(w:Row){return baselineDriftCache.get(baselineDriftKey(w));}
+function baselineDriftFor(w:Row,inBar=true,landed?:(control:HTMLElement|null)=>void):HTMLElement|null{
+  const key=baselineDriftKey(w),state=baselineDriftCache.get(key);
+  if(!state||state instanceof Promise)return null;
+  if('error' in state)return baselineDriftFailed(state.error,()=>{
+    if(!(baselineDriftCache.get(key) instanceof Promise))baselineDriftCache.delete(key);
+    requestBaselineDrift(w,landed);});
+  return state.apply?baselineDriftButton(w,state,inBar):null;
+}
 /** Review the department changes since a draft was created, then adopt them into its baseline. */
 async function refreshDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
-  const preview=await baselinePreview(w);
-  baselineDriftCache.set(baselineDriftKey(w),{changes:(preview.changes||[]).filter(c=>c.status!=='draft')});
-  const changed=preview.changes||[],plan=refreshPlan(changed);
-  // No department change: said in one line, with nothing to apply (no reason asked, no audit entry for an empty refresh).
-  if(!plan.apply){showDialog('Refresh draft baseline','',body=>body.append(note(plan.empty,'info')));return;}
-  formDialog('Refresh draft baseline','',form=>{
+  showBaselineReview(w,refreshPage,await baselinePreview(w));
+}
+function baselineSettingValue(field:string,value:unknown):Child{
+  if(value==null)return 'Not set';
+  if(Array.isArray(value))return value.length?el('ul',{},...value.map(x=>el('li',{},baselineSettingValue(field,x)))):'None';
+  if(typeof value==='object'){
+    const entries=Object.entries(value);
+    return entries.length?ruleFacts(entries.map(([k,v])=>[statusLabel(k),baselineSettingValue(field+'.'+k,v)])):'No fields';
+  }
+  if(typeof value==='boolean')return value?'Yes':'No';
+  if(typeof value==='number'&&(field==='weekend_days'||field.endsWith('.weekday')))return WEEKDAYS[value]??String(value);
+  if(field.startsWith('generation_defaults.')){
+    const key=field.slice('generation_defaults.'.length);
+    const choices:Partial<Record<string,Choice[]>>=GENERATION_CHOICES;
+    const label=choices[key]?.find(c=>c.value===value)?.label;
+    if(label)return label;
+    if(typeof value==='number'){
+      if(key.endsWith('_seconds'))return `${value} s`;
+      if(key.endsWith('_minutes'))return `${value} min`;
+      if(key.endsWith('_percent'))return `${value}%`;
+      if(key==='scoring.wish_debt_cap')return `${value}×`;
+    }
+  }
+  if(typeof value==='string'){
+    if(field==='display_settings.names_default')return nameModeLabels[value as NameMode]??value;
+    if(field.endsWith('.approver_roles'))return roleLabel(value);
+    if(field.startsWith('display_settings.autoschedule_animation.')||field.endsWith('.approval')||
+       field==='generation_defaults.objective_order'||field==='generation_defaults.scoring.lead_balance')return statusLabel(value);
+    return value||'Empty text';
+  }
+  return String(value);
+}
+function comparisonFacts<T>(name:string,values:ComparedValues<T>,show:(value:T,side:'baseline'|'department'|'draft')=>Child){
+  const facts=ruleFacts(([['baseline','Saved baseline'],['department','Department'],['draft','This draft']] as const)
+    .map(([key,label])=>[label,key==='baseline'&&!values.baseline_known?'Unknown':show(values[key],key)]));
+  return el('section',{'aria-label':name},el('strong',{},bidi(name)),facts);
+}
+function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:BaselineRefreshPreview,previousReason?:string){
+  const groups=reviewGroups(preview.changes||[]),plan=refreshPlan(preview);
+  const message=previousReason===undefined?'':'The comparison changed. Review it again.';
+  baselineDriftCache.set(baselineDriftKey({id:preview.workspace_id,baseline:preview.baseline}),plan);
+  const editable=canReviewBaseline(w)&&editableDraft(w,me!.identity_id);
+  type Group=typeof groups[number];
+  const comparison=(body:HTMLElement,decide?:(group:Group)=>Child)=>{
+    if(!preview.baseline)body.append(el('p',{class:'span-2'},'This draft has no saved baseline.'));
+    if(plan.missing)body.append(el('p',{class:'span-2'},`Earlier values are missing for ${plan.missing}.`+
+      (editable?' Applying this refresh records the missing values for future comparisons.':'')));
+    if(!plan.apply)body.append(note(plan.empty,'info'));
+    if(!groups.length)return;
+    const rows=groups.map(group=>{
+      const details=el('div',{}),labels=group.items.map(c=>baselineSourceLabel(c.source));
+      const statuses=group.items.map(changeLabel);
+      const sameStatus=statuses.every(s=>s===statuses[0]);
+      if(sameStatus)details.append(statuses[0]);
+      group.items.forEach((item,i)=>{
+        if(!sameStatus)details.append(el('p',{},labels[i]+' · '+statuses[i]));
+        for(const rule of item.rule_changes||[])details.append(comparisonFacts(rule.name,rule,values=>
+          values===null?'Not present':values.length?el('div',{},...values.map(v=>el('div',{},bidi(v)))):'No active statements'));
+        for(const record of item.catalogue_changes||[]){
+          details.append(el('section',{'aria-label':record.name},el('strong',{},bidi(record.name)),
+            ...record.fields.map(field=>comparisonFacts(field.label,field,(value,side)=>
+              side==='draft'&&field.both_limits?'Saved and department limits apply':baselineSettingValue(field.field,value)))));
+        }
+        for(const setting of item.settings_changes||[]){
+          const wish=setting.field.match(/^wish_settings\.types\.([^.]+)\./);
+          const name=wish?wishKindLabel(wish[1])+' · '+setting.label:setting.label;
+          details.append(comparisonFacts(name,setting,v=>baselineSettingValue(setting.field,v)));
+        }
+        if(item.source==='rules'&&item.status==='conflict'&&preview.baseline?.omitted_sources.includes('rules'))
+          details.append(el('p',{},'These rules follow department defaults. This draft keeps its adjustments.'));
+      });
+      return [labels.join(' / '),details,...(decide?[decide(group)]:[])];});
+    const list=table(['Group','Change',...(decide?['Decision']:[])],rows);list.classList.add('span-2');body.append(list);
+  };
+  if(!editable){
+    dockPanel({key:'baseline-review',title:'Review draft baseline',
+      sub:message||undefined,width:620,build:({body})=>comparison(body)});
+    return;
+  }
+  if(!plan.apply){showDialog('Refresh draft baseline',message,body=>comparison(body));return;}
+  const review=formDialog('Refresh draft baseline',message,form=>{
     const decisions=new Map<string,HTMLSelectElement>(),fixed:Record<string,string>={};
     // L11: Apply waits, saying why, until every conflict is decided ("Choose…" until then).
     const why=el('span',{class:'decide-count',role:'status',id:`refresh-why-${w.id}`});
     const sync=()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
       const open=[...decisions.values()].some(s=>!s.value);why.textContent=open?UNDECIDED:'';
       if(!why.isConnected)form.querySelector('.form-footer')?.prepend(why);
-      if(b){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
-    // A mandatory safety rule always follows the department: its one outcome is said, not offered.
-    const decide=(item:BaselineRefreshPreview['changes'][number])=>{const name=baselineSourceLabel(item.source);
-      if(item.safety){fixed[item.source]='use_department';return SAFETY_DECIDED;}
-      const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}]);
-      s.input.setAttribute('aria-label',`Decision for ${name}`);s.input.addEventListener('change',sync);decisions.set(item.source,s.input);return s.input;};
-    const rows=changed.map(item=>[baselineSourceLabel(item.source),changeLabel(item),
-      ...(plan.decide?[item.status==='conflict'?decide(item):'']:[])] as (string|HTMLElement)[]);
-    const list=table(['Group','Change',...(plan.decide?['Decision']:[])],rows);list.classList.add('span-2');
-    const reason=area('Reason','');reason.input.required=true;reason.input.maxLength=500;
-    form.append(list,reason.wrap);
+      if(b&&!b.hasAttribute('aria-busy')){b.disabled=open;if(open)b.setAttribute('aria-describedby',why.id);else b.removeAttribute('aria-describedby');}};
+    const decide=({source,name,required,conflict,hasDecision}:Group)=>{
+      if(required){fixed[source]='use_department';return SAFETY_DECIDED;}
+      if(!hasDecision)return '';
+      const s=select(`Decision for ${name}`,[{value:'use_department',label:'Use department'},{value:'keep_draft',label:'Keep this draft'}],conflict?'':'use_department');
+      s.input.addEventListener('change',sync);
+      decisions.set(source,s.input);
+      return s.wrap;};
+    comparison(form,groups.some(g=>g.hasDecision)?decide:undefined);
+    const reason=area('Reason',previousReason??'');reason.input.required=true;
+    form.append(reason.wrap);
     if(decisions.size)queueMicrotask(sync);  // the footer and its Apply are added after this builder returns
     return async()=>{
-      await command('workspace.baseline.refresh.apply',{expected_baseline_hash:preview.baseline.snapshot_hash,decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:reason.input.value},w.id,w.revision);
+      const whyText=reason.input.value.trim(),length=[...whyText].length;
+      if(length<3||length>500){reason.input.focus();throw new Error('Give a reason between 3 and 500 characters.');}
+      if(!/^[a-f0-9]{64}$/.test(preview.comparison_hash))throw new Error('This comparison could not be verified. Reopen the review.');
+      try{
+        await command('workspace.baseline.refresh.apply',{
+          expected_baseline_hash:preview.baseline?.snapshot_hash,expected_comparison_hash:preview.comparison_hash,
+          decisions:{...fixed,...Object.fromEntries([...decisions].map(([k,v])=>[k,v.value]))},reason:whyText,
+        },w.id,preview.revision);
+      }catch(e){
+        if(!(e instanceof ApiError&&e.status===409&&(e.code==='STALE_BASELINE'||e.code==='STALE_REVISION')))throw e;
+        if(!form.isConnected)return;
+        form.replaceChildren(el('p',{class:'span-2',role:'status'},'The comparison changed. Loading the latest values…'));
+        // Start a new read even if a background drift count was already in flight before the refusal.
+        let latest:BaselineRefreshPreview;
+        try{latest=await baselinePreview(w,request);}
+        catch(error){if(form.isConnected){review.close();reportError(error);}return;}
+        if(form.isConnected){review.close();showBaselineReview(w,refreshPage,latest,reason.input.value);}
+        return;
+      }
       await refreshPage();notify('Draft baseline refreshed.','success');
     };
   },'Apply refresh');
@@ -2876,7 +2986,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const draftAccess=!!w&&w.status==='draft'&&permits(CAPABILITY.COORDINATOR)&&editableDraft(w,me!.identity_id);
   const draft=draftAccess&&!w!.archived_at,checkCurrent=!!draftData&&w!.validation_current===true;
   const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
-  if(draft&&w)requestBaselineDrift(w);
+  if(w)requestBaselineDrift(w);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions.
   if(draft&&draftData&&(!checkCurrent||serverChecking(w!.validation)))autoCheck(draftData);
@@ -2969,7 +3079,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   };
   switcher.addEventListener('click',()=>{if(switcher.getAttribute('aria-expanded')!=='true')openDrafts();});
   const workflow=el('div',{class:'actions rota-decisions'});
-  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLButtonElement|null=null;
+  let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
   const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel)panel.hidden=true;currentAuto()?.setAttribute('aria-expanded','false');};
   const returnFromAuto=()=>{closeAuto();currentAuto()?.focus();};
@@ -2977,7 +3087,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     close:returnFromAuto,dismiss:closeAuto});
   const autoOpen=draft&&schedulingSettings.open;
   if(w){const data=whole;
-    const drift=baselineDriftFor(w);driftButton=draft&&drift?.changes.length?hold(baselineDriftButton(w,drift.changes.length)):null;
+    const drift=canReviewBaseline(w)?baselineDriftFor(w):null;driftButton=drift?hold(drift):null;
     // Drafts check themselves after every change (autoCheck). When that could not run or is outdated, the footer's
     // "Needs a check" pill runs it; no separate Check rota button.
     const validate=el('button',{type:'button',class:'health-pill warn','data-tip':'The rota or its rules changed since the last check · select to check now'},icon('clock'),el('span',{class:'label'},TERMS.needsCheck));
@@ -3124,9 +3234,11 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
             // A window: offered while the summary has must-fix items, its steps counted on the whole rota it reads.
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
-          hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):''))),
+          hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
+          ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
-        ...section('Edit',...(draft?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh)),...(w.baseline?[item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),item(CLOSE_AWAY_LABEL+'…','close',()=>closureProposalPanel(ctx(),w!,()=>document.querySelector<HTMLElement>('.planner-bar [aria-label="Rota tools"]'))),
+        ...section('Edit',...(draft?[item('Earlier draft for checks…','calendar',()=>draftContextForm(w,refresh)),item('Refresh draft baseline','reset',()=>void refreshDraftBaseline(w,refresh).catch(reportError)),item('Add recurring sessions','calendar',withDraft(seriesMaterialise)),item('Update recurring sessions','reset',withDraft(seriesFollowing)),
+          item(CLOSE_AWAY_LABEL+'…','close',()=>closureProposalPanel(ctx(),w!,()=>document.querySelector<HTMLElement>('.planner-bar [aria-label="Rota tools"]'))),
           ...(absenceIds.length&&absenceIds.length<=100?[item('Prepare cover for recorded absences','people',withDraft(d=>bulkImpactDialog(ctx(),d,absenceIds,'release_unavailable',()=>{})))]
             :windowDraft&&fixSum?.must?[item('Prepare cover for recorded absences','people',onWhole(()=>{const d=held(w.id);if(d)coverAbsences(d,absencesOf(d));}))]:[]),
           item('Exchange two assignments','swap',withDraft(d=>swapDialog(d)))]:[]),...(permits(CAPABILITY.COORDINATOR)?[item('Change a published rota…','edit',()=>void changePublished())]:[])),
@@ -3928,7 +4040,7 @@ function publishedTools(item:(label:string,glyph:IconName,run:()=>unknown)=>HTML
     // An amendment is planner editing, which stays on the desktop; a phone changes a duty through Replace… and Mark absent.
     {label:'Change a published rota…',glyph:'edit',run:()=>void changePublished(),may:mayAmend,phone:false},
     {label:CLOSE_AWAY_LABEL+'…',glyph:'close',run:()=>undefined,may:mayAmend,phone:false,disabledReason:CLOSE_AWAY_PUBLISHED},
-    {label:'Published versions…',glyph:'history',run:()=>void publishedVersions(),may:may('publications.read_team'),phone:true}];
+    {label:'Published versions…',glyph:'history',run:()=>void publishedVersions().catch(reportError),may:may('publications.read_team'),phone:true}];
   return tools.filter(t=>t.may&&(t.phone||desktopNow())).map(t=>{
     const control=item(t.label,t.glyph,t.run);
     return t.disabledReason?notYet(control,t.disabledReason):control;
@@ -3981,16 +4093,25 @@ async function changePublished(){
   workspaceForm(ctx(),{...p,name:p.name});
 }
 async function publishedVersions(){
-  const list:Row[]=(await get<{publications:Row[]}>('/api/publications')).publications;
+  const list=(await get<{publications:(Row&PublishedVersionRow)[]}>('/api/publications')).publications;
+  const today=departmentToday();
+  const focusDay=view==='schedule'?(schedView==='year'?pickedDay||planDay:planDay):'';
+  const displayedDays=view==='schedule'&&planDay?(schedView==='year'?[focusDay]:periodNow(planDay,me!.organisation.week_start).days):undefined;
+  const ordered=orderPublishedVersions(list,{today,displayedDays,displayedDay:focusDay||undefined,activePublicationId:sourcePublication||undefined});
   dockPanel({key:'published-versions',title:'Published versions',sub:'Each change to a published rota is a new version; earlier ones stay readable.',build:({body,close})=>{
     // A list of versions in the docked panel (DESIGN: lists are panels, not modals); each opens its version.
-    body.append(list.length?el('ul',{class:'dock-list','aria-label':'Published versions'},...list.map(p=>{
-      const b=el('button',{type:'button',class:'menu-item'},el('span',{class:'issue-text'},el('strong',{},`${p.name} · version ${p.sequence}`),el('small',{},`${formatDate(p.starts_on,zone())} – ${formatDate(lastIncludedDate(p.effective_until||p.ends_on),zone())} · ${p.current?'current':'superseded'}`)),badge(p.current?'Current':'Superseded',p.current?'ok':''));
+    body.append(ordered.length?el('ul',{class:'dock-list pub-versions','aria-label':'Published versions'},...ordered.map(item=>{
+      const p=item.publication;
+      const periodText=publishedVersionPeriod(p,zone());
+      const meta=item.contextLabel?`${periodText} · ${item.contextLabel}`:periodText;
+      const b=el('button',{type:'button',class:'menu-item pub-version-item','data-publication-id':p.id,'data-rota-group':item.groupId,'data-period-match':item.match},
+        el('span',{class:'issue-text'},el('strong',{},`${item.rotaName} · version ${p.sequence}`),el('small',{},meta)),
+        badge(item.badgeLabel,item.badgeTone,'pub-version-badge'));
       b.addEventListener('click',()=>{close();planDay=String(p.starts_on);switchView('month');sourcePublication=p.current?'':p.id;workspaceId='';draftNone=true;void renderPage();});
       // A version that replaced another says what it changed, day by day (SR-35), without the audit log.
       const what=p.supersedes_id?el('button',{type:'button',class:'menu-item menu-sub'},icon('history'),el('span',{},`What changed in version ${p.sequence}`)):null;
       what?.addEventListener('click',()=>{void publicationChanges(p).catch(reportError);});  // opens within: Back to the list
-      return el('li',{},b,what);})):empty('Nothing published yet','Published rotas and their versions appear here.',null,'history'));
+      return el('li',{class:item.isGroupStart&&item.groupIndex>0?'pub-version-group-start':undefined},b,what);})):empty('Nothing published yet','Published rotas and their versions appear here.',null,'history'));
   }});
 }
 async function publicationChanges(p:Row){
@@ -5649,8 +5770,9 @@ function namesPage(target:HTMLElement){
     honorifics:[...((dept.honorifics as string[]|undefined)||HONORIFIC_DEFAULTS)],name_particles:[...((dept.name_particles as string[]|undefined)||NAME_PARTICLE_DEFAULTS)]};
   const people=rows('people').filter(p=>p.active!==false);
   const used=new Map<string,number>();for(const p of people){const c=shortCode(p);used.set(c,(used.get(c)||0)+1);}
-  const first=people[0],modes:[NameMode,string,string][]=[['code','Short code',first?shortCode(first):'—'],['short','Initial + family name',first?personLabel(first,NAME_LABEL.short):'—'],['full','Full name',first?fullNameOf(first):'—'],['number','Staff number',String(first?.staff_number||'—')]];
-  const modeBox=el('div',{class:'name-modes',role:'radiogroup','aria-label':'Show names as'},...modes.map(([value,label,eg])=>{
+  const first=people[0],modes:[NameMode,string][]=[['code',first?shortCode(first):'—'],['short',first?personLabel(first,NAME_LABEL.short):'—'],['full',first?fullNameOf(first):'—'],['number',String(first?.staff_number||'—')]];
+  const modeBox=el('div',{class:'name-modes',role:'radiogroup','aria-label':'Show names as'},...modes.map(([value,eg])=>{
+    const label=nameModeLabels[value];
     const r=el('input',{type:'radio',name:'name-mode',value}) as HTMLInputElement;r.checked=(isAdmin?dept.names_default||'full':nameMode())===value;r.addEventListener('change',()=>{if(isAdmin){draft.names_default=value;touch();}else{setNameMode(value);notify('Names will show as '+label.toLowerCase()+' on the schedule.');}});
     return el('label',{class:'name-mode'},r,el('span',{},el('strong',{},label),el('small',{},eg)));}));
   const canEdit=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
@@ -6555,10 +6677,10 @@ function draftHealth(policy:Row):HTMLElement{
     void draftMap(found.chosen).then(map=>{
     const entry=map.rules.find(r=>r.id===policy.id),draft=draftOf(found);
     // A failure is drawn in this section (never a page refresh: a lasting 500 would refresh for good).
-    requestBaselineDrift(draft,()=>void refresh(),n=>{const actions=health.querySelector('.rl-sec-actions');
-      actions?.querySelector('.baseline-drift')?.remove();actions?.prepend(n);});
-    const drift=baselineDriftFor(draft),driftAction=drift?.changes.length?button(departmentChanges(drift.changes.length),
-      ()=>void refreshDraftBaseline(draft,refresh).catch(reportError),'secondary small',{'aria-label':driftName(drift.changes.length)}):'';
+    const updateDrift=(n:HTMLElement|null)=>{if(draft.id!==found.chosen)return;const actions=health.querySelector('.rl-sec-actions');
+      actions?.querySelector('.baseline-drift')?.remove();if(n)actions?.prepend(n);};
+    requestBaselineDrift(draft,updateDrift);
+    const driftAction=canReviewBaseline(draft)?baselineDriftFor(draft,false,updateDrift):null;
     // Asked for: the loading section is always replaced by a result (never left loading), so only a closed page stops here.
     if(!health.isConnected)return;
     const pick=found.drafts.length>1?select('Draft',found.drafts.map(w=>({value:w.id,label:labelOf(w)})),found.chosen):null;

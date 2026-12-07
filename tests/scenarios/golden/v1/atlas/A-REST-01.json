@@ -1,14 +1,15 @@
 {
   "id": "A-REST-01",
   "check": "check_rest",
-  "revision": 2,
+  "revision": 4,
   "title": "Rest (11h night boundary)",
-  "intent": "Minimum rest changes the otherwise preferred assignment",
+  "intent": "Minimum rest binds through a late people tag and through an unchanged tag whose programme becomes effective.",
   "pressure": "Clinician 1 has a fixed overnight night and the highest allocation preference for the evening clinic; two other clinicians can cover.",
   "covers": {
     "kind.min_rest": [
       "counterfactual"
     ],
+    "condition.programme_ids": ["tag_member_authority"],
     "kind.min_rest.hours": [
       "boundary"
     ]
@@ -216,14 +217,68 @@
       }
     },
     {
+      "key": "programme", "role": "admin", "kind": "catalogue.create",
+      "payload": {"catalogue": "programmes", "value": {"name": "Synthetic later programme", "starts_on": "2027-01-06"},
+                  "reason": "Reviewed synthetic golden scenario"}
+    },
+    {
+      "key": "programme_tag", "role": "admin", "kind": "catalogue.create",
+      "payload": {"catalogue": "tags", "value": {"name": "Programme group", "labels": ["programmes"]},
+                  "reason": "Reviewed synthetic golden scenario"}
+    },
+    {
+      "key": "programme_tag_member", "role": "coordinator", "kind": "tag.members",
+      "target": "$programme_tag", "revision": "$programme_tag.revision",
+      "payload": {"add": [{"kind": "programmes", "id": "$programme"}], "reason": "Reviewed synthetic golden scenario"}
+    },
+    {
+      "key": "programme_rest", "role": "coordinator", "kind": "policy.create",
+      "payload": {"name": "Rest for a tagged programme", "owner": "Golden scenario reviewer",
+                  "source": "Synthetic reviewed expectation", "starts_on": "2027-01-01",
+                  "definition": {"rule": {"kind": "min_rest", "hours": 11}, "severity": "mandatory",
+                                 "scope": {"conditions": {"conditions": [
+                                   {"field": "programme_ids", "op": "any", "values": ["$programme_tag"]}
+                                 ]}}}}
+    },
+    {
       "key": "workspace",
       "role": "coordinator",
       "kind": "workspace.create",
       "payload": {
         "name": "A-REST-01 (golden intent)",
         "starts_on": "2027-01-02",
-        "ends_on": "2027-01-05"
+        "ends_on": "2027-01-05",
+        "baseline": {"mode": "custom", "sources": ["calendars"]}
       }
+    },
+    {
+      "key": "programme_rest_active", "role": "approver", "kind": "policy.activate",
+      "target": "$programme_rest", "revision": "$programme_rest.revision",
+      "payload": {"reason": "Independent synthetic scenario approval"}
+    },
+    {
+      "key": "rest_tag",
+      "role": "admin",
+      "kind": "catalogue.create",
+      "payload": {
+        "catalogue": "tags",
+        "value": {
+          "name": "Rest group",
+          "labels": ["people"]
+        },
+        "reason": "Reviewed synthetic golden scenario"
+      }
+    },
+    {
+      "key": "rest_members",
+      "role": "coordinator",
+      "kind": "tag.members",
+      "payload": {
+        "add": [{"kind": "people", "id": "$p0"}],
+        "reason": "Reviewed synthetic golden scenario"
+      },
+      "target": "$rest_tag",
+      "revision": "$rest_tag.revision"
     },
     {
       "key": "rest",
@@ -240,10 +295,11 @@
             "hours": 11
           },
           "scope": {
-            "person_id": "$p0"
+            "conditions": {
+              "conditions": [{"field": "person_ids", "op": "any", "values": ["$rest_tag"]}]
+            }
           },
-          "severity": "mandatory",
-          "workspace_id": "$workspace"
+          "severity": "mandatory"
         }
       }
     },
@@ -329,12 +385,26 @@
         "participants": []
       },
       "revision": "$workspace.revision"
+    },
+    {
+      "key": "advance_programme", "role": "admin", "kind": "catalogue.update",
+      "target": "$programme", "revision": "$programme.revision",
+      "payload": {"catalogue": "programmes", "value": {"name": "Synthetic later programme", "starts_on": "2027-01-02"},
+                  "reason": "Programme becomes effective during the rota"}
+    },
+    {
+      "key": "programme_membership", "role": "coordinator", "kind": "catalogue.create",
+      "payload": {"catalogue": "programme_memberships", "value": {
+                    "person_id": "$p0", "programme_id": "$programme", "starts_on": "2027-01-02", "ends_on": "2027-01-05"},
+                  "reason": "Synthetic effective programme membership"}
     }
   ],
   "expect": {
     "binding_rules": [
-      "rest"
+      "rest", "programme_rest"
     ],
+    "programme_authority": {"captured": "2027-01-06", "current": "2027-01-02"},
+    "tag_member_authority": {"programme": "programme"},
     "counterfactual": {
       "code": "MIN_REST",
       "person": "p0",
@@ -361,6 +431,7 @@
     }
   },
   "inputs": {
+    "refresh_baseline": false,
     "generation_options": {
       "mode": "rebalance",
       "shortlist_width": 0,
