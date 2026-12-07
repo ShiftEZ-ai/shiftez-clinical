@@ -593,6 +593,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         event = scoped(db, m.Outbox, command.target_id, actor)
         expected(event, command.expected_revision)
         require(event.state == "failed", "OUTBOX_STATE", "Only a failed event can be retried", 409)
+        from .services.published_cover_alerts import UNCONFIRMED
+        require(event.last_error != UNCONFIRMED, 'OUTBOX_STATE',
+                'The provider may have accepted this cover alert. Retrying could send it twice', 409)
         if event.kind == 'email' and event.last_error == 'GRAPH_THROTTLED':
             from packages.domain.time import aware
             require(aware(event.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',

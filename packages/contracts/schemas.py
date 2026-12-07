@@ -11,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .notification_audiences import audience_definition
+from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
 from packages.domain.worker_contract import OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
@@ -2340,6 +2340,10 @@ class DepartmentCreatePreview(Schema):
     expected_fingerprint: Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 
 
+COVER_ALERT_LEAD_TIMES = {'default': [24, 2], 'min_hours': 1, 'max_hours': 168, 'max_count': 8}
+CoverAlertLeadHours = Annotated[list[Annotated[int, Field(
+    ge=COVER_ALERT_LEAD_TIMES['min_hours'], le=COVER_ALERT_LEAD_TIMES['max_hours'], strict=True)]],
+    Field(min_length=1, max_length=COVER_ALERT_LEAD_TIMES['max_count'])]
 PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 
@@ -2387,7 +2391,15 @@ class DepartmentSettingsInput(Schema):
     announcement_reminder_interval_hours: int | None = Field(default=None, ge=1, le=8760, strict=True)
     event_horizon_days: int | None = Field(default=None, ge=7, le=EVENT_HORIZON_MAX_DAYS, strict=True)
     event_receipt_window_days: int | None = Field(default=None, ge=1, le=EVENT_HORIZON_MAX_DAYS, strict=True)
+    cover_alert_lead_hours: CoverAlertLeadHours = Field(default_factory=lambda: list(COVER_ALERT_LEAD_TIMES['default']))
     reason: Reason
+
+    @field_validator('cover_alert_lead_hours')
+    @classmethod
+    def distinct_cover_alert_lead_hours(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('Use each cover alert lead time once')
+        return sorted(value, reverse=True)
 
     @model_validator(mode='after')
     def unambiguous_generation_mode(self):
@@ -8828,6 +8840,7 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
+    {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
     {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
