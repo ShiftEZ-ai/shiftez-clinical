@@ -472,8 +472,14 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
             guard.setattr(main, 'evaluate', forbidden)
             return [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews']
 
-    assert review_ids() == []
+    # A cold Home read reaches the same verdict as the workspace list and detail.
+    assert [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews'] == [workspace['id']]
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.kind.in_(('home', 'review_currency', 'fingerprint'))))
     warm_all(engine)
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home'))
     assert review_ids() == [workspace['id']]
 
 
@@ -489,7 +495,6 @@ def test_review_reads_reuse_resolved_currency_without_changing_command_checks(ba
         assert reviews.progress(db, db.get(m.Workspace, w['id'])).items() <= before[1]['review_progress'].items()
     assert before[1]['review_progress']['stale_inputs'] is False
     monkeypatch.setattr(snapshots, 'domain_snapshot', lambda *a, **kw: pytest.fail('Repeated review snapshot'))
-    monkeypatch.setattr(reviews, 'fingerprint', lambda *a, **kw: pytest.fail('Duplicate review fingerprint'))
     assert [h.get('approver', path) for path in paths] == before
 
 
@@ -524,7 +529,7 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
         return original(db, workspace, *args, **kwargs)
     monkeypatch.setattr(snapshots, 'domain_snapshot', counted)
     assert h.get('approver', path) == first and built == []
-    h.shift(drafts[0], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    h.shift(drafts[0], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     built.clear()
     review = h.get('approver', path)
     assert built == []

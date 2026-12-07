@@ -1,7 +1,7 @@
 /** The Schedule's View settings popover (Notion-style): the view's name, Layout and Range, then one row per setting that
  *  opens its own page (Properties › Person label, Days, Colour by, Layers), Density, Row height, and Duplicate /
  *  Reset at the foot. Group, Sort and Filter live on the toolbar only (S-10: never twice). The page owns the state; this only draws it and reports choices. */
-import {el,icon,button,withIcon,iconButton,select,field,check,colourOf,WEEKDAYS,type IconName,type Choice} from './dom.js';
+import {el,icon,button,withIcon,iconButton,select,field,check,colourOf,announce,WEEKDAYS,type IconName,type Choice} from './dom.js';
 import {LABEL_PARTS,LABEL_PART_DEFINITIONS,LABEL_SEPARATORS,LABEL_HONORIFIC_MODES,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type PersonLabel,type ViewProperty,type PlannerTotal} from './generated.js';
 import {ROW_FACTS} from './planner_week.js';
 import {PROPERTY_NAMES,PROPERTY_FORMS,PROPERTY_EXAMPLES,FORM_NAMES,ITEM_DRAWS} from './schedule_item.js';
@@ -73,21 +73,46 @@ export function segment(label:string,options:Options,value:string,pick:(key:stri
 const summary=(l:PersonLabel)=>l.parts.map(p=>LABEL_NAMES[p]).join(', ');
 const nameOf=(options:Options|{key:string;label:string}[],key:string)=>(options as {key?:string;label?:string}[]).map(o=>Array.isArray(o)?{key:o[0],label:o[1]}:o).find(o=>o.key===key)?.label||'';
 
+/** Selector for the control on moved row `k` that keeps focus after a redraw.
+ *  When moving via an up/down button that hits the boundary (becomes disabled), falls back to the opposite direction
+ *  button if enabled, else the row's drag handle. */
+export function orderFocusSelector(k:string,via:'grip'|-1|1,canUp:boolean,canDown:boolean):string{
+  if(via===-1)return canUp?`[data-part="${k}"] [data-move="-1"]`:canDown?`[data-part="${k}"] [data-move="1"]`:`[data-part="${k}"] .grip`;
+  if(via===1)return canDown?`[data-part="${k}"] [data-move="1"]`:canUp?`[data-part="${k}"] [data-move="-1"]`:`[data-part="${k}"] .grip`;
+  return `[data-part="${k}"] .grip`;
+}
 /** Rows that can be shown or hidden and put in order: a drag handle (Alt+↑/↓ on it), the name with an example, an
- *  optional control (a property's form) and the eye. Person label parts and card properties use it. */
+ *  optional control (a property's form), single-tap Move up / Move down buttons (WCAG 2.2 SC 2.5.7) and the eye.
+ *  Person label parts, card properties, tag priority and totals use it. */
 export function orderRows<K extends string>(b:HTMLElement,order:K[],o:{on:(k:K)=>boolean;name:(k:K)=>string;example:(k:K)=>string;locked:(k:K)=>boolean;
-  move:(k:K,to:number)=>void;toggle:(k:K)=>void;control?:(k:K)=>HTMLElement|null;dot?:(k:K)=>string|null}){
+  move:(k:K,to:number,focus:string)=>void;toggle:(k:K)=>void;control?:(k:K)=>HTMLElement|null;dot?:(k:K)=>string|null;
+  bounds?:(k:K)=>[number,number]|null}){
+  const spanOf=(k:K):[number,number]|null=>o.bounds?o.bounds(k):(order.length>1?[0,order.length-1]:null);
+  const doMove=(k:K,to:number,via:'grip'|-1|1)=>{
+    const from=order.indexOf(k),span=spanOf(k);
+    if(from<0||!span||span[1]<=span[0])return;
+    const at=Math.max(span[0],Math.min(to,span[1]));
+    if(at===from)return;
+    const label=o.name(k),pos=at-span[0]+1,total=span[1]-span[0]+1;
+    announce(`${label} moved ${at<from?'up':'down'} to position ${pos} of ${total}.`,true);
+    o.move(k,at,orderFocusSelector(k,via,at>span[0],at<span[1]));
+  };
   for(const [i,k] of order.entries()){
-    const on=o.on(k),label=o.name(k);
-    const grip=el('button',{type:'button',class:'icon-button bare grip','aria-label':`Move ${label}`,'data-tip':'Drag, or Alt+↑/↓',draggable:'true','aria-keyshortcuts':'Alt+ArrowUp Alt+ArrowDown'},icon('menu'));
-    grip.addEventListener('keydown',e=>{if(e.altKey&&(e.key==='ArrowUp'||e.key==='ArrowDown')){e.preventDefault();o.move(k,i+(e.key==='ArrowUp'?-1:1));}});
-    grip.addEventListener('dragstart',e=>{e.dataTransfer?.setData('text/plain',k);});
+    const on=o.on(k),label=o.name(k),span=spanOf(k),movable=!!span&&span[1]>span[0];
+    const grip=el('button',{type:'button',class:'icon-button bare grip','aria-label':`Move ${label}`,'data-tip':'Drag, or Alt+↑/↓',draggable:String(movable),'aria-keyshortcuts':'Alt+ArrowUp Alt+ArrowDown'},icon('menu')) as HTMLButtonElement;
+    grip.disabled=!movable;
+    grip.addEventListener('keydown',e=>{if(e.altKey&&(e.key==='ArrowUp'||e.key==='ArrowDown')){e.preventDefault();doMove(k,i+(e.key==='ArrowUp'?-1:1),'grip');}});
+    grip.addEventListener('dragstart',e=>{if(movable)e.dataTransfer?.setData('text/plain',k);else e.preventDefault();});
+    const moves=movable?el('span',{class:'dt-sort-moves vs-moves'},
+      iconButton(`Move ${label} up`,'chevronUp',()=>doMove(k,i-1,-1),{class:'bare','data-move':'-1',disabled:i<=span![0]}),
+      iconButton(`Move ${label} down`,'chevronDown',()=>doMove(k,i+1,1),{class:'bare','data-move':'1',disabled:i>=span![1]})):null;
     const eye=el('button',{type:'button',class:'icon-button bare vs-eye','aria-pressed':String(on),'aria-label':(on?'Hide ':'Show ')+label},icon(on?'eye':'eyeOff')) as HTMLButtonElement;
     eye.disabled=o.locked(k);
     eye.addEventListener('click',()=>o.toggle(k));
-    const hue=o.dot?.(k),item=el('div',{class:'vs-prop'+(on?'':' off'),'data-part':k},grip,el('span',{},hue?el('span',{},el('span',{class:`person-dot duty-${hue}`,'aria-hidden':'true'}),label):label,el('small',{},o.example(k)||'—')),o.control?.(k)||'',eye);
+    const hue=o.dot?.(k),text=el('span',{class:'vs-prop-label'},hue?el('span',{},el('span',{class:`person-dot duty-${hue}`,'aria-hidden':'true'}),label):label,el('small',{},o.example(k)||'—'));
+    const item=el('div',{class:'vs-prop'+(on?'':' off'),'data-part':k},grip,text,o.control?.(k)||'',moves,eye);
     item.addEventListener('dragover',e=>e.preventDefault());
-    item.addEventListener('drop',e=>{e.preventDefault();const from=e.dataTransfer?.getData('text/plain') as K;if(from&&from!==k&&order.includes(from))o.move(from,i);});
+    item.addEventListener('drop',e=>{e.preventDefault();const from=e.dataTransfer?.getData('text/plain') as K;if(from&&from!==k&&order.includes(from))doMove(from,i,'grip');});
     b.append(item);
   }
 }
@@ -107,10 +132,14 @@ export function labelBody(b:HTMLElement,o:{value:()=>PersonLabel;set:(label:Pers
   b.append(...segment('Name',names,name||'',k=>set({parts:compose(before,(k||undefined) as LabelPart|undefined,after)},'[role=radiogroup][aria-label="Name"] [aria-checked=true]')));
   const tokens=[...before,...after],rows:string[]=[...(now.honorific==='none'?[]:['title']),...tokens];
   if(rows.length)b.append(el('div',{class:'dt-pop-label'},'Added to the name'));
+  const titleOffset=rows[0]==='title'?1:0;
   orderRows(b,rows,{on:()=>true,name:k=>k==='title'?'Title':defs[k as LabelPart].label,
     example:k=>k==='title'?LABEL_HONORIFIC_MODES.dr:o.part(k as LabelPart,now),locked:k=>k!=='title'&&now.parts.length===1,
-    move:(k,to)=>{if(k==='title')return;const list=moved(tokens,k as LabelPart,to-(rows[0]==='title'?1:0));
-      set({parts:compose(list.filter(x=>before.includes(x)),name,list.filter(x=>after.includes(x)))},`[data-part="${k}"] .grip`);},
+    bounds:k=>{if(k==='title')return null;
+      if(before.includes(k as LabelPart))return before.length>1?[titleOffset,titleOffset+before.length-1]:null;
+      return after.length>1?[titleOffset+before.length,rows.length-1]:null;},
+    move:(k,to,focus)=>{if(k==='title')return;const list=moved(tokens,k as LabelPart,to-titleOffset);
+      set({parts:compose(list.filter(x=>before.includes(x)),name,list.filter(x=>after.includes(x)))},focus);},
     toggle:k=>k==='title'?set({honorific:'none'}):set({parts:now.parts.filter(x=>x!==k)}),
     control:k=>{if(k==='title'||!name)return null;const part=k as LabelPart,where=before.includes(part)?'before':'after';
       const f=select(`Place ${defs[part].label}`,[{value:'before',label:'Before'},{value:'after',label:'After'}],where);f.input.classList.add('vs-as');f.wrap.classList.add('vs-as-field');
@@ -148,7 +177,8 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
     const body=el('div',{class:'vs-sec'});build(body);
     const b=iconButton(back===main?'Back to view settings':'Back to properties','chevronLeft',()=>back(),{class:'bare'});
     panel.replaceChildren(el('div',{class:'vs-back'},b,el('strong',{},title)),body,foot);drawFoot();
-    ((focus&&body.querySelector<HTMLElement>(focus))||b).focus();
+    const target=focus?body.querySelector<HTMLElement>(focus):null;
+    ((target&&!(target as HTMLButtonElement).disabled?target:null)||b).focus();
   }
   /** The Calendar layout's Rows, Columns and Cells show (also in Print or export, for that export alone). */
   const axes=()=>spec.coverage&&spec.layout()==='coverage'?[el('div',{class:'vs-fields vs-axes'},choice('Rows',spec.coverage.rowOptions(),spec.coverage.rows(),k=>spec.coverage!.setRows(k)),
@@ -243,7 +273,8 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
       orderRows(b,order,{on:k=>chosen.includes(k),dot:k=>by.has(k)&&by.get(k)!.active!==false?colourOf(by.get(k)!):null,
         name:k=>{const x=by.get(k);return x?'#'+x.name+(x.active===false?' · archived, not drawn':''):'Removed tag, not drawn';},
         example:k=>chosen.includes(k)?`Priority ${chosen.indexOf(k)+1}`:'',locked:k=>!chosen.includes(k)&&chosen.length>=t.limit,
-        move:(k,to)=>set(moved(order,k,to).filter(x=>chosen.includes(x)),`[data-part="${k}"] .grip`),
+        bounds:k=>chosen.length>1&&chosen.includes(k)?[0,chosen.length-1]:null,
+        move:(k,to,focus)=>set(moved(order,k,to).filter(x=>chosen.includes(x)),focus),
         toggle:k=>set(chosen.includes(k)?chosen.filter(x=>x!==k):[...chosen,k],`[data-part="${k}"] .vs-eye`)});
       b.append(el('div',{class:'vs-inline'},el('span',{class:'hint'},chosen.length?'People with none of these stay grey.':'Show a tag to colour people by it.')));
     },main,focus);
@@ -259,7 +290,7 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
       const rowDetail=(k:ViewProperty['key'])=>!!spec.personal&&(ROW_FACTS as readonly string[]).includes(k);
       b.append(el('div',{class:'vs-inline'},el('span',{class:'dt-pop-label'},spec.personal?'On each card or row · drag to reorder':'On each card · drag to reorder'),hide),row('Person label','people',summary(spec.label.value()),()=>personLabelPage()));
       orderRows(b,keys.filter(k=>k!=='label'),{on:k=>!!of(k).on,name:k=>PROPERTY_NAMES[k]+(rowDetail(k)?' · row detail':''),example:k=>PROPERTY_EXAMPLES[k],locked:()=>false,
-        move:(k,to)=>set(['label' as const,...moved(keys.filter(x=>x!=='label'),k,to)].map(of),`[data-part="${k}"] .grip`),
+        move:(k,to,focus)=>set(['label' as const,...moved(keys.filter(x=>x!=='label'),k,to)].map(of),focus),
         toggle:k=>set(now.map(p=>p.key===k?{...p,on:!p.on}:p),`[data-part="${k}"] .vs-eye`),
         control:k=>{const forms=PROPERTY_FORMS[k];if(forms.length<2||spec.properties.forms?.(k)===false)return null;
           // The shared dropdown (dom.ts select, opened by the picker); its label is read by screen readers only.
@@ -274,7 +305,7 @@ export function viewSettings(spec:ViewSettingsSpec,panel:HTMLElement,close:()=>v
     const set=(next:PlannerTotal[],again='')=>{t.set([...next,...gone]);changed();totalsPage(again);};
     page('Totals',b=>{
       orderRows(b,keys,{on:k=>of(k).on!==false,name:t.name,example:t.example,locked:()=>false,
-        move:(k,to)=>set(moved(keys,k,to).map(of),`[data-part="${k}"] .grip`),
+        move:(k,to,focus)=>set(moved(keys,k,to).map(of),focus),
         toggle:k=>set(now.map(x=>x.key===k?{...x,on:x.on===false}:x),`[data-part="${k}"] .vs-eye`)});
       const free=t.choices().filter(c=>!all.some(x=>x.key===c.value));
       if(free.length&&all.length<PLANNER_TOTALS_LIMIT){const add=select('Add total',[{value:'',label:'Add total'},...free],'');

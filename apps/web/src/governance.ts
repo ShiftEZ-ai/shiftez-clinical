@@ -229,24 +229,16 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
  *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
  *  reason is required and Approve says how many and is pressed twice. */
 /** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `decision_role` and the live `delegation_ids` it may act under), the same ones approve_step enforces. */
-type Decision={can_decide?:boolean;decision_role?:string|null;delegation_ids?:string[]};
-export const decidesStep=(data:WorkspaceData)=>(data.review_progress as Decision|undefined)?.can_decide===true;
-async function stepAuthority(ctx:Context,data:WorkspaceData){
-  const d=(data.review_progress||{}) as Decision,ids=d.delegation_ids||[];
-  const own=decidesStep(data)&&!!d.decision_role&&hasAccess(ctx.me.roles,`ui.${d.decision_role}`);
-  // The delegation rows are read only for their labels (until when), when the server says one applies.
-  const options=ids.length?(await get<{delegations:Row[]}>('/api/review-delegations')).delegations.filter(x=>ids.includes(String(x.id))):[];
-  return {own:own||!ids.length,options,decides:decidesStep(data)};
-}
+ *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
+export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
 /** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
 export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
   notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
-export async function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
+export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
-  const {own,options,decides}=await stepAuthority(ctx,data);
-  // The Approve button shows only to whoever decides the step (app.ts); should one still be pressed, it is said, never an empty dialog.
-  if(!decides){notDecider(data);return;}
+  if(!decidesStep(data)){notDecider(data);return;}
+  const own=data.review_progress.can_decide_as_self===true,options=data.review_progress.decision_delegations||[];
+  if(!own&&!options.length){notDecider(data);return;}
   // SX-17: an amendment is approved as changes, not as a whole rota.
   const noun=w.base_publication_id?'Approve changes':'Approve rota';
   // One Approve at a time: a quick press while the address's own review opens finds it already open.
@@ -256,7 +248,7 @@ export async function approvalDialog(ctx:Context,data:WorkspaceData,summary:(for
   // L11: the review strip beside it already names the step; only what follows it is said here.
   formDialog(noun,pending?(later?`${plural(later,'more review step')} follow${later===1?'s':''} before it can be published.`:''):
     'Approve this version of the rota. Nobody who changed it or swaps in it can approve it.',form=>{
-      const delegation=select('Review authority',[...(own?[{value:'self',label:'Myself'}]:[]),...options.map(d=>({value:d.id,label:`Delegated: ${pending?.label||'this step'} · until ${dateTime(ctx,d.expires_at)}`}))],'self');
+      const delegation=select('Review authority',[...(own?[{value:'self',label:'Myself'}]:[]),...options.map(d=>({value:d.id,label:`Delegated: ${pending?.label||'this step'} · until ${dateTime(ctx,d.expires_at)}`}))],own?'self':'');
       // An independent approval needs no reason (maintenance: an optional note, never a fixed one); approving your own work
       // under a self-approval permission still needs a genuine reason.
       const self=data.reviewer_involved??[w.created_by,w.last_edited_by].includes(ctx.me.identity_id);
@@ -411,8 +403,28 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
+export type SwapHistoryEvent={action:string;actor?:string|null};
+/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
+ *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
+ *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
+export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
+  if((r.effective_status||r.status)!=='withdrawn')return null;
+  if(r.declined_by_name)return String(r.declined_by_name);
+  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
+  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
+    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
+  if(!history?.length)return null;
+  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
+  if(!closed?.actor)return null;
+  const offered=history.find(e=>e.action==='swap.offered');
+  const proposer=offered?.actor||r.proposer_name;
+  if(!proposer||closed.actor===proposer)return null;
+  return String(r.recipient_name||closed.actor);
+}
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
-export const swapNext=(r:Row,ctx?:Context)=>{
+export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
+  const declined=swapDeclinedBy(r,history);
+  if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -422,7 +434,7 @@ export const swapNext=(r:Row,ctx?:Context)=>{
     return r.audience_pending?'Checking eligibility before notifying colleagues'
       :`Waiting for an eligible colleague to ${r.kind==='give'?'accept this duty':'offer a duty in return'}`;
   }
-  // Whose turn it is is the status word ("Your turn", "Waiting for Staff 02(test)"): this line names only the step.
+  // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
   offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
@@ -457,8 +469,14 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
   if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(button('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&row.workspace_id)out.push(button('Open rota',()=>{ctx.setWorkspace(row.workspace_id);ctx.navigate('schedule');},'secondary small'));
   const menu:RowAction[]=[];
-  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id))))menu.push({label:'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction('Withdraw from swap',row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',async reason=>{
-    await command('swap.withdraw',{reason},row.id,row.revision);notify('Swap withdrawn.');await ctx.refresh();},'Withdraw',undefined,true)});
+  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id)))){
+    const declining=state==='offered'&&row.recipient_person_id===ctx.me.person_id&&row.proposer_id!==ctx.me.identity_id;
+    menu.push({label:declining?'Decline offer':'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction(
+      declining?'Decline swap offer':'Withdraw from swap',
+      row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',
+      async reason=>{await command('swap.withdraw',{reason},row.id,row.revision);notify(declining?'Offer declined.':'Swap withdrawn.');await ctx.refresh();},
+      declining?'Decline offer':'Withdraw',undefined,true)});
+  }
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
     await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap')});
   return {buttons:out,menu};

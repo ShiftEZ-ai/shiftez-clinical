@@ -13,7 +13,8 @@ from apps.api.auth import department_roles, require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
-from apps.api.snapshots import (COVER_EVIDENCE_FIELDS, COVER_EVIDENCE_FORMAT, FAIRNESS_QUALIFICATION_KEYS,
+from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COVER_EVIDENCE_FORMAT,
+                                 FAIRNESS_QUALIFICATION_KEYS,
                                  domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
@@ -167,11 +168,16 @@ def _changed_cover_lines(data, previous, department_id, *, shifts=None):
     result = []
     for context, lines, other in ((previous, issued, current), (data, current, issued)):
         for key, policies in lines.items():
-            for policy in policies[len(other.get(key, ())):]:
+            matched = len(other.get(key, ()))
+            for index, policy in enumerate(policies):
                 definition = policy['definition']
+                scope = definition.get('scope') or {}
+                # A live safety selector can bind differently even when the published rule has the same settings.
+                if index < matched and not (context is data and scope.get('_current_safety_scope')):
+                    continue
                 if definition['rule']['kind'] != 'restriction':
                     # Who selects who counts. Where still selects duties with nobody from Who or its trigger.
-                    policy = {**policy, 'definition': {**definition, 'scope': session_scope(definition.get('scope') or {})}}
+                    policy = {**policy, 'definition': {**definition, 'scope': session_scope(scope)}}
                 result.append((context, policy))
     return result
 
@@ -199,9 +205,10 @@ def _issued_cover_context(db, workspace, publication, issued, data):
 
     qualifications = issued.get('fairness_qualification') or {}
     frozen = qualifications.get('cover')
-    previous = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications}}
+    previous = {key: value for key, value in data.items() if key not in COVER_AUTHORITY_KEYS}
+    previous.update({key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications})
     if 'cover' in qualifications:
-        if (not isinstance(frozen, dict) or frozen.get('format') != COVER_EVIDENCE_FORMAT
+        if (not isinstance(frozen, dict) or frozen.get('format') not in (1, COVER_EVIDENCE_FORMAT)
                 or any(not isinstance(qualifications.get(key), list) for key in FAIRNESS_QUALIFICATION_KEYS)
                 or any(not isinstance(frozen.get(key), shape) for key, shape in COVER_EVIDENCE_FIELDS.items())
                 or not issued.get('timezone') or 'week_start' not in issued):
@@ -209,6 +216,12 @@ def _issued_cover_context(db, workspace, publication, issued, data):
         if (any(p['definition']['rule'].get('leave_buffer_days') for p in frozen['policies'])
                 and any('leave_buffer' not in row for row in frozen['availability'])):
             return None
+        if frozen['format'] == COVER_EVIDENCE_FORMAT:
+            authority = frozen.get('authority')
+            if (not isinstance(authority, dict)
+                    or any(key not in COVER_AUTHORITY_KEYS or not isinstance(rows, dict) for key, rows in authority.items())):
+                return None
+            previous.update(authority)
         previous.update({key: frozen[key] for key in COVER_EVIDENCE_FIELDS})
         previous['organisation'] = {**data['organisation'], 'timezone': issued['timezone'],
                                     'week_start': issued['week_start']}

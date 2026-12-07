@@ -1,7 +1,7 @@
 {
   "id": "A-SPREAD-01",
   "check": "check_spread",
-  "revision": 6,
+  "revision": 7,
   "title": "Spread trainee pairings across session supervisors",
   "intent": "Session imbalances cannot cancel each other, and level sessions can still produce an uneven week.",
   "pressure": "Pairing preferences challenge the session and weekly spread bounds and the first-place order.",
@@ -34,7 +34,9 @@
       "seed_robustness",
       "stored_person_adjustment"
     ],
-    "kind.allocation_preference.first_trainee_places": ["first_trainee_places"]
+    "kind.allocation_preference.first_trainee_places": ["first_trainee_places"],
+    "kind.allocation_preference.count": ["distinct_trainee_reach"],
+    "kind.allocation_preference.trainee_place": ["trainee_round_order"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -119,9 +121,9 @@
     {"key": "prefer_second_active", "role": "approver", "kind": "policy.activate", "target": "$prefer_second", "revision": "$prefer_second.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "one", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": []}},
     {"key": "two", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+03:00", "end": "2027-01-05T12:00:00+03:00", "participants": []}}
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-05T08:00:00+02:00", "end": "2027-01-05T12:00:00+02:00", "participants": []}}
   ],
   "expect": {
     "seed_robustness": {
@@ -138,6 +140,8 @@
       "weekly"
     ],
     "first_trainee_places": {"with_order": [1, 2], "without_order": [0, 3]},
+    "distinct_trainee_reach": {"filled": 2, "repeated": 1, "new_week": 2},
+    "trainee_round_order": {"first_ranks": [40, 20], "second_rank": 10},
     "weekly_loads": {"levelled": [3, 3], "skewed": [2, 4]},
     "feasibility_findings": {"status": "feasible"},
     "stored_person_adjustment": {"person": "p2", "gap": 0},

@@ -37,7 +37,7 @@ def shot(page, name):
 
 def submitted(h, name='FE-C5 review', start='2026-10-04', end='2026-10-11'):
     w = h.workspace(name, start, end)
-    w = h.shift(w, start=f'{start}T08:00:00+03:00', end=f'{start}T12:00:00+03:00')['workspace']
+    w = h.shift(w, start=f'{start}T08:00:00+02:00', end=f'{start}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'submit')['workspace']
 
 
@@ -88,6 +88,28 @@ def test_a_review_link_opens_on_the_rotas_own_week(browser, live_server, h):
 
 
 def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, all_roles):
+    check_approval_step(browser, live_server, all_roles, 'week')
+
+
+def test_schedule_opens_a_new_review_with_an_earlier_home_reply(browser, live_server, h):
+    draft = h.shift(h.workspace('New review on Schedule'))['workspace']
+    context, page = sign_in(browser, live_server, 'approver', DESKTOP)
+    try:
+        prior = page.evaluate("async () => (await window.importBundle('api.js')).background('/api/home')")
+        assert all(item['key'] != 'reviews' for item in prior['attention'])
+        rota = h.lifecycle(draft, 'submit')['workspace']
+        navigate(page, 'planner')
+        expect(page).to_have_url(re.compile(rf'edit={rota["id"]}'))
+        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_year_view_shows_approve_only_to_whoever_decides_the_step(browser, live_server, all_roles):
+    check_approval_step(browser, live_server, all_roles, 'year')
+
+
+def check_approval_step(browser, live_server, all_roles, view):
     h = all_roles
     """SX-01 (FE half): a programme lead whose role does not review the pending step gets no Approve button (and so no
     empty dialog); the approver does."""
@@ -100,10 +122,15 @@ def test_approve_shows_only_to_whoever_decides_the_step(browser, live_server, al
     for role, offered in (('programme_lead', False), ('approver', True)):
         context, page = sign_in(browser, live_server, role, DESKTOP)
         try:
-            navigate(page, f'schedule/week/2026-10-04?edit={rota["id"]}')
+            navigate(page, f'schedule/{view}/2026-10-04?edit={rota["id"]}')
             bar = page.locator('.planner-bar')
-            expect(bar.get_by_role('button', name='Return to coordinator')).to_be_visible()
+            # Return follows the server's return rule, not the decision step: both reviewers may send it back.
+            return_button = bar.get_by_role('button', name='Return to coordinator', exact=True)
+            expect(return_button).to_have_count(1)
+            expect(return_button).to_be_visible()
             expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)
+            navigate(page, f'schedule/{view}/2026-10-04?approve={rota["id"]}')
+            expect(page.get_by_role('dialog', name='Approve rota', exact=True)).to_have_count(1 if offered else 0)
             if not offered:
                 shot(page, 'SX-01-programme-lead-no-approve')
         finally:
@@ -162,7 +189,7 @@ def test_someone_away_is_replaced_first_and_the_recorded_reason_is_not_asked_aga
     _, later = published(h)
     taylor = h.seed['people'][2]
     h.command('coordinator', 'availability.record', {'person_id': taylor, 'kind': 'actual_absence',
-              'start': f'{later.isoformat()}T13:00:00+03:00', 'end': f'{later.isoformat()}T16:00:00+03:00', 'private_reason': 'Fictional absence'})
+              'start': f'{later.isoformat()}T13:00:00+02:00', 'end': f'{later.isoformat()}T16:00:00+02:00', 'private_reason': 'Fictional absence'})
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         panel = open_session(page, h, later, person=2)

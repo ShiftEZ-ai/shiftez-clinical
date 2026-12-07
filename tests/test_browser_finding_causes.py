@@ -173,9 +173,9 @@ def test_leave_breach_opens_that_persons_leave(browser, live_server, h):
     absent = h.seed['people'][1]
     policy = minimum(h, [absent])
     h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-04T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00',
         # leave four of five working days so the rounded minimum remains one and the cause stays visible.
-        'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Synthetic leave'})
+        'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     w = h.lifecycle(h.shift(h.workspace('Leave breach'), people=[h.seed['people'][0]])['workspace'], 'validate')['workspace']
     finding = next(f for f in h.detail(w)['workspace']['validation']['findings'] if f['rule_id'] == policy['id'])
     assert finding['cause']['code'] == 'person_unavailable'
@@ -194,7 +194,7 @@ def test_approved_leave_duty_fix_names_cover_and_remove_actions(browser, live_se
     minimum(h, [person])
     w = h.shift(h.workspace('Approved leave duty'), people=[person])['workspace']
     request = h.command('staff', 'request.create', {'person_id': person,
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'private_reason': 'Synthetic approved leave'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent test decision'},
               request['id'], request['revision'])
@@ -283,9 +283,9 @@ def test_department_chooses_the_opening_hours_that_prorate_targets_with_audit_an
     settings (active ones only; none = the department weekend days), saved with a reason and undone in one click."""
     week = [{'weekday': d, 'windows': [{'start_time': '08:00', 'end_time': '16:00'}]} for d in range(5)]
     calendar = h.configure('operating_calendars', {'name': 'Department working week', 'starts_on': '2020-01-01', 'active': True,
-        'definition': {'timezone': 'Asia/Riyadh', 'week': week}})['record']
+        'definition': {'timezone': 'Etc/GMT-2', 'week': week}})['record']
     h.configure('operating_calendars', {'name': 'Retired hours', 'starts_on': '2020-01-01', 'active': False,
-        'definition': {'timezone': 'Asia/Riyadh', 'week': week}})['record']
+        'definition': {'timezone': 'Etc/GMT-2', 'week': week}})['record']
     before = h.get('admin', '/api/me')['department']['operating_calendar_id'] or ''
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:

@@ -18,7 +18,7 @@ def linked_absence(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed['department_id']).leave_reason_display = 'type'
         report = m.RequestRecord(department_id=h.seed['department_id'], person_id=person, kind='absence_report',
-            start=aware('2026-10-04T08:00:00+03:00'), end=aware('2026-10-04T12:00:00+03:00'),
+            start=aware('2026-10-04T08:00:00+02:00'), end=aware('2026-10-04T12:00:00+02:00'),
             private_reason='Legacy report reason', status='approved', created_by=h.seed['identities']['staff'],
             details={'reporter_category': 'sick', 'note': 'Private report note'})
         db.add(report); db.flush()
@@ -92,7 +92,7 @@ def stored_publication(h, *, stale=None, findings=None):
             manifest = {}
         if findings is None:
             findings = [{'code': 'BALANCE_GOAL', 'message': 'Synthetic stored advisory finding', 'severity': 'warning',
-                'person_id': pid, 'start': '2026-10-05T08:00:00+03:00', 'end': '2026-10-05T12:00:00+03:00', 'detail': {}}
+                'person_id': pid, 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00', 'detail': {}}
                 for pid in h.seed['people'][:2]]
         db.add(m.Publication(department_id=h.seed['department_id'], workspace_id=workspace.id, sequence=1,
             starts_on=START, ends_on=END, published_by=h.seed['identities']['coordinator'],

@@ -71,7 +71,7 @@ def test_relative_person_aliases_keep_one_participant_witness_and_aggregate_nega
         db.get(m.Person, second).staff_number = "OTHER-PARTICIPANT"
     row = h.configure("recurring_series", {"name": "Synthetic relative witnesses", "starts_on": "2026-10-01",
         "ends_on": "2027-01-01", "location_id": h.seed["locations"][0], "assignment_type_id": h.seed["type"],
-        "definition": {"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+        "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
             "default_person_ids": [first, second], "service_ids": [h.seed["services"][0]]}})["record"]
     leaves = [{"field": "person.display_name", "op": "is", "value": relative("me")},
         {"field": "ends_on", "op": "within", "value": relative("this_year")},

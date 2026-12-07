@@ -176,3 +176,50 @@ def test_more_icon_button_meets_3_to_1_and_dots_stroke_is_legible():
                 if ratio < 3:
                     low[f'{theme} {token} on {bg}'] = round(ratio, 2)
     assert not low, low
+
+
+def test_focus_visible_indicators_meet_3_to_1_in_both_themes():
+    """WCAG 2.2 SC 1.4.11 / 2.4.7 / 2.4.13: every :focus-visible outline or stroke token meets >= 3:1 contrast on page
+    surfaces in light and both dark blocks, and low-contrast --accent-ring is never used as a sole :focus-visible
+    indicator (paired only with a >= 3:1 border or inset ring)."""
+    blocks = {'light': block(':root,.export-sheet'), 'dark': block(':root[data-theme=dark]'),
+              'system dark': block('@media (prefers-color-scheme:dark){:root:not([data-theme=light])')}
+    palettes = {theme: dict(re.findall(r'(--[\w-]+):(#[0-9A-Fa-f]{6})\b', text)) for theme, text in blocks.items()}
+    surfaces = ('--surface', '--bg', '--sub', '--hover')
+
+    def low_contrast(token):
+        return {f'{theme} {token} on {bg}': (0.0 if token not in pal else round(_contrast(pal[token], pal[bg]), 2))
+                for theme, pal in palettes.items() for bg in surfaces
+                if token not in pal or _contrast(pal[token], pal[bg]) < 3}
+
+    css = re.sub(r'/\*.*?\*/', '', ALL_CSS, flags=re.S)
+    expected = {'.wish-day:focus-visible', '.fx-hit:focus-visible+.fx-point', '.fx-link:focus-visible',
+                '.fx-drow:focus-visible', '.fx-bar-col:focus-visible', '.rule-item:focus-visible'}
+    seen = set()
+    failures = []
+    for raw_selector, body in re.findall(r'([^{}]+)\{([^{}]*)\}', css):
+        selector = ' '.join(raw_selector.split())
+        if ':focus-visible' not in selector:
+            continue
+        parts = {p.strip() for p in selector.split(',')}
+        seen |= parts & expected
+        decls = {}
+        for part in body.split(';'):
+            if ':' in part:
+                prop, val = part.split(':', 1)
+                decls[prop.strip().lower()] = val.strip()
+        for prop in ('outline', 'outline-color', 'stroke'):
+            val = decls.get(prop, '')
+            for token in re.findall(r'var\(\s*(--[\w-]+)', val):
+                bad = low_contrast(token)
+                if bad:
+                    failures.append(f'{selector} -> {prop}:{val} ({bad})')
+        if 'var(--accent-ring)' in body:
+            companion_tokens = []
+            for prop in ('border-color', 'outline', 'outline-color', 'stroke', 'box-shadow'):
+                companion_tokens.extend(t for t in re.findall(r'var\(\s*(--[\w-]+)', decls.get(prop, ''))
+                                        if t != '--accent-ring')
+            if not any(not low_contrast(t) for t in companion_tokens):
+                failures.append(f'{selector} -> uses --accent-ring without a >=3:1 focus indicator ({body})')
+    assert expected <= seen, f'missing expected :focus-visible selectors: {sorted(expected - seen)}'
+    assert not failures, 'low-contrast :focus-visible indicators:\n' + '\n'.join(failures)

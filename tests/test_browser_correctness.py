@@ -133,9 +133,9 @@ STICKY_GRID = """async () => {
   const days = Array.from({length: 7}, (_, i) => `2026-10-${String(4 + i).padStart(2, '0')}`);
   const services = [{id: 'v1', name: 'Physical and Virtual Urgent Care Clinic for Families'}, {id: 'v2', name: 'Sport Medicine Clinic'}];
   const shifts = Array.from({length: 14}, (_, i) => ({id: 's' + i, workspace_id: 'w', assignment_type_id: 't', location_id: 'l', service_ids: [services[i % 2].id],
-    start: `${days[i % 7]}T08:00:00+03:00`, end: `${days[i % 7]}T12:00:00+03:00`, attributes: {}, participants: [{id: 'a' + i, person_id: 'p' + (i % 3)}],
+    start: `${days[i % 7]}T08:00:00+02:00`, end: `${days[i % 7]}T12:00:00+02:00`, attributes: {}, participants: [{id: 'a' + i, person_id: 'p' + (i % 3)}],
     type_snapshot: {name: 'Clinic duty', definition: {fields: [], requirements: [{minimum: 1}]}}}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: [0, 1, 2].map(i => ({id: 'p' + i, display_name: 'Person ' + i})), services, locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: days[0], ends_on: '2026-10-11', validation: {findings: [], coverage: []}}, shifts, wishes: []};
   const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null, editable: true, fresh: true,

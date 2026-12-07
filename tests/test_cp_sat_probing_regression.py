@@ -23,14 +23,14 @@ def test_locked_24h_cover_has_no_false_weighted_conflict(h, weights):
             'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']['id']
     h.policy({'kind': 'minimum_cover', 'minimum': 2}, {'assignment_type_id': early_type})
     workspace = h.workspace(start='2026-10-04', end='2026-10-06')
-    workspace = h.shift(workspace, typ=night_type, start='2026-10-04T08:00:00+03:00',
-        end='2026-10-05T08:00:00+03:00', people=h.seed['people'][:2])['workspace']
+    workspace = h.shift(workspace, typ=night_type, start='2026-10-04T08:00:00+02:00',
+        end='2026-10-05T08:00:00+02:00', people=h.seed['people'][:2])['workspace']
     night = h.snapshot(workspace)['shifts'][0]
     workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'],
         'shift_ids': [night['id']], 'action': 'lock', 'reason': 'Preserve synthetic on-call'},
         revision=workspace['revision'])['workspace']
-    workspace = h.shift(workspace, typ=early_type, start='2026-10-05T09:00:00+03:00',
-        end='2026-10-05T13:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, typ=early_type, start='2026-10-05T09:00:00+02:00',
+        end='2026-10-05T13:00:00+02:00', people=[])['workspace']
     snapshot = h.snapshot(workspace)
     snapshot['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0}
     if weights is not None:

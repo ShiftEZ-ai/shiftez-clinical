@@ -299,8 +299,8 @@ def test_an_unrelated_message_during_a_slow_refresh_cannot_take_a_drops_undo(bro
 def test_academic_and_protected_time_are_never_a_conflict(browser, live_server, all_roles):
     h = all_roles
     _, _, _, (trainee, _, _), _ = residency(h)
-    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "protected_time", "start": "2027-01-04T00:00:00+03:00",
-                                                     "end": "2027-01-15T00:00:00+03:00", "private_reason": "Fictional teaching week"})
+    h.command("coordinator", "availability.record", {"person_id": trainee, "kind": "protected_time", "start": "2027-01-04T00:00:00+02:00",
+                                                     "end": "2027-01-15T00:00:00+02:00", "private_reason": "Fictional teaching week"})
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         region, lane = board(page, trainee)

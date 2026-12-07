@@ -4093,6 +4093,29 @@
             "title": "First Trainee Places",
             "type": "boolean"
           },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Place"
+          },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
+          },
           "overtime_priority": {
             "default": 0,
             "maximum": 1000000,
@@ -17845,6 +17868,29 @@
             "default": false,
             "title": "First Trainee Places",
             "type": "boolean"
+          },
+          "trainee_place": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Place"
+          },
+          "count": {
+            "default": "places",
+            "enum": [
+              "places",
+              "distinct_trainees"
+            ],
+            "title": "Count",
+            "type": "string"
           },
           "overtime_priority": {
             "default": 0,
@@ -45286,6 +45332,23 @@
         "maxItems": 500,
         "title": "Hidden Event Type Ids",
         "type": "array"
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "enum": [
+              "generic",
+              "event",
+              "event_date"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Detail"
       }
     },
     "title": "CalendarFeedSettingsInput",
@@ -70300,6 +70363,10 @@
             "default": null,
             "title": "Base Publication Id"
           },
+          "outdated": {
+            "title": "Outdated",
+            "type": "boolean"
+          },
           "health": {
             "additionalProperties": true,
             "title": "Health",
@@ -70312,6 +70379,7 @@
           "status",
           "starts_on",
           "ends_on",
+          "outdated",
           "health"
         ],
         "title": "HomeRotaRow",

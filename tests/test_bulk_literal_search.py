@@ -46,7 +46,7 @@ def search_records(h, source, text):
     assert source == "participant"
     one = h.shift(h.workspace("Literal participant search"), people=[first])
     h.shift(one["workspace"], people=[second],
-            start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+            start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     with transaction(h.app.state.engine) as db:
         by_person = dict(db.execute(select(m.Assignment.person_id, m.Shift.id).join(
             m.Shift, m.Shift.id == m.Assignment.shift_id).where(m.Shift.workspace_id == one["workspace"]["id"])).all())

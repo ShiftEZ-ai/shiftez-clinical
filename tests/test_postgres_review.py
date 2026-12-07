@@ -22,8 +22,8 @@ def refuse_write(pg, statement, target, message):
 def test_migrated_publication_scopes_duties_and_workload_to_staff(pg):
     own, other = pg.seed["people"][:2]
     workspace = pg.shift(pg.workspace())["workspace"]
-    workspace = pg.shift(workspace, start="2026-10-05T08:00:00+03:00",
-                         end="2026-10-05T10:00:00+03:00", people=[other])["workspace"]
+    workspace = pg.shift(workspace, start="2026-10-05T08:00:00+02:00",
+                         end="2026-10-05T10:00:00+02:00", people=[other])["workspace"]
     result = pg.publish(workspace)
     assert result["sequence"] == 1
     publication = result["publication_id"]
