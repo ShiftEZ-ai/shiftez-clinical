@@ -47,6 +47,48 @@ class WorkflowPrivacyTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 workflow_privacy.check(path.read_text(encoding="utf-8"))
 
+    def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = {step.get("name") or step.get("id"): step for step in jobs["checks"]["steps"]}
+        default_pr = ("github.event_name == 'pull_request' "
+                      "&& github.event.pull_request.base.ref == github.event.repository.default_branch")
+        ordinary_plan = "steps.affected-scope.outputs.scope == ''"
+        prepare = steps["dependency-cache"]["if"]
+        self.assertEqual(prepare, f"{ordinary_plan} && !({default_pr}"
+                         " && steps.plan.outputs.browser_count == '0' && steps.plan.outputs.unit_count != '0')")
+        for name in ("Install the committed runtime pins", "Prepare the hash-locked wheel downloads",
+                     "Install hash-locked dependencies"):
+            with self.subTest(step=name):
+                self.assertEqual(steps[name]["if"], prepare)
+
+        privacy = steps["Reject environment and status destination URLs"]
+        self.assertEqual(privacy["if"], ordinary_plan)
+        self.assertEqual(privacy["env"]["POLICY_PYTHON"], "${{ steps.policy-python.outputs.python }}")
+
+        checks_build = steps["Build web assets and compiled client modules"]
+        setup_id = steps["Install hash-locked dependencies"]["id"]
+        self.assertEqual(checks_build["env"]["DEPENDENCY_SETUP"], f"${{{{ steps.{setup_id}.outcome }}}}")
+        self.assertEqual(checks_build["env"]["UNIT_COUNT"], "${{ steps.plan.outputs.unit_count }}")
+        script = 'python() { printf "%s\\n" "$*"; }\n' + checks_build["run"]
+        for setup, browsers, units, status, commands in (
+            ("skipped", "0", "1", 0, []),
+            ("skipped", "0", "0", 1, []),
+            ("skipped", "0", "", 1, []),
+            ("skipped", "1", "1", 1, []),
+            ("success", "0", "0", 0, ["scripts/build_web.py", "scripts/compiled_client.py stamp"]),
+        ):
+            with self.subTest(setup=setup, browser_count=browsers, unit_count=units):
+                env = {**os.environ, "DEPENDENCY_SETUP": setup, "BROWSER_COUNT": browsers,
+                       "UNIT_COUNT": units, "GITHUB_EVENT_NAME": "pull_request"}
+                result = subprocess.run([SHELL, "-ec", script], env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), commands)
+
+        for step in jobs["static"]["steps"]:
+            self.assertNotIn("scripts/build_web.py", step.get("run", ""))
+            self.assertNotIn("scripts/compiled_client.py stamp", step.get("run", ""))
+
     def test_only_reviewed_trigger_names_are_accepted_in_each_form(self):
         names = ["push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"]
         for name in names:
@@ -167,7 +209,7 @@ class DefaultBranchTests(unittest.TestCase):
                 if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
         self.assertEqual(offenders, [])
-        for name, branches in (("ci.yml", ["main", "release/*"]),
+        for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
                                ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)

@@ -90,6 +90,11 @@ def test_a_queued_check_nobody_starts_reads_as_not_started_with_check_again(clie
     assert out['running'] == ['Checking the rota', False]
 
 
+def test_a_complete_check_uses_the_same_words_when_nothing_must_be_fixed(client_modules):
+    out = run(client_modules, "out.words=[r.checkSettledWords(0,0),r.checkSettledWords(1,0)];")
+    assert out['words'] == ['Rota checked: Nothing must be fixed.', 'Rota checked: 1 cleared. Nothing must be fixed.']
+
+
 def test_a_failed_or_refused_check_stopped(client_modules):
     out = run(client_modules, WAIT +
               "out.ended=await follow('running','failed');out.said=said;"
@@ -250,7 +255,7 @@ def test_home_and_the_fix_list_word_a_check_from_its_jobs_status(client_modules)
     gate = (src / 'fix_list.ts').read_text(encoding='utf-8')
     home = (src / 'home.ts').read_text(encoding='utf-8')
     # The Fix list gate (page, panel, run card) and Home's draft row read the one wording; no second rule.
-    assert "s.checking_words||summaryCheckWords(s)||" in gate
+    assert "summaryGateCheck(" in gate
     assert "summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':'')" in home
     for text in (gate, home):
         assert '.check_status' not in text and 'Waiting to check' not in text  # read nowhere else

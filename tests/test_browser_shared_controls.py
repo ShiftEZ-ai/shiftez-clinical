@@ -232,13 +232,17 @@ def panel_has_handle(page, kind, desktop):
     expect(panels.first).to_be_visible()
     for k in range(panels.count()):
         grip = panels.nth(k).locator(':scope > .panel-grip')
+        resize_btn = panels.nth(k).locator('.panel-resize-btn')
         expect(grip).to_have_count(1)
+        expect(resize_btn).to_have_count(1)
         if desktop:
             expect(grip).to_be_visible()
             expect(grip).to_have_attribute('role', 'separator')
             expect(grip).to_have_attribute('aria-valuemin', '360')
+            expect(resize_btn).to_be_visible()
         else:
             expect(grip).to_be_hidden()
+            expect(resize_btn).to_be_hidden()
     assert page.evaluate("""() => [...document.querySelectorAll('aside')].filter(a => a.getClientRects().length
       && !a.matches('.sidebar, .setup-aside, .side-panel')).map(a => a.className)""") == [], kind
 

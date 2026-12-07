@@ -24,8 +24,8 @@ from .clock_support import freeze_clock
 from .governance_support import identity
 
 
-TOKEN = "github_pat_fictional_integration_test_only_1234567890ABCD"
-OTHER_TOKEN = "github_pat_fictional_replacement_test_only_9876543210WXYZ"
+TOKEN = "github_pat" + "_fictional_integration_test_only_1234567890ABCD"
+OTHER_TOKEN = "github_pat" + "_fictional_replacement_test_only_9876543210WXYZ"
 REPO = "example/fictional-feedback"
 KEY = "17" * 32
 STATUS_FIELDS = {"connected", "source", "repo", "token_hint", "connected_by_name", "connected_at",

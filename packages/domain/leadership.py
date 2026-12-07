@@ -197,6 +197,8 @@ def _requirements(data, shift, a, b):
     receipt = next((row for row in data.get('type_lead_ownership', [])
                     if row['assignment_type_id'] == shift['assignment_type_id']
                     and row['department_id'] == department_id(data, shift)), None)
+    # Ownership splits a duty that spans the cutover. Per-duty findings keep each owner's interval and citation.
+    # A count conflict requires simultaneous bounds on the same interval.
     cutover = local_midnight(date.fromisoformat(str(receipt['effective_on'])), data['organisation']['timezone']) if receipt else b
     result = []
     lead = definition.get('lead')

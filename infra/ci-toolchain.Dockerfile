@@ -1,13 +1,13 @@
 ARG BASE_IMAGE
-FROM ${BASE_IMAGE} AS system
+FROM ${BASE_IMAGE} AS system-core
 
 WORKDIR /opt/ci
 COPY requirements/ci-toolchain.lock.json ./requirements/
 COPY ci_toolchain_inputs.py ./
-RUN DEBIAN_FRONTEND=noninteractive python3 -I ci_toolchain_inputs.py apt \
+RUN DEBIAN_FRONTEND=noninteractive python3 -I ci_toolchain_inputs.py apt-core \
     && python3 -I -m pip uninstall --yes pip setuptools
 
-FROM system AS build
+FROM system-core AS build-core
 COPY requirements/ ./requirements/
 COPY package.json package-lock.json hosted_ci.py ./
 RUN set -eu; \
@@ -19,8 +19,7 @@ RUN set -eu; \
     mv "$(dirname "$node_bin")" /opt/ci/node; \
     rm -rf "$GITHUB_PATH" "$RUNNER_TEMP" ./hosted_ci.py
 
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ci/chromium \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN /opt/ci/python/bin/python3 -I -m venv --without-pip /opt/ci/venv \
     && /opt/ci/python/bin/python3 -I -m pip --python /opt/ci/venv \
        install --no-cache-dir --require-hashes --only-binary=:all: \
@@ -28,14 +27,28 @@ RUN /opt/ci/python/bin/python3 -I -m venv --without-pip /opt/ci/venv \
        -r requirements/policy.lock -r requirements/hosted-lint.lock \
     && /opt/ci/python/bin/python3 -I -m pip --python /opt/ci/venv check \
     && PATH="/opt/ci/node/bin:$PATH" npm ci --ignore-scripts \
-    && /opt/ci/venv/bin/python -I ci_toolchain_inputs.py browser \
     && /opt/ci/python/bin/python3 -I -m pip uninstall --yes pip setuptools
 
-FROM system
-COPY --from=build /opt/ci/python /opt/ci/python
-COPY --from=build /opt/ci/node/bin/node /opt/ci/node/bin/node
-COPY --from=build /opt/ci/venv /opt/ci/venv
-COPY --from=build /opt/ci/node_modules /opt/ci/node_modules
+FROM system-core AS core
+COPY --from=build-core /opt/ci/python /opt/ci/python
+COPY --from=build-core /opt/ci/node/bin/node /opt/ci/node/bin/node
+COPY --from=build-core /opt/ci/venv /opt/ci/venv
+COPY --from=build-core /opt/ci/node_modules /opt/ci/node_modules
+
+ENV PATH="/opt/ci/venv/bin:/opt/ci/node/bin:${PATH}"
+
+FROM system-core AS system
+RUN DEBIAN_FRONTEND=noninteractive python3 -I ci_toolchain_inputs.py apt-browser
+
+FROM build-core AS build
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ci/chromium
+RUN /opt/ci/venv/bin/python -I ci_toolchain_inputs.py browser
+
+FROM system AS browser
+COPY --from=build-core /opt/ci/python /opt/ci/python
+COPY --from=build-core /opt/ci/node/bin/node /opt/ci/node/bin/node
+COPY --from=build-core /opt/ci/venv /opt/ci/venv
+COPY --from=build-core /opt/ci/node_modules /opt/ci/node_modules
 COPY --from=build /opt/ci/chromium /opt/ci/chromium
 
 ENV PATH="/opt/ci/venv/bin:/opt/ci/node/bin:${PATH}" \

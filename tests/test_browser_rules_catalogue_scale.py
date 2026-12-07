@@ -21,12 +21,6 @@ def big_rule(h):
     return catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, starts_on=day(n), ends_on=day(n + 1)) for n in range(LINES)])
 
 
-def checks(page):
-    sent = []
-    page.on('request', lambda r: sent.append(r.url) if r.method == 'POST' and re.search(r'/api/rules/catalogue/[^/]+/check$', r.url) else None)
-    return sent
-
-
 def test_a_keep_change_on_a_thousand_line_rule_is_worked_out_once_and_checked_once(browser, live_server, h):
     """RU-1: the table's cells read the draft's changes worked out once per edit (each number cell compared every line:
     millions of comparisons, 3 s per Keep change). RU-6: the page, the line's reach and its counting share one check."""
@@ -35,12 +29,22 @@ def test_a_keep_change_on_a_thousand_line_rule_is_worked_out_once_and_checked_on
     try:
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        expect(main.locator('tr[data-row]').first).to_be_visible()
-        main.locator('tr[data-row]').first.locator('td[data-col="who"]').click()
+        first = main.locator('tr[data-row]').first
+        expect(first).to_be_visible()
+        line_id = first.get_attribute('data-line')
+        first.locator('td[data-col="who"]').click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
-        panel.get_by_label('Note', exact=True).fill('Agreed at the rota meeting')
-        sent = checks(page)
+        note = 'Agreed at the rota meeting'
+        panel.get_by_label('Note', exact=True).fill(note)
+        checked_notes = []
+
+        def record_check(request):
+            if request.method == 'POST' and request.url.endswith('/api/rules/catalogue/duties_per_week/check'):
+                lines = request.post_data_json['lines']
+                checked_notes.append(next((line.get('note') for line in lines if line['id'] == line_id), None))
+
+        page.on('request', record_check)
         # The click's synchronous work: one table redraw with the draft changed. JSON.stringify counts the comparisons.
         work = page.evaluate("""() => {const keep=[...document.querySelectorAll('.rc-line-panel button')].find(b=>b.textContent.trim()==='Keep change');
             const real=JSON.stringify;let n=0;JSON.stringify=function(...a){n++;return real.apply(this,a);};
@@ -49,7 +53,8 @@ def test_a_keep_change_on_a_thousand_line_rule_is_worked_out_once_and_checked_on
         page.clock.run_for(2000)  # past the page's 300 ms check and the panel's own reach and counting reads
         expect(page.locator('.app-footer')).to_contain_text('1 change not yet proposed')
         page.clock.run_for(1000)
-        assert len(sent) == 1, sent
+        # The opening check can arrive after the listener is attached, with the preceding note.
+        assert checked_notes.count(note) == 1, checked_notes
     finally:
         context.close()
 

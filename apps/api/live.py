@@ -335,16 +335,17 @@ def is_draining():
 
 
 def activity(db, department_id):
-    """The existing rota/request revision aggregate, also returned in command replies."""
-    from sqlalchemy import func, select
+    """The rota/request activity aggregate, also returned in command replies."""
+    from sqlalchemy import and_, func, or_, select
     from . import models as m
     tables = (m.Workspace, m.SwapRequest, m.RequestRecord, m.Availability, m.AvailabilityPattern, m.StaffWish)
     parts = [select((func.coalesce(func.sum(table.revision), 0) + func.count()).label("value")).where(
         table.department_id == department_id) for table in tables]
-    # Audience completion changes Requests without changing immutable staff consent,
-    # and one UNION keeps the pulse bounded to a single database round trip.
+    # Audience and successful validation jobs can change a page without revising the request or rota.
+    # Include them in the periodic pulse so a missed notification still refreshes the page.
     parts.append(select((func.coalesce(func.sum(m.Job.revision), 0) + func.count()).label("value")).where(
-        m.Job.department_id == department_id, m.Job.kind == "swap_audience"))
+        m.Job.department_id == department_id, or_(m.Job.kind == "swap_audience",
+            and_(m.Job.kind == "validation", m.Job.status == "succeeded"))))
     parts_union = parts[0].union_all(*parts[1:]).subquery("parts_union")
     return int(db.scalar(select(func.coalesce(func.sum(parts_union.c.value), 0)).select_from(parts_union)) or 0)
 
