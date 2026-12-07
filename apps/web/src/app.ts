@@ -176,7 +176,8 @@ let viewDays={...DAYS_DEFAULT};
 /** Print or export's chosen dates (first and last day): no day outside them is read or drawn while it is set. */
 let exportSpan:[string,string]|null=null;
 let schedView:SchedView='week',planDay='',planDayFromRoute=false,pickedDay='',layerMode:LayerMode=LAYER_DEFAULTS.mode,compareId='',mineOnly=LAYER_DEFAULTS.mine,draftNone=false,
-  /** The Draft layer as chosen (Layers › No draft, or a saved view), not a link or a day without drafts. */draftsShown=LAYER_DEFAULTS.draft,jumpToDraft=false,sourcePublication='',routeShift='';
+  /** The Draft layer as chosen (Layers › No draft, or a saved view), not a link or a day without drafts. */draftsShown=LAYER_DEFAULTS.draft,jumpToDraft=false,sourcePublication='',routeShift='',routeShifts:string[]=[],routeTime='',shortFocusScrolled=false;
+let lastScheduleLayer:ScheduleLayer|null=null;
 /** D25 (maintenance, SX-02): the rota an approver opened for review from Home (?approve=); on a phone it opens as on a desktop. */
 let phoneReview='';
 // The open publication version and its live coverage, reused by report duty lists.
@@ -732,7 +733,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   forgetSchedule();wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
   rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';resetFairness();
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';publishedLive=null;selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;workspaceId='';publicationId='';searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;publishedLive=null;selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -1618,7 +1619,7 @@ let unknownLink=false;
 /** A Schedule address naming no view: said by renderPage, after it clears the old page's messages. */
 let routeNotice='';
 function setRoute(target:string){
-  routeShift='';shiftLink=null;  // a new address: no earlier link's session carries over
+  routeShift='';shiftLink=null;routeShifts=[];routeTime='';shortFocusScrolled=false;  // a new address: no earlier link's session carries over
   const r=parseRoute(target,{today:toLocal(new Date().toISOString(),zone()).slice(0,10),planner:permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR),publication:publicationId}),known=r.page in paths;
   if(!known&&r.page)unknownLink=true;
   view=known?r.page:'home';routeParts=known?r.parts:[];routeQuery=known?r.query:new URLSearchParams();
@@ -1728,16 +1729,22 @@ function applyScheduleRoute(){
   staffAllDuties=q.get('duties')==='all'||!!linkedPerson&&linkedPerson!==me?.person_id;
   selected.clear();pickedDay='';plannerViewId='';routeView=a?.startsWith('v.')?a.slice(2):'';
   // A link must not inherit a search, saved-view restriction or "my duties" filter hiding the linked person/day.
-  searchText='';schedSearch=undefined;schedFilters=q.get('person')?{person_ids:[q.get('person')!]}:{};schedConditions=null;mineOnly=false;gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';
+  searchText='';schedSearch=undefined;schedFilters={};
+  if(q.get('person'))schedFilters.person_ids=[q.get('person')!];
+  const serviceParam=(q.get('service')||'').split(',').filter(Boolean);if(serviceParam.length)schedFilters.service_ids=serviceParam;
+  const locationParam=(q.get('location')||'').split(',').filter(Boolean);if(locationParam.length)schedFilters.location_ids=locationParam;
+  const typeParam=(q.get('type')||'').split(',').filter(Boolean);if(typeParam.length)schedFilters.assignment_type_ids=typeParam;
+  schedConditions=null;mineOnly=false;gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';
   weekView.onlyOpen=false;weekView.onlyIssues=false;peopleView.find='';viewDays={...DAYS_DEFAULT};
   if(SCHED_VIEWS.some(v=>v.key===a)){schedView=a as SchedView;const r=q.get('range');viewRange=RANGE_NAMES.some(x=>x[0]===r)&&r!==VIEW_RANGE[schedView]?r as SchedRange:'';}
   planDayFromRoute=dated;if(dated)planDay=b;
   // SX-12: ?approve=<rota> opens that rota as ?edit= does, on its own days (not today's week).
   const approve=q.get('approve');if(approve)phoneReview=approve;
   const edit=q.get('edit')||approve;sourcePublication=q.get('source')||'';routeShift=q.get('shift')||'';  // ?shift= marks that session once it is drawn
+  routeShifts=(q.get('shifts')||'').split(',').filter(Boolean);routeTime=q.get('time')||'';shortFocusScrolled=false;
   if(sourcePublication&&!dated)planDay='';  // An undated source link anchors once, when its publication is read.
-  // A person/publication link without a draft names published duties; an explicit draft always wins.
-  if(edit==='none'||!edit&&(!!onePerson()||!!sourcePublication)){workspaceId='';draftNone=true;}
+  // A person/publication/short-group link without a draft names published duties; an explicit draft always wins.
+  if(edit==='none'||!edit&&(!!onePerson()||!!sourcePublication||!!routeShifts.length)){workspaceId='';draftNone=true;}
   else{draftNone=false;if(edit)workspaceId=edit;}
   // A dated link without a draft chooses afresh, by the day it names (never the draft open before it).
   if(dated&&!edit)workspaceId='';
@@ -1754,8 +1761,16 @@ function writeRoute(){
   // SX-02: on a phone the review keeps its ?approve= so a reload (or a phone waking the tab) opens it again.
   if(phoneReview&&workspaceId===phoneReview&&phoneLite())q.set('approve',phoneReview);
   if(routeQuery.get('panel')==='session'){
-    const shift=routeQuery.get('edit')===workspaceId?routeQuery.get('shift'):null;
+    const sameRota=workspaceId?routeQuery.get('edit')===workspaceId:(routeQuery.get('edit')||'none')==='none';
+    const shift=sameRota?routeQuery.get('shift'):null;
     if(shift){q.set('shift',shift);q.set('panel','session');}else{routeQuery.delete('shift');routeQuery.delete('panel');}}
+  if(routeShifts.length){
+    if(schedFilters.service_ids?.length)q.set('service',schedFilters.service_ids.join(','));
+    if(schedFilters.location_ids?.length)q.set('location',schedFilters.location_ids.join(','));
+    if(schedFilters.assignment_type_ids?.length)q.set('type',schedFilters.assignment_type_ids.join(','));
+    q.set('shifts',routeShifts.join(','));
+    if(routeTime)q.set('time',routeTime);
+  }
   if(viewRange&&!plannerViewId)q.set('range',viewRange);if(layerMode!=='edit'&&workspaceId)q.set('mode',layerMode);if(layerMode==='side'&&compareId)q.set('compare',compareId);if(sourcePublication)q.set('source',sourcePublication);if(onePerson())q.set('person',onePerson());
   if(canBrowsePublishedDuties()&&staffAllDuties)q.set('duties','all');
   const query=q.toString(),route='#schedule/'+(plannerViewId?'v.'+encodeURIComponent(plannerViewId):schedView)+'/'+planDay+(query?'?'+query:'');
@@ -2189,15 +2204,22 @@ async function drawPage(live=false,readsBefore?:number){
       main.querySelectorAll<HTMLElement>('.page-tabs').forEach(revealSelectedTab);
       if(view==='home')seeNotices(content);
       if(view==='schedule')drawCauseFocus(main);
+      if(view==='schedule'&&!schedSubPage()&&!causeFocus&&routeShifts.length)drawShortFocus(main);
       if(view==='schedule'&&!schedSubPage()&&fixPanelRota)void drawFixPanel();
-      // A linked session is marked only after mounting; explicit detail links use the existing planner panel.
+      // A linked session is marked only after mounting; explicit detail links open the session panel (draft or published).
       if(view==='schedule'&&!schedSubPage()&&routeShift){const id=routeShift;requestAnimationFrame(()=>{
-        if(serial===renderSerial&&routeShift===id){routeShift='';const at=scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id);
+        if(serial===renderSerial&&routeShift===id){routeShift='';
+          const draftShift=scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id);
+          const publishedShift=!draftShift&&!workspaceId?exportSessions.find(s=>String(s.id)===id):undefined;
+          const at=draftShift||publishedShift;
           const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');
           shiftLink={id,serial,rota:workspaceId,day:at?toLocal(at.start,zone()).slice(0,10):'',person};markShift(id,person);routePerson='';
           // Settled: the link leaves the address (replaced, never a new entry), so Back or a reload does not replay it.
-          if(routeQuery.get('panel')!=='session'){routeQuery.delete('shift');writeRoute();}
-          const s=routeQuery.get('panel')==='session'?scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id):undefined;if(s)openSession(s);}
+          if(routeQuery.get('panel')!=='session'||!at){routeQuery.delete('shift');if(!at)routeQuery.delete('panel');writeRoute();}
+          if(routeQuery.get('panel')==='session'){
+            if(draftShift){if(!openSession(draftShift))readOnlySession(draftShift);}
+            else if(publishedShift)readOnlySession(publishedShift);
+          }}
       });}}}
   catch(e){if(serial===renderSerial){
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
@@ -2991,7 +3013,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const work:Row[]=[...page.workspaces];
   if(routeView){const saved=(await savedViews).find(x=>x.id===routeView);if(saved){applyPlannerView(saved.definition.planner,saved.definition.conditions,routeQuery);setTableColumns('planner-list',saved.definition);plannerViewId=saved.id;if(routeQuery.has('person'))schedFilters={...schedFilters,person_ids:[routeQuery.get('person')||'']};}routeView='';}
   // The Schedule's first opening this session shows its default view (the person's, else the department's), if chosen.
-  else if(!memo){const open=openingView('planner',await savedViews);if(open!==undefined&&(open?.id||'')!==plannerViewId){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';}}
+  // Never overwrite a direct link to specific session(s) (?shift= or ?shifts=).
+  else if(!memo&&!routeShift&&!routeShifts.length){const open=openingView('planner',await savedViews);if(open!==undefined&&(open?.id||'')!==plannerViewId){applyPlannerView(open?.definition.planner,open?.definition.conditions,routeQuery);setTableColumns('planner-list',open?.definition);plannerViewId=open?.id||'';}}
   // An explicit publication is an exact version, including one outside the newest publications list.
   // Missing or forbidden versions show the normal read failure; never silently substitute a different rota.
   let source:PublicData|null=null;
@@ -3153,7 +3176,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
     return {name:'',starts_on:first,ends_on:month?addDays(first,31).slice(0,7)+'-01':addDays(period.days.at(-1)!,1)};};
   // The view stays on screen while the next one loads, marked busy (dimmed after 300 ms by CSS).
   // The selection is kept across periods (SI-15; cleared when the rota changes): the bar counts the ones out of view.
-  const go=(anchor:string)=>{planDay=anchor;document.querySelector('#schedule-view')?.setAttribute('aria-busy','true');void redraw();};
+  const go=(anchor:string)=>{if(anchor!==planDay&&routeShifts.length){routeShifts=[];routeTime='';shortFocusScrolled=false;routeQuery.delete('shifts');routeQuery.delete('time');}planDay=anchor;document.querySelector('#schedule-view')?.setAttribute('aria-busy','true');void redraw();};
   const sideBySide=layerMode==='side'&&!!w;
   // The published layer for the days in view (Year and Month read day summaries instead).
   const windowed=schedView!=='year'&&!sideBySide&&!source;
@@ -3182,6 +3205,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const layer:ScheduleLayer|null=sourceWindow||(win&&{...win,shifts:win.shifts.map(s=>({...s,closed:s.closed??undefined,
     usual_assignee_unavailability:s.usual_assignee_unavailability??undefined,
     participants:s.participants.map(p=>({...p,override_reason:p.override_reason??null}))}))}),team=may('schedule.read_team');
+  lastScheduleLayer=layer;
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
@@ -3503,7 +3527,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   if(stop){const line=note('','error');line.classList.add('stale-banner','check-stopped');line.removeAttribute('role');line.id=CHECK_STOPPED_WHY;  // #1436: said once, by autoCheck
     line.querySelector(':scope>span')?.replaceChildren(el('strong',{},stop.lead),stop.cause?' '+stop.cause:'');
     line.prepend(icon('alert'));if(!stop.refused)line.append(button(CHECK_AGAIN,checkAgain,'secondary small'));target.append(line);}
-  if(Object.entries({location_ids:'locations',assignment_type_ids:'assignment_types',person_ids:'people',category_ids:'categories',programme_ids:'programmes',service_ids:'services'}).some(([k,kind])=>(schedFilters[k]||[]).some(id=>!find(kind,id)&&!(kind==='people'&&(layer?.people?.[id]||staffBrowsing&&id===routeQuery.get('person'))))))target.append(note('A saved filter refers to a record no longer available to this account. Clear or replace that filter; it has not been silently dropped.','warning'));
+  if(Object.entries({location_ids:'locations',assignment_type_ids:'assignment_types',person_ids:'people',category_ids:'categories',programme_ids:'programmes',service_ids:'services'}).some(([k,kind])=>(schedFilters[k]||[]).some(id=>!find(kind,id)&&!(kind==='people'&&(layer?.people?.[id]||staffBrowsing&&id===routeQuery.get('person')))&&!(kind==='services'&&layer?.services?.[id])&&!(kind==='locations'&&layer?.locations?.[id]))))target.append(note('A saved filter refers to a record no longer available to this account. Clear or replace that filter; it has not been silently dropped.','warning'));
   const sel=selectionBar({id:'selection-bar',label:'Actions for selected sessions'}),selectionBarRoot=sel.root;
   // Only the actions that change something for the sessions picked (e.g. Unlock only when one is locked).
   selectionUpdate=()=>{autoRunSync?.();if(!selected.size||!whole){sel.show(null);return;}const data=whole;
@@ -3535,6 +3559,8 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // same summary docked, with the session's actions when it is a draft one this person may change (S-09, S-22).
   const sessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]})=>dockPanel({key:'session-details',title:`${formatDay(s.start,zone())} · ${s.type_snapshot.name}`,
     sub:`${formatTime(s.start,zone())}–${formatTime(s.end,zone())} · ${labelOf(locations[s.location_id])}${s.context||!draftData?' · Published':''}`,
+    mark:`[data-session="${CSS.escape(String(s.id))}"]`,
+    onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
     build:dock=>{const {body,close}=dock;
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
@@ -5023,10 +5049,54 @@ function drawCauseFocus(main:HTMLElement){
   (main.querySelector('.planner-main')||main).prepend(bar);main.classList.add('cause-focus');
   for(const id of causeShifts(c))for(const n of main.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');
 }
-document.addEventListener('keydown',e=>{if(!causeFocus||e.ctrlKey||e.metaKey||e.altKey||(e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable=true],dialog'))return;
-  const k=e.key.toLowerCase(),f=causeFocus;
-  if(k==='j'||k==='k'){e.preventDefault();focusCause(f.id,f.causes,(f.at+(k==='j'?1:-1)+f.causes.length)%f.causes.length);}
-  else if(e.key==='Escape'&&document.querySelector('.cause-bar')){causeFocus=null;const m=document.getElementById('main');if(m)drawCauseFocus(m);}});
+function clearShortFocus(){
+  routeShifts=[];routeTime='';shortFocusScrolled=false;
+  schedFilters={};schedConditions=null;
+  for(const k of ['shifts','service','location','type','time'])routeQuery.delete(k);
+  writeRoute();void redraw();
+}
+/** Grouped short staffing from Home (?shifts=...): rings every short session in the group, dims the rest of the day's
+ *  view, and offers Show all to return to the full day (including on phones where the desktop Filter button is hidden). */
+function drawShortFocus(main:HTMLElement){
+  if(!routeShifts.length)return;
+  const serviceNames=(schedFilters.service_ids||[]).map(id=>String(find('services',id)?.name||lastScheduleLayer?.services?.[id]?.name||'')).filter(Boolean).join(' + ');
+  const locationNames=(schedFilters.location_ids||[]).map(id=>String(find('locations',id)?.name||lastScheduleLayer?.locations?.[id]?.name||'')).filter(Boolean).join(' + ');
+  const typeNames=(schedFilters.assignment_type_ids||[]).map(id=>String(find('assignment_types',id)?.name||'')).filter(Boolean).join(' + ');
+  const where=serviceNames||locationNames||typeNames;
+  const ringed:HTMLElement[]=[];
+  const matchedIds=new Set<string>();
+  for(const id of routeShifts){
+    const nodes=[...main.querySelectorAll<HTMLElement>(`[data-session~="${CSS.escape(id)}"]`)];
+    if(nodes.length)matchedIds.add(id);
+    for(const n of nodes){n.classList.add('cause-ring');n.dataset.shortMarked='true';ringed.push(n);}
+  }
+  const label=[where,routeTime,plural(matchedIds.size||routeShifts.length,'short session')].filter(Boolean).join(' · ');
+  const bar=el('div',{class:'cause-bar short-focus-bar',role:'region','aria-label':'Short sessions in focus'},
+    el('span',{class:'fix-mark must','aria-hidden':'true'},icon('alert')),
+    el('strong',{},label),
+    button('Show all',clearShortFocus,'secondary small'));
+  (main.querySelector('.planner-main')||main).prepend(bar);
+  if(ringed.length){
+    main.classList.add('cause-focus');
+    if(!shortFocusScrolled){
+      shortFocusScrolled=true;
+      const first=ringed[0];
+      requestAnimationFrame(()=>{if(first.isConnected){scrollPlannerTo(first,{block:'center',inline:'nearest'});if(!document.querySelector('.dock-panel'))first.focus({preventScroll:true});}});
+    }
+  }
+}
+document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||(e.target as HTMLElement)?.closest?.('input,textarea,select,[contenteditable=true],dialog'))return;
+  if(causeFocus){
+    const k=e.key.toLowerCase(),f=causeFocus;
+    if(k==='j'||k==='k'){e.preventDefault();focusCause(f.id,f.causes,(f.at+(k==='j'?1:-1)+f.causes.length)%f.causes.length);}
+    else if(e.key==='Escape'&&document.querySelector('.cause-bar')){causeFocus=null;const m=document.getElementById('main');if(m)drawCauseFocus(m);}
+    return;
+  }
+  if(routeShifts.length&&e.key==='Escape'&&document.querySelector('.short-focus-bar')&&!document.querySelector('dialog[open],.popover,.dock-panel')){
+    e.preventDefault();clearShortFocus();
+  }
+});
 const stageName=(x:string)=>x==='submitted'?statusLabel('submitted'):x.charAt(0).toUpperCase()+x.slice(1);
 /** A rota in the Drafts picker (the schedule's switcher and the Fix list's): grouped by what you can do with it (SR-01). */
 const rotaChoice=(r:Row,more:string[]=[]):Choice=>({value:String(r.id),label:String(r.name),group:draftGroup(r,me!.identity_id),glyph:draftGlyph(r,me!.identity_id),
