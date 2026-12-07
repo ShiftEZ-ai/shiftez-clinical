@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from .participation import presence_intervals
 from . import leadership
+from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
 from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, union_hours
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
@@ -1147,9 +1148,20 @@ def workload_windows(a, b, rule, zone, week_start):
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone):
+    week_start = data['organisation']['week_start']
     windows = {window for _, _, a, b in selected
-               for window in workload_windows(a, b, rule, zone, data['organisation']['week_start'])}
-    return ((a, b) for a, b in sorted(windows) if any(overlaps(a, b, c, d) for _, _, c, d in focal))
+               for window in workload_windows(a, b, rule, zone, week_start)}
+    intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))
+    interval = next(intervals, None)
+    for a, b in sorted(windows):
+        # A duty ending at or before this window cannot intersect any later window.
+        while interval is not None and interval[1] <= a:
+            interval = next(intervals, None)
+        if interval is None:
+            break
+        # This is the earliest start among the duties that can still intersect.
+        if interval[0] < b:
+            yield a, b
 
 
 def _max_hours_observations(data, rule, selected, focal, zone, cache):
@@ -2857,6 +2869,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             hours_by_person = maximum_hours.setdefault((_policy_scope_key(policy), counting), {})
 
         def check_person(pid, entries, add):
+            if kind in DUTY_RUN_CODES:
+                evaluate_duty_run(data, policy, pid, entries, focus, add)
+                return
             # Applicability is anchored in the policy's department, but a person's
             # unscoped total/rest limit counts all their institutional commitments.
             # Moving a duty to another department cannot erase its hours or rest.

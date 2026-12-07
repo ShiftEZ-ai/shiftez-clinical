@@ -11,6 +11,7 @@ from .time import aware
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
 
+FIRST_TRAINEE_STAGE_PREFIX = 'fill:trainee_places:'
 STAGE_ORDER = ('mandatory_cover', 'mandatory_quota', 'desired')
 STAGE_LABELS = {stage: GENERATION_STAGE_LABELS[stage].lower() for stage in STAGE_ORDER}
 
@@ -258,7 +259,7 @@ def first_trainee_place_objectives(rows, allocation_order, model, editable):
     tiers = []
     for priority in sorted(credits, key=lambda row: (-row[0], row[1])):
         rank, ordinal = priority
-        name = f'fill:trainee_places:{rank}' + (f':{ordinal}' if ordinal > 1 else '')
+        name = f'{FIRST_TRAINEE_STAGE_PREFIX}{rank}' + (f':{ordinal}' if ordinal > 1 else '')
         tiers.append((name, [-sum(credits[priority])], 0))
     return tiers
 

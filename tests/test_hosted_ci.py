@@ -733,7 +733,7 @@ def test_bootstrap_settings_reject_invalid_worker_counts(tmp_path, monkeypatch, 
     pytest.param([1], False, "merge_group", "main", "main", "unit", "4", id="renamed-main-group-retirement"),
     pytest.param([1], False, "push", "main", "main", "unit", "4", id="default-branch-push"),
     pytest.param([1], False, "push", "main", "dev", "unit", "4", id="non-default-push"),
-    pytest.param([1], False, "pull_request", "main", "main", "browser", "2", id="browser-workers"),
+    pytest.param([1], False, "pull_request", "main", "main", "browser", "3", id="browser-workers"),
 ])
 def test_pr_runner_retries_only_unlisted_nodes_on_an_eligible_plan(
         tmp_path, monkeypatch, replicas, smoke, event, branch, default, suite, expected_workers):
