@@ -206,9 +206,14 @@ def test_fill_options_reports_first_page_and_stops_before_remaining_candidates(m
             workspace_id=workspace.id, expected_revision=workspace.revision, shift_id=shift['id'],
             replace_assignment_id=participant['id'] if participant else None),
             progress=pages.append, cancelled=lambda: bool(pages))
-    assert pages and pages[0]['evaluated_count'] == 20 and pages[0]['total'] == 148
-    assert len(pages[0]['candidates']) == 20
+    # Replace has no choice early, so its page waits for the 20-row boundary. Add checks people without an early
+    # blocker first (issue 1381): its first choice is the page, before any of the 19 absent people.
+    checked = 20 if replace else 1
+    assert pages and pages[0]['evaluated_count'] == checked and pages[0]['total'] == 148
+    assert len(pages[0]['candidates']) == checked
     assert sum(row['status'] != 'blocked' for row in pages[0]['candidates']) == (0 if replace else 1)
+    if not replace:
+        assert not {row['person_id'] for row in pages[0]['candidates']} & set(named[:19])
     envelope = s.FillOptionsResult.model_validate({key: value for key, value in pages[0].items()
                                                  if key not in {'evaluated_count', 'total'}})
     assert envelope.slot == {
