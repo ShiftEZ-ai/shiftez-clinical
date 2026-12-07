@@ -16,6 +16,7 @@ from tests.test_block_quotas import quota, rule as quota_rule
 from tests.test_fairness import ledger
 from tests.test_later_month_submit_currency import DATABASES, attention, input_revision, month
 from tests.test_organisation_isolation import create_sibling_department, tenants  # noqa: F401 (fixture)
+from tests.test_postgres_roles import runtime  # noqa: F401 (the Postgres tenants case reads it)
 from tests.test_scheduling_facts_api import decide, workload
 from tests.test_staff_wishes import wish
 from tests.test_standing_wishes import configure
