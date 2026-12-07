@@ -814,7 +814,21 @@ def _scope_intervals(data, scope, person_id, a, b):
         windows = restricted_intervals(data, {'definition': {'rule': rule}}, a, b)
         if cache is not None and len(cache) < 65_536:
             cache[key] = tuple(windows)
-    windows = list(windows)
+    return _selected_windows(data, scope, person_id, list(windows))
+
+
+def scope_intervals_exist(data, scope, person_id, a, b):
+    """Whether scope_intervals is non-empty. An every-day all-day clock is the whole window, so only the dated
+    programme/rotation intersection is read, once, instead of building one clock window per local day."""
+    clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope}
+    if not every_day_all_day(clocks):
+        return bool(scope_intervals(data, scope, person_id, a, b))
+    # Per-day windows tile [a, b), so their intersection with membership is non-empty exactly when [a, b)'s is.
+    return a < b and bool(_selected_windows(safety_scope_inputs(data, scope), scope, person_id, [(a, b)]))
+
+
+def _selected_windows(data, scope, person_id, windows):
+    zone = data['organisation']['timezone']
     for key, definitions, memberships in (
             ('programme_id', 'programmes', 'programme_memberships'),
             ('rotation_type_id', 'rotation_types', 'rotations')):
