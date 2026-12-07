@@ -6,6 +6,7 @@ import contextlib
 import gc
 import gzip
 import io
+import threading
 
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
@@ -38,17 +39,30 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
+# The worker's check lane and main thread pack and read checkpoints concurrently; GC state is process-wide.
+_pause_lock = threading.Lock()
+_pause_count = 0
+_gc_was_enabled = False
+
+
 @contextlib.contextmanager
 def _paused_cycle_collection():
     """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost."""
-    enabled = gc.isenabled()
-    gc.disable()
+    global _pause_count, _gc_was_enabled
+    with _pause_lock:
+        if _pause_count == 0:
+            # Only the first pause records the caller's setting; the last one out restores it.
+            _gc_was_enabled = gc.isenabled()
+            gc.disable()
+        _pause_count += 1
     try:
         yield
     finally:
-        # Another thread or caller that paused collection first keeps it paused.
-        if enabled:
-            gc.enable()
+        with _pause_lock:
+            _pause_count -= 1
+            if _pause_count == 0 and _gc_was_enabled:
+                _gc_was_enabled = False
+                gc.enable()
 
 
 def compress_state(state):
@@ -62,7 +76,6 @@ def compress_state(state):
             'key': state.get('key')}
 
 
-@_paused_cycle_collection()
 def decompress_state(state, *, check=None):
     """Read compressed preparation and legacy raw JSON checkpoints."""
     if check is not None:
@@ -74,7 +87,9 @@ def decompress_state(state, *, check=None):
     else:
         if state['encoding'] != 'gzip':
             raise ValueError('Unsupported prepared-state encoding')
-        with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed:
+        # Only the JSON read builds the large container graph; plain and empty states skip the pause.
+        with (_paused_cycle_collection(),
+              gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed):
             restored = json.load(compressed)
         if not isinstance(restored, dict) or restored.get('key') != state.get('key'):
             raise ValueError('Prepared-state envelope does not match its contents')

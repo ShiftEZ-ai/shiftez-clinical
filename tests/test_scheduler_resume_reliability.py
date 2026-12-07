@@ -275,6 +275,70 @@ def test_checkpoint_pause_restores_the_callers_cycle_collection():
         gc.enable()
 
 
+def _paused_until(entered, leave):
+    with solver_resume._paused_cycle_collection():
+        entered.set()
+        assert leave.wait(5)
+
+
+@pytest.mark.parametrize('first_out', [0, 1])
+def test_overlapping_checkpoint_pauses_keep_collection_off_until_the_last_exits(first_out):
+    # The worker's check lane decodes while the main thread packs; either may finish first.
+    entered, leave = [threading.Event() for _ in range(2)], [threading.Event() for _ in range(2)]
+    threads = [threading.Thread(target=_paused_until, args=(entered[i], leave[i])) for i in range(2)]
+    assert gc.isenabled()
+    try:
+        for thread, started in zip(threads, entered):
+            thread.start()
+            assert started.wait(5)
+            assert not gc.isenabled()
+        leave[first_out].set()
+        threads[first_out].join(5)
+        assert not threads[first_out].is_alive()
+        assert not gc.isenabled()
+        assert solver_resume._pause_count == 1
+    finally:
+        for event_ in leave:
+            event_.set()
+        for thread in threads:
+            thread.join(5)
+    assert solver_resume._pause_count == 0
+    assert gc.isenabled()
+
+
+def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
+    with solver_resume._paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+            assert solver_resume._pause_count == 2
+            raise RuntimeError('pack failed')
+        assert solver_resume._pause_count == 1
+        assert not gc.isenabled()
+    assert solver_resume._pause_count == 0
+    assert gc.isenabled()
+    gc.disable()
+    try:
+        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+            raise RuntimeError('pack failed')
+        assert solver_resume._pause_count == 0
+        assert not gc.isenabled()
+    finally:
+        gc.enable()
+
+
+def test_only_compressed_checkpoint_reads_pause_collection(monkeypatch):
+    checked = []
+    def check():
+        checked.append(gc.isenabled())
+    assert solver_resume.decompress_state(None, check=check) is None
+    assert solver_resume.decompress_state({'plain': 1}, check=check) == {'plain': 1}
+    assert checked == [True, True, True]
+    paused, load = [], json.load
+    monkeypatch.setattr(json, 'load', lambda source: paused.append(not gc.isenabled()) or load(source))
+    assert solver_resume.decompress_state(solver_resume.compress_state({'key': 'key'})) == {'key': 'key'}
+    assert paused == [True]
+    assert gc.isenabled()
+
+
 def test_restore_reuses_only_this_models_referenced_variables(monkeypatch):
     model = cp_model.CpModel()
     x = model.new_int_var(0, 3, 'x')
