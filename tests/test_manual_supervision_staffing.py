@@ -1,5 +1,6 @@
 """Manual plans name the exact supervisor the ordinary write will validate."""
 import copy
+import sys
 import uuid
 
 import pytest
@@ -496,3 +497,62 @@ def test_supervision_trial_work_counts(h, monkeypatch):
     assert counts['full'] <= 1 + len(candidates)
     assert counts['quota_only'] == 0
     assert counts['partial'] > 0
+
+
+def test_streaming_checks_unblocked_people_before_supervision_plans_and_keeps_rows(h, monkeypatch):
+    """Issue 1381: a page checks a likely choice first; every row and the name order stay the full scan's."""
+    _, data, shift, trainee, supervisor, other = world(h)
+    absent = str(uuid.uuid4())  # sorts first by name, and is away: a factual blocker with a visible plan
+    data['people'][absent] = {**data['people'][trainee], 'id': absent, 'display_name': 'AAA synthetic trainee'}
+    for name in ('memberships', 'eligibilities', 'grants'):
+        data[name] += [{**r, 'id': str(uuid.uuid4()), 'person_id': absent}
+                       for r in list(data[name]) if r['person_id'] == trainee]
+    data['availability'].append({'id': 'absent-trainee', 'person_id': absent, 'start': START, 'end': END,
+                                 'kind': 'actual_absence'})
+    original = copy.deepcopy(data)
+    full, _ = staffing.check_people(data, shift, None, {absent, trainee, other}, include_reason_short=True)
+    assert data == original
+    checked_order, pages = [], []
+    plan = staffing.supervision_plan
+
+    def recorded(index, target, kept, candidate, info, **kwargs):
+        checked_order.append(candidate['person_id'])
+        return plan(index, target, kept, candidate, info, **kwargs)
+
+    monkeypatch.setattr(staffing, 'supervision_plan', recorded)
+    streamed, _ = staffing.check_people(data, shift, None, {absent, trainee, other}, include_reason_short=True,
+                                        progress=lambda rows, total: pages.append([r['person_id'] for r in rows]))
+    assert data == original
+    assert streamed == full and [r['person_id'] for r in streamed][0] == absent
+    # The unblocked non-trainee is the first choice; the absent trainee's plan is checked last.
+    assert pages[0] == [other] and checked_order == [other, trainee, absent]
+    rows = {r['person_id']: r for r in streamed}
+    assert rows[other]['status'] != 'blocked' and 'supervision' not in rows[other]
+    assert rows[absent]['status'] == 'blocked' and rows[absent]['supervision']['proposal']['supervisor_person_id'] == supervisor
+    assert rows[trainee]['supervision']['proposal']['supervisor_person_id'] == supervisor
+
+
+def test_supervision_choices_reuse_the_prepared_commitment_index(h, monkeypatch):
+    """The supervisor pool updates only this session in the prepared commitments, never rescans the rota."""
+    from packages.domain import validation
+    _, data, shift, trainee, supervisor, other = world(h)
+    shift['participants'].append({**shift['participants'][0], 'id': 'second-supervisor', 'person_id': other})
+    kept = list(shift['participants'])
+    context = {**data, 'shifts': [dict(r, participants=kept) if r['id'] == shift['id'] else r for r in data['shifts']]}
+    rescan = validation.supervision_commitments
+    expected = {pid: sorted(rows) for pid, rows in rescan(context).items()}
+    index = staffing.people_index(data)
+    pool_scans = []
+
+    def scanned(view):
+        if sys._getframe(1).f_code is staffing.supervision_plan.__code__:
+            pool_scans.append(view)
+        return rescan(view)
+
+    monkeypatch.setattr(validation, 'supervision_commitments', scanned)
+    [row], _ = staffing.check_people(data, shift, None, {trainee}, index=index)
+    assert {c['supervisor_person_id'] for c in row['supervision']['choices']} == {supervisor, other}
+    assert list(index['supervision_pool'].values()) == [{supervisor, other}]
+    assert pool_scans == []
+    reused = staffing._trial_supervision_commitments(index['fast'], shift, kept)
+    assert {pid: sorted(rows) for pid, rows in reused.items() if rows} == expected

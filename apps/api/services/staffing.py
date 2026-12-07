@@ -428,7 +428,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
                      'Best fit first: no new issues, then fewest hours this week. Nothing is saved until you assign.'}
-    finalized = 0
+    finalized = set()  # ids of rows already prepared; pages and the final list can order rows differently
 
     from packages.domain.finding_causes import EDIT_NON_REFUSING_CODES
     from packages.domain.draft_assignment_rules import assignment_limit_key
@@ -450,8 +450,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             'end': finding.get('end') or base['slot']['end']}, change_list=change_list)
 
     def ready_rows(rows):
-        nonlocal finalized
-        for row in rows[finalized:]:
+        for row in rows:
+            if id(row) in finalized:
+                continue
+            finalized.add(id(row))
             reasons = row['findings']
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
@@ -461,7 +463,6 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                 row['reason_short'] = candidate_reason_short({**row, 'findings': reasons},
                     timezone=source['organisation']['timezone'], types=source.get('types'))
             row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
-        finalized = len(rows)
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
                                           *best_order_key(r['week_hours'], r['rota_hours'], r['person_id'], shift['id'])))
@@ -666,7 +667,9 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         if key not in pool:
             context = {**data, 'shifts': [dict(row, participants=kept) if row['id'] == shift['id'] else row
                                         for row in data['shifts']]}
-            context['_supervision_commitments'] = supervision_commitments(context)
+            # The prepared index changes only this session; a cancelled session holds no commitments.
+            context['_supervision_commitments'] = (supervision_commitments(context) if inactive(shift)
+                                                   else _trial_supervision_commitments(data, shift, kept))
             target = dict(shift, participants=kept)
             pool[key] = set.intersection(*({p['person_id'] for p in rule_coverage_people(context, target, a, b)
                 if qualified_supervisor(context, target, p, a, b)} for a, b in intervals))
@@ -1274,11 +1277,26 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.solver_control import Cancelled
     rows = []
     has_choice = False
-    for pid in named:
+    queue, known = named, {}
+    if progress:
+        # Streaming checks likely choices first: no early blocker, no supervision plan, then best fit. Each row is
+        # the same complete check in any order; the result keeps name order.
+        from packages.domain.validation import trainee_intervals
+        for pid in named:
+            mine, week, hours = load(pid)
+            known[pid] = mine, week, hours, cheap_exclusion(pid, mine, qualification=None)
+        planned = {pid for pid in named if definition.get('supervision')
+                   and trainee_intervals(index['fast'], shift, {**slot, 'person_id': pid})}
+        queue = sorted(named, key=lambda pid: (known[pid][3] is not None, pid in planned,
+                                               *best_order_key(known[pid][1], known[pid][2], pid, shift['id'])))
+    for pid in queue:
         if cancelled and cancelled():
             raise Cancelled()
-        mine, week, hours = load(pid)
-        exclusion = cheap_exclusion(pid, mine, qualification=None)
+        if progress:
+            mine, week, hours, exclusion = known[pid]
+        else:
+            mine, week, hours = load(pid)
+            exclusion = cheap_exclusion(pid, mine, qualification=None)
         # Keep an explicit supervision plan visible even when the trainee has
         # an independent live absence/restriction; the final trial still blocks
         # the placement on that factual finding.
@@ -1291,6 +1309,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             has_choice |= first_choice
             if first_choice or len(rows) % 20 == 0:
                 progress(rows, len(named))
+    if progress:
+        position = {pid: i for i, pid in enumerate(named)}
+        rows = sorted(rows, key=lambda row: position[row['person_id']])
     return rows, slot
 
 
