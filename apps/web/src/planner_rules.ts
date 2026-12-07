@@ -1,5 +1,5 @@
 import {working,skeleton} from './loading.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
@@ -17,6 +17,7 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,lastDayIncluded} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
+import {staffingTally} from './planner_logic.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -58,7 +59,7 @@ export interface RuleHooks{
    *  page; proposed, then activated by a different approver. */
   changeForEveryone:(policy:Row,amount?:number,adjustment?:string)=>unknown;
   /** A session's places from the rota's last check (planner_week coverOf): what a selection's facts count. */
-  cover?:(shiftId:string)=>{required:number;open:number}|undefined;
+  cover?:(shiftId:string)=>{required:number;available:number;open:number}|undefined;
   /** A person's details: the one person card (person_card.ts: name, rank, programme, every contact the reader may see). */
   personDetails?:(personId:string)=>HTMLElement;
   rotaChanges:()=>void;     // the rota's workload targets dock
@@ -544,7 +545,7 @@ function drawPanel(focus=false){
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
-    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',x),body);
+    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
@@ -694,11 +695,11 @@ function factsAt(sel:Target[]):HTMLElement|string{
   const ids=new Set(sel.flatMap(t=>t.kind==='person'?[]:t.shift?[t.shift]:t.shifts||[]));
   const out:HTMLElement[]=[];
   if(ids.size||sel.some(t=>t.kind!=='person')){
-    const list=shifts.filter(s=>ids.has(s.id));let need=0,open=0;
-    for(const s of list){const c=hooksNow?.cover?.(s.id);if(c){need+=c.required;open+=c.open;}}
+    const list=shifts.filter(s=>ids.has(s.id));
+    const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
     out.push(chip(String(list.length),list.length===1?'session':'sessions'));
-    if(need)out.push(chip(`${need-open}/${need}`,'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
-    if(open)out.push(chip(String(open),open===1?'open place':'open places'));
+    if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }
   if(people.length){
     const mine=shifts.flatMap(s=>((s.participants||[]) as Row[]).filter(p=>people.includes(p.person_id)).map(p=>({s,p})));

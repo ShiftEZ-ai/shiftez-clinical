@@ -829,15 +829,18 @@ def test_agenda_swipes_to_the_next_week(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
     try:
         navigate(page, 'schedule/week/2026-10-04')
-        ag = page.locator('.ag').first
-        expect(ag).to_be_visible()  # drawn before it is measured (bounding_box does not wait)
+        ag = page.locator('.ag:visible').first
+        expect(ag).to_be_visible()
         heading = page.locator('.wk-nav strong').first
         expect(heading).to_contain_text('Oct')
         before = heading.text_content()
-        box = ag.bounding_box()
-        y = box['y'] + 40
-        ag.dispatch_event('pointerdown', {'pointerType': 'touch', 'clientX': box['x'] + 300, 'clientY': y})
-        ag.dispatch_event('pointerup', {'pointerType': 'touch', 'clientX': box['x'] + 60, 'clientY': y})
+        # A live redraw can replace the agenda between browser calls. Measure and dispatch the gesture on one node.
+        ag.evaluate("""node => {
+            const box = node.getBoundingClientRect();
+            const pointer = {bubbles: true, pointerType: 'touch', pointerId: 1, clientY: box.y + 40};
+            node.dispatchEvent(new PointerEvent('pointerdown', {...pointer, clientX: box.x + 300}));
+            node.dispatchEvent(new PointerEvent('pointerup', {...pointer, clientX: box.x + 60}));
+        }""")
         expect(heading).not_to_have_text(before)
     finally:
         context.close()

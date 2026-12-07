@@ -267,7 +267,8 @@ def test_request_panel_approval_and_undo_keep_position_but_link_filter_resets_it
         assert h.get('approver', '/api/requests/all?id=' + target['id'])['item']['stage'] == 'waiting'
 
         panel.get_by_role('button', name='Close panel', exact=True).click()
-        position(scroller)
+        expect(panel).to_be_hidden()
+        assert position(scroller)['y'] > 0
         # A genuine URL filter still replaces the result scope, even though the collection's own filters did not change.
         with page.expect_response(lambda response: '/api/requests/all?' in response.url and 'type=other' in response.url) as fetched:
             navigate(page, 'requests?type=other')

@@ -246,7 +246,13 @@ jobs:
       run: python3 -I "$GITHUB_WORKSPACE/.trusted-controls/tests/test_readme_empty.py"
     - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       id: dependency-cache
-      if: steps.affected-scope.outputs.scope == ''
+      # Default-branch PRs with Unit shards and no Browser shards build web inputs on the shards.
+      if: &prepare_shard_inputs >-
+        steps.affected-scope.outputs.scope == ''
+        && !(github.event_name == 'pull_request'
+        && github.event.pull_request.base.ref == github.event.repository.default_branch
+        && steps.plan.outputs.browser_count == '0'
+        && steps.plan.outputs.unit_count != '0')
       with:
         path: |-
           ${{ runner.temp }}/public-ci-wheels
@@ -256,7 +262,7 @@ jobs:
           ${{ runner.temp }}/public-ci-playwright
         key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
     - name: Install the committed runtime pins
-      if: steps.affected-scope.outputs.scope == ''
+      if: *prepare_shard_inputs
       env:
         POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
       run: |
@@ -272,7 +278,7 @@ jobs:
         fi
         python3 .github/scripts/hosted_ci.py runtime --tool node
     - name: Prepare the hash-locked wheel downloads
-      if: steps.affected-scope.outputs.scope == ''
+      if: *prepare_shard_inputs
       env:
         CACHE_HIT: ${{ steps.dependency-cache.outputs.cache-hit }}
       run: |
@@ -294,7 +300,8 @@ jobs:
           printf 'npm_config_prefer_offline=true\nnpm_config_cache=%s/public-ci-npm\n' "$RUNNER_TEMP"
         } >> "$GITHUB_ENV"
     - name: Install hash-locked dependencies
-      if: steps.affected-scope.outputs.scope == ''
+      id: install-shard-dependencies
+      if: *prepare_shard_inputs
       run: |
         python3 -m venv "$RUNNER_TEMP/public-ci-venv"
         "$RUNNER_TEMP/public-ci-venv/bin/python" -m pip install --require-hashes --only-binary=:all: -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r "$GITHUB_WORKSPACE/.trusted-controls/requirements/policy.lock" -r requirements/hosted-lint.lock
@@ -317,16 +324,29 @@ jobs:
         key: public-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', 'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}
     - name: Reject environment and status destination URLs
       if: steps.affected-scope.outputs.scope == ''
-      run: python -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows
+      env:
+        POLICY_PYTHON: ${{ steps.policy-python.outputs.python }}
+      run: |
+        if [ -n "$POLICY_PYTHON" ]; then
+          test -x "$POLICY_PYTHON"
+          export PATH="${POLICY_PYTHON%/*}:$PATH"
+        fi
+        python3 -I "$GITHUB_WORKSPACE/.trusted-controls/.github/scripts/workflow_privacy.py" .github/workflows
     - name: Build web assets and compiled client modules
       if: steps.affected-scope.outputs.scope == ''
       env:
         BROWSER_COUNT: ${{ steps.plan.outputs.browser_count }}
+        UNIT_COUNT: ${{ steps.plan.outputs.unit_count }}
+        DEPENDENCY_SETUP: ${{ steps.install-shard-dependencies.outcome }}
       run: |
         if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "${CI_MERGE_GROUP_LIVENESS:-}" ]; then
           workdir="$PWD"
           cd "$CI_MERGE_GROUP_LIVENESS"
           exec env -u CI_MERGE_GROUP_LIVENESS python3 -I .github/scripts/merge_group_liveness.py "$workdir" "$0"
+        fi
+        if [ "$DEPENDENCY_SETUP" = skipped ]; then
+          test "$BROWSER_COUNT" = 0 && test -n "$UNIT_COUNT" && test "$UNIT_COUNT" != 0 || exit 1
+          exit 0
         fi
         build_web() {
           python scripts/build_web.py && python scripts/compiled_client.py stamp
@@ -976,7 +996,9 @@ jobs:
                     if readers.search(source.read()):
                         files.append(path)
         if files:
-            os.execlp("python", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *files)
+            workers = min(4, len(files)) if len(files) > 1 else 0
+            os.execlp("python", "python", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                      "-n", str(workers), "--dist=worksteal", "--max-worker-restart=0", *files)
         PY
   browser-coverage:
     name: Browser coverage
@@ -1066,7 +1088,6 @@ jobs:
   - cron: '0 2 * * *'
   push:
     branches:
-    - main
     - release/*
 defaults:
   run:

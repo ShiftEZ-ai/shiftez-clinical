@@ -3,7 +3,7 @@ import {adoptPicker,closeOrphanPicker,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,onSessionReset,type Undone} from './api.js';
+import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -95,6 +95,9 @@ const iconPaths = {
   target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
   camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
   external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
 } as const;
 export type IconName=keyof typeof iconPaths;
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */
@@ -669,6 +672,34 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
+export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
+  if (!label) return help;
+  // A <legend> must remain the direct first child of its <fieldset>: glue the icon to the legend's final word and keep
+  // the fieldset's accessible name equal to the legend text without the help button's own aria-label.
+  if (label.tagName === 'LEGEND') {
+    const text = (label.textContent || '').trimEnd();
+    if (text && label.parentElement?.tagName === 'FIELDSET' && !label.parentElement.hasAttribute('aria-label')) {
+      label.parentElement.setAttribute('aria-label', text.trim());
+    }
+    const cut = text.search(/\S+$/);
+    if (cut >= 0) {
+      label.replaceChildren(text.slice(0, cut), el('span', {class: 'help-tail'}, text.slice(cut), help));
+      return help;
+    }
+    label.append(help);
+    return help;
+  }
+  const parent = label.parentElement;
+  if (parent && parent.matches('.field,.pick-field')) {
+    const row = el('div', {class: 'field-head'});
+    label.replaceWith(row);
+    row.append(label, help);
+    return help;
+  }
+  label.after(help);
+  return help;
+}
 /** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
 export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
   const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
@@ -1264,16 +1295,22 @@ function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?
 const heldWhy=new WeakMap<HTMLElement,string>();
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
  *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. Drawn again once usable, so it is never released here. */
-export function notYet<T extends HTMLElement>(n:T,why:string):T{
+ *  read-only meanwhile. A temporary button hold can be released in place. */
+export function notYet<T extends HTMLElement>(n:T,why:string,shown=false):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items).
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why);whyOf.get(n)!.classList.add('sr-only');}
+  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
+  // (a rota step waiting for its check), never in a live region.
+  if(!n.matches('[role^=menuitem]')){sayWhy(n,why);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,why);if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
-  n.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();notify(heldWhy.get(n)!,'info');},true);  // visible, and said (a toast is a status)
+  n.addEventListener('click',e=>{const why=heldWhy.get(n);if(!why)return;e.preventDefault();e.stopImmediatePropagation();notify(why,'info');},true);
   return n;
+}
+/** Releases a temporary hold without replacing the control or its focus. */
+export function releaseHold(n:HTMLButtonElement,tip:string){
+  heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
+  if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A disabled button's reason is visible beside it and referenced by aria-describedby. */
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
@@ -1316,30 +1353,34 @@ export function refocusItem(box:HTMLElement,at:string|null){
  *  `[data-row="…"] .dt-more`). When a redraw replaces the button, the menu stays open on the one now matching, with
  *  the items its host gives for the record as it is now (menuSource) and the focus on the same item; it closes when
  *  nothing matches or the record has no actions left. */
+let menuSeq=0;
 export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|(()=>MenuEntry[]),o:{placement?:Placement;key?:string;head?:Child;keep?:string}={}):()=>void{
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
+  const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
   let box:HTMLElement|null=null,shut=()=>{};
   const keep=o.keep?()=>{
     const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;let source:((anchor:HTMLElement)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=next&&source?source(next):[];if(!box||!entries.length)return null;
-    const at=box.contains(document.activeElement)?document.activeElement!.textContent:null,was=box.querySelector<HTMLElement>('.armed')?.dataset.armedFrom;
-    items=entries;box.replaceChildren(...list(shut));refocusItem(box,at);
-    // An armed confirm stays armed in the redrawn menu: its second press still confirms (not a fresh first press).
-    const again=was?[...box.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()===was):undefined;
-    if(again){again.click();again.focus();}
+    const entries=next&&source?source(next):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return null;}
+    const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
+    const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
+    // Detach old items before building replacements so armed() sees the armed item gone and draws its replacement armed.
+    items=entries;box.replaceChildren();box.append(...list(shut));
+    disarmKey(armPrefix,box);
+    const armedItem=wasArmed?box.querySelector<HTMLElement>('[role^=menuitem].armed'):null;
+    if(armedItem)armedItem.focus();else refocusItem(box,at);
     return next;
   }:undefined;
-  const item=(x:MenuItem,close:()=>void)=>{
+  const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
       if(keep&&handOver(m))return;
       close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
-    return x.armed?armed(m):m;};
+    return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items():items).map(x=>
     x==='separator'?el('hr',{class:'menu-sep'}):x instanceof HTMLElement?x
-    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close)))
+    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close,x.group)))
     :item(x,close));
   const last=(box:HTMLElement)=>{const all=[...box.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)')];all[all.length-1]?.focus();};
   if(childMenu?.anchor===anchor){childMenu.close(true);return ()=>undefined;}
@@ -1603,6 +1644,7 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   },delay);
 }
 let tooltipsInstalled=false;
+let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
@@ -1631,7 +1673,7 @@ export function enhanceTooltips(){
   // popover closed by a tap: SW3-C-16), so the last input must have been a key.
   let keyed=false;
   document.addEventListener('keydown',()=>{keyed=true;},true);document.addEventListener('pointerdown',()=>{keyed=false;},true);
-  document.addEventListener('focusin',e=>{const content=keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
+  document.addEventListener('focusin',e=>{const content=!returningFocus&&keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
   document.addEventListener('focusout',e=>{if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;leave();});
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
@@ -1793,22 +1835,31 @@ function stackToasts(tray:Element){
     const r=bar.getBoundingClientRect();
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
-  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
-  // over the page column, never over the panel's controls. A phone's full-width sheet starts at the left edge: not beside.
+  // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
+  // tray above it so toasts never cover the open panel.
   let left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
-    const l=p.getBoundingClientRect().left;if(!p.closest('dialog')&&p.getClientRects().length&&l>innerWidth/3)left=Math.min(left,l);}
+    if(p.closest('dialog')||!p.getClientRects().length)continue;
+    const r=p.getBoundingClientRect();
+    if(r.left>innerWidth/3)left=Math.min(left,r.left);
+    else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
+  }
+  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
 }
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
+let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
   if(layoutWatch)return;let queued=false;
-  layoutWatch=new MutationObserver(()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
-    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;return;}stackToasts(tray);});});
-  // A page's own panel opens by losing its hidden attribute, not by being added.
-  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
+    stackToasts(tray);});};
+  layoutWatch=new MutationObserver(schedule);
+  // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
+  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
+  layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
 }
 /** Ctrl/⌘ Z outside a text field undoes the newest change that offers Undo (its message's own button), as in any editor
  *  (owner decision OD-8); Ctrl/⌘ Shift Z and Ctrl Y redo (SW3-A-06): the newest message's Redo, else the page's Redo
@@ -1860,16 +1911,47 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
+let mountWaiters:MountWaiter[]=[];
+let mountResetWired=false;
+const abandonBuildingPage=()=>{
+  const waiters=mountWaiters;
+  pageBuilding=null;mountWaiters=[];
+  for(const w of waiters)w.abandon?.();
+};
+const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
-  // The legend can paint off-page. Fit it on mount before the first resize callback.
-  if(!content&&pageBuilding?.isConnected)fitLegends(pageBuilding);
-  pageBuilding=content;
+  wireMountReset();
+  if(content===pageBuilding)return;
+  const prev=pageBuilding,waiters=mountWaiters;
+  pageBuilding=content;mountWaiters=[];
+  if(!content&&prev?.isConnected){
+    // The legend can paint off-page. Fit it on mount before the first resize callback.
+    fitLegends(prev);
+    for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
+  }else for(const w of waiters)w.abandon?.();
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
 export const alive=(node:Node|null|undefined)=>!!node&&(node.isConnected||!!pageBuilding?.contains(node));
+/** Run `run` once `node` is mounted in the live document: immediately if already connected, or when the current building
+ *  page mounts if `node` belongs to it. If `node` is attached synchronously later in the same turn (such as a panel
+ *  built before its caller appends it), resolves in a microtask. Abandoned builds invalidate pending waiters immediately
+ *  (calling `abandon`, never `run`). */
+export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
+  wireMountReset();
+  if(node.isConnected){run();return;}
+  if(pageBuilding?.contains(node)){mountWaiters.push({node,run,abandon});return;}
+  const session=sessionKey(),building=pageBuilding;
+  queueMicrotask(()=>{
+    if(sessionKey()!==session){abandon?.();return;}
+    if(node.isConnected){run();return;}
+    if(pageBuilding&&pageBuilding===building&&pageBuilding.contains(node)){mountWaiters.push({node,run,abandon});return;}
+    abandon?.();
+  });
+}
 /* maintenance: footer controls (rota health, score, overlap, proposal, Needs a check) and the Schedule's Auto-schedule button
  * act through one delegated handler, never a listener of their own. The footer and the top bar redraw often (a check finishing, a live update, a save): a press that began on a
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
@@ -2031,7 +2113,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   const disarm = () => {
     if (!saved) return;
     if (armedNow?.b === b) armedNow = null;
-    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width'); delete b.dataset.armedFrom;
+    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width');
     if (name === null) b.removeAttribute('aria-label'); else b.setAttribute('aria-label', name);
     if (tip !== undefined) b.dataset.tip = tip;
   };
@@ -2045,6 +2127,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
   }, {capture: true});
   function arm(width: string) {
+    if (key && armedNow && armedNow.b !== b) armedNow.disarm();
     name = b.getAttribute('aria-label'); tip = b.dataset.tip;
     const plain = (name || b.textContent || '').trim();
     b.style.setProperty('min-width', width);
@@ -2052,10 +2135,10 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     b.replaceChildren(icon('alert'), el('span', {class: 'armed-label'}, confirmLabel));
     // "Confirm retract?" already names the action: its name is not "Confirm retract? Retract".
     const said = confirmLabel.toLowerCase().includes(plain.toLowerCase()) ? confirmLabel : `${confirmLabel} ${plain}`;
-    b.classList.add('armed'); b.setAttribute('aria-label', said); b.dataset.armedFrom = plain;
+    b.classList.add('armed'); b.setAttribute('aria-label', said);
     if (tip !== undefined) b.dataset.tip = said;
     document.addEventListener('pointerdown', elsewhere, true);
-    if (key) armedNow = {key, b, width, at: () => at};
+    if (key) armedNow = {key, b, width, at: () => at, disarm};
     return plain;
   }
   // Leaving means changing one's mind. Touch has no hover: a finger lifting is not the pointer leaving. A leave at the
@@ -2069,12 +2152,16 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   b.addEventListener('focusout', e => { if (!b.contains(e.relatedTarget as Node | null)) queueMicrotask(() => { if (b.isConnected) disarm(); }); });
   b.addEventListener('keydown', e => { if (e.key === 'Escape' && saved) { e.preventDefault(); e.stopPropagation(); disarm(); } });
   // Drawn after a redraw removed the armed button with this key: armed too, at its width and pointer position.
-  const was = key && armedNow?.key === key && !armedNow.b.isConnected ? armedNow : null;
-  if (was) { const pointer = was.at(); arm(was.width); at = pointer; }
+  const was = key && armedNow?.key === key && !armedNow.b.isConnected && (!when || when()) ? armedNow : null;
+  if (was) { const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; }
   return b;
 }
 /** The armed confirm that has a key (one at a time: a press anywhere else disarms it). */
-let armedNow: {key: string; b: HTMLElement; width: string; at: () => string} | null = null;
+let armedNow: {key: string; b: HTMLElement; width: string; at: () => string; disarm: () => void} | null = null;
+/** Disarms the keyed armed confirm when it carries `prefix` (except one now inside `keep`, if given). */
+export function disarmKey(prefix: string, keep?: Node | null) {
+  if (armedNow && armedNow.key.startsWith(prefix) && (!keep || !keep.contains(armedNow.b))) armedNow.disarm();
+}
 /** The field's own minlength (one number, the input's), counted without outer spaces; the words are problemWords'. */
 export const reasonProblem=(value:string,min:number)=>value&&value.trim().length<min?`At least ${min} characters`:'';
 /** RUL-E04: one person's reason to be assigned against a rule, then the same-button armed confirm: the fill panel's
@@ -2244,7 +2331,7 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
-  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label');
+  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
   return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
@@ -2316,14 +2403,23 @@ export function field(label: string, type = 'text', value: string | number = '',
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
- *  edits it: their typing owns the field (clearing it hands it back), and a late suggestion never mixes with it. One
+ *  enters their own: any non-empty value differing from the last suggestion owns the field (whether typed, pasted,
+ *  autofilled or set via input/change; clearing it hands it back), and a late suggestion never mixes with it. One
  *  landing while the whole text is selected keeps it selected, so the typing that follows replaces it rather than
  *  joining it. Returns the setter: true when the suggestion was put in. */
 export function suggested(input: HTMLInputElement, owned = !!input.value.trim()) {
-  input.addEventListener('input', e => { if (e.isTrusted) owned = !!input.value.trim(); });
+  let lastSuggested = owned ? '' : input.value;
+  const sync = () => {
+    if (!input.value.trim()) { owned = false; lastSuggested = ''; }
+    else if (input.value !== lastSuggested) owned = true;
+  };
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
   return (value?: string) => {
+    if (input.value.trim() && input.value !== lastSuggested) owned = true;
     if (owned || !value || input.value === value) return false;
     const all = document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    lastSuggested = value;
     input.value = value; if (all) input.select();
     // A Save pressed before the suggestion landed left "Add a name" on the field: the suggestion answers it, as typing would.
     recheckProblem(input);
@@ -2655,7 +2751,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+function focusBack(n:HTMLElement){returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
@@ -2775,7 +2871,7 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
   return !required||!optional?null:required>optional?'optional':'required';
 }
-const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
+const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label,.field-head>.field-label,.field-head>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
  *  Run it again when a field's required state changes (a duty type that needs a clinic): the earlier cues go first. */
 export function markFields(root:HTMLElement){

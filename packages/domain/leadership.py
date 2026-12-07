@@ -2,7 +2,7 @@
 from datetime import date
 import json
 
-from .conditions import active_rules, change_points, scope_matches_throughout, scope_segments
+from .conditions import active_rules, change_points, safety_scope_inputs, scope_matches_throughout, scope_segments
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -197,6 +197,8 @@ def _requirements(data, shift, a, b):
     receipt = next((row for row in data.get('type_lead_ownership', [])
                     if row['assignment_type_id'] == shift['assignment_type_id']
                     and row['department_id'] == department_id(data, shift)), None)
+    # Ownership splits a duty that spans the cutover. Per-duty findings keep each owner's interval and citation.
+    # A count conflict requires simultaneous bounds on the same interval.
     cutover = local_midnight(date.fromisoformat(str(receipt['effective_on'])), data['organisation']['timezone']) if receipt else b
     result = []
     lead = definition.get('lead')
@@ -388,11 +390,12 @@ def _candidate_groups(data, shift, requirement, candidates, a, b):
         definition = effective_type_definition(data, shift)
         candidates = [pid for pid in candidates if all(
             coverage_eligible(data, shift, definition, pid, lo, hi) for lo, hi in windows)]
+    scope_data = safety_scope_inputs(data, requirement)
     scopes = [{'conditions': conditions} for conditions in order]
     groups = [set() for _ in scopes]
     for pid in candidates:
         index = first_tier(scopes, lambda scope: all(
-            scope_matches_throughout(data, scope, pid, shift, lo, hi) for lo, hi in windows))
+            scope_matches_throughout(scope_data, scope, pid, shift, lo, hi) for lo, hi in windows))
         if index >= 0:
             groups[index].add(pid)
     return groups
