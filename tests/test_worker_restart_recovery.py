@@ -1,4 +1,6 @@
 """A restarted owner fences its previous attempt without expiring another replica's live lease."""
+from dataclasses import replace
+
 import pytest
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
@@ -45,7 +47,9 @@ def test_startup_recovers_only_owned_jobs_immediately_and_fences_previous_attemp
     w = h.workspace()
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
                     revision=w['revision'])['job']
-    engine = h.app.state.engine
+    # Admit two simultaneous checks alongside the reserved candidate slot.
+    settings = replace(h.settings, worker_interactive_slots=3)
+    engine = h.app.state.engine.execution_options(rota_write_settings=settings)
     old = retry_write(engine, worker.claim_job)
     assert old['id'] == job['id']
     with transaction(engine, write=True) as db:

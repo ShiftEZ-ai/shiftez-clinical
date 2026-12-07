@@ -12532,6 +12532,20 @@
         ],
         "default": null
       },
+      "print_min_scale": {
+        "anyOf": [
+          {
+            "maximum": 1.0,
+            "minimum": 0.6,
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Print Min Scale"
+      },
       "bulk_settings": {
         "anyOf": [
           {

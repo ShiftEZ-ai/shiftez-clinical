@@ -12,6 +12,7 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import rule_catalogue_v2 as conversion
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain import rule_migration_proof
 
 
 def department_rules(h):
@@ -203,7 +204,8 @@ def test_no_rota_proof_retains_complete_shared_provenance(h, monkeypatch, change
     provenance = {'line': {'numbers': {'max': {'value': 5}}, 'note': 'Complete source evidence'}}
     if change == 'null-missing':
         provenance = None
-    before = [{'id': source_id, '_catalogue_sources': provenance} for _ in range(2)]
+    # Rows reach the proof's comparison unchanged: an unscoped rule has no Count buckets to split.
+    before = [{'id': source_id, 'definition': {'scope': {}}, '_catalogue_sources': provenance} for _ in range(2)]
     after = deepcopy(before)
     if change == 'value':
         after[0]['_catalogue_sources']['line']['note'] = 'Changed evidence'
@@ -213,7 +215,7 @@ def test_no_rota_proof_retains_complete_shared_provenance(h, monkeypatch, change
         after[0]['_catalogue_sources'] = None
     elif change == 'multiplicity':
         after.pop()
-    monkeypatch.setattr(conversion, 'active_rules', lambda policies, context: after if context.get('_after') else before)
+    monkeypatch.setattr(rule_migration_proof, 'active_rules', lambda policies, context: after if context.get('_after') else before)
     monkeypatch.setattr(conversion.migration, 'after_snapshot', lambda data, candidate: {'policies': [], '_after': True})
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, h.client('approver').cookies['rota_session'])

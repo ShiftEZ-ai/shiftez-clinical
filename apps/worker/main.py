@@ -43,8 +43,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, admissible_queued_clauses,
-                                         expired_lease)
+from apps.api.services.job_slots import CHECK_KINDS, INTERACTIVE_KINDS, expired_lease, queued_job_admission
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.validation import evaluate
@@ -947,8 +946,7 @@ def job_available(db, *, recovering_worker=None, kinds=None):
     if db.scalar(select(m.Job.id).where(enabled, m.Job.status == 'running', lost).limit(1)) is not None:
         return True
     return db.scalar(select(m.Job.id).where(
-        enabled, m.Job.status == 'queued', generation_sequence.ready_to_lease(),
-        *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS)).limit(1)) is not None
+        enabled, queued_job_admission(now, settings), generation_sequence.ready_to_lease()).limit(1)) is not None
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1075,9 +1073,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             clear_clash_candidate_evidence(db, old)
         old.revision += 1
         queue_generation_outcome(db, old)
-    # Count paused features and other departments until their leases expire, under the same lock as the claim.
-    queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease(),
-                                 *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS))
+    # Recheck deployment-wide capacity under the writer lock after recovering lost jobs.
+    # Count paused features and other departments until their leases expire.
+    queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
