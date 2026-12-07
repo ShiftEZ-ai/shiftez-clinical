@@ -435,6 +435,7 @@ class ImporterV34Tests(unittest.TestCase):
             'push-privacy.yml': {
                 'group': '${{ github.workflow }}-${{ github.run_id }}', 'cancel-in-progress': 'false',
             },
+            'main-guard.yml': {'group': 'main-guard', 'cancel-in-progress': 'true'},
         }
         files = sorted(workflows.glob('*.yml')) + sorted(workflows.glob('*.yaml'))
         self.assertTrue(expected.keys() <= {path.name for path in files})
@@ -746,7 +747,7 @@ class ImporterV34Tests(unittest.TestCase):
         # File weights and job limits use separate hosted samples.
         durations = Path(__file__).resolve().parents[1] / 'ci/hosted-durations.json'
         source_runs = json.loads(durations.read_text(encoding='utf-8'))['source_run_ids']
-        self.assertCountEqual(source_runs, [47207812846, 47210019795])
+        self.assertCountEqual(source_runs, [47639235922, 47639237584])
 
         config = durations.with_name('bootstrap-settings.json')
         groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']

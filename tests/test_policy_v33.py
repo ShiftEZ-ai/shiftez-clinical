@@ -120,7 +120,11 @@ class V33Tests(unittest.TestCase):
                     job_id = (name, job_name)
                     if action == 'actions/cache/restore':
                         self.assertNotIn(job_id, restores)
-                        self.assertEqual(step['if'], "steps.affected-scope.outputs.scope == ''")
+                        self.assertEqual(step['if'], "steps.affected-scope.outputs.scope == ''"
+                                         " && !(github.event_name == 'pull_request'"
+                                         " && github.event.pull_request.base.ref == github.event.repository.default_branch"
+                                         " && steps.plan.outputs.browser_count == '0'"
+                                         " && steps.plan.outputs.unit_count != '0')")
                         restores.add(job_id)
                     else:
                         self.assertEqual(action, 'actions/cache/save')
@@ -134,7 +138,7 @@ class V33Tests(unittest.TestCase):
                                 "${{ hashFiles('candidate/requirements/*.lock', 'candidate/requirements/ci-runtimes.json', "
                                 "'candidate/package-lock.json', '.trusted-controls/requirements/policy.lock') }}"})
         doc = yaml.load((workflows / 'ci.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(doc['on']['push']['branches'], ['main', 'release/*'])
+        self.assertEqual(doc['on']['push']['branches'], ['release/*'])
         ordinary = "always() && !cancelled() && needs.checks.result == 'success'"
         no_scope = " && needs.checks.outputs.quota_scope == ''"
         self.assertEqual(doc['jobs']['static']['if'], ordinary + no_scope)

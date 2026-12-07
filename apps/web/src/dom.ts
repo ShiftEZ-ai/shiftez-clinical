@@ -94,6 +94,9 @@ const iconPaths = {
   target:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6',
   camera:'M3 8h4l2-3h6l2 3h4v12H3zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
   external:'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  // Single-pointer resize actions (table columns and docked side panels).
+  widen:'M8 8l-4 4 4 4M16 8l4 4-4 4M4 12h16',
+  narrow:'M4 8l4 4-4 4M20 8l-4 4 4 4M12 5v14',
 } as const;
 export type IconName=keyof typeof iconPaths;
 /** An SVG element with its attributes and children (the small charts: Fairness, the auto-schedule run). */
@@ -1239,16 +1242,22 @@ function because<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?
 const heldWhy=new WeakMap<HTMLElement,string>();
 /** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
  *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. Drawn again once usable, so it is never released here. */
-export function notYet<T extends HTMLElement>(n:T,why:string):T{
+ *  read-only meanwhile. A temporary button hold can be released in place. */
+export function notYet<T extends HTMLElement>(n:T,why:string,shown=false):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
-  // A menu item's reason is its tip and its press (a menu holds only items).
-  if(!n.matches('[role^=menuitem]')){sayWhy(n,why);whyOf.get(n)!.classList.add('sr-only');}
+  // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
+  // (a rota step waiting for its check), never in a live region.
+  if(!n.matches('[role^=menuitem]')){sayWhy(n,why);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
   const held=heldWhy.has(n);heldWhy.set(n,why);if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
-  n.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();notify(heldWhy.get(n)!,'info');},true);  // visible, and said (a toast is a status)
+  n.addEventListener('click',e=>{const why=heldWhy.get(n);if(!why)return;e.preventDefault();e.stopImmediatePropagation();notify(why,'info');},true);
   return n;
+}
+/** Releases a temporary hold without replacing the control or its focus. */
+export function releaseHold(n:HTMLButtonElement,tip:string){
+  heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
+  if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
 /** A disabled button's reason is visible beside it and referenced by aria-describedby. */
 export function disabledWhy<T extends HTMLButtonElement>(b:T,why:string,more:Child[]=[],at?:HTMLElement):T{
@@ -1583,6 +1592,7 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   },delay);
 }
 let tooltipsInstalled=false;
+let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
@@ -1616,7 +1626,7 @@ export function enhanceTooltips(){
   // popover closed by a tap: SW3-C-16), so the last input must have been a key.
   let keyed=false;
   document.addEventListener('keydown',()=>{keyed=true;},true);document.addEventListener('pointerdown',()=>{keyed=false;},true);
-  document.addEventListener('focusin',e=>{const content=keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
+  document.addEventListener('focusin',e=>{const content=!returningFocus&&keyed&&e.target instanceof Element&&e.target.matches(':focus-visible')?hoverContent(e.target):null;if(content)showHover(content,true);else if(!interested())dropHoverCard();});
   document.addEventListener('focusout',e=>{if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;leave();});
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
@@ -1783,22 +1793,31 @@ function stackToasts(tray:Element){
     const r=bar.getBoundingClientRect();
     if(r.height&&r.top>innerHeight/2&&r.top<innerHeight)lift=Math.max(lift,innerHeight-r.top);
   }
-  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   // Any side panel open beside the page (the shared docked one or a page's own, such as Auto-schedule): the messages sit
-  // over the page column, never over the panel's controls. A phone's full-width sheet starts at the left edge: not beside.
+  // over the page column, never over the panel's controls. When a panel stacks below the page (narrow desktop), lift the
+  // tray above it so toasts never cover the open panel.
   let left=innerWidth;
   if(!inDialog)for(const p of document.querySelectorAll<HTMLElement>('.side-panel:not([hidden],.slot-covered)')){
-    const l=p.getBoundingClientRect().left;if(!p.closest('dialog')&&p.getClientRects().length&&l>innerWidth/3)left=Math.min(left,l);}
+    if(p.closest('dialog')||!p.getClientRects().length)continue;
+    const r=p.getBoundingClientRect();
+    if(r.left>innerWidth/3)left=Math.min(left,r.left);
+    else if(r.height&&r.top>80&&r.top<innerHeight)lift=Math.max(lift,Math.min(innerHeight-r.top,Math.max(0,innerHeight-120)));
+  }
+  (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
 }
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
+let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
   if(layoutWatch)return;let queued=false;
-  layoutWatch=new MutationObserver(()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
-    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;return;}stackToasts(tray);});});
-  // A page's own panel opens by losing its hidden attribute, not by being added.
-  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+    if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
+    stackToasts(tray);});};
+  layoutWatch=new MutationObserver(schedule);
+  // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
+  layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
+  layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
 }
 /** Ctrl/⌘ Z outside a text field undoes the newest change that offers Undo (its message's own button), as in any editor
  *  (owner decision OD-8); Ctrl/⌘ Shift Z and Ctrl Y redo (SW3-A-06): the newest message's Redo, else the page's Redo
@@ -2643,7 +2662,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}
+function focusBack(n:HTMLElement){dismissedHover=n;returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */
