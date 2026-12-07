@@ -249,3 +249,108 @@ def test_archived_rotas_name_who_archived_them(browser, live_server, h):
         expect(row).to_contain_text('Superseded by the new plan')
     finally:
         context.close()
+
+
+def test_direct_link_to_archived_draft_shows_read_only_state_without_drift_or_refused_requests(browser, live_server, h):
+    w = h.shift(h.workspace('Archived direct-link draft', '2026-10-04', '2026-10-11'), *at(4))['workspace']
+    w = h.command('coordinator', 'workspace.archive', {'reason': 'Replaced by updated draft'}, w['id'], w['revision'])['workspace']
+    assert w['archived_at'] is not None
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    requests = []
+    bad_responses = []
+
+    def on_request(req):
+        requests.append((req.method, req.url))
+
+    def on_response(res):
+        if res.status >= 400:
+            bad_responses.append((res.status, res.request.method, res.url))
+
+    try:
+        page.on('request', on_request)
+        page.on('response', on_response)
+        show(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        bar = page.locator('.planner-bar')
+        expect(bar.locator('.rota-status')).to_have_text('Archived')
+        archived_note = page.locator('.planner-main .notice.info').filter(has_text='Replaced by updated draft')
+        expect(archived_note).to_be_visible()
+        expect(archived_note).to_contain_text('Archived by you')
+        expect(archived_note).to_contain_text('Read-only until restored.')
+
+        expect(bar.locator('.baseline-drift')).to_have_count(0)
+        expect(page.locator('.read-failed')).to_have_count(0)
+        expect(bar.get_by_role('button', name='Submit for review…', exact=True)).to_have_count(0)
+        expect(bar.get_by_role('button', name=re.compile(r'^Undo\b'))).to_have_count(0)
+        expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
+        restore = bar.get_by_role('button', name='Restore', exact=True)
+        expect(restore).to_be_visible()
+
+        menu = rota_tools(page)
+        expect(menu.get_by_role('menuitem', name='Refresh draft baseline', exact=True)).to_have_count(0)
+        expect(menu.get_by_role('menuitem', name='Add recurring sessions', exact=True)).to_have_count(0)
+        expect(menu.get_by_role('menuitem', name='Fix list', exact=True)).to_have_count(0)
+        page.keyboard.press('Escape')
+
+        # Opening a session on an archived draft stays read-only with no draft mutation buttons.
+        page.locator('#schedule-view [data-session] button').first.click()
+        dock = page.get_by_role('region', name=re.compile(r'^\w+ \d+ \w+ · '))
+        expect(dock).to_be_visible()
+        expect(dock.get_by_role('button', name='Edit session', exact=True)).to_have_count(0)
+        expect(dock.get_by_role('button', name='Close session', exact=True)).to_have_count(0)
+        expect(dock.get_by_role('button', name='Prepare automatic cover', exact=True)).to_have_count(0)
+        page.keyboard.press('Escape')
+
+        assert not [u for _, u in requests if '/baseline/refresh-preview' in u], requests
+        assert not [u for method, u in requests if method == 'POST' and u.endswith('/api/commands')], requests
+        assert not bad_responses, bad_responses
+
+        restore.click()
+        expect(bar.locator('.rota-status')).to_have_text('Draft')
+        expect(bar.get_by_role('button', name='Submit for review…', exact=True)).to_be_visible()
+        expect(archived_note).to_have_count(0)
+        assert h.detail(w)['workspace']['archived_at'] is None
+    finally:
+        page.remove_listener('request', on_request)
+        page.remove_listener('response', on_response)
+        context.close()
+
+
+def test_direct_link_to_archived_draft_hides_restore_for_read_only_reader(browser, live_server, h):
+    w = h.shift(h.workspace('Read-only archived draft', '2026-10-04', '2026-10-11'), *at(4))['workspace']
+    w = h.command('coordinator', 'workspace.archive', {'reason': 'Superseded draft'}, w['id'], w['revision'])['workspace']
+    assert w['archived_at'] is not None
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    requests = []
+    bad_responses = []
+
+    def on_request(req):
+        requests.append((req.method, req.url))
+
+    def on_response(res):
+        if res.status >= 400:
+            bad_responses.append((res.status, res.request.method, res.url))
+
+    try:
+        page.on('request', on_request)
+        page.on('response', on_response)
+        show(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        bar = page.locator('.planner-bar')
+        expect(bar.locator('.rota-status')).to_have_text('Archived')
+        archived_note = page.locator('.planner-main .notice.info').filter(has_text='Superseded draft')
+        expect(archived_note).to_be_visible()
+        expect(archived_note).to_contain_text('Read-only.')
+        expect(archived_note).not_to_contain_text('Read-only until restored.')
+
+        expect(bar.get_by_role('button', name='Restore', exact=True)).to_have_count(0)
+        expect(bar.get_by_role('button', name='Submit for review…', exact=True)).to_have_count(0)
+        expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        expect(bar.locator('.baseline-drift')).to_have_count(0)
+        expect(page.locator('.read-failed')).to_have_count(0)
+
+        assert not [u for _, u in requests if '/baseline/refresh-preview' in u], requests
+        assert not [u for method, u in requests if method == 'POST' and u.endswith('/api/commands')], requests
+        assert not bad_responses, bad_responses
+    finally:
+        page.remove_listener('request', on_request)
+        page.remove_listener('response', on_response)
+        context.close()

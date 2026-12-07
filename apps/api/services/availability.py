@@ -920,15 +920,20 @@ def link_request_rota(db, actor, command):
     return {"record": leave_types.names(db, actor.department_id, [absence_report_record(row, actor, db)])[0], "message": "Rota link saved. Review and publication remain separate."}
 
 
+def request_read_scope(db, actor):
+    """Visibility of a request for both the list and receipt projections."""
+    if actor.permits("coordinator", "approver"):
+        return true()
+    from .training import change_person_scope, request_scope
+    own = change_person_scope([actor.person_id]) if actor.person_id and actor.permits("staff", "programme_lead") else false()
+    return or_(own, request_scope(db, actor)) if actor.permits("programme_lead") else own
+
+
 def list_requests(db, actor, status=None):
     require_role(actor, "staff", "coordinator", "approver", "programme_lead")
     query = select(m.RequestRecord, m.Workspace.status).outerjoin(m.Workspace, m.RequestRecord.workspace_id == m.Workspace.id).where(
-        m.RequestRecord.department_id == actor.department_id)
+        m.RequestRecord.department_id == actor.department_id, request_read_scope(db, actor))
     team = actor.permits("coordinator", "approver")
-    if not team:
-        from .training import change_person_scope, request_scope
-        own = change_person_scope([actor.person_id]) if actor.person_id else false()
-        query = query.where(or_(own, request_scope(db, actor)) if actor.permits("programme_lead") else own)
     if status:
         query = query.where(m.RequestRecord.status == status)
     result = []
@@ -1085,10 +1090,8 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
     if want("leave", "other"):
         R = m.RequestRecord
         kind = true() if not types or {"leave", "other"} <= types else (R.kind == "leave") if "leave" in types else (R.kind != "leave")
-        from .training import change_person_scope, request_scope
-        scope = ([change_person_scope([own])] if personal or not team else [])
-        if lead:
-            scope = [or_(request_scope(db, actor), change_person_scope([own]) if own else false())]
+        from .training import change_person_scope
+        scope = [change_person_scope([own]) if personal else request_read_scope(db, actor)]
         scope += ([change_person_scope([person_id])] if person_id else []) + (
             [change_person_scope(person_ids)] if person_ids else [])
         out["request"] = (select(R, R.start.label("at")).where(R.department_id == actor.department_id, kind,
@@ -1228,12 +1231,8 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
     item = record(row, exclude=() if include_private_reason and row.kind != 'absence_report' else ('private_reason',))
     item['decision_reason'] = request_decision_reason(actor, row)
     if row.kind == 'absence_report':
-        details = {key: value for key, value in (row.details or {}).items()
-                   if key not in {'reporter_category', 'note', 'document_reference'}}
         department = current_request_parent(db, m.Department, actor.department_id) if actor and db else None
-        wording = leave_wording(department, actor, row)
-        item['details'] = {**details, **{key: wording[key] for key in ('absence_reason', 'note', 'document_reference')
-                                         if key in wording}}
+        item['details'] = _absence_report_details(department, actor, row, row.details)
         item['absence_progress'] = ('waiting_for_approval' if row.status == 'submitted' else
             'finding_cover' if row.status == 'approved' else row.status)
     return item
@@ -1441,6 +1440,89 @@ def _pending_queries(db, actor, open_swap_ids=None):
             and_(S.status == "counteroffered", S.proposer_person_id == actor.person_id),
             and_(S.id.in_(open_swap_ids), swaps.unclaimed_open()))), S.id))
     return pending
+
+
+def _absence_report_details(department, actor, report, details):
+    wording = leave_wording(department, actor, report) if report is not None else {}
+    fields = {'absence_reason', 'note', 'document_reference'}
+    return {**{key: value for key, value in (details or {}).items() if key not in fields | {'reporter_category'}},
+            **{key: wording[key] for key in fields if key in wording}}
+
+
+def _is_receipt_report(record):
+    return isinstance(record, dict) and record.get('kind') == 'absence_report'
+
+
+def _receipt_report_id(record):
+    if _is_receipt_report(record) and isinstance(ident := record.get('id'), str):
+        return ident or None
+
+
+def _request_receipt_records(kind, reply):
+    if kind == 'request.decide_many' or kind == 'request.undo' and reply.get('batch_id'):
+        return [record for record in reply.get('records', []) if record.get('source') == 'request']
+    if kind in {'request.decide', 'request.undo'} and isinstance(reply.get('record'), dict):
+        return [reply['record']]
+    return []
+
+
+def _bulk_absence_targets(result):
+    # Receipt authorization checks the executed replies in items. Rows repeats that view,
+    # but supplies no authority of its own. Deltas need a matching report and row target.
+    items = result.get('items', [])
+    kinds = result.get('item_kinds')
+    request_deltas_possible = (not result.get('preview') if not kinds else
+        bool({'request.decide', 'request.decide_many', 'request.undo'} & set(kinds)))
+
+    def key(item):
+        return item.get('index'), item.get('target_id')
+
+    authorized = {}
+    for item in items:
+        ids = set()
+        for reply in item.get('results', []):
+            kind = (reply.get('authorization_command') or {}).get('kind')
+            ids.update(ident for record in _request_receipt_records(kind, reply)
+                       if (ident := _receipt_report_id(record)))
+        authorized[key(item)] = ids
+
+    for item in [*items, *result.get('rows', [])]:
+        bound = authorized.get(key(item), set())
+        for reply in item.get('results', []):
+            kind = (reply.get('authorization_command') or {}).get('kind')
+            records = {id(record) for record in _request_receipt_records(kind, reply)}
+            for node in [reply.get('record'), *reply.get('records', [])]:
+                if _is_receipt_report(node):
+                    ident = _receipt_report_id(node)
+                    yield ident if ident in bound and id(node) in records else None, node
+
+        record = item.get('record')
+        ident = _receipt_report_id(record)
+        target = ident if ident in bound and ident == item.get('target_id') else None
+        if _is_receipt_report(record):
+            yield target, record
+        for delta in (item.get('before'), item.get('after')):
+            if isinstance(delta, dict) and isinstance(details := delta.get('details'), dict):
+                if (_is_receipt_report(record) or {'absence_reason', 'reporter_category'} & details.keys()
+                        or request_deltas_possible and not record):
+                    yield target, delta
+
+
+def project_absence_receipt(db, actor, kind, result):
+    """Apply current request visibility and absence disclosure to results and deltas."""
+    targets = list(_bulk_absence_targets(result)) if kind == 'bulk.apply' else [
+        (_receipt_report_id(record), record) for record in _request_receipt_records(kind, result)
+        if _is_receipt_report(record)]
+    if not targets:
+        return
+    ids = {ident for ident, _ in targets if ident}
+    report = m.RequestRecord
+    reports = {row.id: row for row in db.scalars(select(report).where(report.department_id == actor.department_id,
+        report.id.in_(ids), report.kind == 'absence_report', request_read_scope(db, actor)))} if ids else {}
+    department = current_request_parent(db, m.Department, actor.department_id) if reports else None
+    for ident, node in targets:
+        node.pop('private_reason', None)
+        node['details'] = _absence_report_details(department, actor, reports.get(ident), node.get('details'))
 
 
 def _for_me_sources(sources, pending_queries):

@@ -64,6 +64,11 @@ def test_cheap_fingerprints_never_infers_currency_from_a_stale_hint(monkeypatch)
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
                                        confirm_catalogue_changes=True) == {workspace_id: changed_token}
 
+    workspace.base_publication_id = str(uuid4())
+    assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},
+                                       confirm_catalogue_changes=True) == {}
+    del workspace.base_publication_id
+
     hint['content_revision'] = 11
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching}) == {}
     assert snapshots.cheap_fingerprints(db, [workspace], checks={workspace_id: matching},

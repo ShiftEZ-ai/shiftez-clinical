@@ -2,9 +2,9 @@ import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
-import {helpButton,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
+import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {alive,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type Overlaps} from './schedule.js';
@@ -26,7 +26,7 @@ import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
-import {dateRange,dateList,lastDayIncluded,showDay} from './date_picker.js';
+import {dateRange,dateList,dayOf,lastDayIncluded,shiftDay,showDay} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
@@ -68,6 +68,18 @@ const defaultTimingMinutes=(timing:{start_time?:string;end_time?:string}|null|un
   const diff=end>start?end-start:end+1440-start;
   return Number.isFinite(diff)&&diff>0?diff:240;
 };
+/** Default local ISO start and end for a duty type's configured timing on `day` (next day when ending at 24:00 or crossing midnight). */
+export function defaultSessionTiming(day:string,timing:{start_time?:string;end_time?:string}|null|undefined):{start:string;end:string}|null{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!timing?.start_time||!timing?.end_time)return null;
+  const endDay=timing.end_time==='24:00'||timing.end_time<=timing.start_time?shiftDay(day,1):day;
+  return {start:`${day}T${timing.start_time}`,end:`${endDay}T${timing.end_time==='24:00'?'00:00':timing.end_time}`};
+}
+/** True when local ISO start and end match the duty type's configured timing on start's day. */
+export function matchesDefaultTiming(start:string,end:string,timing:{start_time?:string;end_time?:string}|null|undefined):boolean{
+  if(localDateTimeMs(start)===null||localDateTimeMs(end)===null)return false;
+  const range=defaultSessionTiming(start.slice(0,10),timing);
+  return Boolean(range&&start===range.start&&end===range.end);
+}
 /** When Session start moves to another day, shift Session end so the duty duration stays intact (falling back to the
  *  duty type's default duration when Session end was empty or not after the prior start). Same-day start-time edits
  *  leave Session end alone so extending or trimming a session's start keeps its end. */
@@ -277,7 +289,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     const start=field(notice?'First day shown':'Effective from','date',preset?.starts_on||row?.starts_on||today(ctx),{required:true});
     const end=field(notice?'Last day shown (optional)':kind==='mentorships'?'Last day (included, optional)':'Effective until (included)','date',preset?.ends_on||row?.ends_on||'');lastDayIncluded(end.input);
     const dates=dateRange('Dates',start,end);
-    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,notice?'Turn off to hide it from everyone without deleting it.':'Inactive records stay in history but cannot be chosen for new work.');
+    const active=check(notice?'Show this announcement':'Active for future use',preset?.active??(row?.configured_active??row?.active)!==false,notice?'Switch off to hide it from everyone while keeping it in history.':'Inactive records stay in history but cannot be chosen for new work.');
     const reason=field('Change reason','text','',{maxlength:500,placeholder:'Optional note, e.g. new clinic from October'});
     // Records that belong to one person (mentorship, programme membership, rotation) are created for many people at
     // once: pick them all, and one record is saved for each. Editing a saved record keeps its one person.
@@ -515,7 +527,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         // Extra cover: auto-schedule fills these sessions with overtime only; the second choice says what an unfilled place is.
         const extraCover=check('Extra cover: overtime only',d.extra_cover||false);
         const unfilled=select('If nobody volunteers',[{value:'open',label:'Leave it open'},{value:'gap',label:'Treat as a cover gap'}],d.extra_cover_unfilled||'open');
-        unfilled.wrap.querySelector('label')?.append(el('button',{type:'button',class:'link-button small','aria-label':'About If nobody volunteers','data-help':'','data-tip':'Leave it open: the place stays open and never blocks submitting or publishing. Treat as a cover gap: it blocks them like any other gap.'},icon('help')));
+        attachHelp(unfilled.wrap.querySelector('label'),helpButton('About If nobody volunteers','Leave it open: the place stays open and never blocks submitting or publishing. Treat as a cover gap: it blocks them like any other gap.','field-help'));
         unfilled.wrap.append(el('small',{class:'hint'},'Minimum-cover rules still apply either way.'));
         const extraCoverPart=part('Extra cover','Auto-schedule fills these sessions only with people allowed overtime on this duty, and marks them overtime. It gives nobody permission to work overtime; overtime offers and caps still decide who may.',extraCover.wrap,unfilled.wrap);
         const sessionUnits=field('Session units per duty','number',d.session_units??1,{step:'any',min:0,max:100,required:true});
@@ -733,35 +745,58 @@ export function draftContextForm(workspace:Row,done:()=>unknown){
   });
 }
 
+export type NewRotaPreset={name?:string;starts_on:string;ends_on:string;
+  /** Passive period read from the Schedule view: kept only when wholly ahead of today and every existing rota. */
+  fromView?:boolean};
+
+/** Default [starts_on, ends_on) (end exclusive) for a new rota. Shared by Home, the command palette and Schedule:
+ *  explicit presets (Home's month Start) and amendments keep their dates; a passive Schedule view period (`fromView`)
+ *  is kept only when wholly in the future and at or after the latest existing rota's end; otherwise the rota starts
+ *  where the latest rota ends (or the next department week start when nothing is planned ahead), keeping whole
+ *  calendar months or the latest rota's length. */
+export function defaultNewRotaDates(
+  previous:readonly Row[],
+  todayDay:string,
+  weekStart=6,
+  options?:{base?:Row;preset?:NewRotaPreset},
+):{starts_on:string;ends_on:string}{
+  if(options?.base?.starts_on&&options.base.ends_on)return {starts_on:String(options.base.starts_on),ends_on:String(options.base.ends_on)};
+  const dated=previous.filter(r=>Boolean(r.starts_on&&r.ends_on));
+  const latest=[...dated].sort((a,b)=>String(b.ends_on).localeCompare(String(a.ends_on)))[0];
+  const preset=options?.preset;
+  if(preset&&(!preset.fromView||(preset.starts_on>todayDay&&(!latest||preset.starts_on>=String(latest.ends_on))))){
+    return {starts_on:preset.starts_on,ends_on:preset.ends_on};
+  }
+  const days=latest?Math.round((Date.parse(String(latest.ends_on))-Date.parse(String(latest.starts_on)))/864e5):7;
+  // With nothing planned ahead, the next full week from the department's week start (S-32), not today mid-week.
+  const weekStartJs=(weekStart+1)%7;
+  const nextWeekStart=(d:string)=>{let x=d;while(new Date(x+'T12:00:00Z').getUTCDay()!==weekStartJs)x=addDays(x,1);return x;};
+  const starts_on=latest&&String(latest.ends_on)>todayDay?String(latest.ends_on):nextWeekStart(todayDay);
+  // After whole calendar months (1 Oct – 31 Oct) the next rota is the next whole month(s), not the same number of days.
+  const months=(a:string,b:string)=>a.slice(8)==='01'&&b.slice(8)==='01'?(+b.slice(0,4)-+a.slice(0,4))*12+(+b.slice(5,7)-+a.slice(5,7)):0;
+  const addMonths=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,10);};
+  const whole=latest&&starts_on===String(latest.ends_on)?months(String(latest.starts_on),String(latest.ends_on)):0;
+  return {starts_on,ends_on:whole?addMonths(starts_on,whole):addDays(starts_on,days)};
+}
+
 /** New draft (or, with `base`, an amendment of a published rota). `preset`: a name and dates to start from, as Home's
- *  "Start" for one month gives them (`ends_on` is the day after the last). */
-export async function workspaceForm(ctx:Context,base?:Row,preset?:{name:string;starts_on:string;ends_on:string}){
+ *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
+export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=list.workspaces;
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
-    // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone types one; a preset name stays.
-    // Only until someone types (suggested): the dialog opens with the focus in this field (focusFirst), so focus alone
-    // must not stop the name from following.
+    // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone enters one; a preset name stays.
+    // The dialog opens with focus in this field (focusFirst), so focus alone must not stop the name from following.
     const suggest=suggested(name.input,Boolean(base||preset?.name));
     // "1–31 Oct 2026" for [a, b) (end exclusive).
     const dates=(a:string,b:string)=>spanLabel(a+'T00:00:00Z',b+'T00:00:00Z','UTC');
     // People think in last days; the rota stores the day after (end exclusive).
-    const shift=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);};
-    // A new rota starts where the latest one ends (the next unplanned period, never in the past) and is as long as it.
-    const latest=[...previous].sort((a,b)=>String(b.ends_on).localeCompare(String(a.ends_on)))[0];
-    const days=latest?Math.round((Date.parse(latest.ends_on)-Date.parse(latest.starts_on))/864e5):7;
-    // With nothing planned ahead, the next full week from the department's week start (S-32), not today mid-week.
-    const weekStartJs=((ctx.me.organisation.week_start??6)+1)%7;
-    const nextWeekStart=(d:string)=>{let x=d;while(new Date(x+'T12:00:00Z').getUTCDay()!==weekStartJs)x=shift(x,1);return x;};
-    const first=base?.starts_on||preset?.starts_on||(latest&&latest.ends_on>today(ctx)?latest.ends_on:nextWeekStart(today(ctx)));
-    // After whole calendar months (1 Oct – 31 Oct) the next rota is the next whole month(s), not the same number of days.
-    const months=(a:string,b:string)=>a.slice(8)==='01'&&b.slice(8)==='01'?(+b.slice(0,4)-+a.slice(0,4))*12+(+b.slice(5,7)-+a.slice(5,7)):0;
-    const addMonths=(d:string,n:number)=>{const x=new Date(d+'T12:00:00Z');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,10);};
-    const whole=!preset&&latest&&first===latest.ends_on?months(latest.starts_on,latest.ends_on):0;
-    const start=field('First day','date',first,{required:true});
-    const end=field('Last day','date',shift(base?.ends_on||preset?.ends_on||(whole?addMonths(first,whole):shift(first,days)),-1),{required:true});
+    const shift=addDays;
+    const defaults=defaultNewRotaDates(previous,today(ctx),ctx.me.organisation.week_start??6,{base,preset});
+    const start=field('First day','date',defaults.starts_on,{required:true});
+    const end=field('Last day','date',shift(defaults.ends_on,-1),{required:true});
     if(base){start.input.disabled=true;end.input.disabled=true;}
     // Last day can be First day but not before it: the shared date range (dateRange) says so on Last day.
     const urgency=select('Review',[{value:'routine',label:'Routine review'},{value:'urgent',label:'Urgent (uses the urgent review route)'}],'routine');
@@ -957,35 +992,56 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
-    const start=field('Session start','datetime-local',base?moved(base.start):`${day}T08:00`,{required:true,step:60});
-    const end=field('Session end','datetime-local',base?moved(base.end):`${day}T12:00`,{required:true,step:60});
-    let customTiming=Boolean(base),lastStart=start.input.value;
+    const typeTiming=()=>lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;
+    const initialTimes=base?{start:moved(base.start),end:moved(base.end)}:defaultSessionTiming(day,typeTiming())||{start:`${day}T08:00`,end:`${day}T12:00`};
+    const start=field('Session start','datetime-local',initialTimes.start,{required:true,step:60});
+    const end=field('Session end','datetime-local',initialTimes.end,{required:true,step:60});
+    let customTiming=Boolean(base),lastStart=start.input.value,shiftingEnd=false;
+    const END_ORDER_MSG='The session must end after it starts.';
     // The end must come after the start: said on the field itself, as the browser shows any field error.
-    const order=()=>end.input.setCustomValidity(start.input.value&&end.input.value&&end.input.value<=start.input.value?'The session must end after it starts.':'');
-    // Moving Session start to another day shifts Session end so the duty duration stays intact.
-    start.input.addEventListener('change',()=>{
-      const now=start.input.value;
-      const shifted=shiftedSessionEnd(lastStart,now,end.input.value,defaultTimingMinutes(lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing));
-      if(localDateTimeMs(now)!==null)lastStart=now;
-      if(shifted&&shifted!==end.input.value){end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}
-    });
-    for(const input of [start.input,end.input]){input.addEventListener('input',()=>{customTiming=true;});input.addEventListener('change',order);input.addEventListener('input',order);}
+    const order=()=>{
+      if(start.input.value&&end.input.value&&end.input.value<=start.input.value)end.input.setCustomValidity(END_ORDER_MSG);
+      else if(end.input.validationMessage===END_ORDER_MSG)end.input.setCustomValidity('');
+      syncProblem(end.input);
+    };
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
     const useDefaultTiming=()=>{
-      const timing=lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;if(!timing)return false;
-      const day=start.input.value.slice(0,10)||ws.starts_on,next=new Date(day+'T00:00:00Z');
-      if(timing.end_time==='24:00'||timing.end_time<timing.start_time)next.setUTCDate(next.getUTCDate()+1);
-      start.input.value=day+'T'+timing.start_time;end.input.value=next.toISOString().slice(0,10)+'T'+(timing.end_time==='24:00'?'00:00':timing.end_time);
-      lastStart=start.input.value;
-      start.input.dispatchEvent(new Event('change'));end.input.dispatchEvent(new Event('change'));
+      const range=defaultSessionTiming(dayOf(start.input)||day,typeTiming());if(!range)return false;
+      shiftingEnd=true;
+      try{
+        start.input.value=range.start;end.input.value=range.end;
+        lastStart=start.input.value;
+        start.input.dispatchEvent(new Event('change',{bubbles:true}));end.input.dispatchEvent(new Event('change',{bubbles:true}));
+      }finally{shiftingEnd=false;}
       return true;
     };
     const timingButton=button('Use default timing',()=>{if(useDefaultTiming()){customTiming=false;syncTiming();}},'link-button');
     // The duty type's default timing is a quiet fact while the times follow it; "Use default timing" only once they differ.
     const timingFact=el('small',{class:'muted'},'Default timing applied'),timing=el('div',{class:'span-2 session-timing'},timingFact,timingButton);
-    function syncTiming(){const has=!!lookup(ctx,'assignment_types',typ.input.value)?.definition?.default_timing;timing.hidden=!has;timingFact.hidden=customTiming;timingButton.hidden=!customTiming;}
-    for(const input of [start.input,end.input])input.addEventListener('input',syncTiming);
+    function syncTiming(){
+      const t=typeTiming();
+      timing.hidden=!t;
+      const applied=Boolean(t&&matchesDefaultTiming(start.input.value,end.input.value,t));
+      timingFact.hidden=!applied;
+      timingButton.hidden=applied;
+    }
+    // Moving Session start to another day shifts Session end so the duty duration stays intact.
+    start.input.addEventListener('change',()=>{
+      const prevStart=lastStart,now=start.input.value;
+      const shifted=shiftedSessionEnd(prevStart,now,end.input.value,defaultTimingMinutes(typeTiming()));
+      if(localDateTimeMs(now)!==null)lastStart=now;
+      if(shifted&&shifted!==end.input.value){
+        shiftingEnd=true;
+        try{end.input.value=shifted;end.input.dispatchEvent(new Event('change',{bubbles:true}));}finally{shiftingEnd=false;}
+      }
+      if(!shiftingEnd&&localDateTimeMs(prevStart)!==null&&localDateTimeMs(now)!==null&&prevStart.slice(11)!==now.slice(11))customTiming=true;
+      syncTiming();
+    });
+    end.input.addEventListener('input',()=>{if(!shiftingEnd)customTiming=true;syncTiming();});
+    end.input.addEventListener('change',()=>{if(!shiftingEnd)customTiming=true;syncTiming();});
+    for(const input of [start.input,end.input]){input.addEventListener('change',order);input.addEventListener('input',order);}
+    start.input.addEventListener('input',syncTiming);
     typ.input.addEventListener('change',()=>{renderAttrs();if(!customTiming)useDefaultTiming();syncTiming();});renderAttrs();syncTiming();
     // Nothing to choose from yet (a new department): said under the field, with where it is set up.
     for(const [wrap,kind] of [[typ.wrap,'assignment_types'],[location.wrap,'locations']] as const){const missing=missingSetup(ctx,kind);if(missing)wrap.append(missing);}
@@ -1337,28 +1393,66 @@ async function allRequests(person:string):Promise<Row[]>{
   for(;;){const page=await get<Row>('/api/requests/all?'+new URLSearchParams({person_id:person,type:'leave,other',status:'waiting,approved',limit:'200',offset:String(out.length)}));
     const items=(page.items||[]) as Row[];out.push(...items);if(items.length<200||out.length>=(page.total??0))return out;}
 }
+/** Exclusive calendar day windows (at most `maxDays` each) covering a request interval for /api/calendar reads; null if
+ *  the span exceeds the read cap so callers never report an unchecked tail as free of duties. */
+export function calendarWindows(from:string,until:string,endsAtMidnight:boolean,maxDays=31):{start:string;end:string}[]|null{
+  const startDay=from.slice(0,10),rawEnd=until.slice(0,10);
+  const endDay=endsAtMidnight?rawEnd:addDays(rawEnd,1);
+  if(!startDay||!endDay||endDay<=startDay)return [];
+  const out:{start:string;end:string}[]=[];
+  for(let cur=startDay;cur<endDay;){
+    if(out.length>=20)return null;
+    const step=addDays(cur,maxDays);
+    const next=step<endDay?step:endDay;
+    out.push({start:cur,end:next});
+    cur=next;
+  }
+  return out;
+}
+/** Published duties of `personId` overlapping [start, end), deduplicated across calendar windows and ordered by start. */
+export function overlappingPublishedDuties(events:readonly Row[],personId:string,start:string,end:string):Row[]{
+  const lo=Date.parse(start),hi=Date.parse(end);
+  if(!(lo<hi))return [];
+  const seen=new Set<string>(),out:Row[]=[];
+  for(const e of events){
+    if(e.kind!=='duty'||e.person_id!==personId||e.cancelled)continue;
+    const a=Date.parse(String(e.start)),b=Date.parse(String(e.end));
+    if(!(a<hi&&b>lo))continue;
+    const key=JSON.stringify([e.source_id||'',e.id]);
+    if(seen.has(key))continue;
+    seen.add(key);out.push(e);
+  }
+  return out.sort((a,b)=>Date.parse(String(a.start))-Date.parse(String(b.start)));
+}
 /** Before a request is sent (R-05): the person's own duties and open requests its dates overlap, read again a moment
  *  after the dates change, and whether it is an exact copy of one already waiting or approved (Send then refuses it). */
 function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person:string;kind:string;leaveType:string|null},excluded?:string){
   const wrap=el('div',{class:'span-2 request-clash','aria-live':'polite'}),zone=ctx.me.organisation.timezone;
   let asked=0,timer=0,seen='';
   const look=async(x=read(),resolved?:Awaited<ReturnType<typeof resolveRequestInterval>>)=>{
+    if(!resolved&&!alive(wrap))return false;
     const fingerprint=JSON.stringify(x);
     if(!resolved&&fingerprint===seen)return false;
     seen=fingerprint;const turn=++asked;
     const range=x.person&&x.from&&x.until?(resolved??await resolveRequestInterval(x).catch(()=>null)):null;
-    if(!range||range.end<=range.start){if(turn===asked)wrap.replaceChildren();return false;}
-    const endDay=x.until.slice(0,10);
+    const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
+    if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
     const endsAtMidnight=atLocalMidnight(x.until,range.end);
-    const days={start:x.from.slice(0,10),end:endsAtMidnight?endDay:addDays(endDay,1)};
-    const [cal,reqs]=await Promise.all([get<Row>('/api/calendar?'+new URLSearchParams({...days,person_id:x.person})).catch(()=>null),
-      allRequests(x.person).catch(()=>null)]);
+    const windows=calendarWindows(x.from,x.until,endsAtMidnight);
+    const readCalendar=async():Promise<Row[]|null>=>{
+      if(!windows)return null;
+      if(!windows.length)return [];
+      const pages=await Promise.all(windows.map(days=>get<Row>('/api/calendar?'+new URLSearchParams({...days,person_id:x.person}))));
+      return pages.flatMap(p=>(p?.events||[]) as Row[]);
+    };
+    const [events,reqs]=await Promise.all([readCalendar().catch(()=>null),allRequests(x.person).catch(()=>null)]);
     // Request records and resolved times use the same UTC ISO format, including fractional seconds.
     const mine=(reqs||[]).filter(r=>r.id!==excluded&&(r.source==='request'||r.source==='availability'));
     const copy=mine.some(r=>r.source==='request'&&r.kind===x.kind&&(r.leave_type_id??null)===(x.leaveType||null)&&r.start===range.start&&r.end===range.end);
-    if(turn!==asked||!wrap.isConnected)return copy;
-    const over=(r:Row)=>r.start<range.end&&r.end>range.start;
-    const duties=((cal?.events||[]) as Row[]).filter(e=>e.kind==='duty'&&e.person_id===x.person&&!e.cancelled&&over(e));
+    if(turn!==asked||!alive(wrap))return copy;
+    if(!events)seen='';
+    const over=(r:Row)=>Date.parse(String(r.start))<hi&&Date.parse(String(r.end))>lo;
+    const duties=events?overlappingPublishedDuties(events,x.person,range.start,range.end):[];
     const others=mine.filter(over);
     const when=(r:Row)=>spanLabel(r.start,r.end,zone);
     // Filing for someone else (a coordinator): the notes name them, never "you".
@@ -1367,7 +1461,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     wrap.replaceChildren(...(copy?[note(own?'You already asked for exactly this, so it cannot be sent again.':`${name} already has exactly this request, so it cannot be sent again.`,'warning')]:[]),
       duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
           :`On these dates ${name} has ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, arrange cover.`,'warning')
-        :note(cal?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
+        :note(events?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
       ...(others.length&&!copy?[note(`${own?'You already have':name+' already has'} ${plural(others.length,'request')} on these dates: ${others.slice(0,3).map(r=>`${leaveTypeName(r)||'Request'} ${when(r)}`).join('; ')}.`,'info')]:[]));
     return copy;
   };

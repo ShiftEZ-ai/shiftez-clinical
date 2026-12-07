@@ -1472,3 +1472,287 @@ def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_serve
     finally:
         fail_second[0] = False
         context.close()
+
+
+def test_data_driven_week_and_month_paper_renderer_invariants(browser, live_server, h):
+    """Dedicated data-driven Week & Month paper renderer, tinted service blocks, vertical multi-session
+    stacking with dashed rule, ├/└ supervision trees, collision-aware paperLabels, footer-baseline key (omitting
+    redundant Week duty-type rows), unclipped names across Week/Month/People, and no repeated Month weekday bands."""
+    sup = h.configure('people', {'display_name': 'Dr. Keiko Al Cooper'})['record']['id']
+    tr1 = h.configure('people', {'display_name': 'Prof. Kopofiku Al Cooper'})['record']['id']
+    tr2 = h.configure('people', {'display_name': 'Dr. Nico Miller'})['record']['id']
+    long_p = h.configure('people', {'display_name': 'Dr. Fictional Saranoura Binqassimah'})['record']['id']
+    for i, pid in enumerate((sup, tr1, tr2, long_p)):
+        h.command('coordinator', 'membership.create', {'person_id': pid, 'starts_on': '2020-01-01',
+            'category_id': h.seed['trainee_category'] if i in (1, 2) else h.seed['category']})
+        h.command('credentialer', 'eligibility.create', {'person_id': pid, 'service_id': h.seed['services'][0],
+            'starts_on': '2020-01-01'})
+    h.command('credentialer', 'grant.create', {'person_id': sup, 'capability_id': h.seed['supervisor_capability'],
+        'starts_on': '2020-01-01', 'evidence': 'Synthetic supervision qualification'})
+    typ = h.configure('assignment_types', {'name': 'Fictional paper clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 2}}})['record']['id']
+    w = h.workspace('Fictional paper renderer rota', '2026-10-04', '2026-10-18')
+    # Two sessions on the same day (08:00 and 13:00) in the same service to exercise vertical stacking + dashed rule,
+    # plus a supervision team with 2 trainees (├ and └), plus an open session on another day.
+    s1_a, s1_b = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
+    s2_a, s2_b = '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00'
+    s3_a, s3_b = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    w = h.shift(w, s1_a, s1_b, typ=typ, people=[
+        {'person_id': sup, 'start': s1_a, 'end': s1_b, 'participation': 'supervisor', 'team_lead': True},
+        {'person_id': tr1, 'start': s1_a, 'end': s1_b, 'participation': 'trainee', 'supervisor_person_id': sup},
+        {'person_id': tr2, 'start': s1_a, 'end': s1_b, 'participation': 'trainee', 'supervisor_person_id': sup},
+    ])['workspace']
+    w = h.shift(w, s2_a, s2_b, typ=typ, people=[{'person_id': long_p, 'start': s2_a, 'end': s2_b}])['workspace']
+    w = h.shift(w, s3_a, s3_b, typ=typ, people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme='dark')
+    try:
+        # 1. Week export
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        wk = preview.locator('.export-page').first.evaluate('''p => {
+            const g = p.querySelector('.sp-grid.sp-week');
+            const foot = p.querySelector('.export-foot');
+            const key = p.querySelector('.export-foot .export-key .view-legend');
+            const num = p.querySelector('.export-foot .export-page-num');
+            const branches = [...p.querySelectorAll('.sp-team .sp-branch')].map(n => n.textContent);
+            const names = [...p.querySelectorAll('.export-body .pchip-name')].map(n => ({
+                text: n.textContent,
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            const keyKeys = key ? [...key.querySelectorAll('li[data-lg-entry]')].map(li => li.dataset.lgK || '') : [];
+            const kr = key?.getBoundingClientRect(), fr = foot?.getBoundingClientRect(), nr = num?.getBoundingClientRect();
+            return {
+                hasGrid: !!g,
+                inView: Number(g?.dataset.spSessionsInView),
+                rendered: Number(g?.dataset.spSessionsRendered),
+                colorScheme: getComputedStyle(p).colorScheme,
+                branches,
+                names,
+                hasLgMore: !!p.querySelector('.lg-more'),
+                keyFont: key ? parseFloat(getComputedStyle(key).fontSize) : 0,
+                keyKeys,
+                baselineAligned: !!(kr && fr && nr && Math.abs(kr.bottom - fr.bottom) <= 4 && Math.abs(nr.bottom - fr.bottom) <= 4),
+                pageNumRight: !!(nr && kr && nr.left >= kr.right - 1),
+            };
+        }''')
+        assert wk['hasGrid'] and wk['inView'] == 3 and wk['rendered'] == wk['inView'], wk
+        assert 'light' in wk['colorScheme'], wk
+        assert wk['branches'] == ['├', '└'], wk['branches']
+        assert not wk['hasLgMore'] and wk['keyFont'] >= 9 and wk['baselineAligned'] and wk['pageNumRight'], wk
+        assert not any(k == 'today' or k.startswith('t:') or k.startswith('c:t:') for k in wk['keyKeys']), wk['keyKeys']
+        shown_wk = [n['text'] for n in wk['names']]
+        assert all(not t.startswith(('Dr.', 'Prof.')) for t in shown_wk), shown_wk
+        assert 'Keiko Al Cooper' in shown_wk and 'Kopofiku Al Cooper' in shown_wk and 'Nico Miller' in shown_wk, shown_wk
+        assert all(not n['ellipsis'] and not n['clipped'] for n in wk['names']), wk['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+
+        # 2. Month export
+        navigate(page, f"schedule/month/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        mo = preview.locator('.export-page').first.evaluate('''p => {
+            const g = p.querySelector('.sp-grid.sp-month');
+            const blocks = [...p.querySelectorAll('.sp-month .sp-block')];
+            const stacked = blocks.find(b => b.querySelectorAll('.sp-session').length === 2);
+            const sessions = stacked ? [...stacked.querySelectorAll('.sp-session')] : [];
+            const r0 = sessions[0]?.getBoundingClientRect(), r1 = sessions[1]?.getBoundingClientRect();
+            const names = [...p.querySelectorAll('.export-body .pchip-name')].map(n => ({
+                text: n.textContent,
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            return {
+                hasGrid: !!g,
+                inView: Number(g?.dataset.spSessionsInView),
+                rendered: Number(g?.dataset.spSessionsRendered),
+                moWkCount: p.querySelectorAll('.mo-wk').length,
+                headCount: p.querySelectorAll('.wk-head').length,
+                blockCount: blocks.length,
+                pillCount: p.querySelectorAll('.sp-month .sp-block-head .sp-pill').length,
+                stackedVertically: !!(r0 && r1 && r1.top >= r0.bottom - 1),
+                dashedRule: sessions[1] ? getComputedStyle(sessions[1]).borderTopStyle : '',
+                branches: [...p.querySelectorAll('.sp-team .sp-branch')].map(n => n.textContent),
+                names,
+            };
+        }''')
+        assert mo['hasGrid'] and mo['inView'] == 3 and mo['rendered'] == mo['inView'], mo
+        assert mo['moWkCount'] == 0 and mo['headCount'] == 1, mo
+        assert mo['blockCount'] >= 2 and mo['pillCount'] == mo['blockCount'], mo
+        assert mo['stackedVertically'] and mo['dashedRule'] == 'dashed', mo
+        assert mo['branches'] == ['├', '└'], mo['branches']
+        shown_mo = [n['text'] for n in mo['names']]
+        # Colliding K. Al Coopers expand to distinguishing bare names; non-colliding Dr. Nico Miller stays compact without Dr.
+        assert 'Keiko Al Cooper' in shown_mo and 'Kopofiku Al Cooper' in shown_mo and 'N. Miller' in shown_mo, shown_mo
+        assert all(not t.startswith(('Dr.', 'Prof.')) for t in shown_mo), shown_mo
+        assert all(not n['ellipsis'] and not n['clipped'] for n in mo['names']), mo['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+
+        # 3. People × Days export
+        navigate(page, f"schedule/people/2026-10-04?edit={w['id']}"); settled(page)
+        dialog, preview = open_export(page)
+        ppl = preview.locator('.export-page').first.evaluate('''p => {
+            const names = [...p.querySelectorAll('.export-body .pg-name strong')].map(n => ({
+                text: n.textContent.trim(),
+                ellipsis: getComputedStyle(n).textOverflow === 'ellipsis',
+                clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1,
+            }));
+            const chip = p.querySelector('.export-body .pg-cell .pg-chip');
+            const cs = chip ? getComputedStyle(chip) : null;
+            return {
+                colorScheme: getComputedStyle(p).colorScheme,
+                names,
+                chipFlow: cs ? [cs.flexDirection, cs.flexWrap] : null,
+            };
+        }''')
+        assert 'light' in ppl['colorScheme'], ppl
+        assert ppl['chipFlow'] == ['row', 'wrap'], ppl
+        assert any('Saranoura Binqassimah' in n['text'] for n in ppl['names']), ppl['names']
+        assert all(not n['text'].startswith(('Dr.', 'Prof.')) for n in ppl['names']), ppl['names']
+        assert all(not n['ellipsis'] and not n['clipped'] for n in ppl['names']), ppl['names']
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+
+
+def test_footer_baseline_key_filters_per_page_and_keeps_marks_attached(browser, live_server, h):
+    """Per-page key filtering includes only symbols rendered on each sheet, marks modes (Icons/Letters/Off)
+    work cleanly, and the last word of a name never orphans its marks or first tag onto a separate line."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/week'); settled(page)
+        res = page.evaluate('''async () => {
+            const {pagesOf} = await window.importBundle('schedule_export.js');
+            const {renderSchedulePrint} = await window.importBundle('schedule_print.js');
+            const {STANDARD} = await window.importBundle('print_presets.js');
+            const props = [
+                {key: 'label', on: true}, {key: 'time', on: true}, {key: 'lead', on: true, form: 'chip'},
+                {key: 'overtime', on: true, form: 'chip'}, {key: 'supervisor', on: true, form: 'tree'},
+                {key: 'open', on: true, form: 'chip'}, {key: 'tags', on: true, form: 'chip'},
+            ];
+            const people = {
+                p1: {id: 'p1', display_name: 'Dr. Keiko Al Cooper', tags: [{id: 't1', name: 'Fictional tag', colour: 'slate'}]},
+                p2: {id: 'p2', display_name: 'Dr. Kopofiku Al Cooper'},
+                p3: {id: 'p3', display_name: 'Dr. Fictional Longname Person'},
+            };
+            const base = {
+                mode: 'week', days: ['2026-10-05'], week_start: 0, weekend_days: [4, 5], timezone: 'UTC',
+                people, label: {parts: ['full']}, group_by: 'service', then_by: 'none', sort_by: 'time',
+                colour_by: 'type', properties: props, staffing: false, checked: true, checks: true, show_pairs: true,
+            };
+            const s1 = {
+                id: 's1', day: '2026-10-05', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z',
+                time: '08:00–12:00', hours: '4 h', type_id: 'dt1', type_name: 'Clinic A', type_code: 'CA',
+                service_ids: ['sv1'], service_name: 'Service Alpha', location_id: 'loc1', location_name: 'Room 1',
+                colour: 'teal', colour_key: {key: 'c:t:dt1', label: 'Clinic A', colour: 'teal'},
+                participants: [
+                    {id: 'a1', person_id: 'p1', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z', participation: 'supervisor', team_lead: true},
+                    {id: 'a2', person_id: 'p2', start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z', participation: 'trainee', supervisor_person_id: 'p1'},
+                ],
+            };
+            const s2 = {
+                id: 's2', day: '2026-10-05', start: '2026-10-05T13:00:00Z', end: '2026-10-05T17:00:00Z',
+                time: '13:00–17:00', hours: '4 h', type_id: 'dt2', type_name: 'Clinic B', type_code: 'CB',
+                service_ids: ['sv2'], service_name: 'Service Beta', location_id: 'loc1', location_name: 'Room 1',
+                colour: 'sky', colour_key: {key: 'c:t:dt2', label: 'Clinic B', colour: 'sky'},
+                participants: [
+                    {id: 'a3', person_id: 'p3', start: '2026-10-05T13:00:00Z', end: '2026-10-05T17:00:00Z', overtime: true},
+                ],
+                open_places: 1,
+            };
+            const {doc} = pagesOf([{
+                title: 'Week', period: '5 Oct 2026', department: 'Department', status: 'Published', draft: false,
+                by: 'Coordinator', filters: [], view: document.createElement('div'),
+                data: {...base, sessions: [s1, s2], marks: 'icons'},
+            }], {...STANDARD, page_break: 'group'});
+            document.body.append(doc);
+            try {
+                const pages = [...doc.querySelectorAll('.export-page')];
+                const perPage = pages.map(p => ({
+                    pageNum: p.querySelector('.export-page-num')?.textContent,
+                    keys: [...p.querySelectorAll('.export-foot .export-key li[data-lg-entry]')].map(li => li.dataset.lgK),
+                    text: p.querySelector('.export-foot .export-key')?.textContent || '',
+                }));
+                // Check non-breaking attachment of last word + mark + first tag inside a tight day cell (~110px).
+                const wrapBox = document.createElement('div');
+                wrapBox.className = 'export-sheet export-body';
+                wrapBox.style.cssText = 'position:fixed;left:0;top:0;width:270px;';
+                const longP1 = {...people.p1, display_name: 'Dr. Fictional Longname Cooper'};
+                const built = renderSchedulePrint({...base, people: {...people, p1: longP1}, sessions: [s1], marks: 'icons'});
+                built.root.querySelector('.sp-week').style.setProperty('--wk-col', '105px');
+                wrapBox.append(built.root);
+                document.body.append(wrapBox);
+                const chip = wrapBox.querySelector('.sp-pchip[data-person="p1"]');
+                const nameNode = chip.querySelector('.pchip-name').firstChild;
+                const fullText = nameNode.textContent;
+                const firstEnd = fullText.indexOf(' ');
+                const lastStart = fullText.lastIndexOf(' ') + 1;
+                const rFirst = document.createRange();
+                rFirst.setStart(nameNode, 0);
+                rFirst.setEnd(nameNode, firstEnd);
+                const rWord = document.createRange();
+                rWord.setStart(nameNode, lastStart);
+                rWord.setEnd(nameNode, fullText.length);
+                const firstRect = rFirst.getBoundingClientRect();
+                const wordRect = rWord.getBoundingClientRect();
+                const markRect = chip.querySelector('.mi').getBoundingClientRect();
+                const tagRect = chip.querySelector('.sp-tag-first .tag-chip').getBoundingClientRect();
+                wrapBox.remove();
+                // Verify Letters and Off mark modes too.
+                const letters = renderSchedulePrint({...base, sessions: [s1], marks: 'letters'}).root;
+                const off = renderSchedulePrint({...base, sessions: [s1], marks: 'off'}).root;
+                return {
+                    count: pages.length,
+                    perPage,
+                    wrapped: wordRect.top > firstRect.top + 4,
+                    markAttached: Math.abs(markRect.top - wordRect.top) <= 6,
+                    tagAttached: Math.abs(tagRect.top - wordRect.top) <= 6,
+                    lettersCount: letters.querySelectorAll('.ml').length,
+                    offCount: off.querySelectorAll('.mi,.ml').length,
+                };
+            } finally {
+                doc.remove();
+            }
+        }''')
+        assert res['count'] == 2, res
+        assert res['perPage'][0]['pageNum'] == 'Page 1 of 2'
+        assert res['perPage'][1]['pageNum'] == 'Page 2 of 2'
+        assert 'team' in res['perPage'][0]['keys'] and 'mark:lead' in res['perPage'][0]['keys'], res['perPage']
+        assert 'open' not in res['perPage'][0]['keys'] and 'mark:ot' not in res['perPage'][0]['keys'], res['perPage']
+        assert 'open' in res['perPage'][1]['keys'] and 'mark:ot' in res['perPage'][1]['keys'], res['perPage']
+        assert 'team' not in res['perPage'][1]['keys'] and 'mark:lead' not in res['perPage'][1]['keys'], res['perPage']
+        assert res['wrapped'] and res['markAttached'] and res['tagAttached'], res
+        assert res['lettersCount'] >= 1 and res['offCount'] == 0, res
+    finally:
+        context.close()
+
+
+def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        dialog, preview = open_export(page)
+        # Full month in People × Days is >2,000 px wide at zoom=1 and must scale down sharply under Fit width.
+        dialog.get_by_label('Range', exact=True).select_option('month')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        status = dialog.get_by_role('status')
+        for scale in ('fit_width', 'fit_page'):
+            dialog.get_by_label('Scale', exact=True).select_option(scale)
+            for orientation in ('landscape', 'portrait'):
+                dialog.get_by_label('Orientation', exact=True).select_option(orientation)
+                expect(status).to_contain_text(f'A4 {orientation}')
+                expect(status).not_to_contain_text('choose Fit width')
+                expect(status).not_to_contain_text('wider than the page')
+        # Actual size on A4 portrait genuinely overflows and rightly advises Fit width; returning to Fit width clears it.
+        dialog.get_by_label('Scale', exact=True).select_option('actual')
+        expect(status).to_contain_text('wider than the page: choose Fit width')
+        dialog.get_by_label('Scale', exact=True).select_option('fit_width')
+        expect(status).not_to_contain_text('wider than the page')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()

@@ -287,11 +287,11 @@ class SolverControl:
         wall_limit = getattr(parameters, 'max_time_in_seconds', float('inf'))
         deterministic_limit = getattr(parameters, 'max_deterministic_time', float('inf'))
         managed = self.search_budget is not None and isinstance(tier, int)
+        extend_slice = not managed or self.extend_search_slice
         clock = (lambda: self.search_spent) if managed else time.monotonic
         initial_budget = self.search_budget
         self.last_search_budget = initial_budget if managed else None
         started = clock()
-        extend_slice = self.extend_search_slice
         status = self._solve_once(solver, model, tier, extend_slice=extend_slice)
         if status != cp_model.INFEASIBLE or not parameters.cp_model_presolve:
             return status
@@ -313,7 +313,7 @@ class SolverControl:
         deterministic_remaining = deterministic_limit - self.last_solve_deterministic_time
         if remaining <= 0 or deterministic_remaining <= 0:
             return cp_model.UNKNOWN
-        if managed:
+        if managed and extend_slice:
             self.last_search_budget = self.search_budget
         presolve = parameters.cp_model_presolve
         try:

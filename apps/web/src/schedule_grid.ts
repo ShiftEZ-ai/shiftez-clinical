@@ -6,7 +6,7 @@ import {el,legend,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
-import {addDays,isClosed,isWeekend} from './planner_logic.js';
+import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
 import {distinctNames,fullNameOf} from './person_label.js';
@@ -50,7 +50,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),clock=(iso:string)=>toLocal(iso,zone).slice(11,16),inRange=new Set(days);
   const today=toLocal(new Date().toISOString(),zone).slice(0,10),counts=axes.cells==='counts';
   const broken=new Set(((data.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
-  const short=(s:Row)=>{const c=cover.get(s.id);return !!c&&c.available<c.required;};
+  const short=(s:Row)=>{const c=cover.get(s.id);return !!c&&(c.open>0||c.available<c.required);};
   // A group or Then by naming the rows' or columns' dimension (an older view) is left out.
   const group=axes.group!=='none'&&axes.group!==axes.rows&&axes.group!==axes.columns?axes.group:null;
   const sub=group&&axes.subgroup!=='none'&&![axes.rows,axes.columns,group].includes(axes.subgroup)?axes.subgroup:null;
@@ -92,7 +92,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   }
   const hoursOf=(u:Unit)=>{const p=(u.s.participants as Row[]).find(x=>x.person_id===u.pid);return (Date.parse(p?.end||u.s.end)-Date.parse(p?.start||u.s.start))/36e5;};
   const sessionsOf=(list:Unit[])=>[...new Set(list.map(u=>u.s))];
-  const fill=(list:Row[])=>({need:list.reduce((a,s)=>a+(cover.get(s.id)?.required||0),0),have:list.reduce((a,s)=>{const c=cover.get(s.id);return a+(c?Math.min(c.required,c.available):0);},0)});
+  const fill=(list:Row[])=>staffingTally(list.map(s=>cover.get(s.id)),list.length);
   // A count of places the live auto-schedule view keeps up to date: the sessions it adds up.
   const tally=(n:HTMLElement,own:Row[])=>{if(own.length){n.dataset.count='';n.dataset.sessions=own.map(s=>s.id).join(' ');}return n;};
   const rowsWord=dimOf(axes.rows),dimWord=(k:Dim)=>dimOf(k).label;
@@ -110,7 +110,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   scheduleWidths(grid,{row:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-name'),col:grid.querySelector<HTMLElement>(':scope>.pg-head>.pg-day'),colKey:time?'date':'cell'});
   // A count cell is the drawn mark of what it counts (dom.ts legend `mark`).
   const counted=(n:HTMLElement)=>byPerson?key.mark(n,'duties',el('b',{class:'lg-mark','aria-hidden':'true'},'2'),'Duties',0)
-    :checked?key.mark(n,'fill',el('b',{class:'tl-short lg-mark lg-sample','aria-hidden':'true'},'e.g. 2/3'),'Places filled / needed (example; red when short)',0)
+    :checked?key.mark(n,'fill',el('b',{class:'tl-short lg-mark lg-sample','aria-hidden':'true'},'e.g. 2/3'),'Places filled / needed (example; red when short, blue when overfilled)',0)
     :key.mark(n,'sessions',el('b',{class:'lg-mark','aria-hidden':'true'},'3'),'Sessions (places once the rota is checked)',0);
   // Every chip and "+N" opens through one listener on the grid (no listener per cell at department scale).
   const sessions=new Map(shown.map(s=>[String(s.id),s])),more=new WeakMap<HTMLElement,{units:Unit[];title:string}>();
@@ -159,8 +159,10 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(byPerson){node.setAttribute('aria-label',`${label}: ${plural(list.length,'duty','duties')}`);node.textContent=String(list.length);return node;}
       const own=sessionsOf(list);
       if(!checked){node.setAttribute('aria-label',`${label}: ${plural(own.length,'session')}`);node.textContent=String(own.length);return node;}
-      const {need,have}=fill(own);if(have<need)node.classList.add('short');tally(node,own);
-      node.setAttribute('aria-label',`${label}: ${have} of ${need} places filled`);node.textContent=`${have}/${need}`;return node;
+      const t=fill(own),isShort=t.short,isOver=!isShort&&t.over;
+      if(isShort)node.classList.add('short');else if(isOver)node.classList.add('over');
+      tally(node,own);
+      node.setAttribute('aria-label',`${label}: ${staffingWords(t,', ')}`);node.textContent=`${t.have}/${t.need}`;return node;
     }
     const sorted=[...list].sort((a,b)=>String(a.s.start).localeCompare(String(b.s.start)));
     // Stacked chips, one per thing they say with its count ("2×M"); a repeated one opens the list. Past two, "+N".
@@ -184,9 +186,10 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const coverLine=(list:Unit[])=>{
     const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));by.set(k,[...(by.get(k)||[]),s]);}
     return el('div',{class:'pg-row tl-cover',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('small',{},checked?'Staffed / needed':'Sessions')),
-      ...columns.map(b=>{const own=by.get(b.key)||[],{need,have}=fill(own),isShort=checked&&have<need;
-        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?`${have} of ${need} places filled`:plural(own.length,'session')}`},!own.length?'':checked?`${have}/${need}`:String(own.length)),b),checked?own:[]);
-        return isShort?key.mark(n,'short',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Short of staff',2):n;}),
+      ...columns.map(b=>{const own=by.get(b.key)||[],t=fill(own),isShort=checked&&t.short,isOver=checked&&!t.short&&t.over;
+        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?staffingWords(t,', '):plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
+        return isShort?key.mark(n,'short',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Short of staff',2)
+          :isOver?key.mark(n,'over',el('b',{class:'tl-over lg-mark','aria-hidden':'true'},'4/2'),'Overfilled',2):n;}),
       el('div',{class:'pg-hours',role:'gridcell'}));};
   const total=(line:Line)=>{
     if(lastHead==='Hours')return `${Math.round(line.units.reduce((a,u)=>a+hoursOf(u),0))} h`;
@@ -208,10 +211,12 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const rowAt=new Map<string,HTMLElement>();
   const lineRow=(line:Line,id:string)=>{
     const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u))by.set(k,[...(by.get(k)||[]),u]);
-    const last=el('div',{class:'pg-hours',role:'gridcell'},total(line));
+    const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(line.units):null;
+    const sum=own?fill(own):null;
+    const last=el('div',{class:'pg-hours'+(sum?.short?' short':sum&&!sum.short&&sum.over?' over':''),role:'gridcell'},total(line));
     if(lastHead==='Hours')last.dataset.hours=String(line.units.reduce((a,u)=>a+hoursOf(u),0));
     else if(byPerson)last.dataset.duties=String(line.units.length);
-    else if(checked)tally(last,sessionsOf(line.units));
+    else if(own)tally(last,own);
     const row=el('div',{class:'pg-row',role:'row','data-group':id,...(line.pid?{'data-row-person':line.pid}:{})},el('div',{class:'pg-name'+(line.colour?' duty-'+line.colour:''),role:'rowheader',...(line.colour?{'data-lg-self':true}:{})},el('strong',{class:'truncate',title:line.pid?fullNameOf(people.get(line.pid)):line.name},line.name)),
       ...columns.map(b=>cell(by.get(b.key)||[],`${line.name}, ${b.label}`,b,line.pid)),last);
     rowAt.set(id+'\n'+line.key,row);return row;};

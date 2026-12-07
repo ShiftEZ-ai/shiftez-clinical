@@ -1,7 +1,7 @@
 import {type Legend,tagChip,rankColour,colourOf,legend,el,icon,popover,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note} from './dom.js';
 import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
-import {fullNameOf,distinctNames,withoutContact} from './person_label.js';
+import {fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
 import {addDays,isWeekend,LAYER_DEFAULTS} from './planner_logic.js';
 import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs} from './planner_week.js';
@@ -209,8 +209,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // A duty's supervisor line is their name only (the label without contact parts); clashes are read in that label for
     // the rows too, so the row and the line expand alike, and the row keeps the whole label.
     const leads=weekView.forPrint&&pairs?people.flatMap(x=>(byPerson.get(x.id)||[]).map(d=>leadOf(d.shift,d.p))):[];
-    const all=[...people,...leads],bare=withoutContact(),leadName=distinctNames(all,bare);
-    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=distinctNames(all,undefined,leads.length?bare:undefined);
+    const nameFn=weekView.forPrint?paperLabels:distinctNames;
+    const all=[...people,...leads],bare=withoutContact(),leadName=nameFn(all,bare);
+    const hours=new Map(people.map(p=>[p.id,hoursOf(p.id)])),named=nameFn(all,undefined,leads.length?bare:undefined);
     people.sort((a,b)=>state.sort==='name'?fullNameOf(a).localeCompare(fullNameOf(b)):state.sort==='name-desc'?fullNameOf(b).localeCompare(fullNameOf(a)):state.sort==='hours-asc'?hours.get(a.id)!-hours.get(b.id)!:hours.get(b.id)!-hours.get(a.id)!);
     const groups=new Map<string,Row[]>(),groupName=new Map<string,string>();
     // Supervision teams (CA-03) come from each assignment's recorded supervisor on that same session (planner_teams.ts

@@ -4,11 +4,12 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from apps.api import models as m
-from apps.api.auth import require_role
+from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import workspace_shifts, project_series_shifts
 from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
+from packages.domain.overlap import MAX_DUTY_DURATION
 from packages.domain.time import aware, overlaps
 from packages.domain.recurrence import inactive
 from .common import scoped, local_date_span
@@ -50,6 +51,12 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         ids &= {r.person_id for r in programme_members if r.programme_id == programme_id}
     if person_id:
         ids &= {person_id}
+        # Own schedule (and team single-person reads) still show published duties when no active rank covers [start, end).
+        if (person_id not in ids and not category_id and not programme_id
+                and (person_id == actor.person_id or (team and not restricted))
+                and db.scalar(select(m.Person.id).where(m.Person.id == person_id,
+                                                        department_person(actor.organisation_id, actor.department_id)))):
+            ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
     people = [{"id": p.id, "display_name": p.display_name} for p in db.scalars(select(m.Person).where(m.Person.id.in_(ids)).order_by(m.Person.display_name, m.Person.id))]
     events, sessions = [], []
@@ -65,8 +72,10 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
 
     draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
     # Each rota on the days it is in force, read for this window only (Shift rows, not snapshots: design §9); one being
-    # replaced from the shown draft's first day ends there.
-    pubs = [p for p in current_publications(db, [actor.department_id], start, end, light=True)
+    # replaced from the shown draft's first day ends there. Admission widens by MAX_DUTY_DURATION from lo alone so
+    # overnight duties starting in a prior publication and ending inside [lo, hi) are included without overflowing date.max.
+    pub_start = (aware(lo) - MAX_DUTY_DURATION).astimezone(ZoneInfo(org.timezone)).date() if start > date.min + timedelta(days=3) else start
+    pubs = [p for p in current_publications(db, [actor.department_id], pub_start, end, light=True)
             if not draft or p.id != draft.base_publication_id and p.workspace_id != draft.id]
     window = published_shifts(db, pubs, org.timezone, start, end,
                               {draft.replaces_publication_id: draft.starts_on} if draft and draft.replaces_publication_id else None,

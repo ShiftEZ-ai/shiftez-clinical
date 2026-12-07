@@ -15,6 +15,7 @@ import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table
 import {PRINT_IMAGE_DPI,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
+import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -34,6 +35,8 @@ export interface ExportSource{
   /** Each group (People × Days, drawn with `groups`): who is in each group over the whole range, and blocking leave by
    *  person and day (absent: this role cannot read leave). */
   group?:ExportGroups;away?:Map<string,Set<string>>;leavePartial?:boolean;
+  /** Structured Week/Month schedule data for the dedicated data-driven paper renderer (schedule_print.ts). */
+  data?:PrintData;
 }
 /** What the Schedule offers the dialog: the view on screen, its saved views, and drawing another view or range. */
 export interface ExportHost{
@@ -136,13 +139,36 @@ function cleanCopy(view:HTMLElement,s:Print,prune=false):HTMLElement{
     // Nothing to show: said in words, once (pagesOf keeps such a page only when every page would be one).
     if(empty||[...copy.querySelectorAll('.wk-grid')].some(g=>!g.querySelector(':scope>.wk-row:not(.wk-head,.mo-wk)')))copy.dataset.exportEmpty='';
   }
-  // Paper has no today: its stamp goes with the accent, so the copied key lists only the marks the copy draws (the
-  // stamps, dom.ts legend `mark`, are copied with the marks; an entry whose marks were cleaned out above goes too).
+  // Paper has no today or screen "+N" overflow: drop them so the key lists only the marks the copy draws.
   copy.querySelectorAll('[data-lg*=":today"]').forEach(n=>{const v=n.getAttribute('data-lg')!.split(' ').filter(x=>!x.endsWith(':today')).join(' ');if(v)n.setAttribute('data-lg',v);else n.removeAttribute('data-lg');});
   copy.querySelectorAll<HTMLElement>('.view-legend').forEach(k=>{
+    k.querySelectorAll('.lg-more').forEach(n=>n.remove());
+    k.querySelectorAll<HTMLElement>('li[data-lg-entry][hidden]').forEach(li=>{li.hidden=false;});
     k.querySelectorAll<HTMLElement>('li[data-lg-entry]').forEach(li=>{if(!copy.querySelector(`[data-lg~="${CSS.escape(li.dataset.lgEntry!)}"]`))li.remove();});
     if(!k.querySelector('li[data-lg-entry]'))k.hidden=true;});
   return copy;
+}
+
+/** One page's compact key: dynamically filtered to symbols actually rendered inside `pageBody` (dropping screen-only
+ *  markers like Today, screen "+N" legend overflow, and optional redundant duty-type entries in Week views). */
+export function pageKey(legends:readonly HTMLElement[],pageBody:HTMLElement,dropDutyTypes=false):HTMLElement|null{
+  const present=new Set<string>();
+  for(const n of pageBody.querySelectorAll('[data-lg]')){
+    for(const tok of (n.getAttribute('data-lg')||'').split(' '))if(tok)present.add(tok);
+  }
+  const filtered:HTMLElement[]=[];
+  for(const src of legends){
+    const clone=src.cloneNode(true) as HTMLElement;
+    clone.hidden=false;
+    clone.querySelectorAll('.lg-more').forEach(n=>n.remove());
+    for(const li of clone.querySelectorAll<HTMLElement>('li[data-lg-entry]')){
+      li.hidden=false;
+      const entry=li.dataset.lgEntry||'',k=li.dataset.lgK||entry.slice(entry.indexOf(':')+1);
+      if(k==='today'||(dropDutyTypes&&(k.startsWith('t:')||k.startsWith('c:t:')))||!present.has(entry))li.remove();
+    }
+    if(clone.querySelector('li[data-lg-entry]'))filtered.push(clone);
+  }
+  return filtered.length?el('div',{class:'export-key'},...filtered):null;
 }
 
 // ---- Pages ----
@@ -311,9 +337,20 @@ function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTM
   const t=TEXT[s.text_size];
   if(s.scale==='actual')return t;
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
+  // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
   const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
-  const z=t*(box.width/t)/Math.max(box.width/t,at(box.width/t).scrollWidth);
-  return s.scale==='fit_page'?fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height):z;
+  const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
+  const z=fitW(t);
+  if(s.scale!=='fit_page')return z;
+  const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
+  return h<z?fitW(h):h;
+}
+/** Summary notes for pages wider or taller than the paper: never advises Fit width when a fit mode is active. */
+export function exportNotes(s:Pick<Print,'scale'|'orientation'>,clipped:boolean,tall:number):string{
+  const wide=!clipped?'':s.scale==='fit_width'||s.scale==='fit_page'
+    ?(s.orientation==='portrait'?' · wider than the page: choose Landscape or wider paper':' · wider than the page: choose wider paper')
+    :' · wider than the page: choose Fit width';
+  return wide+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
 }
 /** The zoom, from `z` down, whose drawn height fits `room`: each try measures the height drawn at that zoom and shrinks by
  *  the overflow. A few tries settle it; anything still over goes on to a next page (the summary counts it). */
@@ -322,14 +359,18 @@ export function fitZoom(z:number,room:number,drawn:(zoom:number)=>number,tries=4
   return z;
 }
 
-/** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows, the key
- *  (every page), the signature line (last page) and the footer. */
+/** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
+ *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print):{doc:HTMLElement;count:number;clipped:boolean;tall:number}{
   const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k);
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
   doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
-  const sheets:{page:HTMLElement;foot:HTMLElement}[]=[];let clipped=false,tall=0;
+  const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[];let clipped=false,tall=0;
+  const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum='',warning=''):{foot:HTMLElement;right:HTMLElement}=>{
+    const right=el('div',{class:'export-foot-right'},warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
+    return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
+  };
   try{
     for(const src of sources){
       const head=inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
@@ -338,39 +379,46 @@ export function pagesOf(sources:ExportSource[],s:Print):{doc:HTMLElement;count:n
           inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':src.status):''),
         inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
       const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
-      // The room for rows on a page: the page less its title block (first page), footer and signature line.
-      host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',el('footer',{class:'export-foot'},'Page')));
-      const page0=host.firstElementChild as HTMLElement,foot=page0.querySelector('footer')!.getBoundingClientRect().height+8;
+      let copy:HTMLElement,legends:HTMLElement[],dropDutyTypes=false;
+      if(src.data){
+        const built=renderSchedulePrint(src.data);
+        copy=built.root;
+        legends=inc('key')?[built.legend]:[];
+        dropDutyTypes=built.dropDutyTypes;
+      }else{
+        copy=cleanCopy(src.view,s,!!src.prune);
+        legends=[...copy.querySelectorAll<HTMLElement>('.view-legend')];
+        legends.forEach(n=>n.remove());
+      }
+      const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
+      // Measure the combined footer baseline (compact wrapping key on the left + printed-by + Page N of M on the right).
+      const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
+      const sampleMeta=[inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+      const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'',src.leavePartial?TERMS.leaveIncomplete:'').foot;
+      host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
+      const page0=host.firstElementChild as HTMLElement,footH=page0.querySelector('footer')!.getBoundingClientRect().height+6;
       const headH=head?head.getBoundingClientRect().height+10:0,signH=sign?sign.getBoundingClientRect().height+16:0;
-      const room=box.height-foot-signH-4;  // a little slack for rounding between screen and print
-      const copy=cleanCopy(src.view,s,!!src.prune);
-      // The key repeats on every page below the rows, at the body's width and zoom; it leaves the copied view (an empty one is hidden).
-      const legends=[...copy.querySelectorAll<HTMLElement>('.view-legend')];legends.forEach(n=>n.remove());
-      const shown=legends.filter(n=>!n.hidden);
-      const keyAt=(zoom:number)=>{if(!shown.length)return null;
-        const k=el('div',{class:'export-key'},...shown.map(n=>n.cloneNode(true)));k.style.setProperty('width',box.width/zoom+'px');k.style.setProperty('zoom',String(zoom));return k;};
-      const keyH=(zoom:number)=>{const k=keyAt(zoom);if(!k)return 0;host.replaceChildren(el('section',{class:'export-page export-sheet'},k));return k.getBoundingClientRect().height;};
-      // Fit on one page draws at or below the text size, where the key is no shorter.
-      const z=zoomOf(copy,s,box,host,room-headH-keyH(TEXT[s.text_size])),rows=room-keyH(z);
+      const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
+      const z=zoomOf(copy,s,box,host,rows-headH);
       // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
       const m=measure(copy,box.width/z,host,z,rows);
       if(m.copy.scrollWidth*z>box.width+1)clipped=true;
       tall+=m.heights.filter(h=>h>rows).length;  // a row taller than a page continues on the next sheet
       const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
-        // Each group, or each week of a month (its week bands; other views draw a week per chunk).
-        i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk'))):[{rows:[],carry:-1,first:true}];
+        // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
+        i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
       plans.forEach((p,i)=>{
         const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
         body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
-        const footer=el('footer',{class:'export-foot'});
-        const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,keyAt(z)||'',last&&sign?sign.cloneNode(true):'',footer);
-        if(src.leavePartial)footer.append(el('strong',{},TERMS.leaveIncomplete));
-        footer.append(el('span',{},[i>0&&inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ')));
-        sheets.push({page,foot:footer});doc.append(page);
+        const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
+        const meta=[i>0&&inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+        const {foot:footer,right}=makeFooter(keyEl,meta,'',src.leavePartial?TERMS.leaveIncomplete:'');
+        const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
+        sheets.push({page,foot:footer,right});doc.append(page);
       });
     }
   }finally{host.remove();}
-  sheets.forEach(({foot},i)=>{if(inc('page_numbers'))foot.append(el('span',{class:'grow'}),el('span',{},`Page ${i+1} of ${sheets.length}`));});
+  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
   return {doc,count:sheets.length,clipped,tall};
 }
 
@@ -907,7 +955,7 @@ export function exportDialog(host:ExportHost){
         }
         const {doc,count:n,clipped,tall}=pagesOf(sources,s);
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+(clipped?' · wider than the page: choose Fit width':'')+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
+        notes=(sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall);
         if(n!==pages){pages=n;pickPage();}
         summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();

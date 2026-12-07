@@ -5,10 +5,11 @@ Calendars use explicit local day windows; resource reservations use elapsed inst
 """
 
 from .recurrence import inactive
+from calendar import day_name
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from .time import aware, local_stamp, overlaps, duration_hours
+from .time import aware, local_midnight, local_stamp, overlaps, duration_hours
 from .date_sets import DateSetRangeError, matching_date_sets, prepare_date_sets
 
 
@@ -48,6 +49,11 @@ def closed_intervals(calendar: dict, start, end, date_sets=None, *, data=None):
     Ambiguous/nonexistent local boundaries raise ValueError, to be presented as an
     unresolved blocking finding instead of guessing an offset or approving cover.
     """
+    return _calendar_gaps(calendar, start, end, date_sets, data=data)[0]
+
+
+def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_closures=False):
+    """Evaluate the same windows for validation and any closed-day evidence."""
     definition = calendar["definition"]
     zone = definition["timezone"]
     first = start.astimezone(ZoneInfo(zone)).date()
@@ -56,16 +62,30 @@ def closed_intervals(calendar: dict, start, end, date_sets=None, *, data=None):
         data = {'date_sets': date_sets or {}}
         data['_date_set_cache'] = prepare_date_sets(data, first, last)
     weekly = {d["weekday"]: d["windows"] for d in definition["week"]}
-    overrides = {d["on"]: d["windows"] for d in definition["overrides"]}
+    overrides = {d["on"]: d for d in definition["overrides"]}
     windows = []
+    closed_days = []
     for n in range((last - first).days + 1):
         day = first + timedelta(days=n)
         if not calendar.get("active", True) or day < date.fromisoformat(calendar["starts_on"]):
             continue
         if calendar.get("ends_on") and day >= date.fromisoformat(calendar["ends_on"]):
             continue
-        rule = date_set_rule(calendar, day, date_sets, data=data)
-        opening = overrides.get(day.isoformat(), rule['windows'] if rule is not None else weekly.get(day.weekday(), []))
+        override = overrides.get(day.isoformat())
+        rule = date_set_rule(calendar, day, date_sets, data=data) if override is None else None
+        replacement = override if override is not None else rule
+        opening = replacement['windows'] if replacement is not None else weekly.get(day.weekday(), [])
+        if explain_closures and not opening and (replacement is not None or weekly):
+            if replacement is not None:
+                label = (override.get('label') if override is not None else
+                         data.get('date_sets', {}).get(rule['date_set_id'], {}).get('name'))
+                reason = f'for “{label}”' if label else f'on {day.isoformat()}'
+            else:
+                reason = f'on {day_name[day.weekday()]}s'
+            a = start if day == first else local_midnight(day, zone)
+            b = end if day == last else local_midnight(day + timedelta(days=1), zone)
+            if a < b:
+                closed_days.append((day, a, b, reason))
         for window in opening:
             a = local_stamp(day, window["start_time"], zone)
             b = local_stamp(day, window["end_time"], zone)
@@ -78,7 +98,7 @@ def closed_intervals(calendar: dict, start, end, date_sets=None, *, data=None):
         cursor = max(cursor, b)
     if cursor < end:
         gaps.append((cursor, end))
-    return gaps
+    return gaps, closed_days
 
 
 def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
@@ -87,8 +107,9 @@ def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
         add("CALENDAR_UNKNOWN", "A referenced opening calendar is unavailable; opening is unresolved",
             shift_id, a=start, b=end, extra=owner)
         return
+    location_name = data.get('locations', {}).get(owner.get('location_id'), {}).get('name')
     try:
-        gaps = closed_intervals(calendar, start, end, data=data)
+        gaps, closed_days = _calendar_gaps(calendar, start, end, data=data, explain_closures=bool(location_name))
     except DateSetRangeError:
         add("CALENDAR_DATE_SET_UNRESOLVED", "An opening date set is outside the supported calendar range; review this calendar",
             shift_id, a=start, b=end, extra={**owner, "calendar_id": calendar_id})
@@ -98,8 +119,15 @@ def check_calendar(data, calendar_id, start, end, shift_id, add, owner):
             shift_id, a=start, b=end, extra={**owner, "calendar_id": calendar_id})
         return
     for a, b in gaps:
-        add("CALENDAR_CLOSED", "The required interval is outside configured opening windows",
-            shift_id, a=a, b=b, extra={**owner, "calendar_id": calendar_id})
+        message = "The required interval is outside configured opening windows"
+        explanation = None
+        closures = {day: reason for day, lo, hi, reason in closed_days if overlaps(a, b, lo, hi)}
+        if closures:
+            message = ' '.join(f'“{location_name}” is closed {reason}.' for reason in dict.fromkeys(closures.values()))
+            # The display evidence names the closure while the finding's constraint identity stays the same.
+            explanation = {'display': {'closed_days': [day.isoformat() for day in closures]}}
+        add("CALENDAR_CLOSED", message, shift_id, a=a, b=b,
+            extra={**owner, "calendar_id": calendar_id}, explanation=explanation)
 
 
 def resource_intervals(shift, definition):

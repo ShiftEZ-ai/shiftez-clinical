@@ -410,6 +410,7 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         return [frozen, _distinct_live_policy(live)]
     if kind == "team_lead_requirement":
         merged = deepcopy(live)
+        # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
         merged["id"] = frozen.get("id", merged.get("id"))
         frozen_lines = ((frozen.get("definition") or {}).get("rule") or {}).get("lines") or []
         lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
@@ -864,9 +865,17 @@ def _canonical(payload, included):
 
 
 def _current_safety_inputs(db, workspace, organisation, current):
-    if (current is None or current.get("organisation", {}).get("input_revision") != organisation.input_revision
-            or current.get("organisation", {}).get("availability_revision") != organisation.availability_revision
-            or not {"policies", "exceptions", "types", "locations", "tags", *SAFETY_SCOPE_DEFINITIONS.values()} <= current.keys()):
+    source = (current or {}).get("organisation") or {}
+    source_id = source.get("id")
+    if source_id is not None and source_id != organisation.id:
+        raise ValueError("Snapshot inputs belong to another organisation")
+    required_keys = {"policies", "exceptions", "types", "locations", "tags", *SAFETY_SCOPE_DEFINITIONS.values()}
+    if (
+        source_id is None
+        or source.get("input_revision") != organisation.input_revision
+        or source.get("availability_revision") != organisation.availability_revision
+        or not required_keys <= current.keys()
+    ):
         return _live_safety_snapshot(db, workspace)
     return current
 
@@ -905,7 +914,8 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     for key in operational_keys:
         if current.get(key) is not None:
             result[key] = current[key]
-    if captured_state or operational:
+    if captured_state or workspace.status == "published" or operational:
+        # Rebuilt snapshots use live qualifications evaluated on the duty date.
         for key in LIVE_QUALIFICATION_KEYS:
             value = current.get(key, result.get(key, []))
             # The shared projection already orders clinic eligibility by creation.

@@ -70,18 +70,31 @@ export function clashNote(s:Row,after:()=>unknown,remove?:(c:Clash)=>(()=>void)|
 export function clashMark(s:Row,after:()=>unknown,now:()=>Row|undefined=()=>s):HTMLElement|null{
   const list=clashesOf(s);if(!list.length)return null;
   const words=list.map(c=>clashText(c)).join(' · ');
-  const b=el('button',{type:'button',class:'clash-mark','data-tip':words,'aria-label':`Double-booked: ${words}`,...popup('dialog')},icon('alert'),el('span',{},'Double-booked'));
-  marks.set(b,{now,after});
+  const shift=String(s.id||list[0].shift_id||'');
+  const b=el('button',{type:'button',class:'clash-mark',...(shift?{'data-clash-shift':shift}:{}),'data-tip':words,'aria-label':`Double-booked: ${words}`,...popup('dialog')},icon('alert'),el('span',{},'Double-booked'));
+  marks.set(b,{shift,now,after});
   return b;
 }
 // Every mark's click, in one listener (capture: before the grid's handlers): its clashes as the session has them now
 // (`now`, a planner grid's held draft), not as drawn.
-const marks=new WeakMap<HTMLElement,{now:()=>Row|undefined;after:()=>unknown}>();
+const marks=new WeakMap<HTMLElement,{shift:string;now:()=>Row|undefined;after:()=>unknown}>();
 // Node client tests stub `document` without listeners.
 if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('click',e=>{const b=e.target instanceof Element?e.target.closest<HTMLElement>('.clash-mark'):null;
   const m=b&&marks.get(b);if(!m)return;e.stopPropagation();const s=m.now(),list=s?clashesOf(s):[];if(!list.length)return;
+  const shift=m.shift||String(s?.id||list[0].shift_id||''),signature=JSON.stringify(list);
+  let after=m.after;
+  // A schedule redraw while this popover is open hands it to the replacement mark when it still represents the same
+  // session and identical conflicts (facts and cancel actions); otherwise closeOrphanPopover closes it cleanly.
+  const keep=shift?()=>{
+    for(const next of document.querySelectorAll<HTMLElement>(`.clash-mark[data-clash-shift="${CSS.escape(shift)}"]`)){
+      if(next.hidden||next.closest('[hidden],[inert]'))continue;
+      const meta=marks.get(next),current=meta?.now(),nextList=current?clashesOf(current):[];
+      if(nextList.length&&JSON.stringify(nextList)===signature){after=meta!.after;return next;}
+    }
+    return null;
+  }:undefined;
   popover(b!,(panel,close)=>panel.append(el('div',{class:'clash-pop'},el('p',{class:'clash-head'},headline(list.length)),
-    clashList(list,async()=>{close();await m.after();}))),{label:'Double-booked'});},true);
+    clashList(list,async()=>{close();await after();}))),{label:'Double-booked',keep});},true);
 /** The same mark inside something already clickable (an agenda item, a timeline chip: `person`, only their clashes). */
 export const clashTag=(s:Row,person?:string)=>clashesOf(s,person).length?el('span',{class:'clash-tag'},icon('alert'),'Double-booked'):null;
 export {clashesOf};

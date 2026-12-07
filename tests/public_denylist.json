@@ -13,6 +13,7 @@
  "forbid_paths": [
   {
    "except": [
+    ".github/pull_request_template.md",
     "AGENTS.md",
     "CLAUDE.md",
     "DELIVERY.md",
