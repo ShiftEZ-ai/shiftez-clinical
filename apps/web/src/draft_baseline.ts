@@ -2,8 +2,7 @@
 import type {WorkspaceBaselineScope} from './generated.js';
 
 export type BaselineSource=NonNullable<WorkspaceBaselineScope['sources']>[number];
-/** The groups a new draft can freeze, by name. People and calendars stay live in every draft (the server overlays them
- *  and never reports them as changes), so they are not offered. */
+/** Groups offered by the New rota form, in display order. A refresh can also report groups outside this selection. */
 export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['duties','Duties and places'],
   ['rules','Rules and adjustments'],
@@ -12,20 +11,45 @@ export const BASELINE_SOURCES:[BaselineSource,string][]=[
   ['receipts','Scheduler version'],
   ['display','Display defaults'],
 ];
-export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]===source)?.[1]||source;
+export const baselineSourceLabel=(source:string)=>BASELINE_SOURCES.find(s=>s[0]===source)?.[1]||source.charAt(0).toUpperCase()+source.slice(1);
 /** A refresh row's state (workspace_baselines._diff) in words; a rules conflict says whether a mandatory or safety
  *  rule is in it. */
 const CHANGE:Record<string,string>={department:'Department changed',draft:'Changed in this draft',same:'Same change in both',conflict:'Conflict'};
-export const changeLabel=(c:{status:string;safety?:boolean;mandatory?:boolean})=>c.status==='conflict'&&c.safety
-  ?(c.mandatory===false?'Conflict · advisory':'Conflict · mandatory safety'):CHANGE[c.status]||c.status;
-export const SAFETY_KEEP='mandatory safety rules stay with the department';
-/** A safety conflict has one outcome: said as its decision, never a picker with one usable value. */
-export const SAFETY_DECIDED=`Use department · ${SAFETY_KEEP}`;
+export const changeLabel=(c:{source?:string;status:string;mandatory?:boolean;rule_changes?:{baseline_known:boolean}[]})=>{
+  if(c.status!=='conflict'||c.source!=='rules')return CHANGE[c.status]||c.status;
+  if(c.mandatory&&c.rule_changes?.some(rule=>!rule.baseline_known))return CHANGE.conflict;
+  return c.mandatory?'Conflict · mandatory':'Conflict · advisory';};
+/** The server requires this outcome for binding department changes and uncertain historical severity. */
+export const SAFETY_DECIDED='Use department (required)';
 export const UNDECIDED='Choose an outcome for each conflict';
-/** What Refresh draft baseline offers: nothing to apply without a department change; a decision for each conflict. */
-export function refreshPlan(changes:{status:string}[]):{empty:string;decide:boolean;apply:boolean}{
-  if(!changes.some(c=>c.status!=='draft'))return {empty:'No department changes since this draft was created',decide:false,apply:false};
-  return {empty:'',decide:changes.some(c=>c.status==='conflict'),apply:true};
+export type ComparedValues<T>={baseline:T;department:T;draft:T;baseline_known:boolean};
+export type BaselineField=ComparedValues<unknown>&{field:string;label:string;both_limits?:boolean};
+export type BaselineChange={source:string;status:string;snapshot_hash:string;department_hash:string;draft_hash:string;safety:boolean;mandatory:boolean;
+  rule_changes?:(ComparedValues<string[]|null>&{id:string;name:string})[];
+  settings_changes?:BaselineField[];
+  catalogue_changes?:{name:string;fields:BaselineField[]}[];
+  keep_available?:boolean;
+  decision_group?:'generation_defaults'};
+/** The server marks rows that Apply saves together. Any unavailable setting rules out Keep for that whole decision. */
+export function reviewGroups(changes:BaselineChange[]){
+  const groups=new Map<string,BaselineChange[]>();
+  for(const change of changes){
+    const key=change.decision_group??change.source;
+    const items=groups.get(key);
+    if(items)items.push(change);else groups.set(key,[change]);
+  }
+  return [...groups.values()].map(items=>{
+    const first=items[0],required=items.some(c=>c.safety||c.keep_available===false||c.settings_changes?.some(s=>!s.baseline_known));
+    const conflict=items.some(c=>c.status==='conflict');
+    return {items,source:first.source,name:first.decision_group?'score and auto-schedule defaults':baselineSourceLabel(first.source),
+      required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.keep_available||c.settings_changes?.length)};
+  });
+}
+/** A group can have both a confirmed change and missing historical values. Count only the confirmed changes. */
+export function refreshPlan({changes=[],unknown_sources,unknown_omitted_sources=[]}:{changes?:{status:string}[];unknown_sources?:string[];unknown_omitted_sources?:string[]}){
+  const count=changes.filter(c=>c.status!=='draft').length,missing=(unknown_sources??unknown_omitted_sources).map(baselineSourceLabel).join(', ');
+  const apply=count>0||!!missing;
+  return {count,missing,apply,decide:changes.some(c=>c.status==='conflict'),empty:apply?'':'No department changes since this baseline was saved'};
 }
 /** Uncovered dates said as warnings beside New rota's dates; the rest fold into one quiet line. */
 export const GAPS_SHOWN=2;

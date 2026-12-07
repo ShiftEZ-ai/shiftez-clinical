@@ -138,6 +138,9 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
         page.keyboard.press('Escape')
         expect(popup).to_have_count(0)
         expect(menu).to_be_focused()
+        # Focus handed back by a closing popover never reopens the opener's hover help.
+        page.clock.fast_forward(500)
+        expect(tip).to_have_count(0)
 
         # A top-layer tooltip inside a modal is readable. Help shown by keyboard focus alone never costs an extra
         # Escape: one press hides it and closes the modal.

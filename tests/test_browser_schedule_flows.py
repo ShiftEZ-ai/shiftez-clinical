@@ -408,3 +408,98 @@ def test_published_versions_say_what_changed(browser, live_server, h):
         expect(dialog).to_contain_text('6 Oct')
     finally:
         context.close()
+
+
+def test_published_versions_qualify_current_and_prioritize_displayed_and_today_over_future_test_rota(browser, live_server, h):
+    """Published versions identifies each rota and period, qualifies Current per rota, prioritizes displayed/today
+    rotas ahead of a newer future test rota, and opens the intended rota from the first row on desktop and phone."""
+    from .test_browser import planner_tool
+    a, b, _ = h.seed['people']
+    # 1. Current/today period rota (TEST_NOW is 2026-10-03), amended once so it has v2 (current) + v1 (superseded).
+    base_ws = h.shift(h.workspace('Current period rota', '2026-10-01', '2026-10-15'), *at(4), people=[a])['workspace']
+    v1_id = h.publish(base_ws)['publication_id']
+    amend_ws = h.workspace('Current period amendment', '2026-10-01', '2026-10-15', base=v1_id)
+    amend_ws = h.shift(amend_ws, *at(6), people=[b])['workspace']
+    v2_id = h.publish(h.detail(amend_ws)['workspace'])['publication_id']
+    # 2. Future test rota published last (highest sequence: raw API returns it at index 0).
+    future_ws = h.workspace('Future test rota', '2027-03-01', '2027-03-15')
+    future_ws = h.shift(future_ws, '2027-03-02T08:00:00+02:00', '2027-03-02T12:00:00+02:00', people=[b])['workspace']
+    future_id = h.publish(future_ws)['publication_id']
+
+    raw_pubs = h.get('coordinator', '/api/publications')['publications']
+    assert raw_pubs[0]['id'] == future_id
+
+    # Desktop (1440px, light): displayed period and blank-period (today fallback) both rank October ahead of future.
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        show(page, 'schedule/week/2026-10-05?edit=none')
+        planner_tool(page, 'Published versions…')
+        panel = page.get_by_role('region', name='Published versions')
+        expect(panel).to_be_visible()
+        rows = panel.locator('button.pub-version-item')
+        expect(rows).to_have_count(3)
+        assert rows.evaluate_all('ns => ns.map(n => n.dataset.publicationId)') == [v2_id, v1_id, future_id]
+
+        # Every version names its rota + period and never shows an unqualified flat 'Current' badge.
+        expect(rows.nth(0)).to_contain_text('Current period amendment · version 2')
+        expect(rows.nth(0)).to_contain_text('1 Oct 2026 – 14 Oct 2026')
+        expect(rows.nth(0)).to_contain_text('In view')
+        expect(rows.nth(1)).to_contain_text('Current period rota · version 1')
+        expect(rows.nth(1)).to_contain_text('1 Oct 2026 – 14 Oct 2026')
+        expect(rows.nth(2)).to_contain_text('Future test rota · version 3')
+        expect(rows.nth(2)).to_contain_text('1 Mar 2027 – 14 Mar 2027')
+        badge_texts = panel.locator('.pub-version-badge').all_text_contents()
+        assert badge_texts == ['Current for this rota', 'Superseded', 'Current for this rota']
+        assert 'Current' not in badge_texts
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+        assert panel.locator('[style]').count() == 0
+
+        # Selecting the first row opens the intended October rota, not the future test rota.
+        rows.first.click()
+        expect(panel).to_have_count(0)
+        settled(page)
+        assert 'schedule/month/2026-10-01' in hash_of(page)
+        expect(page.locator('.planner-toolbar')).to_contain_text('October 2026')
+        expect(page.locator('#schedule-view')).to_have_attribute('data-redraw-key', re.compile(r'start=2026-10-01&end=2026-11-01'))
+
+        # On a blank displayed period (August), department today (2026-10-03) still ranks ahead of the future rota.
+        show(page, 'schedule/week/2026-08-10?edit=none')
+        planner_tool(page, 'Published versions…')
+        panel = page.get_by_role('region', name='Published versions')
+        rows = panel.locator('button.pub-version-item')
+        expect(rows).to_have_count(3)
+        assert rows.evaluate_all('ns => ns.map(n => n.dataset.publicationId)') == [v2_id, v1_id, future_id]
+        expect(rows.nth(0)).to_contain_text('Covers today')
+        rows.first.click()
+        expect(panel).to_have_count(0)
+        settled(page)
+        assert 'schedule/month/2026-10-01' in hash_of(page)
+        expect(page.locator('.planner-toolbar')).to_contain_text('October 2026')
+        expect(page.locator('#schedule-view')).to_have_attribute('data-redraw-key', re.compile(r'start=2026-10-01&end=2026-11-01'))
+    finally:
+        context.close()
+
+    # Phone (390px, dark): touch targets >= 44px, zero horizontal overflow, first row opens October.
+    phone_ctx, phone_page = sign_in(
+        browser, live_server, 'coordinator',
+        viewport={'width': 390, 'height': 844},
+        color_scheme='dark',
+    )
+    try:
+        show(phone_page, 'schedule/week/2026-10-05?edit=none')
+        planner_tool(phone_page, 'Published versions…')
+        panel = phone_page.get_by_role('region', name='Published versions')
+        expect(panel).to_be_visible()
+        rows = panel.locator('button.pub-version-item')
+        expect(rows).to_have_count(3)
+        assert rows.evaluate_all('ns => ns.map(n => n.dataset.publicationId)') == [v2_id, v1_id, future_id]
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+        assert phone_page.evaluate('() => document.documentElement.scrollWidth <= window.innerWidth')
+        heights = rows.evaluate_all('ns => ns.map(n => n.getBoundingClientRect().height)')
+        assert all(height >= 44 for height in heights), heights
+        rows.first.click()
+        expect(panel).to_have_count(0)
+        settled(phone_page)
+        assert 'schedule/month/2026-10-01' in hash_of(phone_page)
+    finally:
+        phone_ctx.close()

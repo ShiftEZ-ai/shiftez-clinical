@@ -1839,6 +1839,7 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+    detail: 'PwaDetail | None' = None  # None keeps the link's current level
 
 
 class CalendarFeedChangeInput(Schema):
@@ -2112,7 +2113,7 @@ GENERATION_CONTROL_DEFAULTS = GenerationControls().model_dump()
 GENERATION_RUNTIME_ALIASES = {'fair_share_stop_without_improvement_seconds': 'fairness_plateau_seconds'}
 GENERATION_RUNTIME_OPTIONS = frozenset({'search_minutes', 'max_search_minutes', 'stop_without_improvement_seconds',
                                       'fairness_plateau_seconds', 'target_gap_percent', 'target_score', 'stop_by',
-                                      'on_conflict', 'generation_stop_grace_seconds'})
+                                      'on_conflict', 'generation_stop_grace_seconds', 'first_round_fill_time_share'})
 GENERATION_SEARCH_FINISHED_STAGES = ('validating', 'summarizing', 'ready', 'explaining')
 GENERATION_PROGRESS_STAGES = {'queued': 'Queued', 'checking': 'Checking rules', 'preparing': 'Preparing',
     'finding': 'Searching', 'improving': 'Improving', 'searching': 'Searching', 'scoring': 'Scoring',
@@ -2170,6 +2171,9 @@ class GenerationOptions(Schema):
     fill_tier_time_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False,
         title='Fill-priority time share (0–1)',
         description='Maximum share of time remaining after coverage and mandatory minima for fill-priority steps; the rest improves schedule quality. 0 skips fill-priority search.')
+    first_round_fill_time_share: float = Field(default=0, ge=0, le=0.5, allow_inf_nan=False,
+        title='First-round fill time share (0–0.5)',
+        description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
@@ -5339,6 +5343,7 @@ class WorkspaceBaselineScope(Schema):
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
     expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 
@@ -8748,6 +8753,7 @@ class BrandingImage(Schema):
 PWA_DETAIL_LEVELS = ('generic', 'event', 'event_date')
 PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator(
     lambda value: 'event_date' if value == 'event_and_date' else value)]
+CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},

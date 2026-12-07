@@ -3171,13 +3171,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/calendar-feed")
     def calendar_feed_status(request: Request):
-        from .services.calendar_feeds import active_feed
+        from .services.calendar_feeds import feed_binding
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            feed = active_feed(db, actor)
+            feed, binding_revision = feed_binding(db, actor)
             return {"linked": bool(actor.person_id), "person_id": actor.person_id, "active": bool(feed), "feed_id": feed.id if feed else None,
+                    "binding_revision": binding_revision,
                     "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
+                    "detail": feed.detail if feed else None,
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 
     @app.get("/calendar/{token}.ics")
@@ -3977,6 +3979,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .snapshots import feasibility_fingerprint
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
+                selector_currencies = {binding['safety_selector_currency'] for binding in snapshot.get('bindings', [])
+                                       if 'safety_selector_currency' in binding}
+                if not stale and selector_currencies:
+                    from .workspace_baselines import safety_selector_currency
+                    stale = selector_currencies != {safety_selector_currency(db, actor)}
                 for binding in snapshot.get('bindings', []):
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])
