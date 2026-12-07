@@ -6396,6 +6396,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Column width grip: the right 24 px of its own heading (COL_MIN 64 leaves the sort button >= 40 px); its 2 px line
    (::after, right:3px) stays at the column edge. Later than the 20 px coarse-pointer rule, so 24 px there too. */
 .dt-resize{width:var(--target-min)}
+/* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
+.wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
+.wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
 .rc-reach-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
 :is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
