@@ -255,7 +255,7 @@ def test_home_and_the_fix_list_word_a_check_from_its_jobs_status(client_modules)
     gate = (src / 'fix_list.ts').read_text(encoding='utf-8')
     home = (src / 'home.ts').read_text(encoding='utf-8')
     # The Fix list gate (page, panel, run card) and Home's draft row read the one wording; no second rule.
-    assert "s.checking_words||summaryCheckWords(s)||" in gate
+    assert "summaryGateCheck(" in gate
     assert "summaryCheckWords(fix)||(i.checked===false||unchecked?'Needs a check':'')" in home
     for text in (gate, home):
         assert '.check_status' not in text and 'Waiting to check' not in text  # read nowhere else
