@@ -441,6 +441,7 @@ def test_infeasible_rota_workload_fact_formats_multiday_span_before_acknowledgem
         summary = review.locator('.review-fact-summary')
         expect(summary).to_be_visible()
         expect(summary.locator('h3')).to_contain_text('New mandatory findings on Weekly workload rota')
+        expect(summary).to_contain_text('The 1 new mandatory problem below shows what this change breaks on the saved assignments.')
         expect(summary).not_to_contain_text('did not compare saved assignments')
         expect(summary).not_to_contain_text('Problems from stored check')
         expect(summary).to_contain_text('INFEASIBLE')
@@ -551,10 +552,11 @@ def test_infeasible_rota_fact_approval_zero_saved_findings_shows_positive_compar
         context.close()
 
 
-@pytest.mark.parametrize('legacy_shape', ['missing-comparison', 'empty-without-saved-eval'])
+@pytest.mark.parametrize('legacy_shape', ['missing-comparison', 'empty-without-saved-eval', 'explicit-false-with-phase-findings'])
 def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(browser, checked_rule_server, h, legacy_shape):
-    """Older stored fact-check results without saved-assignment comparison still show unresolved feasibility,
-    preserve valid older diagnostic evidence, never claim saved assignments had zero findings, and require acknowledgement."""
+    """Older stored fact-check results without saved-assignment comparison (or with an explicit false marker)
+    still show unresolved feasibility, preserve valid older diagnostic evidence, never claim saved assignments
+    had zero findings, and require acknowledgement."""
     from uuid import uuid4
     from apps.api.serialization import job_result_projection
     from apps.worker.main import process_one
@@ -581,10 +583,12 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
         legacy.pop('comparison_complete', None)
         legacy.pop('unchanged_existing_count', None)
     else:
+        if legacy_shape == 'explicit-false-with-phase-findings':
+            legacy['saved_assignments_compared'] = False
         legacy['new_or_worse_findings'] = []
         legacy['comparison_complete'] = False
         # Even when diagnostics match so diff.added is empty, an empty legacy new_or_worse_findings
-        # without saved_assignments_compared must not claim saved assignments had zero problems.
+        # without saved_assignments_compared (or with explicit False) must not claim zero problems.
         legacy['checks']['proposed']['diagnostics'] = list(legacy['checks']['baseline'].get('diagnostics') or [])
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
@@ -596,6 +600,15 @@ def test_older_stored_unresolved_fact_check_result_preserves_unresolved_state(br
 
     context, page = themed(browser, checked_rule_server, 'approver', 1440, 'light')
     try:
+        if legacy_shape == 'explicit-false-with-phase-findings':
+            # Verify explicit saved_assignments_compared=false wins even if phase findings arrays are present.
+            def inject_phase_findings(route):
+                response = route.fetch()
+                body = response.json()
+                for phase in ('baseline', 'proposed'):
+                    body['job']['result']['checks'][phase]['findings'] = []
+                route.fulfill(response=response, json=body)
+            page.route(f'**/api/jobs/{job["id"]}', inject_phase_findings)
         expect(page.locator('html')).to_have_attribute('data-theme', 'light')
         navigate(page, f'requests?open={fact["id"]}')
         side = page.get_by_role('region', name='Calendar protection')

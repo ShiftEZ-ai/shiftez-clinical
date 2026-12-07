@@ -43,7 +43,8 @@ function factSolverStatus(result:Row):string{
 }
 const hasSavedComparison=(result:Row)=>Array.isArray(result.new_or_worse_findings)
   &&(result.saved_assignments_compared===true
-    ||(Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings)));
+    ||(result.saved_assignments_compared!==false
+      &&Array.isArray(result.checks?.baseline?.findings)&&Array.isArray(result.checks?.proposed?.findings)));
 /** Server-evaluated mandatory findings for a fact check; older stored results without saved-assignment comparison fall back to findingsDiff. */
 function factFindings(result:Row,diff:{added:Finding[];existing:Finding[]},name:(kind:string,id:string)=>string,zone:string):FactFinding[]{
   if(!Array.isArray(result.new_or_worse_findings)||(!result.new_or_worse_findings.length&&!hasSavedComparison(result)))
@@ -69,7 +70,7 @@ function factUnresolvedDetail(result:Row,added:number):string{
     :(added?`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time, and this stored check did not compare saved assignments. Try Extended, or review the ${plural(added,'problem')} below.`
       :`Feasibility unresolved (${solver||'UNKNOWN'}): search ran out of time before proving feasibility, and this stored check did not compare saved assignments. Run a fresh check or try Extended before approving.`);
   if(result.status==='requirements_conflict'||solver==='INFEASIBLE')return compared
-    ?(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. The ${plural(added,'new mandatory problem')} below show what this change breaks on the saved assignments.`
+    ?(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. The ${plural(added,'new mandatory problem')} below ${added===1?'shows':'show'} what this change breaks on the saved assignments.`
       :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule. No new mandatory problems were found on the saved assignments.`)
     :(added?`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Review the ${plural(added,'problem')} below or run a fresh check before approving.`
       :`Feasibility unresolved (${solver||'INFEASIBLE'}): the rota has no feasible schedule, and this stored check did not compare saved assignments. Run a fresh check before approving.`);
