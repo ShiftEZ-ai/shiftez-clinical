@@ -8,7 +8,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,fetchV
 import {dockPanel} from './side_panel.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {catalogueForm,peopleChoices,programmePeople,rotationBlocks,type Context,type RotationBlock} from './forms.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {addDays} from './planner_logic.js';
 import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
@@ -415,7 +415,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       why.wrap.setAttribute('data-private','');  // never in a feedback screenshot
       form.append(type.wrap,service.wrap,dateRange('Dates',from,until),why.wrap);
       return async()=>{const x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:service.input.value||null,
-        starts_on:from.input.value,ends_on:until.input.value,private_reason:why.input.value});notify(x.message);await ctx.refresh();};
+        starts_on:dateValue(from.input),ends_on:dateValue(until.input),private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Send request');
   }
 
@@ -469,7 +469,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const day=field('Day','date',today,{required:true}),from=field('From','time','08:00',{required:true}),until=field('Until','time','12:00',{required:true});
       const why=field('Note','text','',{required:true,minlength:3,maxlength:200,placeholder:'e.g. home programme academic day'});why.wrap.classList.add('span-2');
       form.append(day.wrap,from.wrap,until.wrap,why.wrap);
-      return async()=>{const [a,b]=await Promise.all([instant(`${day.input.value}T${from.input.value}`),instant(`${day.input.value}T${until.input.value}`)]);
+      return async()=>{const d=dateValue(day.input);const [a,b]=await Promise.all([instant(`${d}T${from.input.value}`),instant(`${d}T${until.input.value}`)]);
         const x=await command<{message:string}>('availability.record',{person_id:p.id,kind:'protected_time',start:a,end:b,private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Record');
   }
@@ -501,14 +501,14 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       if(!cohorts.length)cohort.wrap.append(el('p',{class:'hint missing-setup',role:'status'},'No cohorts yet. ',
         // The plan opens again after the cohort is saved, with what was filled in here.
         button('New cohort',()=>{let held:RotationBlock[]=[];try{held=blocks.read();}catch{/* an unfinished block row is not kept */}
-          const again={from:from.input.value,template:template.input.value,blocks:held};const d=cohort.wrap.closest('dialog');d?.close();d?.remove();
+          const again={from:dateValue(from.input),template:template.input.value,blocks:held};const d=cohort.wrap.closest('dialog');d?.close();d?.remove();
           catalogueForm(ctx,'cohorts',undefined,undefined,{note:'',run:()=>planDialog(people,again)});},'link-button')));
       form.append(template.wrap,cohort.wrap,who.wrap,from.wrap,stagger.wrap,host);
       return async()=>{if(!cohorts.length)throw new Error('Create a cohort first.');
         if(!who.values().length)throw new Error('Choose at least one trainee.');
         const t=templates.find(x=>x.id===template.input.value),c=cohorts.find(x=>x.id===cohort.input.value);
         if(t?.programme_id&&t.programme_id!==c?.programme_id)throw new Error('This template belongs to another programme. Choose its cohort or another template.');
-        const x=await command<{message:string;created:Row[];skipped:{starts_on:string;ends_on:string;why:string}[]}>('rotation.plan',{cohort_id:cohort.input.value,person_ids:who.values(),starts_on:from.input.value,blocks:blocks.read(),
+        const x=await command<{message:string;created:Row[];skipped:{starts_on:string;ends_on:string;why:string}[]}>('rotation.plan',{cohort_id:cohort.input.value,person_ids:who.values(),starts_on:dateValue(from.input),blocks:blocks.read(),
           template_id:template.input.value||null,stagger:stagger.input.checked,reason:'Planned on the rotation board'});
         // Nothing planned is not a success: say which blocks were skipped and why, in the cohort's own dates.
         if(!x.created?.length&&x.skipped?.length){const why=[...new Set(x.skipped.map(s=>s.why==='outside_cohort'?`outside the cohort (${c?span(c.starts_on,c.ends_on):'its dates'})`:'they already have a rotation then'))];
@@ -547,7 +547,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps){
       const cohorts=ctx.catalogues.cohorts||[];
       const cohort=select('Into cohort',cohorts.map(c=>({value:c.id,label:labelOf(c)+' · '+span(c.starts_on,c.ends_on)})),'',false,'Keep each rotation’s cohort');
       form.append(dateRange('Copy',from,until),months.wrap,cohort.wrap);
-      return async()=>{const x=await command<{message:string}>('rotation.copy',{starts_on:from.input.value,ends_on:until.input.value,months:Number(months.input.value),
+      return async()=>{const x=await command<{message:string}>('rotation.copy',{starts_on:dateValue(from.input),ends_on:dateValue(until.input),months:Number(months.input.value),
         cohort_id:cohort.input.value||null,reason:'Copied forward on the rotation board'});notify(x.message);await ctx.refresh();};
     },'Copy rotations');
   }

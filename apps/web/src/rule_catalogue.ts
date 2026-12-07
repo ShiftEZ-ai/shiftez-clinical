@@ -5,7 +5,7 @@
 import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {LINE_ENDING_DAYS,TERMS} from './terms.js';
 import {openPicker} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
@@ -884,7 +884,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   const on=field('Effective from','date',departmentToday(),{required:true});
   const shown=el('div',{role:'status','aria-live':'polite','aria-label':'Conversion preview'});
   let plan:LeadPlan|null=null,asked=0,error='';
-  const load=async()=>{const n=++asked,day=on.input.value;plan=null;error='';shown.replaceChildren(working('Checking…'));
+  const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
     try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
       if(n!==asked)return;plan=r;}
@@ -897,7 +897,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
       ...stop.map(x=>note(x,'error'))]));};
   on.input.addEventListener('change',()=>void load());
   confirmAction(`Convert duty type leads into ${e.name}`,'The lines below replace each duty type’s own lead setting once another authorised person approves them.',async reason=>{
-    if(!plan||plan.lines.some(l=>l.starts_on!==on.input.value))await load();
+    if(!plan||plan.lines.some(l=>l.starts_on!==dateValue(on.input)))await load();
     if(!plan)throw new Error(error||'The conversion could not be previewed. Try again.');
     if(!plan.legacy_lead_conversion)throw new Error('Nothing to convert.');
     if(plan.duplicates.length||plan.issues.length||plan.differences?.length)throw new Error('This conversion is refused as shown.');
@@ -1700,7 +1700,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       if(p.format==='date'||p.anyOf?.some((x:Row)=>x.format==='date')){
         if(!editable)return [el('div',{class:'rc-setting-fact'},el('span',{class:'muted'},label),el('b',{},lineFact??(value?formatDate(f==='ends_on'?dayBefore(String(value)):String(value)):'Not set')),help?el('small',{class:'hint'},help):'')];
         const d=field(label,'date',value?String(value):'');if(f==='ends_on')lastDayIncluded(d.input);
-        read.push(()=>[kind,f,d.input.value||cleared]);return withHelp(d.wrap);}
+        read.push(()=>[kind,f,dateValue(d.input)||cleared]);return withHelp(d.wrap);}
       if(!(type==='boolean'||type==='integer'||type==='number'||enumOf||f==='weekend_start'||isWeekdayList||list&&(type==='array'||type==='string')))return [];
       // Read-only: the value as a fact, never a disabled control that looks editable.
       if(!editable){
@@ -2212,7 +2212,7 @@ export function daysEditor(l:RuleLine){
 }
 export function validEditor(l:Pick<RuleLine,'starts_on'|'ends_on'>,label='Valid'){
   const from=field('From','date',l.starts_on||''),until=field('Last day (included)','date',l.ends_on||'');lastDayIncluded(until.input);
-  return {node:dateRange(label,from,until),read:()=>({starts_on:from.input.value||null,ends_on:until.input.value||null})};
+  return {node:dateRange(label,from,until),read:()=>({starts_on:dateValue(from.input)||null,ends_on:dateValue(until.input)||null})};
 }
 export const overtimeCapWords=(cap:number|null|undefined)=>cap==null?'':`At most ${plural(cap,'overtime duty')} in this period`;
 
@@ -2281,7 +2281,7 @@ export function countingWindowEditor(now:CountingWindow,keep=false){
   const repeat=check(settingWords('block_quota','repeat'),!!now.repeat,SETTING_HELP.repeat+(keep?' Mixed (–): each line keeps its own.':''));
   if(keep)repeat.input.indeterminate=true;
   const read=()=>{const b=block.read(),out:Record<string,unknown>={};
-    if(b.starts_on)out.starts_on=b.starts_on;if(b.ends_on)out.ends_on=b.ends_on;if(anchor.input.value)out.window_anchor_on=anchor.input.value;
+    if(b.starts_on)out.starts_on=b.starts_on;if(b.ends_on)out.ends_on=b.ends_on;if(dateValue(anchor.input))out.window_anchor_on=dateValue(anchor.input);
     if(!repeat.input.indeterminate)out.repeat=repeat.input.checked;return out;};
   return {block,anchor,repeat,read,node:el('div',{class:'rc-lp-grid rc-counts'},block.node,anchor.wrap,repeat.wrap,
     ...(keep?[el('small',{class:'hint'},'Empty fields keep each line’s own.')]:[]))};
@@ -2315,7 +2315,7 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};
     w.measure=measure.input.value as RuleLine['measure'];
     w.period={kind,...has('repeat',REPEATS.includes(kind),repeat.input.checked),...(PERIOD_DAYS.includes(kind)&&n>0?{days:n}:{}),
-      ...has('anchor_on',fixed,anchor.input.value||null),
+      ...has('anchor_on',fixed,dateValue(anchor.input)||null),
       // Part blocks are prorated by working days automatically (quotas.py); a stored legacy switch is kept as it was
       // (still read by the server) and cleared only when the period stops being fixed, which the server requires.
       ...has('prorate_partial_windows',fixed,fixed&&!!was.prorate_partial_windows),

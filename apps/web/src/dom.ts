@@ -4,7 +4,7 @@ import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
-import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
+import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
@@ -2200,7 +2200,8 @@ export function reasonForm(name:string,act:(reason:string,form:HTMLFormElement)=
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 const isControl = (t: Element): t is Control => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
 const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'checkbox' || c.type === 'radio') ? String(c.checked)
-  : c instanceof HTMLSelectElement && c.multiple ? [...c.selectedOptions].map(o => o.value).join('\n') : c.value;
+  : c instanceof HTMLSelectElement && c.multiple ? [...c.selectedOptions].map(o => o.value).join('\n')
+  : c instanceof HTMLInputElement && dateController(c) ? dateValue(c) || c.value : c.value;
 /** Unsaved-changes guard for a dialog or popover. tryClose() closes at once when nothing changed since it opened;
  *  otherwise the panel shakes and a red bar asks "Not saved. Close anyway?" with Keep editing / Discard changes.
  *  Changes: a field whose value differs from when it opened, a picker choice, or an Add…/Remove…/toggle button
@@ -2371,17 +2372,21 @@ export function validationSummary(form: HTMLFormElement): string {
   const first = problemSaid(invalid[0]).replace(/\.$/, '');
   return invalid.length > 1 ? `${invalid.length} fields to fix. ${first}.` : `${first}.`;
 }
-/** A field's problem in the field's own words: "Choose a leave type", "Add a reason", "At least 3
- *  characters", not the browser's generic bubble text. A message the form set itself (setCustomValidity) stays as it is. */
-function problemWords(c: Control): string {
-  const v = c.validity;
-  if (v.customError) return c.validationMessage;
+/** Standard required-field error in the field's own words ("Add a first day", "Choose a leave type"). */
+export function missingProblem(c: Control): string {
   const name = fieldName(c);
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
   const article = noun ? (/^[aeiou]/i.test(noun) ? 'an ' : 'a ') + noun : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
-  if (v.valueMissing) return c.type === 'checkbox' && !c.closest('.pick-field,.pick') ? `Tick ${name ? '“' + name + '”' : 'this box'} to continue` : noun ? `${choice ? 'Choose' : 'Add'} ${article}` : c.validationMessage;
+  return c.type === 'checkbox' && !c.closest('.pick-field,.pick') ? `Tick ${name ? '“' + name + '”' : 'this box'} to continue` : noun ? `${choice ? 'Choose' : 'Add'} ${article}` : c.validationMessage || 'Fill out this field.';
+}
+/** A field's problem in the field's own words: "Choose a leave type", "Add a reason", "At least 3
+ *  characters", not the browser's generic bubble text. A message the form set itself (setCustomValidity) stays as it is. */
+function problemWords(c: Control): string {
+  const v = c.validity;
+  if (v.customError) return c.validationMessage;
+  if (v.valueMissing) return missingProblem(c);
   if (v.tooShort) return `At least ${c.getAttribute('minlength')} characters`;
   if (v.tooLong) return `At most ${c.getAttribute('maxlength')} characters`;
   if (v.rangeUnderflow) return `From ${c.getAttribute('min')}`;
@@ -2419,8 +2424,8 @@ export function field(label: string, type = 'text', value: string | number = '',
   watchErrors();
   const id = `field-${++fieldSequence}`;
   const input = el('input',{id,name: options.name || label, type,value,...options});
-  // Every date field is the shared date picker (date_picker.ts); its .value stays ISO yyyy-mm-dd. A date and time
-  // ('datetime-local') is the same date field with a 24-hour time beside it; .value stays local ISO yyyy-mm-ddTHH:MM.
+  // Every date field is the shared date picker (date_picker.ts): native input.value stays the displayed day while
+  // dateValue/setDateValue read and write ISO yyyy-mm-dd (or local ISO yyyy-mm-ddTHH:MM for 'datetime-local').
   const wrap = el('div',{class:'field'},el('label',{for:id},label),type==='date'?dateInput(input):type==='datetime-local'?dateTimeInput(input,label):type==='time'?timeInput(input):input);
   return {wrap,input};
 }
@@ -2454,12 +2459,14 @@ export function inlineCheck<T extends HTMLInputElement | HTMLSelectElement | HTM
   const id=`field-error-${++fieldSequence}`,message=el('small',{class:'field-error',id,'aria-live':'polite'});
   const label=namingLabel(f.input),host=f.input.closest('.date-range')||label||f.wrap;pinName(f.input,label);host.append(message);
   f.input.setAttribute('aria-describedby',[f.input.getAttribute('aria-describedby'),id].filter(Boolean).join(' '));
+  // A date field re-checks itself on every new day and on leaving it: it keeps this rule in that check.
+  const dateCtrl=f.input instanceof HTMLInputElement?dateController(f.input):undefined;
+  if(dateCtrl)fieldRules.set(f.input as HTMLInputElement,validate);
   // After the field's own checks (a date that is not a date says so first).
-  const run=()=>{const m=validate();if(m||f.input.validationMessage===message.textContent)f.input.setCustomValidity(m);message.textContent=f.input.validationMessage;message.hidden=!message.textContent;
+  const run=()=>{if(dateCtrl)dateCtrl.check();else{const m=validate();if(m||f.input.validationMessage===message.textContent)f.input.setCustomValidity(m);}
+    message.textContent=f.input.validationMessage;message.hidden=!message.textContent;
     // The field is marked invalid while its message shows (assistive technology hears it with the field).
     if(message.textContent)f.input.setAttribute('aria-invalid','true');else if(f.input.validity.valid)f.input.removeAttribute('aria-invalid');};
-  // A date field re-checks itself on every new day and on leaving it: it keeps this rule in that check.
-  if(f.input instanceof HTMLInputElement&&f.input.classList.contains('date-text'))fieldRules.set(f.input,validate);
   f.input.addEventListener('input',run);f.input.addEventListener('change',run);queueMicrotask(run);
   return run;
 }
@@ -2941,6 +2948,7 @@ export function markFields(root:HTMLElement){
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
+    watchDateForm(form);
     const save=build(form),submit=el('button',{class:'button primary',type:'submit'},submitLabel);
     markFields(form);
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));

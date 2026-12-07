@@ -21,7 +21,7 @@ from packages.domain.rule_lines import expand
 from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
 from .test_browser import (  # noqa: F401
-    PAGE_LOAD_MS, add_filter, browser, condition, fonts_ready, holding, live_server,
+    PAGE_LOAD_MS, add_filter, browser, condition, expect_loaded, fonts_ready, holding, live_server,
     navigate, new_context, open_app, route_fetch, sign_in, wait_held,
 )
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
@@ -1549,8 +1549,11 @@ def test_old_rule_link_opens_its_v2_rule_and_unknown_id_says_so(browser, live_se
     flag(h, legacy=False)
     context, page = themed(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules/keep_off')
+        # The app replaces the old address, so the page loads as rules/workload_limit, never as keep_off (navigate's wait).
+        page.evaluate("location.hash = 'rules/keep_off'")
         expect(page).to_have_url(re.compile(r'#rules/workload_limit$'))
+        expect_loaded(page, 'rules/workload_limit')
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
         expect(page.locator('#main').get_by_role('heading', name='Workload limit')).to_be_visible()
         expect(page.get_by_text('This rule is not available. Choose one from Rules.', exact=True)).to_have_count(0)
         navigate(page, 'rules/no_such_rule')

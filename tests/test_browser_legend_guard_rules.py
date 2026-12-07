@@ -8,8 +8,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .legend_guard import assert_legend_matches
-from .test_browser import browser, holding, live_server, navigate, planner_tool, sign_in, wait_held, wait_until  # noqa: F401
+from .legend_guard import assert_legend_matches, legend_entries
+from .test_browser import ACTION_MS, browser, holding, live_server, navigate, planner_tool, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_resolve_issues import conflicted, issues_page
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 from .test_browser_rules_in_planner import open_planner, rota, synthetic_rules
@@ -225,7 +225,7 @@ def test_legend_guard_reads_the_committed_view_after_replacement(browser):
         page = context.new_page()
         page.set_content("""
             <style>.view-legend { display: flex; list-style: none; margin: 0; padding: 0 }</style>
-            <main id="main" aria-busy="true">
+            <main id="main" data-loaded-view="example" aria-busy="true">
               <span data-lg="k1:provisional">Provisional mark</span>
               <ul class="view-legend" data-lg-key="k1"><li data-lg-entry="k1:provisional">Provisional mark</li></ul>
             </main>
@@ -251,5 +251,52 @@ def test_legend_guard_reads_the_committed_view_after_replacement(browser):
             };
         }""")
         assert assert_legend_matches(page, expect_marks=['committed']) == {'committed'}
+    finally:
+        context.close()
+
+
+KEYED = """<style>.view-legend {{ display: flex; list-style: none; margin: 0; padding: 0; width: 300px }}</style>
+    <main id="main"{loaded}><section class="panel"{busy}><span data-lg="k1:a">A</span>
+      <ul class="view-legend" aria-label="Key" data-lg-key="k1"{width}><li data-lg-entry="k1:a">A</li></ul>
+    </section></main>"""
+
+
+@pytest.mark.parametrize(('loaded', 'busy', 'width', 'why'), [
+    (True, ' aria-busy="true"', '300', 'busy: <section class="panel" aria-busy="true">'),
+    (True, '', '280', 'key k1 (Key) not fitted: fitted to 280 px, 300 px wide now'),
+    (True, '', None, 'key k1 (Key) not fitted: no recorded width, 300 px wide now'),
+    (True, '', 'NaN', 'key k1 (Key) not fitted: no recorded width, 300 px wide now'),
+    (True, '', '', 'key k1 (Key) not fitted: no recorded width, 300 px wide now'),
+    (False, '', '300', '#main has no data-loaded-view: its render or redraw is under way'),
+])
+def test_legend_guard_says_why_its_wait_timed_out(browser, loaded, busy, width, why):
+    """issue 2485: a wait that never ends names what it waits for (the element still busy, the key whose fitted width is
+    not its width now or that has none, the render under way), so a product fault never reads as a flaky test."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.set_content(KEYED.format(loaded=' data-loaded-view="example"' if loaded else '', busy=busy,
+                                      width='' if width is None else f' data-lg-width="{width}"'))
+        page.set_default_timeout(300)
+        with pytest.raises(AssertionError, match=re.escape(why)):
+            assert_legend_matches(page, expect_marks=['a'])
+        with pytest.raises(AssertionError, match=re.escape(why)):
+            with legend_entries(page, '.view-legend'):
+                pass
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', ['299', '300', '301'])
+def test_legend_guard_takes_a_key_fitted_within_a_pixel(browser, width):
+    """issue 2485: a key at a fractional position may record a width 1 px off its clientWidth; that key is fitted."""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.set_content(KEYED.format(loaded=' data-loaded-view="example"', busy='', width=f' data-lg-width="{width}"'))
+        page.set_default_timeout(ACTION_MS)
+        assert assert_legend_matches(page, expect_marks=['a']) == {'a'}
+        with legend_entries(page, '.view-legend') as entries:
+            expect(entries).to_have_text(['A'])
     finally:
         context.close()

@@ -11,7 +11,9 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import PAGE_LOAD_MS, browser, live_server, sign_in, navigate  # noqa: F401
-from .test_browser_live_scopes import RECORD_PULSES, command
+from .test_browser_live_scopes import RECORD_PULSES, Reads, command
+from .test_browser_qa_planner import settled
+from .test_browser_schedule_export import open_export
 from .governance_support import identity
 from apps.api import models as m
 from apps.api.db import transaction
@@ -143,3 +145,85 @@ def test_an_automatic_check_that_answers_during_an_opening_is_not_shown_from_a_k
         assert json.loads(seen['after']['workspace'])['validation_current'] is True
     finally:
         context.close()
+
+
+def _command_json(page, kind, payload, target=None, revision=None):
+    """Run a command through another tab on the live server and return its parsed JSON body."""
+    import uuid
+    reply = page.evaluate("""async ([kind, payload, key, target, revision]) => {
+        const csrf = document.cookie.split('; ').find(c => c.startsWith('rota_csrf=')).split('=')[1];
+        const r = await fetch('/api/commands', {method: 'POST', headers: {'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf, 'Idempotency-Key': key}, body: JSON.stringify({kind, payload, target_id: target, expected_revision: revision})});
+        return {status: r.status, body: await r.text()};}""", [kind, payload, str(uuid.uuid4()), target, revision])
+    assert reply['status'] == 200, reply
+    return json.loads(reply['body'])
+
+
+def test_off_page_catalogue_and_people_updates_render_real_names_after_spa_navigation(browser, live_server, h):
+    """Issue 3078: User B sits on #requests (off-page for catalogue and people) after hydrating catalogues, while
+    User A creates a new clinic, person and rota through live_server. Once User B's off-page pulse has flushed,
+    SPA-navigating to the new rota's List view and Export preview must refresh catalogues conditionally and render
+    the real clinic and person names (never "Unavailable record")."""
+    planner_ctx, planner = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        # Hydrate deferred catalogues first (as after visiting Schedule), then sit on Requests (off-page for catalogue/people).
+        navigate(page, 'schedule/list')
+        settled(page)
+        navigate(page, 'requests')
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
+        reads = Reads(page)
+        reads.seen.clear()
+        since = page.evaluate('window.livePulses.length')
+
+        clinic_name = 'Fictional off-page live clinic'
+        person_name = 'Fictional off-page clinician'
+        service = _command_json(planner, 'catalogue.create', {
+            'catalogue': 'services', 'value': {'name': clinic_name, 'starts_on': '2020-01-01'}, 'reason': 'Fictional'
+        })['record']
+        person = _command_json(planner, 'catalogue.create', {
+            'catalogue': 'people', 'value': {'display_name': person_name}, 'reason': 'Fictional'
+        })['record']
+        workspace = _command_json(planner, 'workspace.create', {
+            'name': 'Fictional off-page live rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'
+        })['workspace']
+        _command_json(planner, 'shift.create', {
+            'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'],
+            'location_id': h.seed['locations'][0], 'service_ids': [service['id']],
+            'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+            'participants': [{'person_id': person['id'], 'start': '2026-10-05T08:00:00+02:00',
+                              'end': '2026-10-05T12:00:00+02:00'}],
+            'attributes': {}, 'override_reason': 'Fictional off-page live test'
+        }, target=None, revision=workspace['revision'])
+
+        # Wait for the off-page catalogue, people and workspace pulses to arrive and flush on #requests (consuming seenActivity).
+        page.wait_for_function(
+            """since => {const scopes = new Set(window.livePulses.slice(since).flatMap(p => (p.changes || []).map(c => c.scope)));
+                return scopes.has('catalogue') && scopes.has('people') && scopes.has('workspace');}""",
+            arg=since, timeout=15000)
+        page.clock.run_for(500)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'requests')
+        assert not [r for r in reads.seen if r.startswith('/api/catalogues')], reads.seen
+
+        reads.seen.clear()
+        navigate(page, f"schedule/list/2026-10-04?edit={workspace['id']}")
+        settled(page)
+        view = page.locator('#schedule-view')
+        expect(view).to_contain_text(clinic_name)
+        expect(view).to_contain_text(person_name)
+        expect(view).not_to_contain_text('Unavailable record')
+        # one conditional /api/catalogues refresh occurred, not repeated fetches.
+        cat_reads = [r for r in reads.seen if r.startswith('/api/catalogues')]
+        assert len(cat_reads) == 1 and 'known=' in cat_reads[0], cat_reads
+
+        dialog, preview = open_export(page)
+        expect(preview).to_contain_text(clinic_name)
+        expect(preview).to_contain_text(person_name)
+        expect(preview).not_to_contain_text('Unavailable record')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()
+        planner_ctx.close()
