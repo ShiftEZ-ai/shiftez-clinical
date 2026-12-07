@@ -1672,6 +1672,7 @@ export type DepartmentSettingsInput = {
   "score_check_enabled"?: boolean | null;
   "agent_access_enabled"?: boolean | null;
   "autoschedule_animation"?: AutoscheduleAnimationSettings | null;
+  "print_min_scale"?: number | null;
   "bulk_settings"?: BulkSettings | null;
   "generation_defaults"?: GenerationOptions | null;
   "inherit_generation_mode"?: boolean;
@@ -7507,6 +7508,8 @@ export const PRINT_IMAGE_DPI = {"96": "Screen", "150": "Medium", "200": "High", 
 export const PRINT_IMAGE_DPI_DEFAULT = 200 as const;
 export const PRINT_WRAP_DEFAULT = true as const;
 export const PRINT_SETS_LIMIT = 24 as const;
+export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
+export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;

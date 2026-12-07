@@ -2340,11 +2340,22 @@ class DepartmentCreatePreview(Schema):
     expected_fingerprint: Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 
 
+PRINT_MIN_SCALE_DEFAULT = 0.8
+PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
+
+
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
     agent_access_enabled: bool | None = Field(default=None, strict=True)
     autoschedule_animation: AutoscheduleAnimationSettings | None = None
+    print_min_scale: float | None = Field(
+        default=None,
+        ge=PRINT_MIN_SCALE_LIMITS["minimum"],
+        le=PRINT_MIN_SCALE_LIMITS["maximum"],
+        allow_inf_nan=False,
+        strict=True,
+    )
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
