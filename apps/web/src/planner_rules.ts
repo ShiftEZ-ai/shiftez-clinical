@@ -575,7 +575,7 @@ function drawPanel(focus=false){
   subOf(t.kind==='rota'&&state.tab==='people');
   const tools=el('div',{class:'rk-tools'});
   // Search only, and only when there is enough to need it (Why panel v2: the list orders itself; no views or switches).
-  const bar=collectionToolbar({label:'Rules',
+  const bar=collectionToolbar({label:'Rules',key:'planner-rules',
     search:items.length>8?{value:state.q,label:'Find a rule',placeholder:`Search ${plural(items.length,'rule')}`,onInput:q=>{state.q=q;},
       // A rule's own name and kind only: what it applies to is the server's rule map, never a text match.
       apply:renderList,options:{value:()=>state.search_options,set:o=>{state.search_options=o;},can:{scopes:['all'],kinds:[]}}}:undefined});
