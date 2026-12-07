@@ -876,22 +876,42 @@ export const reprobeWorkers=(proof:string)=>{if(proof!==workersProof){workersPro
  *  just died), so the status shown is the joined job's own (rule_check_api.ts checkingWords), never this alone. */
 export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking?:boolean}|null,job?:{status?:string}|null)=>
   validation?.scope==='command_changes'||!!summary?.checking||!!job&&['queued','running'].includes(String(job.status));
-export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean}={}):Promise<J|null>{
+/** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
+export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
+  ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
+  // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
   const generation=sessionGeneration,release=watchJob(job.id);
   let wakeWait:(()=>void)|null=null;
   const onReset=()=>{wakeWait?.();};
   sessionResets.add(onReset);
-  try{for(let n=0;['queued','running'].includes(job.status);n++){
+  const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
+    const off=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',onJobs);
+      if(reconnect){window.removeEventListener?.('online',finish);window.removeEventListener?.('server-health',onHealth);}
+      wakeWait=null;};
+    const finish=()=>{off();done();};
+    const onJobs=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;finish();};
+    const onHealth=(event?:Event)=>{if((event as CustomEvent)?.detail==='ok')finish();};
+    const t=window.setTimeout(finish,ms);
+    wakeWait=finish;
+    window.addEventListener?.('jobs-changed',onJobs);
+    if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
+  });
+  let transientSince=0,transientAttempts=0,delay=every;
+  try{for(let n=0;['queued','running'].includes(job.status);){
     if(generation!==sessionGeneration||stop?.())return null;
-    await new Promise<void>(done=>{const wake=(event?:Event)=>{const ids=(event as CustomEvent<string[]|null>|undefined)?.detail;if(ids&&!ids.includes(job.id))return;window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();},
-      t=window.setTimeout(()=>wake(),Math.min(every*2**n,Math.max(every,10_000)));
-      wakeWait=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',wake);wakeWait=null;done();};
-      window.addEventListener?.('jobs-changed',wake);});
+    await waitFor(delay,transientAttempts>0);
     if(generation!==sessionGeneration||stop?.())return null;
-    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status')).job;}
-    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;throw e;}
+    try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
+      transientSince=0;transientAttempts=0;n++;delay=Math.min(every*2**n,Math.max(every,10_000));}
+    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;
+      if(!transientRead(e))throw e;
+      const now=Date.now();if(!transientSince)transientSince=now;
+      const wait=Math.min(every*2**transientAttempts++,Math.max(every,10_000));
+      if(now-transientSince+wait>retryWindowMs)throw e;
+      delay=wait;continue;}
     if(generation!==sessionGeneration||stop?.())return null;
     seen?.(job);}
   return job;}finally{sessionResets.delete(onReset);release();}
