@@ -75,6 +75,121 @@ def test_a_rules_page_rebuilt_during_its_load_asks_once_per_explainer_url(browse
         context.close()
 
 
+def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(browser, live_server, h):
+    """Filter clears, rule-detail returns and warm source switches reuse kept explained-rule and captured catalogue
+    reads without redundant refetches, and a real rule write invalidates them for one fresh read."""
+    from .test_browser import condition
+    from .test_browser_rule_catalogue import flag
+    from .test_browser_rule_catalogue_v2 import line, v2_rule
+
+    flag(h, legacy=False)
+    v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 5, 'level': 'mandatory'}})])
+    draft = h.workspace('Saved rules source')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    explainer = re.compile(r'/api/rules-explained(?:\?|$)')
+    explained, catalogue, errors = [], [], []
+    page.on('request', lambda r: (
+        explained if explainer.search(r.url)
+        else catalogue if r.url.split('?', 1)[0].endswith('/api/rules/catalogue')
+        else []).append(r.url))
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    captured_label = re.compile('^Saved rules source, as captured')
+
+    def switch_source(current_button, target_option):
+        page.get_by_role('button', name='View settings', exact=True).click()
+        page.get_by_role('button', name=current_button, exact=isinstance(current_button, str)).click()
+        t0 = time.monotonic()
+        page.get_by_role('option', name=target_option, exact=isinstance(target_option, str)).click()
+        return t0
+
+    try:
+        # 1. Initial Rules page load (live source).
+        navigate(page, 'rules')
+        expect_loaded(page, 'rules')
+        main = page.locator('#main')
+        expect(main.locator('li.rt-item')).to_have_count(3)
+        expect(page.get_by_role('button', name='Add rule', exact=True)).to_be_visible()
+        base_explained, base_catalogue = len(explained), len(catalogue)
+        assert base_explained == 1, explained
+        assert base_catalogue == 1, catalogue
+
+        # 2. Apply filter and search, then clear both: zero extra explained-rule or catalogue fetches.
+        main.get_by_role('button', name=re.compile('^Filter')).click()
+        condition(page.locator('.dt-pop'), 'Rule state', ['On'])
+        page.keyboard.press('Escape')
+        search = main.get_by_role('searchbox', name='Search rules')
+        search.fill('Days in a row')
+        search.press('Enter')
+        expect(main.locator('li.rt-item')).to_have_count(1)
+        main.get_by_role('button', name='Show all', exact=True).click()
+        expect(main.locator('li.rt-item')).to_have_count(3)
+        main.get_by_role('button', name=re.compile('^Filter')).click()
+        clear_all = page.locator('.dt-pop').get_by_role('button', name='Clear all filters')
+        if clear_all.count():
+            clear_all.click()
+        page.keyboard.press('Escape')
+        expect(main.locator('li.rt-item')).to_have_count(3)
+        assert len(explained) == base_explained, explained
+        assert len(catalogue) == base_catalogue, catalogue
+
+        # 3. Navigate to a rule detail page and back to Rules: zero extra explained-rule fetches.
+        main.locator('li.rt-item .rt-rule-link', has_text='Days in a row').click()
+        expect(main.get_by_role('heading', name='Days in a row')).to_be_visible()
+        page.get_by_role('navigation', name='Department pages').get_by_role('button', name='Rules', exact=True).click()
+        expect_loaded(page, 'rules')
+        expect(main.locator('li.rt-item')).to_have_count(3)
+        assert len(explained) == base_explained, explained
+
+        # 4. Cold switch Live -> Draft rota: exactly 1 new explained-rule fetch and 1 captured catalogue fetch.
+        before_captured_catalogue = len(catalogue)
+        switch_source('Live rules', captured_label)
+        expect(page.locator('.app-footer .dt-count')).to_contain_text('Saved rules source, as captured')
+        expect(main.locator('li.rt-item').first).to_be_visible()
+        expect(page.get_by_role('button', name='Add rule', exact=True)).to_have_count(0)
+        assert len(explained) == base_explained + 1, explained
+        assert f'workspace_id={draft["id"]}' in explained[-1], explained[-1]
+        assert len(catalogue) == before_captured_catalogue + 1, catalogue
+
+        # 5. Warm switch Draft rota -> Live rules: 0 extra explained-rule or catalogue fetches.
+        t0 = switch_source(captured_label, 'Live rules')
+        expect(page.get_by_role('button', name='Add rule', exact=True)).to_be_visible()
+        expect(page.locator('.app-footer .dt-count')).not_to_contain_text('Saved rules source, as captured')
+        warm_to_live_ms = (time.monotonic() - t0) * 1000
+        assert len(explained) == base_explained + 1, explained
+        assert len(catalogue) == before_captured_catalogue + 1, catalogue
+        assert warm_to_live_ms < 2000, f'warm switch to live took {warm_to_live_ms:.0f} ms'
+
+        # 6. Warm switch Live rules -> same Draft rota: 0 extra explained-rule or catalogue fetches.
+        t0 = switch_source('Live rules', captured_label)
+        expect(page.locator('.app-footer .dt-count')).to_contain_text('Saved rules source, as captured')
+        expect(main.locator('li.rt-item').first).to_be_visible()
+        warm_to_draft_ms = (time.monotonic() - t0) * 1000
+        assert len(explained) == base_explained + 1, explained
+        assert len(catalogue) == before_captured_catalogue + 1, catalogue
+        assert warm_to_draft_ms < 2000, f'warm switch to draft took {warm_to_draft_ms:.0f} ms'
+
+        # 7. Return to Live (still 0 extra fetches), then mutate a rule and propose it: invalidates for 1 fresh fetch.
+        switch_source(captured_label, 'Live rules')
+        expect(page.get_by_role('button', name='Add rule', exact=True)).to_be_visible()
+        assert len(explained) == base_explained + 1, explained
+        assert len(catalogue) == before_captured_catalogue + 1, catalogue
+
+        row = main.locator('li.rt-item[data-rule="days_in_a_row"]')
+        row.get_by_role('switch').click()
+        page.get_by_role('button', name='Propose 1 change', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason').fill('Verify explained cache invalidation after rule write')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(row.get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        assert len(explained) == base_explained + 2, explained
+        assert f'workspace_id={draft["id"]}' not in explained[-1], explained[-1]
+        assert not errors, errors
+    finally:
+        context.close()
+
+
 def test_department_settings_reads_the_app_manifest_once_across_rebuilds(browser, live_server):
     """maintenance: Name and logo's installed-app preview reads the manifest through keptRead: one request for the load, none
     when a live change Configuration follows rebuilds the page (the manifest follows only settings)."""

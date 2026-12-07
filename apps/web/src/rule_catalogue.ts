@@ -12,7 +12,7 @@ import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
-import {get,background,command,request,readAfresh,sessionChanged,sessionKey,onSessionReset,ApiError,type Undone} from './api.js';
+import {get,background,command,request,readAfresh,keptRead,forgetRead,sessionChanged,sessionKey,onSessionReset,ApiError,type KeptReadOptions,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -22,7 +22,7 @@ import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
 import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
-import {departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
+import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
@@ -439,6 +439,20 @@ export const folded=(id:string|undefined)=>{if(!id||RULE_CATALOGUE_V2.some(e=>e.
 const editsRules=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
 /** Catalogue v2 reads every line, ended ones too (a proposal is the whole rule); the list hides what is not current. */
 const catalogueUrl=(version:number|undefined)=>version===2?'/api/rules/catalogue?version=2&include_hidden=true':'/api/rules/catalogue';
+// Captured rota rule sources are kept across source switches (api.ts keptRead), dropped by rule/list/access changes or
+// a change to that rota (its id). Failed reads are never kept, so Retry reads afresh.
+const CAPTURED_CATALOGUE:KeptReadOptions={scopes:RULE_SCOPES,byId:['workspace'],cap:4};
+const capturedCatalogueUrl=(version:number|undefined,workspace:string)=>{
+  const path=catalogueUrl(version);
+  return `${path}${path.includes('?')?'&':'?'}workspace_id=${encodeURIComponent(workspace)}`;
+};
+const capturedCatalogue=(version:number|undefined,workspace:string)=>{
+  const url=capturedCatalogueUrl(version,workspace);
+  return keptRead(`${workspace}|${url}`,()=>get<Catalogue>(url),CAPTURED_CATALOGUE);
+};
+const forgetCapturedCatalogue=(version:number|undefined,workspace:string)=>{
+  forgetRead(`${workspace}|${capturedCatalogueUrl(version,workspace)}`,CAPTURED_CATALOGUE);
+};
 /** FE-PERF (scale): the Rules list's own reads, started together as soon as the account is known (app.ts boot), beside
  *  the lists. None of them needs the lists or another read's answer; before, they waited for the lists, then for each
  *  other (4–5 serial waves on a reload). App reads (`background`): the first page draw must not abort them. Each is
@@ -496,7 +510,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const source=o.source||{workspace:''};
   const sourceLabel=(option:RulesSourceOption)=>option.workspace_id
     ? `${option.label}, as captured${option.captured_at?' '+formatDate(option.captured_at.slice(0,10)):''}` : 'Live rules';
-  const chooseSource=(id:string)=>{if(id!==source.workspace){source.workspace=id;retry(!id);}};
+  const chooseSource=(id:string)=>{if(id!==source.workspace){source.workspace=id;void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});}};
   const sourceControl=()=>{
     const sources=data.source_options||[];
     if(sources.length<2)return source.workspace?button('Live rules',()=>chooseSource(''),'secondary'):'';
@@ -510,31 +524,32 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     pick.append(icon('chevronDown'));
     return pick;
   };
-  const retry=(reloadLive=false)=>{
+  const retry=()=>{
     readAfresh();
-    void draw(reloadLive).catch(err=>{if(!sessionChanged(err))reportError(err);});
+    void draw().catch(err=>{if(!sessionChanged(err))reportError(err);});
   };
-  const draw=async(reloadLive=false)=>{
+  const draw=async()=>{
     const serial=++drawSerial;
     const workspace=source.workspace;
     let current=data;
-    if(workspace||reloadLive){
-      target.replaceChildren(sectionHead('Rules',''),skeleton('lines','Loading rules…'));
-      o.frame?.();
-      const path=catalogueUrl(version);
+    if(workspace){
+      const kept=capturedCatalogue(version,workspace);
+      if(!kept.done){
+        target.replaceChildren(sectionHead('Rules',''),skeleton('lines','Loading rules…'));
+        o.frame?.();
+      }
       try{
-        current=await (workspace?get<Catalogue>(`${path}${path.includes('?')?'&':'?'}workspace_id=${encodeURIComponent(workspace)}`):ask<Catalogue>(path));
+        current=await kept.p;
       }catch(err){
         if(sessionChanged(err))throw err;
         if(serial===drawSerial){
           target.replaceChildren(sectionHead('Rules',''),sourceControl(),
-            readFailed(workspace?'captured rules':'live rules',err,()=>retry(reloadLive)));
+            readFailed('captured rules',err,()=>{forgetCapturedCatalogue(version,workspace);retry();}));
           o.frame?.();
         }
         return;
       }
       if(serial!==drawSerial)return;
-      if(!workspace){data=current;learnLive(data);}
     }
     let failed:unknown=null;
     const byQuestion=await departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
@@ -548,7 +563,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     if(!failed||refused(failed))return;
     // The shared failure note: the error's own words and reference, Retry, and Report this problem remain visible.
     const n=readFailed('the rules’ questions',failed,
-      ()=>{if(!workspace)forgetDepartmentRules(current.day);retry();},undefined,'The list is grouped by family.');
+      ()=>{forgetDepartmentRules(current.day,current.source);retry();},undefined,'The list is grouped by family.');
     target.querySelector(':scope>.rt')?.before(n);
   };
   await draw();
