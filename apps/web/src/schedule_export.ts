@@ -603,7 +603,7 @@ function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet
   }
   return clone;
 }
-/** Detect a day-column schedule and expand it into week-aware horizontal slices when it exceeds `box.width` at `zTest`. */
+/** Detect a day-column schedule and expand it into week-aware horizontal slices when Fit on one page exceeds `box.width` at `floor`. */
 function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,floor:number,defaultWeekStart:number):PreparedSlice[]{
   const incKey=s.include.includes('key');
   let copy:HTMLElement,legends:HTMLElement[],dropDutyTypes=false;
@@ -618,8 +618,8 @@ function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
     legends.forEach(n=>n.remove());
   }
   const single:PreparedSlice={src,owner,copy,legends,dropDutyTypes,period:src.period,subtitle:null};
-  if(s.scale!=='fit_page'&&s.scale!=='custom')return [single];
-  const zTest=s.scale==='fit_page'?floor:s.scale_percent!/100;
+  if(s.scale!=='fit_page')return [single];
+  const zTest=floor;
   let kind:'data'|'people'|'week-dom'|null=null,days:string[]=[];
   if(src.data&&src.data.mode==='week'&&src.data.days.length>1){
     kind='data';days=src.data.days;
