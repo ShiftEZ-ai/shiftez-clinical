@@ -108,23 +108,36 @@ def test_forbidden_refusal_is_durable_minimized_and_deduplicated(h):
 
 
 def test_home_uses_strict_review_item_independence_even_with_self_permission(h):
+    """Own review items stay independent-only on Home and approval until a rota.approve self-approval grant exists.
+
+    With the grant, the contributor's own decision is allowed and records the grant on every item decision.
+    """
     binding, policy, w = binding_fixture(h)
     actor = h.seed['identities']['coordinator']
     h.command('admin', 'role.grant', {'identity_id': actor, 'role': 'approver', 'starts_on': '2020-01-01', 'reason': 'Review authority'})
-    h.command('admin', 'self_approval.grant', {'identity_id': actor, 'actions': ['rota.approve'],
-        'starts_on': '2026-10-01', 'reason': 'Small team explicit own review grant'})
     adjusted = h.command('coordinator', 'workspace.rule_adjust', scoped_payload(policy, binding, h.seed['people'][0]), w['id'], w['revision'])
     sent = h.lifecycle(adjusted['workspace'], 'submit')['workspace']
     items = h.detail(sent)['review_items']
-    refused = h.command('coordinator', 'workspace.approve', {'reason': 'Explicit own review attempt',
-        'decisions': [{'item_id': item['id'], 'kind': 'adjustment', 'accept': True} for item in items]},
-        sent['id'], sent['revision'], status=403)
+    assert items
+    decision = {'reason': 'Explicit own review attempt',
+                'decisions': [{'item_id': item['id'], 'kind': 'adjustment', 'accept': True} for item in items]}
+    refused = h.command('coordinator', 'workspace.approve', decision, sent['id'], sent['revision'], status=403)
     assert refused['error']['code'] == 'SELF_APPROVAL'
     with transaction(h.app.state.engine) as db:
         refusal = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'command.refused'))
         assert refusal.actor_id == actor and refusal.detail['error_code'] == 'SELF_APPROVAL'
+    assert h.detail(sent)['workspace']['status'] == 'submitted'
     assert not any(item['key'] == 'reviews' for item in h.get('coordinator', '/api/home')['attention'])
     assert any(item['key'] == 'reviews' for item in h.get('approver', '/api/home')['attention'])
+    grant = h.command('admin', 'self_approval.grant', {'identity_id': actor, 'actions': ['rota.approve'],
+        'starts_on': '2026-10-01', 'reason': 'Small team explicit own review grant'})['permission']
+    assert any(item['key'] == 'reviews' for item in h.get('coordinator', '/api/home')['attention'])
+    approved = h.command('coordinator', 'workspace.approve', decision, sent['id'], sent['revision'])
+    assert approved['workspace']['status'] == 'approved'
+    assert [(row['item_id'], row['self_approval_id']) for row in approved['review_item_decisions']] == [
+        (item['id'], grant['id']) for item in items]
+    reviewer, = h.detail(sent)['review_progress']['steps'][0]['reviewers']
+    assert (reviewer['approved_by'], reviewer['self_approval_id']) == (actor, grant['id'])
 
 
 def test_effect_reports_advisory_checks_and_keeps_mandatory_admission_separate():
