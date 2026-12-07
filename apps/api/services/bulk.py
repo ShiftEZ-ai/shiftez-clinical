@@ -20,7 +20,7 @@ from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, r
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, scoped
-from .audit_log import event_action, subject_detail
+from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
 from .workspace_access import audit_envelope
 
 
@@ -54,7 +54,7 @@ def _payload(kind, payload, reason):
 
 
 def _source_record(row, actor, db, kind=None):
-    if isinstance(row, m.RequestRecord) and row.kind == 'absence_report':
+    if isinstance(row, m.RequestRecord):
         from .availability import absence_report_record
         return absence_report_record(row, actor, db)
     if isinstance(row, m.Job):
@@ -71,11 +71,7 @@ def _source_record(row, actor, db, kind=None):
         contacts, _ = legacy_values(db, actor, {row.id: row})
         return {**base, **contacts[row.id]}
     exclude = PRIVATE | {'validation'} if isinstance(row, m.Workspace) and 'session_creation' in db.info.get('bulk', {}) else PRIVATE
-    result = record(row, exclude=exclude)
-    if isinstance(row, m.RequestRecord):
-        from .availability import request_decision_reason
-        result['decision_reason'] = request_decision_reason(actor, row)
-    return result
+    return record(row, exclude=exclude)
 
 
 def _target(db, actor, cls, target, kind=None, payload=None, *, include_withdrawn=False):
@@ -766,15 +762,17 @@ def _authorize_undo(db, actor, value):
     require(reverse and reverse.get("kind") == "bulk.apply", "BULK_UNDO_UNAVAILABLE", "This change has no reversible operations", 409)
     stored = s.BulkApply.model_validate(reverse["payload"]).model_dump(mode="json", exclude_none=True)
     stored.pop("selection", None)
-    require(value == stored, "BULK_UNDO_CHANGED", "Use the complete Undo returned by this change's receipt", 409)
+    safe = withdrawal_inverse(db, source)
+    projected = s.BulkApply.model_validate(safe).model_dump(mode="json", exclude_none=True) if safe else None
+    if projected is not None:
+        projected.pop("selection", None)
+    require(value == stored or value == projected, "BULK_UNDO_CHANGED", "Use the complete Undo returned by this change's receipt", 409)
     if not own_change:
         _, required = _policy_undo_requirements(db, actor, stored.get("items", []))
         require(required > 1, "FORBIDDEN", "Only the person who made this change can undo it", 403)
-    from .audit_log import withdrawal_inverse
-
-    if projected := withdrawal_inverse(source.result):
+    if projected is not None:
         value["reason"] = projected["reason"]
-        value["items"][:] = s.BulkApply.model_validate(projected).model_dump(mode="json", exclude_none=True)["items"]
+        value["items"][:] = projected["items"]
     return source.id
 
 
@@ -2511,12 +2509,12 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
     return rows
 
 
-def read_reply(db, actor, result):
+def read_reply(db, actor, result, *, receipt=None):
     """Project executed results before adding labels to server-produced findings."""
     from .availability import project_absence_receipt
     from .leave_disclosure import bulk_overlap_labels
 
-    project_absence_receipt(db, actor, 'bulk.apply', result)
+    project_absence_receipt(db, actor, 'bulk.apply', result, receipt=receipt)
     return bulk_overlap_labels(db, actor, result)
 
 
@@ -2753,7 +2751,7 @@ def apply(db, actor, command, settings):
                         if (item.get("item_kind") or item.get("kind")) in {
                             "eligibility.update_dates", "grant.update_dates", "membership.update_dates"}}
     executed = batch["authorization_commands"]
-    db.info["bulk_audit_reason"] = value["reason"] if executed else "No bulk changes applied"
+    db.info["bulk_audit_reason"] = value["reason"] if executed else NO_BULK_CHANGES_REASON
     item_kinds = {part["kind"] for part in executed}
     item_kinds.update(kind for pending in waiting.values() for _, item in pending
                       if (kind := item.get("item_kind") or item.get("kind") or value.get("item_kind")))

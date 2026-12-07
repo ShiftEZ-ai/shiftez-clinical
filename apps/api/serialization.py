@@ -56,6 +56,11 @@ def json_strings(value):
     return found
 
 
+def bulk_result_rows(result):
+    """Recorded bulk replies can populate the two result aliases independently."""
+    return (*(result.get('items') or ()), *(result.get('rows') or ()))
+
+
 def projection_json_value(value):
     """Keep FastAPI's JSON representation while fast-pathing plain projected rows."""
     if type(value) is dict:
