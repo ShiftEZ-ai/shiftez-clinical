@@ -370,10 +370,18 @@ def test_automatic_scheduling_never_uses_manual_override(h, kind, engine):
 def test_changing_existing_participation_into_a_zero_maximum_needs_reason(h, field, value, rule):
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
               'comparison': 'maximum', 'amount': 0, **rule}, {'person_id': h.seed['people'][0]})
+    session = {}
+    if value == 'trainee':
+        # A trainee needs configured supervision and a qualified supervisor; only the zero maximum may refuse the edit.
+        session = {'people': h.seed['people'][:2], 'assignment_type_id': h.configure('assignment_types', {
+            'name': 'Supervised zero maximum', 'starts_on': '2020-01-01', 'definition': {'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 1, 'require_pairing': False}}})['record']['id']}
     workspace = h.workspace()
-    workspace = h.command('coordinator', 'shift.create', payload(h, workspace), revision=workspace['revision'])['workspace']
+    workspace = h.command('coordinator', 'shift.create', payload(h, workspace, **session),
+                          revision=workspace['revision'])['workspace']
     shift = h.detail(workspace)['shifts'][0]
-    changed = payload(h, workspace, shift)
+    changed = payload(h, workspace, shift, **session)
     changed['participants'][0][field] = value
     refused = h.command('coordinator', 'shift.update', changed, revision=workspace['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'

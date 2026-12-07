@@ -7,7 +7,7 @@ import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.j
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelWords,levelTip,UNRESOLVED} from './rule_view.js';
+import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
 import {TERMS} from './terms.js';
 import {get} from './api.js';
 import {linesOf,lineWords,settingsOf,specificFirst,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
@@ -33,8 +33,9 @@ const termField=(f:string)=>f==='eligible_service_ids'?'service_ids':f;
 const FIELD=new Map<string,{label:string;kind:string}>(CONDITION_FIELD_DEFINITIONS.map(d=>[d.key,{label:d.label,kind:d.kind}]));
 const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 const REVIEW='This record does not approve, change or activate any rule.';
-// Above the rules when any printed strength couldn't be read (UNRESOLVED): the pack is not ready to sign.
-const UNREAD='Some strengths couldn’t be read. Reload the pack before signing it.';
+// Above the rules when any printed strength couldn't be read (UNRESOLVED): reloading cannot supply missing duty, role
+// or period facts, so state honestly why it is absent and where to check those lines.
+const UNREAD=UNRESOLVED_PACK_NOTE;
 const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
 /** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists

@@ -274,6 +274,89 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
     }, got
 
 
+def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
+    """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
+    Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route
+    or rota, closing the popover, or hydrating unhydrated catalogues still refreshes them."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
+    current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
+    needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
+    keep_fn = cut(source, r'\n(const keepHeldCatalogues = .*?;)\n')
+    ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
+    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
+  deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
+  inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
+let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+let popoverOpen=true;
+const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
+const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;
+const opsBusy=false,connected=true,refreshSkipped=false,autoChecking=false,checkJob=null,autoCheckKey='',
+  renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),checkSettled=new Map(),BADGE_SOURCES={},
+  paths={schedule:{live:['workspace','catalogue','people']},home:{live:[]},people:{live:['people','catalogue']}};
+const document={visibilityState:'visible',querySelector:sel=>popoverOpen&&sel.includes('.popover')?{}:null,querySelectorAll:()=>[]};
+const refreshes=[],listLoads=[];
+const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const loadLists=async full=>{const d=catalogueDirty;listLoads.push(full);catalogueClean=Math.max(catalogueClean,d);catalogues={_versions:{policies:'v2'}};return true;};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
+  renderPage=nothing,listen=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + hydrated_fn + current_fn + needs_fn + keep_fn + ensure_fn + on_pulse + r"""
+async function drawCatalogues({keep,reuseFor,serial}){
+""" + draw_gate + r"""
+  }catch(e){throw e;}
+}
+// 1. Non-own catalogue pulse arrives while Filter popover is open: pulse is held, catalogues marked dirty.
+await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+// 10 s replay while popover stays open still holds it.
+await onPulse(deferredPulse);
+const afterHeld={held:!!deferredPulse,refreshes:refreshes.length,loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 2. In-place Schedule redraw (filter change while popover is open) reads nothing and preserves dirty flag.
+await drawCatalogues({keep:true,reuseFor:10,serial:10});
+const inPlaceWhileOpen={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 3. Switching to a different rota (even before popover closes) refreshes catalogues.
+workspaceId='w2';
+await drawCatalogues({keep:true,reuseFor:11,serial:11});
+const differentRota={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 4. Dirty again while popover open on w2, then navigating (reuseFor=0) refreshes catalogues.
+plannerMemo={id:'w2',offset:0};
+await onPulse({activity:7,input_revision:3,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+await drawCatalogues({keep:true,reuseFor:0,serial:12});
+const navRefresh={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 5. Dirty again while popover open, then popover closes -> in-place redraw refreshes immediately.
+await onPulse({activity:8,input_revision:4,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});
+popoverOpen=false;
+await drawCatalogues({keep:true,reuseFor:13,serial:13});
+const afterClose={loads:listLoads.length,dirty:catalogueDirty>catalogueClean};
+// 6. Unhydrated catalogues always load even during an in-place Schedule redraw while busy.
+popoverOpen=true;catalogues={people:[]};
+await drawCatalogues({keep:true,reuseFor:14,serial:14});
+const unhydratedLoad={loads:listLoads.length,hydrated:hydrated()};
+// 7. Replaying held pulse after popover closes triggers refresh.
+popoverOpen=false;
+await onPulse(deferredPulse);
+const replayedAfterClose={held:!!deferredPulse,refreshes:refreshes.slice()};
+console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose}));""")
+    assert got == {
+        'afterHeld': {'held': True, 'refreshes': 0, 'loads': 0, 'dirty': True},
+        'inPlaceWhileOpen': {'loads': 0, 'dirty': True},
+        'differentRota': {'loads': 1, 'dirty': False},
+        'navRefresh': {'loads': 2, 'dirty': False},
+        'afterClose': {'loads': 3, 'dirty': False},
+        'unhydratedLoad': {'loads': 4, 'hydrated': True},
+        'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+    }, got
+
+
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')

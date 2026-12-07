@@ -130,15 +130,15 @@ def test_staff_published_duty_leave_read_failure_marks_leave_unknown(browser, li
     day, _ = published(h)
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
     try:
-        page.route('**/api/availability', _fail_500)
+        page.route('**/api/availability*', _fail_500)
         show(page, f'schedule/week/{day.isoformat()}')
         banner = page.locator('#schedule-view .read-unavailable')
         expect(banner).to_be_visible()
         expect(banner).to_contain_text('Couldn’t load your leave status.')
         expect(page.locator('#schedule-view .ag-leave.unknown').first).to_contain_text('Leave status unavailable')
 
-        page.unroute('**/api/availability')
-        with page.expect_response(lambda r: r.url.endswith('/api/availability') and r.status == 200):
+        page.unroute('**/api/availability*')
+        with page.expect_response(lambda r: '/api/availability' in r.url and r.status == 200):
             banner.get_by_role('button', name='Retry loading your leave status', exact=True).click()
         expect(page.locator('#schedule-view .read-unavailable')).to_have_count(0)
     finally:

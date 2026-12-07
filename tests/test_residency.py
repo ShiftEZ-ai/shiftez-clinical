@@ -359,7 +359,7 @@ def test_programme_lead_decides_trainee_leave_only(r):
     outsider = ask(h.seed["people"][2], "coordinator")
     h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, outsider["id"], outsider["revision"], status=403)
     h.command("programme_lead", "request.decide", {"decision": "approve", "reason": REASON}, trainee["id"], trainee["revision"])
-    absences = h.get("coordinator", "/api/availability")
+    absences = h.get("coordinator", "/api/availability?start=2026-10-01&end=2026-11-01")
     assert any(a.get("request_id") == trainee["id"] for a in absences["availability"])
 
 
