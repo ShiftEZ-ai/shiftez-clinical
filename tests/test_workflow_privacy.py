@@ -167,7 +167,7 @@ class DefaultBranchTests(unittest.TestCase):
                 if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
         self.assertEqual(offenders, [])
-        for name, branches in (("ci.yml", ["main", "release/*"]),
+        for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
                                ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
