@@ -133,6 +133,12 @@ RULE_CATALOGUE = (
            {'min': [_slot('min_rest', 'hours')]}),
     _entry('not_after', 'gaps', 'Not after', 'A duty type is not followed by another (next day, or within days).', None,
            {'apply': [_slot('forbidden_transition'), _slot('shift_succession', advisory=True, mode='avoid')]}),
+    _entry('consecutive_duty_days', 'pattern', 'Duty types in a row',
+           'Cap consecutive days with the selected duty types. Each day counts once, using the local duty start date.',
+           'days', {'max': [_slot('max_consecutive_duty_days', 'maximum')]}),
+    _entry('rest_after_duty_run', 'gaps', 'Hours off after a duty run',
+           'Require elapsed hours off after the last duty in a run of the selected duty types.',
+           'hours', {'min': [_slot('rest_after_duty_run', 'hours')]}),
     _entry('rest_after_series', 'gaps', 'Rest after a series', 'Days off after a run of night (or other) duties.', None,
            {'apply': [_slot('shift_succession', advisory=True, mode='rest_after_series')]}, ADVISORY),
     _entry('travel_between_places', 'gaps', 'Travel between places', 'Minutes between duties at two places.', 'minutes',
@@ -203,6 +209,8 @@ FIRST = {
     'shift_order': (_line('apply', level='medium'), None, {'shift_succession': ['type_order']}),
     'rest_between_duties': (_line('min', 11), None, {}),
     'not_after': (_line('apply'), None, {'forbidden_transition': ['from_type_ids', 'to_type_ids']}),
+    'consecutive_duty_days': (_line('max'), None, {'max_consecutive_duty_days': ['assignment_type_ids']}),
+    'rest_after_duty_run': (_line('min'), None, {'rest_after_duty_run': ['assignment_type_ids', 'run_days']}),
     'rest_after_series': (_line('apply', level='medium'), None, {'shift_succession': ['from_type_ids']}),
     'travel_between_places': (_line('min', 30), None, {'travel_buffer': ['from_location_id', 'to_location_id']}),
     'together_apart': (_line('apply', level='medium'), None, {'together_apart': ['mode', 'person_ids']}),
@@ -298,6 +306,8 @@ for _e in RULE_CATALOGUE:
                               'selection_order': 'Only the first group with someone eligible on the duty may lead. Put the fallback last.'}
         _e['setting_option_labels'] = {'count_scope': {
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
+    if _e['id'] == 'rest_after_duty_run':
+        _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
         _e['setting_option_labels'] = {
@@ -326,7 +336,8 @@ CATALOGUE_MAPPING.update({id: 'workload_limit' for id in (
 CATALOGUE_MAPPING['team_leads'] = 'team_leads'
 
 _V2_SAME = ('team_leads', 'people_per_session', 'supervision', 'days_in_a_row', 'days_off_together', 'weekends_in_a_row',
-            'weekend_shape', 'shift_order', 'rest_after_series', 'travel_between_places', 'together_apart',
+            'weekend_shape', 'shift_order', 'consecutive_duty_days', 'rest_after_duty_run', 'rest_after_series',
+            'travel_between_places', 'together_apart',
             'companion_cover', 'allocation_order', 'preferences', 'fair_share')
 _V2_ENTRIES = {id: deepcopy(CATALOGUE_BY_ID[id]) for id in _V2_SAME}
 _V2_ENTRIES['preferences']['numbers']['lead_priority'] = [_slot('allocation_preference', 'lead_priority', True)]
@@ -387,6 +398,7 @@ _V2_QUESTION_GROUPS = {
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
     'duty_spacing': 'workload_person', 'rest_after_series': 'workload_person',
+    'consecutive_duty_days': 'workload_person', 'rest_after_duty_run': 'workload_person',
     'travel_between_places': 'workload_person', 'together_apart': 'workload_person',
     'companion_cover': 'staffing', 'allocation_order': 'preferences',
     'preferences': 'preferences', 'fair_share': 'preferences',
@@ -416,7 +428,7 @@ _V2_ENTRIES['preferences']['question_group_aliases'] = {
     'overtime_offers': QUESTION_GROUPS['preferences'],
 }
 for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in_a_row',
-            'weekend_shape', 'shift_order', 'duty_spacing', 'rest_after_series',
+            'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run', 'rest_after_series',
             'travel_between_places', 'together_apart'):
     _V2_ENTRIES[_id]['question_group_by_scope'] = {
         'person': QUESTION_GROUPS['workload_person'],
@@ -424,7 +436,8 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
     'team_leads', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
-    'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'rest_after_series',
+    'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
+    'rest_after_series',
     'travel_between_places', 'together_apart', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
 V2_CATALOGUE_BY_ID = {e['id']: e for e in RULE_CATALOGUE_V2}
 CATALOGUE_REGISTRIES = {1: CATALOGUE_BY_ID, 2: V2_CATALOGUE_BY_ID}
@@ -454,6 +467,8 @@ _FIX_SENTENCES = {
     'duty_spacing': '{people_subject} {need} more space between duties.',
     'rest_between_duties': '{people_subject} {need} more rest between duties.',
     'not_after': '{people_subject} {need} a different next duty.',
+    'consecutive_duty_days': '{people_subject} {need} fewer days in a row of these duty types.',
+    'rest_after_duty_run': '{people_subject} {need} more rest after a run of duties.',
     'rest_after_series': '{people_subject} {need} more rest after a run of duties.',
     'travel_between_places': '{people_subject} {need} more time to travel between duties.',
     'together_apart': '{people_subject} {need} different working partners.',

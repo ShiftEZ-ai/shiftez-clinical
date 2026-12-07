@@ -1,16 +1,21 @@
 """Exercise queue reuse with the same inventory reader as trusted_verdict."""
 from datetime import date
+from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.response import addinfourl
 from zipfile import ZipFile
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / ".github/scripts"), str(ROOT / "ci")]
+import ci_artifacts
 import quarantine_registry as registry
 import queue_reuse as reuse
 import trusted_ci
@@ -129,28 +134,28 @@ def packet(tmp_path, monkeypatch):
             return b".github/workflows/ci.yml\0.github/scripts/queue_reuse.py\0"
         return b""
 
-    def check_output(argv, *, stderr, timeout=None):
+    def check_output(argv, *, stderr):
         assert stderr == subprocess.PIPE
-        if argv[0] == "git":
-            assert argv[:3] == ["git", "-C", str(reuse.TRUSTED)]
-            return git(argv)
-        assert argv[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
-        assert timeout == 60
-        prefix = f"repos/{REPO}/actions/"
-        assert argv[-1].startswith(prefix)
-        resource = argv[-1].removeprefix(prefix)
-        raw = argv[6:-1]
-        body = api(REPO, resource)
-        if resource == "jobs/32/logs":
-            if "log_error" in data:
-                raise subprocess.CalledProcessError(1, argv, stderr=data["log_error"])
-            if b"\x1b" in body and raw != ["--allow-escape-sequences"]:
-                raise subprocess.CalledProcessError(1, argv, stderr=b"the response contains terminal escape sequences")
-        else:
-            assert raw == []
-        return body
+        assert argv[:3] == ["git", "-C", str(reuse.TRUSTED)]
+        return git(argv)
+
+    def open_request(req, *, timeout):
+        assert req.get_method() == "GET" and timeout == reuse.evidence.REQUEST_SECONDS
+        prefix = f"https://api.github.com/repos/{REPO}/actions/"
+        assert req.full_url.startswith(prefix)
+        resource = req.full_url.removeprefix(prefix)
+        if data.get("api_timeout"):
+            raise TimeoutError
+        headers = Message()
+        if resource == "jobs/32/logs" and "log_error" in data:
+            raise HTTPError(req.full_url, 403, "denied", headers, BytesIO(data["log_error"]))
+        return addinfourl(BytesIO(api(REPO, resource)), headers, req.full_url, 200)
 
     monkeypatch.setattr(reuse.subprocess, "check_output", check_output)
+    monkeypatch.setattr(ci_artifacts.request, "build_opener", lambda handler: SimpleNamespace(open=open_request))
+    monkeypatch.setattr(ci_artifacts, "sleep", lambda _: None)
+    monkeypatch.delenv("GITHUB_API_URL", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token")
     return data
 
 
@@ -263,7 +268,7 @@ def test_unbound_evidence_runs_full_suites(monkeypatch, tmp_path, packet, capsys
 @pytest.mark.parametrize(("defect", "reason"), [
     ("missing_run", "Expected one merge-group run"),
     ("missing_proof", "KeyError: 'queue-proof.json'"),
-    ("unreadable", "gh (timed out after 60s, stderr: empty)"),
+    ("unreadable", "timed out after 60s"),
     ("untrusted_controls", "control files changed: .github/workflows/ci.yml, .github/scripts/queue_reuse.py"),
     ("replaced_artifact", "Qualification artifact differs from the trusted gate upload"),
 ], ids=[
@@ -279,9 +284,7 @@ def test_absent_or_unavailable_proof_enables_full_suites(monkeypatch, tmp_path, 
     elif defect == "missing_proof":
         packet["missing_proof"] = True
     elif defect == "unreadable":
-        def unavailable(*args):
-            raise subprocess.TimeoutExpired("gh", 60)
-        monkeypatch.setattr(reuse.evidence, "github_get", unavailable)
+        packet["api_timeout"] = True
     elif defect == "untrusted_controls":
         packet["changed_controls"] = HEAD
     else:
@@ -297,7 +300,7 @@ def test_log_read_failure_names_the_command_and_exit(monkeypatch, tmp_path, pack
     invoke(monkeypatch, packet)
     assert not (tmp_path / "output").exists()
     log, = capsys.readouterr().out.splitlines()
-    assert "gh api" in log and "actions/jobs/32/logs (exit 1, stderr: HTTP 403" in log
+    assert "GitHubRequestError: failed (HTTP 403)" in log
     assert "x" * 240 not in log and log.endswith("running the full suites")
 
 
@@ -324,7 +327,7 @@ def test_refusal_redacts_tokens_and_signed_redirects(monkeypatch, tmp_path, pack
     invoke(monkeypatch, packet)
     assert not (tmp_path / "output").exists()
     log, = capsys.readouterr().out.splitlines()
-    assert log.count("[redacted]") == 4
+    assert "GitHubRequestError: failed (HTTP 403)" in log
     assert all(secret not in log for secret in (env_token, prefixed_token, header_token, redirect))
 
 

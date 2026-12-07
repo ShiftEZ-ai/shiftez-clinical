@@ -14,7 +14,7 @@ import {pushStatus,forgetPushStatus,deviceState,turnOn,turnOff,turnedOn,sendTest
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 
-const DETAILS:{value:Detail;label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
+export const DETAILS:{value:Detail;label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
 /** How a person hears of one event: alert and/or email. Email choices exist only where the department has email
  *  set up (D35, `email_configured`); without it an event is Alert or Inbox only. */
 const CHOICES:{value:string;label:string;push:Switch;email:Switch}[]=[
