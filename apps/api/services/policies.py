@@ -268,6 +268,9 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.MinimumCover, s.TeamLeadRequirement)):
         for tree in definition.rule.selection_order:
             condition_references(db, actor, tree, reference_rows=reference_rows)
+    if isinstance(definition.rule, s.StaffingCombinations):
+        for tree in definition.rule.groups:
+            condition_references(db, actor, tree, reference_rows=reference_rows)
     if isinstance(definition.rule, s.BalanceGoal):
         condition_references(db, actor, definition.rule.partners, reference_rows=reference_rows)
         condition_references(db, actor, definition.rule.within, reference_rows=reference_rows)

@@ -28,7 +28,8 @@ from .rule_serialization import stored_definition
 # 51: bind distinct scoped cover, time for safe subsets, and lead priority objectives.
 # 53: bind cover citations, saved lead floors and diagnostic lead qualification to prepared results.
 # 54: reserve fixed fill credits and keep tiered trainee places neutral to cover surplus.
-COMPILER_VERSION = 'cp-sat-54'
+# 55: score advisory staffing combinations within a session.
+COMPILER_VERSION = 'cp-sat-55'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -45,7 +46,7 @@ SUPPORTED_RULES = frozenset({
     'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
-    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'staffing_combinations',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here
 })
 

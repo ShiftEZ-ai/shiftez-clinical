@@ -2843,7 +2843,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Kind",
             "type": "string"
@@ -6324,6 +6325,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -6404,6 +6406,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -7082,7 +7087,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -7662,6 +7668,56 @@
           "kind"
         ],
         "title": "SpreadEvenly",
+        "type": "object"
+      },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
         "type": "object"
       },
       "StrengthMultipliers": {
@@ -19977,6 +20033,7 @@
                 "run_length": "#/$defs/RunLength",
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
+                "staffing_combinations": "#/$defs/StaffingCombinations",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -20057,6 +20114,9 @@
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
+              },
+              {
+                "$ref": "#/$defs/StaffingCombinations"
               },
               {
                 "$ref": "#/$defs/CatalogueRule"
@@ -20642,7 +20702,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -21073,6 +21134,56 @@
           "kind"
         ],
         "title": "SpreadEvenly",
+        "type": "object"
+      },
+      "StaffingCombinations": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "staffing_combinations",
+            "title": "Kind",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Groups",
+            "type": "array",
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "combinations": {
+            "items": {
+              "items": {
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Combinations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "groups",
+          "combinations"
+        ],
+        "title": "StaffingCombinations",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -32237,7 +32348,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -34673,7 +34785,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -58475,7 +58588,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -59778,7 +59892,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -86398,7 +86513,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -87588,7 +87704,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
@@ -102651,7 +102768,8 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
-              "balance_goal"
+              "balance_goal",
+              "staffing_combinations"
             ],
             "title": "Primitive Kind",
             "type": "string"
