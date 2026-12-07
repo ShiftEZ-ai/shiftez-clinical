@@ -226,7 +226,7 @@ def _unresolved_snapshot_input(session, row, related):
 def snapshot_input_listener_classes():
     """Expose the canonical class/category map for structural guards."""
     from .snapshots import snapshot_input_specs
-    return {cls: category for _name, cls, category, *_ in snapshot_input_specs()}
+    return {spec.model: spec.category for spec in snapshot_input_specs()}
 
 
 def _snapshot_attribute_changes(row, name, old, new, exclusions):
@@ -340,6 +340,7 @@ def isolated_publication(session, workspace, inputs):
     from .snapshots import SNAPSHOT_WINDOW_PADDING, snapshot_department_ids, snapshot_window
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES, entry_kinds
     from packages.contracts.schemas import BLOCK_QUOTA_MAX_DAYS
+    from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
@@ -357,8 +358,10 @@ def isolated_publication(session, workspace, inputs):
         return workspace.starts_on < last and first < workspace.ends_on
 
     quota_reach = timedelta(days=BLOCK_QUOTA_MAX_DAYS)
+    # A reader's frozen rules can extend its window beyond the standard padding.
+    padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
     # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-    reach = timedelta(days=(SNAPSHOT_WINDOW_PADDING + quota_reach + MAX_DUTY_DURATION).days + 3)
+    reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
     quota_readers = set()
     try:
         # The access-filtered workspace view omits private and archived readers.
@@ -368,7 +371,7 @@ def isolated_publication(session, workspace, inputs):
         if not readers:
             return True
         for reader in readers:
-            lo, hi = snapshot_window(reader, organisation.timezone)
+            lo, hi = snapshot_window(reader, organisation.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
             if reaches_publication(lo, hi):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):
@@ -428,7 +431,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     from . import models as m
     from .snapshots import snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
-    specs = {cls: (category, exclusions) for _name, cls, category, _scope, _shape, exclusions in snapshot_input_specs()}
+    specs = {spec.model: (spec.category, spec.exclusions) for spec in snapshot_input_specs()}
     general, availability, audience, related = set(), set(), set(), {}
     publication_id, publishing_workspace = session.info.get('_isolated_publication', (None, None))
     for row in (*session.new, *session.dirty, *session.deleted):
@@ -496,10 +499,11 @@ def stamp_snapshot_input_statement(execution):
             SelfApprovalPermission.__tablename__):
         session.info.get('_request_parents', {}).clear()
         session.info.get('_request_authority', {}).clear()
-    spec = next((spec for spec in snapshot_input_specs() if spec[1].__tablename__ == getattr(table, 'name', None)), None)
+    spec = next((spec for spec in snapshot_input_specs()
+                 if spec.model.__tablename__ == getattr(table, 'name', None)), None)
     if spec is None:
         return
-    _name, cls, category, _scope, _shape, exclusions = spec
+    cls, category, exclusions = spec.model, spec.category, spec.exclusions
     # These SQLAlchemy 2.1 DML value containers have no public inspection API.
     from sqlalchemy.orm.attributes import NO_VALUE
     values = {getattr(key, 'key', key): value for key, value in (

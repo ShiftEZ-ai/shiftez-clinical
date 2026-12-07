@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+target=${1-browser}
+if (( $# > 1 )) || [[ "$target" != browser && "$target" != core ]]; then
+    printf 'Usage: %s [browser|core]\n' "$0" >&2
+    exit 2
+fi
+
+image_tag=ci-toolchain:verified
+target_args=()
+if [[ "$target" == core ]]; then
+    image_tag=ci-toolchain-core:verified
+    target_args=(--target core)
+fi
+
 recipe=infra/ci-toolchain.Dockerfile
 manifest=requirements/ci-toolchain.lock.json
 base=$(jq -er '.base' "$manifest")
@@ -20,20 +33,34 @@ lock_digest=$(sha256sum -- "$recipe" "${build_files[@]}" "${context_files[@]}" "
 
 docker buildx build --load --platform linux/amd64 --provenance=false --file "$recipe" \
     --build-arg "BASE_IMAGE=$base" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-    --label "ci.toolchain.lock=$lock_digest" --tag ci-toolchain:verified "$context"
+    --label "ci.toolchain.lock=$lock_digest" "${target_args[@]}" --tag "$image_tag" "$context"
 
-docker run --rm --network none ci-toolchain:verified sh -eu -c '
-    test -z "$(command -v npm || true)"
-    python -I -c "import pytest; from importlib.util import find_spec; assert find_spec(\"pip\") is None"
-'
-docker run --rm --network none ci-toolchain:verified node node_modules/typescript/bin/tsc --version
-docker run --rm --network none ci-toolchain:verified python -c '
+if [[ "$target" == core ]]; then
+    docker run --rm --network none "$image_tag" sh -eu -c '
+        test -z "$(command -v npm || true)"
+        test ! -e /opt/ci/chromium
+        test -z "${PLAYWRIGHT_BROWSERS_PATH:-}"
+        python -I -c "import pytest, yaml; from setuptools.config.pyprojecttoml import read_configuration; from importlib.util import find_spec; assert find_spec(\"pip\") is None"
+        /opt/ci/python/bin/python3 -I -c "from importlib.util import find_spec; assert find_spec(\"pip\") is None and find_spec(\"setuptools\") is None"
+        ruff --version
+        git --version
+    '
+else
+    docker run --rm --network none "$image_tag" sh -eu -c '
+        test -z "$(command -v npm || true)"
+        python -I -c "import pytest; from importlib.util import find_spec; assert find_spec(\"pip\") is None"
+    '
+fi
+docker run --rm --network none "$image_tag" node node_modules/typescript/bin/tsc --version
+if [[ "$target" == browser ]]; then
+    docker run --rm --network none "$image_tag" python -c '
 from playwright.sync_api import sync_playwright
 with sync_playwright() as driver:
     browser = driver.chromium.launch(channel="chromium", args=["--no-sandbox"])
     assert browser.new_page().evaluate("1 + 1") == 2
     browser.close()
 '
+fi
 
 scanner_url=$(jq -er '.scanner.url | strings' "$manifest")
 scanner_sha=$(jq -er '.scanner.sha256 | strings' "$manifest")
@@ -43,9 +70,10 @@ curl --fail --silent --show-error --location --proto '=https' --proto-redir '=ht
 printf '%s  %s\n' "$scanner_sha" "$context/scanner.tar.gz" | sha256sum --check --strict
 tar -xzf "$context/scanner.tar.gz" -C "$context" trivy
 
-image_id=$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)
+image_tag=${image_tag:-ci-toolchain:verified}
+image_id=$(docker image inspect --format '{{.Id}}' "$image_tag")
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
 "$context/trivy" image --image-src docker --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-    --ignorefile .github/ci-toolchain-trivy-ignore.yaml --exit-code 1 --timeout 3m ci-toolchain:verified
-test "$image_id" = "$(docker image inspect --format '{{.Id}}' ci-toolchain:verified)"
+    --ignorefile .github/ci-toolchain-trivy-ignore.yaml --exit-code 1 --timeout 3m "$image_tag"
+test "$image_id" = "$(docker image inspect --format '{{.Id}}' "$image_tag")"
 printf 'lock_digest=%s\nimage_id=%s\n' "$lock_digest" "$image_id" >> "$GITHUB_OUTPUT"

@@ -78,6 +78,29 @@ def test_subscribe_refuses_a_person_binding_changed_after_the_offer(h):
     assert unlinked['linked'] is False and unlinked['person_id'] is None
 
 
+def test_delayed_subscribe_cannot_restart_a_stopped_subscription(h):
+    def status():
+        return h.get('staff', '/api/calendar-feed')
+
+    before = status()
+    guarded = {'expected_person_id': before['person_id'], 'expected_feed_id': None}
+    first_key = str(uuid.uuid4())
+    first = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], key=first_key)
+    assert feed_change(h, 'create', None, revision=before['binding_revision']) == 409
+    assert status()['feed_id'] == first['feed_id']
+    current = h.command('staff', 'calendar_feed.create', {})
+    assert current['feed_id'] != first['feed_id']
+    assert feed_change(h, 'revoke', current['feed_id'], current['revision']) == 200
+    stopped = status()
+    assert not stopped['active'] and stopped['binding_revision'] > before['binding_revision']
+    replay = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], key=first_key)
+    assert replay['feed_id'] == first['feed_id'] and 'path' not in replay
+    late = h.command('staff', 'calendar_feed.create', guarded, revision=before['binding_revision'], status=409)
+    assert late['error']['code'] == 'STALE_CALENDAR_FEED' and status() == stopped
+    new = h.command('staff', 'calendar_feed.create', guarded, revision=stopped['binding_revision'])
+    assert status()['feed_id'] == new['feed_id'] and new['feed_id'] not in (first['feed_id'], current['feed_id'])
+
+
 def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts(h):
     key = str(uuid.uuid4())
     result = h.command('staff', 'calendar_feed.create', {}, key=key)
@@ -94,6 +117,7 @@ def test_private_calendar_secret_is_returned_once_without_persisting_in_receipts
     assert 'path' not in repeated and 'path' not in recovered
     assert repeated['created'] is True and recovered['created'] is True
     assert repeated['receipt_id'] == recovered['receipt_id'] == result['receipt_id']
+    assert repeated['feed_id'] == recovered['feed_id'] == result['feed_id'] == h.get('staff', '/api/calendar-feed')['feed_id']
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert client.get(result['path']).status_code == 200
     with transaction(h.app.state.engine) as db:
@@ -148,9 +172,11 @@ def subscription(h):
     me = h.get('staff', '/api/me')['person_id']
     w = h.shift(h.workspace(), people=[me])['workspace']
     publication = h.publish(w)
-    path = h.command('staff', 'calendar_feed.create', {})['path']
+    created = h.command('staff', 'calendar_feed.create', {})
+    # These tests follow the duty's type and place, which the private default leaves out.
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
-        yield client, path, publication, w
+        yield client, created['path'], publication, w
 
 
 def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked(h):
@@ -180,6 +206,49 @@ def test_private_calendar_link_lists_only_my_published_duties_and_can_be_revoked
     revoked = client.get(newer, headers={'If-None-Match': current.headers['etag']})
     assert revoked.status_code == 404 and revoked.headers['cache-control'] == 'no-store'
     assert client.get('/calendar/not-a-real-link.ics', headers={'If-None-Match': '*'}).status_code == 404
+    client.close()
+
+
+def test_feed_detail_starts_private_and_changes_through_the_audited_settings_command(h):
+    me = h.get('staff', '/api/me')['person_id']
+    other = next(p for p in h.seed['people'] if p != me)
+    publication = h.publish(h.shift(h.workspace(), people=[me, other])['workspace'])
+    snapshot = h.get('coordinator', '/api/publications/' + publication['publication_id'])['snapshot']
+    shift, = snapshot['shifts']
+    kind, place = shift['type_snapshot']['name'], snapshot['locations'][shift['location_id']]['name']
+    names = [snapshot['people'][p]['display_name'] for p in (me, other)]
+    created = h.command('staff', 'calendar_feed.create', {})
+    assert created['detail'] == 'generic' and h.get('staff', '/api/calendar-feed')['detail'] == 'generic'
+    client = TestClient(h.app, base_url=h.settings.public_origin)
+    duty, = events(client.get(created['path']))
+    assert duty['SUMMARY'] == 'Duty' and 'LOCATION' not in duty
+    assert duty['DESCRIPTION'] == 'Your calendar app updates this on its own schedule\\; it may take up to a day.'
+
+    revision = created['revision']
+    h.command('staff', 'calendar_feed.settings', {'detail': 'everything'}, revision=revision, status=422)
+    saved = h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=revision)
+    assert saved['detail'] == 'event_date' and saved['revision'] == revision + 1
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event'}, revision=revision, status=409)
+    status = h.get('staff', '/api/calendar-feed')
+    assert status['detail'] == 'event_date' and status['revision'] == saved['revision']
+    text = client.get(created['path']).text
+    duty, = events(text)
+    assert (duty['SUMMARY'], duty['LOCATION']) == (kind, place) and 'role: ' in duty['DESCRIPTION']
+    assert all(name not in text.replace('\r\n ', '') for name in names)
+
+    # Settings without a level keep it, and a new link keeps the choice.
+    kept = h.command('staff', 'calendar_feed.settings', {'hidden_event_type_ids': []}, revision=saved['revision'])
+    assert kept['detail'] == 'event_date'
+    replacement = h.command('staff', 'calendar_feed.create', {})
+    assert replacement['detail'] == 'event_date'
+    stale = h.command('staff', 'calendar_feed.settings', {'detail': 'generic'}, created['feed_id'],
+                      revision=replacement['revision'], status=409)
+    assert stale['error']['code'] == 'STALE_REVISION'
+    assert h.get('staff', '/api/calendar-feed')['detail'] == 'event_date'
+    with transaction(h.app.state.engine) as db:
+        audited = [e.detail.get('payload_fields') for e in db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.actor_id == h.seed['identities']['staff']))]
+    assert ['detail'] in audited
     client.close()
 
 
@@ -301,7 +370,7 @@ def test_legacy_feed_keeps_already_issued_uid_through_rollout_and_a_new_move(h):
         with transaction(h.app.state.engine) as db:
             row = db.get(m.Publication, result['publication_id'])
             assert row.calendar_lineage is None
-            return events(calendar_feed([(row.snapshot, row.sequence, row.created_at)], person, 'My duties'))
+            return events(calendar_feed([(row.snapshot, row.sequence, row.created_at)], person, 'My duties', detail='generic'))
 
     original_event, = legacy_events(original)
     issued, = legacy_events(old)
@@ -341,8 +410,8 @@ def test_copied_duplicate_session_keys_keep_uid_per_personal_reservation(h, subs
     for index, shift in enumerate(copied['shifts']):
         shift['id'] = f'copied-session-{index}'
     issued = '2026-10-03T06:00:00Z'
-    before = events(calendar_feed([(snapshot, 1, issued)], me, 'My duties'))
-    after = events(calendar_feed([(copied, 2, issued)], me, 'My duties'))
+    before = events(calendar_feed([(snapshot, 1, issued)], me, 'My duties', detail='generic'))
+    after = events(calendar_feed([(copied, 2, issued)], me, 'My duties', detail='generic'))
 
     def reservations(rows):
         return {(row['UID'], row['DTSTART'], row['DTEND']) for row in rows}
@@ -355,7 +424,7 @@ def test_copied_duplicate_session_keys_keep_uid_per_personal_reservation(h, subs
         shift['lineage_id'] = original_ids[shift['participants'][0]['start']]
     copied['_calendar_duty_ids'] = publication_duty_ids(
         [(snapshot['shifts'], False, None), (copied['shifts'], True, None)], me)
-    tracked = events(calendar_feed([(copied, 2, issued)], me, 'My duties'))
+    tracked = events(calendar_feed([(copied, 2, issued)], me, 'My duties', detail='generic'))
     assert len(tracked) == 2 and reservations(tracked) == reservations(before)
 
 
@@ -560,7 +629,9 @@ def test_date_adjustment_updates_live_schedule_but_preserves_both_published_ics_
     publication = h.publish(h.shift(h.workspace(), people=[me])['workspace'])
     publication_path = '/api/publications/' + publication['publication_id']
     frozen = h.get('coordinator', publication_path)['snapshot']['date_sets']
-    path = h.command('staff', 'calendar_feed.create', {})['path']
+    created = h.command('staff', 'calendar_feed.create', {})
+    path = created['path']
+    h.command('staff', 'calendar_feed.settings', {'detail': 'event_date'}, revision=created['revision'])
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         before = client.get(path)
         h.command('admin', 'date_set.adjust', {

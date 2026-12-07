@@ -60,6 +60,7 @@ def entry_of(p):
     if kind == 'shift_succession':
         return {'forward': 'shift_order', 'avoid': 'not_after', 'rest_after_series': 'rest_after_series'}[rule['mode']]
     return {'min_rest': 'rest_between_duties', 'forbidden_transition': 'not_after', 'max_consecutive_days': 'days_in_a_row',
+            'max_consecutive_duty_days': 'consecutive_duty_days', 'rest_after_duty_run': 'rest_after_duty_run',
             'max_consecutive_weekends': 'weekends_in_a_row', 'travel_buffer': 'travel_between_places', 'supervision_limit': 'supervision',
             'allocation_overtime': 'overtime_offers', 'balance_goal': 'fair_share', 'run_length': 'days_in_a_row',
             'days_off_run': 'days_off_together', 'weekend_shape': 'weekend_shape', 'together_apart': 'together_apart'}[kind]

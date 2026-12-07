@@ -269,13 +269,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
     const sectionNames = new Set(drawn.map(sectionOf));
     const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && sectionNames.size > 1 && !(sectionNames.size === 2 && sectionNames.has('') && sectionNames.has('Others'));
+    const mixedGroups = new Set(drawn.map(it => it.c.group).filter(Boolean)).size > 1;
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
         if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
       }
-      // SW3-D-11: a row names its group only when the list mixes groups (one group said under every row is noise).
-      const row = rowFor(it, words, groupNames.length > 1 && (!grouped || onRow(it))); rows.push(row); section.append(row);
+      // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
+      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups); rows.push(row); section.append(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {
