@@ -109,3 +109,78 @@ def test_a_wide_column_scrolls_inside_its_table_not_the_page(browser, live_serve
         assert page.evaluate('() => document.scrollingElement.scrollWidth <= innerWidth')
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_column_menu_single_pointer_widen_narrow_and_reset(browser, live_server, h, scheme):
+    """WCAG 2.2 SC 2.5.7: column menus offer single-pointer Widen and Narrow actions alongside Reset width,
+    persisting width identically to dragging and disabling at min/max bounds."""
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    page.emulate_media(color_scheme=scheme)
+    try:
+        navigate(page, 'people')
+        head = page.locator('.dt-table thead')
+        expect(page.locator('.dt-table tbody td[data-col="rank"]').first).to_be_visible()
+        start = page.evaluate(WIDTHS, 'rank')[0]
+        rank_btn = head.get_by_role('button', name='Current rank', exact=True)
+        menu = page.get_by_role('menu', name='Current rank column')
+
+        rank_btn.click()
+        expect(menu).to_be_visible()
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_enabled()
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_enabled()
+        expect(menu.get_by_role('menuitem', name='Reset width', exact=True)).to_have_count(0)
+
+        # Single-pointer Widen keeps the menu open for repeated clicks and reveals Reset width.
+        menu.get_by_role('menuitem', name='Widen', exact=True).click()
+        expect(menu).to_be_visible()
+        expect(menu.get_by_role('menuitem', name='Reset width', exact=True)).to_be_visible()
+        menu.get_by_role('menuitem', name='Widen', exact=True).click()
+        widened = page.evaluate(WIDTHS, 'rank')[0]
+        assert abs(widened - (start + 64)) <= 2, (start, widened)
+        expect(grip_of(page, 'rank')).to_have_attribute('aria-valuenow', str(widened))
+        assert page.evaluate('() => document.scrollingElement.scrollWidth <= innerWidth')
+
+        # Width persists across reload identically to dragging.
+        page.keyboard.press('Escape')
+        page.reload()
+        navigate(page, 'people')
+        expect(page.locator('.dt-table tbody td[data-col="rank"]').first).to_be_visible()
+        assert page.evaluate(WIDTHS, 'rank')[0] == widened
+
+        # Narrow clamps at minimum (64px) and disables Narrow while moving focus to Widen.
+        rank_btn.click()
+        expect(menu).to_be_visible()
+        for _ in range(10):
+            narrow = menu.get_by_role('menuitem', name='Narrow', exact=True)
+            if narrow.is_disabled():
+                break
+            narrow.click()
+        assert page.evaluate(WIDTHS, 'rank')[0] == 64
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_focused()
+        page.keyboard.press('Escape')
+
+        # Near maximum width: Widen clamps at 800px, disables Widen, and moves focus to Narrow.
+        grip_of(page, 'rank').focus()
+        for _ in range(11):
+            page.keyboard.press('Shift+ArrowRight')
+        rank_btn.click()
+        expect(menu).to_be_visible()
+        for _ in range(4):
+            widen = menu.get_by_role('menuitem', name='Widen', exact=True)
+            if widen.is_disabled():
+                break
+            widen.click()
+        assert page.evaluate(WIDTHS, 'rank')[0] == 800
+        expect(menu.get_by_role('menuitem', name='Widen', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Narrow', exact=True)).to_be_focused()
+
+        # Reset width restores natural width and closes the menu.
+        menu.get_by_role('menuitem', name='Reset width', exact=True).click()
+        expect(menu).to_have_count(0)
+        expect(head.locator("th[data-col='rank']")).not_to_have_class('dt-sized')
+        assert abs(page.evaluate(WIDTHS, 'rank')[0] - start) <= 3
+        assert page.evaluate('() => document.scrollingElement.scrollWidth <= innerWidth')
+    finally:
+        context.close()

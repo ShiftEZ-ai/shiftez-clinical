@@ -35,8 +35,9 @@ def test_forms_that_send_drawn_display_values_save_on_their_drawn_base():
         assert re.search(r"reason\},base\.id,base\.revision\)", line), line
         assert 'me!' not in line.split('notify(')[0], line
     assert source.count('const base=drawnBase(me!.department)') == 2
-    # A refusal is said on the page with Reload (settingsMoved), not left to the dialog's bare server words.
-    assert source.count('settingsMoved(e,conflict,') == 2
+    # Refusals and deferred live updates share watchChangedWhileEditing (changed_while_editing.ts), not bare dialog errors.
+    assert source.count('watchChangedWhileEditing(') >= 4
+    assert source.count('stale.refused(e)') + source.count('stale?.refused(e)') >= 4
 
 
 def test_the_server_refuses_the_drawn_revision_and_would_overwrite_on_the_newer_one(h):
