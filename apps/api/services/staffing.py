@@ -355,7 +355,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     all of their duties, every session overlapping this one and the people on those sessions, with the
     session and their neighbouring duties in focus. Only findings that adding them creates are reported,
     so existing problems elsewhere do not hide a good fit. Decision support only: nothing is saved, and
-    assigning still goes through the exact draft preview and save.
+    assigning still goes through draft save admission.
     """
     require_role(actor, 'coordinator')
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
@@ -423,9 +423,14 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     finalized = 0
 
     from packages.domain.finding_causes import EDIT_NON_REFUSING_CODES
+    from packages.domain.draft_assignment_rules import assignment_limit_key
 
     def prohibits_override(person_id, finding):
-        if finding['severity'] != 'error' or finding['code'] in EDIT_NON_REFUSING_CODES:
+        if finding['severity'] != 'error':
+            return False
+        if assignment_limit_key({'person_id': person_id, **finding}):
+            return True
+        if finding['code'] in EDIT_NON_REFUSING_CODES:
             return False
         if finding.get('kind') == 'NOT ELIGIBLE' or finding['code'] == 'TIME_OVERLAP':
             return True

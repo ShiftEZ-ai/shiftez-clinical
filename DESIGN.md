@@ -571,7 +571,10 @@ and a desktop window narrowed below it gets the same rule at once.
   one summary toast with Undo. All checks batches (the Fix list's per-check view), Rules acknowledgements, and Schedule assign / remove (the
   person shows joining or leaving the session at once). Every draft edit, forward or Undo, applies in place from its
   reply (the sessions changed or removed, the issues that came and went, the rota's health): the Schedule reads only
-  the draft again — two requests per action, no page refresh, scroll and selection kept. Long jobs (auto-schedule)
+  the draft again — two requests per action, no page refresh, scroll and selection kept. Eligible draft assignment
+  saves can finish before some workload and travel limits are checked. The Fix list shows the pending check and any
+  conflicts it finds. Undo remains available, and review waits for a current check and a correction to any late conflict.
+  Long jobs (auto-schedule)
   show a real percentage, the step and time used (in the footer's run strip; time left of the allowance is on the run
   card) and Cancel, never block, and say when a run finishes while you
   work elsewhere.

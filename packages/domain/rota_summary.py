@@ -104,6 +104,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     from packages.contracts.schemas import NEVER_OVERRIDDEN
     from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID, catalogue_entry
     from .score import NOT_BREACHES
+    from .draft_assignment_rules import assignment_limit_key
     from urllib.parse import urlencode
     from .fix_list_facts import coverage_signature, presentation, ordered_fixes, improvement_group, session_words
     context = context or check.get('fix_list_context') or {}
@@ -249,6 +250,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                             or {findings[i]['code'] for i in indices})), signatures[n][6]): indices
               for n, indices in decisions.items()}
     accepted = {a['key']: a for a in accepted_issues if isinstance(a, dict)}
+    assignment_limits = (check.get('fix_list_state') or {}).get('assignment_limits', {})
     causes = []
     for identity, indices in groups.items():
         family, level = identity[:2]
@@ -258,6 +260,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         prefills = {}
         leave_duties = set()
         acknowledgeable = level == 'must'
+        late_rules = set()
         for i in indices:
             for observation in observations[i]:
                 detail = {k: v for k, v in (observation.get('detail') or {}).items() if k != 'derived_findings'}
@@ -275,6 +278,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     # Unknown sources and built-in clinical checks fail closed, including derived safety evidence.
                     acknowledgeable &= bool(source.get('kind')) and source['kind'] not in NEVER_OVERRIDDEN
                     acknowledgeable &= observation['code'] not in COVERAGE_CODES
+                    if assignment_limits and assignment_limit_key(observation) in assignment_limits:
+                        acknowledgeable = False
+                        late_rules.add(source.get('name') or observation['message'])
                 if rid:
                     targets = detail.get('rule_lines') if observation['code'] == 'LEAD_COUNT_CONFLICT' else None
                     for target in targets or [{'policy_id': rid, 'line_index': line,
@@ -452,10 +458,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
         if codes == {'LEAD_COUNT_CONFLICT'}:
             cause_sentence = evidence[0]['message']
+        if late_rules:
+            quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
+            fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'
         # A calendar cause can group several closures and ordinary gaps. Keep the
         # recorded names intact and retain the usual sentence for any ordinary gap.
         if closure_messages and len(closure_messages) < len(evidence):
-            closure_messages.append(cause_sentence + '.')
+            closure_messages.append(fact_sentence if late_rules else cause_sentence + '.')
         display_sentence = ' '.join(dict.fromkeys(closure_messages)) or session_words(fact_sentence or cause_sentence)
         session_findings = {}
         for row in evidence:
@@ -559,6 +568,7 @@ def fix_list_effect_projection(before_data, before_validation, after_data, after
 def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(), summary_cache=None):
     """Persist only derived ID receipts in the existing check JSON; edits retain their normal Undo."""
     from zoneinfo import ZoneInfo
+    from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']
     day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', 'UTC'))).date().isoformat()
@@ -568,7 +578,8 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     if reset_since:
         ids_after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']['causes']
         since = {'at': at, 'day': day, 'ids': [c['id'] for c in ids_after]}
-    current['fix_list_state'] = {'previous_ids': [c['id'] for c in (before or {'causes': []})['causes']], 'since': since}
+    current['fix_list_state'] = {'previous_ids': [c['id'] for c in (before or {'causes': []})['causes']], 'since': since,
+                                 **settled_assignment_limits(previous or {}, current)}
     # Reset needs a second pass so the stored delta carries the state-aware `since` receipt.
     after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']
     current['fix_list_delta'] = fix_list_delta(before, after)
