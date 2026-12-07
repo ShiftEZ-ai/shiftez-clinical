@@ -1000,7 +1000,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     let customTiming=Boolean(base),lastStart=dateValue(start.input),shiftingEnd=false;
     // The end must come after the start: said on the field itself, as the browser shows any field error.
     fieldRules.set(end.input,()=>{const a=dateValue(start.input),b=dateValue(end.input);return a&&b&&b<=a?'The session must end after it starts.':'';});
-    const order=()=>dateController(end.input)?.check();
+    const order=()=>{dateController(end.input)?.check();syncProblem(end.input);};
     const customBox=el('div',{class:'span-2'});let attrs=()=>({} as Record<string,unknown>);
     function renderAttrs(){const type=lookup(ctx,'assignment_types',typ.input.value);const controls=attributesForm(type?.definition?.fields||[],shift?.attributes||{});customBox.replaceChildren(controls.wrap);attrs=controls.read;}
     const useDefaultTiming=()=>{
@@ -1139,7 +1139,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // D-139: a new session is added to the rota as this page knows it now (knownRevision), not as it was when the form
     // opened: the person's own Undo or a check meanwhile must not refuse it "Another session changed this record".
     // An edit keeps the revision it was opened at, so a newer change to that session is never overwritten.
-    const previewReady=()=>Boolean(typ.input.value&&location.input.value&&start.input.value&&end.input.value&&end.input.value>start.input.value&&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0));
+    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b&&b>a&&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0));};
     const save=draftImpact(form,ctx,async()=>({kind:shift?'shift.update':'shift.create',expected_revision:shift?ws.revision:knownRevision(ws.id)??ws.revision,
       payload:{workspace_id:ws.id,assignment_type_id:typ.input.value,location_id:location.input.value,service_ids:services.values(),start:await instant(dateValue(start.input)),end:await instant(dateValue(end.input)),attributes:attrs(),participants:await Promise.all(rows.map(r=>r.read())),...(shift?{shift_id:shift.id}:{})}}),true,undefined,people=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
