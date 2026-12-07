@@ -1423,7 +1423,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return json.dumps(sorted(shared + policy_versions(db, actor, [record(row) for row in rows]),
                                  key=lambda row: row['id']), default=str, separators=(',', ':'))
 
-    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active'):
+    def catalogue_list_limit(kind):
+        return s.MAX_CATALOGUE_ROTATIONS if kind == 'rotations' else 2000
+
+    def build_list(db, actor, kind, manages, today, people_scope: s.PeopleCatalogueScope = 'active', *, content_stamp=None):
         from .auth import can_read_catalogue, can_read_rules
         if not can_read_catalogue(actor, kind) and (kind, people_scope) != ('people', 'organisation'):
             return []
@@ -1455,7 +1458,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(cls.department_id == actor.department_id)
         from .services.training import catalogue_scope
         query = query.where(catalogue_scope(db, actor, kind, cls))
-        limit = s.MAX_CATALOGUE_ROTATIONS if kind == "rotations" else 2000
+        limit = catalogue_list_limit(kind)
         if kind == "rotations":
             query = query.where(cls.ends_on >= today - relativedelta(months=12))
         # Stable order (by name, then id): an edited record keeps its place instead of moving to the end.
@@ -1466,7 +1469,16 @@ def create_app(settings: Settings | None = None, engine=None):
             # Rotation choices need labels for authorised trainees even before their first rank.
             query = query.join(m.Person, and_(m.Person.id == cls.person_id,
                 department_person(actor.organisation_id, actor.department_id))).add_columns(m.Person.display_name)
-        rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
+        if kind == 'department_content' and content_stamp is not None:
+            from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
+            versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)
+            checked = db.execute(query.add_columns(row_revision_stamp(db, versions) == content_stamp)).all()
+            rows = [row for row, _ in checked]
+            # Compare in the row read's own database snapshot before caching a value under the earlier stamp.
+            matches = checked[0][1] if checked else content_stamp == EMPTY_ROW_REVISION_STAMP
+            require(len(rows) > limit or matches, 'CATALOGUE_BUSY', 'The catalogue is still updating; try again', 503)
+        else:
+            rows = list(db.execute(query)) if kind in {'events', 'programme_memberships'} else list(db.scalars(query))
         require(len(rows) <= limit, "CATALOGUE_LIMIT", "This catalogue exceeds the current bounded UI; pagination upgrade required", 409)
         if kind == 'events':
             return [{'id': row.id, 'name': row.heading, 'active': not row.cancelled} for row in rows]
@@ -1573,19 +1585,18 @@ def create_app(settings: Settings | None = None, engine=None):
                 versions['people'] = list_version('people', fragments['people'])
             from .services.training import led_programmes
             restricted = led_programmes(db, actor) is not None
-            receipt_stamp = None
+            content_stamp = receipt_stamp = None
             if manages and 'department_content' in lists:
-                receipt_stamp = tuple(db.execute(select(func.max(m.AnnouncementReceipt.revision),
-                    func.max(m.AnnouncementReceipt.created_at)).where(
-                    m.AnnouncementReceipt.content_id.in_(select(m.DepartmentContent.id).where(
-                        m.DepartmentContent.department_id == actor.department_id)))).one())
+                from .services import announcements
+                content_stamp, receipt_stamp = announcements.catalogue_stamp(
+                    db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
             cheap_tag = revision_etag("catalogues-v2", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
                                       (catalogue_revision, input_revision, organisation_revision, availability_revision,
-                                       timezone, today, restricted, receipt_stamp,
+                                       timezone, today, restricted, content_stamp, receipt_stamp,
                                        exception_identity_stamp(exception_identities)))
             if not counts_only:
                 cached = conditional_response(request, cheap_tag)
@@ -1598,6 +1609,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 key = (actor.department_id, tuple(sorted(actor.roles)), can_read_catalogue(actor, kind), reads_rules,
                        (actor.identity_id, actor.person_id) if restricted or kind == 'people' else None, kind)
                 current_stamp = (*stamp, today) if restricted or kind in {'people', 'rotations'} else stamp
+                if kind == 'department_content':
+                    current_stamp = (*current_stamp, content_stamp)
                 def cached():
                     with list_cache_lock:
                         hit = list_cache.get(key)
@@ -1612,7 +1625,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 hit, building, owner = cached()
                 if building is not None:
                     # Concurrent readers can reuse a prior fragment on timeout.
-                    # Person labels require the current stamp because access can change.
+                    # These lists must agree with the current validator even during a rebuild.
                     if building.wait(settings.catalogue_build_wait_seconds):
                         hit, _, owner = cached()
                     else:
@@ -1620,14 +1633,16 @@ def create_app(settings: Settings | None = None, engine=None):
                             hit = list_cache.get(key)
                             if hit is not None:
                                 list_cache.move_to_end(key)
-                        if hit is None or (kind in {'people', 'programme_memberships'} and hit[1] != current_stamp):
+                        if hit is None or (kind in {'people', 'programme_memberships', 'department_content'}
+                                           and hit[1] != current_stamp):
                             raise Problem(503, "CATALOGUE_BUSY",
                                           "The catalogue is still updating; try again")
                         response.headers["X-FMUC-Stale"] = "1"
                 if hit is None:
                     try:
                         with shared_scope(db, actor):
-                            fragment = json.dumps(build_list(db, actor, kind, manages, today), default=str, separators=(",", ":"))
+                            entries = build_list(db, actor, kind, manages, today, content_stamp=content_stamp)
+                            fragment = json.dumps(entries, default=str, separators=(",", ":"))
                         hit = (time.monotonic(), current_stamp, fragment, list_version(kind, fragment))
                         with list_cache_lock:
                             list_cache[key] = hit
@@ -1676,9 +1691,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services import announcements
                 entries = json.loads(fragments['department_content'])
                 content = list(db.scalars(select(m.DepartmentContent).where(
+                    m.DepartmentContent.department_id == actor.department_id,
                     m.DepartmentContent.id.in_([row['id'] for row in entries]))))
                 counts = announcements.counts(db, actor, content)
-                fragment = json.dumps([{**row, 'receipts': counts[row['id']]} for row in entries],
+                fragment = json.dumps([{**row, 'receipts': counts[row['id']]} for row in entries if row['id'] in counts],
                                       default=str, separators=(",", ":"))
                 fragments['department_content'] = fragment
                 versions['department_content'] = list_version('department_content', fragment)

@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -800,6 +801,8 @@ def make_engine(url: str, *, settings: Settings | None = None):
             from .session_activity import initialize_sqlite
             from .services.search import register_sqlite
             register_sqlite(connection)
+            connection.create_function('sha256_hex', 1, lambda value: sha256(value.encode()).hexdigest(),
+                                       deterministic=True)
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}")
             connection.execute("PRAGMA journal_mode=WAL")

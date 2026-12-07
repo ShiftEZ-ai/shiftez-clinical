@@ -19,7 +19,7 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import VALUE_INVALID_MESSAGE, Problem, integrity_problem, require, safe_message, validation_issues
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import snapshot_hash
-from .common import CATALOGUES, PROGRAMME_CATALOGUES, scoped
+from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import event_action, subject_detail
 from .workspace_access import audit_envelope
 
@@ -2017,13 +2017,14 @@ def _undo_summary(value, items, rows):
             "reversible_count": reversible, "irreversible_count": irreversible}
 
 
-def _impactful(value, items):
+def _impactful(value, items, *, include_content=False):
     for item in items:
         try:
             intended = _intended_commands(item, value)
         except Problem:
             continue  # Invalid actions are reported by their own row, before any source access.
-        if any(kind.startswith(("catalogue.", "tag.", "shift.")) or kind == "issues.resolve" for kind, _ in intended):
+        if any((kind.startswith(("catalogue.", "tag.", "shift.")) or kind == "issues.resolve")
+               and (include_content or not is_department_content_write(kind, payload)) for kind, payload in intended):
             return True
     return False
 
@@ -2237,7 +2238,8 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
             continue
         item = items[row["index"]]
         kind, payload, changes = _commands(item, value)
-        if _metadata_only(row, kind, payload):
+        if _metadata_only(row, kind, payload) or (row["results"] and all(
+                is_department_content_write(**reply["authorization_command"]) for reply in row["results"])):
             continue
         potential.append(row)
         cls = _source_model(kind, payload, changes)
@@ -2548,7 +2550,8 @@ def apply(db, actor, command, settings):
     resolve_issues = any(not key.isdigit() or choice not in {"shorten_anyway", "skip", "keep"}
                          for key, choice in resolutions.items())
     # A stored inverse still needs live impact checking when related records changed after its source receipt.
-    impactful = _impactful(value, items)
+    # Catalogue content retains the batch's row diagnostics without acquiring rota sources.
+    impactful = _impactful(value, items, include_content=True)
     creation_only = _session_creation(value, items)
     check_after_write = creation_only or bool(
         undo_source and impactful and not resolve_issues and not value.get("apply_ready_only"))
