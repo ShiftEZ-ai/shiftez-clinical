@@ -1,8 +1,8 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,type KeptReadOptions} from './api.js';
-import {summaryCheckWords} from './rule_check_api.js';
+import {CHECK_AGAIN,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {skeleton,swap} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,fetchViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
@@ -148,6 +148,8 @@ export interface FixHooks{
   replace?:(c:FixCause)=>(()=>void)|null;
   /** Set by the list that draws the rows: draw them again (a chip moved the focus). */
   redraw?:()=>void;
+  /** Live check status and Check again action for the gate (shared by the Schedule Fix panel and the Fix list page). */
+  check?:FixGateCheck|((s:FixSummary)=>FixGateCheck|null)|null;
 }
 /** A mandatory session breach whose default action only opens the rule (e.g. a safety rule such as minimum rest):
  *  returns an unlocked, open session and the affected person's assignment so the coordinator can replace them directly. */
@@ -295,22 +297,50 @@ const counts=(level:FixLevel,causes:FixCause[],mixed:boolean)=>{
   return [must?badge(mustWords(must),'err'):'',could?badge(couldWords(could),'neutral'):''];};
 const withIconPrimary=(label:string,run:()=>unknown)=>{const b=button(label,run,'primary small');b.prepend(icon('sparkle'));return b;};
 /** The gate line (R1): what stops submitting, in must-fix causes (`scoped`: how many of them are in this view), beside
- *  the places filled, the day's cleared / new, and when it was checked; "Checking…" keeps the last counts meanwhile. */
-export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:string},step:FixStep='submit'):HTMLElement{
+ *  the places filled, the day's cleared / new, and when it was checked; a spinner shows only while genuinely waiting or
+ *  running, while unstarted, stopped or stale checks show a clear warning (with Check again for draft coordinators). */
+export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:string},step:FixStep='submit',check?:FixGateCheck|null):HTMLElement{
+  const state=check??summaryGateCheck(s);
+  const active=state.kind==='waiting'||state.kind==='running';
+  const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
   const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
   const since=s.since&&(s.since.cleared||s.since.new)?el('span',{class:'fix-since'},'Today: ',
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
-  return el('div',{class:'fix-gate '+(blocked?'err':'ok'),role:'status'},icon(blocked?'alert':'check'),
-    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step?` · ready to ${step}`:'']),
+  let statusNode:Child='';
+  if(active){
+    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind},el('span',{class:'spinner','aria-hidden':'true'}),state.words);
+  }else if(warning){
+    const warnEl=el('span',{class:'fix-check-warn','data-check-state':state.kind,...(state.describedBy?{'aria-describedby':state.describedBy}:{})},
+      icon('alert'),el('span',{},state.words));
+    let retryBtn:HTMLButtonElement|''='';
+    if(!state.refused&&typeof state.checkAgain==='function'){
+      const btn=button(CHECK_AGAIN,()=>{
+        if(btn.disabled)return;
+        btn.disabled=true;btn.setAttribute('aria-busy','true');
+        Promise.resolve(state.checkAgain!()).finally(()=>{
+          if(alive(btn)&&!state.running){btn.disabled=false;btn.removeAttribute('aria-busy');}
+        });
+      },'secondary small fix-check-again');
+      if(state.running){btn.disabled=true;btn.setAttribute('aria-busy','true');}
+      retryBtn=btn;
+    }
+    statusNode=el('span',{class:'fix-check-status'},warnEl,retryBtn);
+  }else if(s.checked_at){
+    statusNode=el('span',{class:'muted'},checkedAgo(s.checked_at));
+  }
+  const tone=blocked?'err':warning?'warn':'ok';
+  return el('div',{class:'fix-gate '+tone,role:'status'},icon(blocked||warning?'alert':'check'),
+    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
       s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):''),
-    since,s.checking?el('span',{class:'muted fix-checking'},el('span',{class:'spinner','aria-hidden':'true'}),s.checking_words||summaryCheckWords(s)||'Checking…'):s.checked_at?el('span',{class:'muted'},checkedAgo(s.checked_at)):'');
+    since,statusNode);
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
 /** Whether a list's causes are the ones `s` counts: a check view never lists causes of another check (issue 2429). */
 export const agrees=(l:FixList,s:Pick<FixSummary,'must'|'could'>)=>byLevel(l,'must').length===s.must&&byLevel(l,'could').length===s.could;
+const gateCheckOf=(h:FixHooks,s:FixSummary)=>typeof h.check==='function'?h.check(s):h.check;
 /** The Planner's Fix list panel (FIXLIST-UX direction A): the gate, every must-fix cause open (the one in focus with its
  *  fix in place), then Could improve collapsed. The same rows as the page, Home and the run card (fixRow). */
 export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTMLElement[]{
@@ -318,7 +348,7 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
   const levels=[...(must.length?[fixLevel('must',must,h,{primary:true,panel:false})]:[]),
     ...(could.length?[fixLevel('could',could,h,{primary:!must.length,panel:false,collapsed:!!must.length})]:[])];
   // The key follows the rows shown (a collapsed level, a row hidden in place): dom.ts legend `follow`.
-  return [fixGate(list.summary,undefined,undefined,step),...levels,h.key.follow(levels)];
+  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...levels,h.key.follow(levels)];
 }
 
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
@@ -448,7 +478,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
         body.replaceChildren(readFailed('the Fix list',error,draw));});}return;}
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
-    const parts:HTMLElement[]=[fixGate(list.summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step)];
+    const parts:HTMLElement[]=[fixGate(list.summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateCheckOf(h,list.summary))];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}

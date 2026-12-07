@@ -5883,6 +5883,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-gate{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--subtle);font-size:13px;color:var(--ink-2)}
 .fix-gate>.icon{width:16px;height:16px;flex:none}
 .fix-gate.err>.icon{color:var(--err)}
+.fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}
 .fix-gate .grow{flex:1;min-width:0}
@@ -5939,6 +5940,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-detail{margin-left:0}
   .fix-gate{flex-wrap:wrap}
   .fix-gate>.muted{flex-basis:100%;padding-left:26px;font-size:12px}
+  .fix-gate>.fix-check-status{flex-basis:100%;padding-left:26px}
   .fix-page .dt-toolbar .dt-saved{display:none}
   .fix-page .dt-toolbar .dt-glyph{order:0}  /* no saved view to share a row with: View settings stays last */
   .fix-page .dt-toolbar .dt-search-wrap{flex:1}
@@ -5999,6 +6001,9 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-since .down{color:var(--err-text)}
 .fix-checking{display:inline-flex;align-items:center;gap:6px}
 .fix-checking .spinner,.fix-pills .spinner{width:12px;height:12px}
+.fix-check-status{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px}
+.fix-check-warn{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--warn-text);font-weight:500;white-space:nowrap}
+.fix-check-warn .icon{width:14px;height:14px;flex:none;color:var(--warn)}
 .fix-outside{display:flex;align-items:center;gap:10px;padding:9px 4px;font-size:13px}
 .fix-outside .badge{font-family:var(--mono)}
 .fix-body{display:flex;flex-direction:column;gap:16px}
