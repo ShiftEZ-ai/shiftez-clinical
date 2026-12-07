@@ -100,6 +100,9 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             if not focal:
                 continue
+            # Every mandatory row here cites the same rule, person and sessions: name it once, on first use.
+            focal_name = cache(lambda: policy_name(policy, data=data, person_ids=[pid],
+                                                   session_ids=[row[0]['id'] for row in focal]))
             selected = [row for row in entries if workload_matches(data, policy, pid, row[0], row[2], row[3])
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             for r in person_rows(data, 'availability', pid):
@@ -116,7 +119,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                 if unknown:
                     near = [x for _, _, c, d, x in focal if a < d + timedelta(days=31) and c - timedelta(days=31) < b]
                     if policy['definition']['severity'] == 'mandatory':
-                        model.add(sum(near) == 0).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal]))
+                        model.add(sum(near) == 0).with_name(focal_name())
                     else:
                         for x in near:
                             penalise(x, policy)
@@ -157,7 +160,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                                 enabled = either([x for _, _, _, _, x in focal])
                             active = [enabled]
                         if policy['definition']['severity'] == 'mandatory':
-                            model.add(expression <= 1).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(active)
+                            model.add(expression <= 1).with_name(focal_name()).only_enforce_if(active)
                         else:
                             violation = soft_excess(expression, 1, active, 1, 'travel_preference')
                             penalise(violation, policy)
@@ -195,7 +198,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                         # A fixed context breach is report-only.  A new duty may
                         # not add another worked weekend to that same window.
                         bound = max(rule['maximum'], context_count)
-                        model.add(expression <= bound).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(enabled)
+                        model.add(expression <= bound).with_name(focal_name()).only_enforce_if(enabled)
                     else:
                         violation = soft_excess(expression, rule['maximum'], enabled, 1, 'weekend_preference')
                         penalise(violation, policy)
@@ -227,7 +230,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                         if not focal_here:
                             continue
                         context_count = sum(context_days.get(day, False) for day in window)
-                        constraint = model.add(sum(worked[day] for day in window) <= max(k, context_count)).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal]))
+                        constraint = model.add(sum(worked[day] for day in window) <= max(k, context_count)).with_name(focal_name())
                         if not all(x.index in focal_index for day in window for x in day_terms[day]):
                             constraint.only_enforce_if(either(focal_here))
                     continue
@@ -266,7 +269,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                             model.add(length == n).only_enforce_if(exact)
                             model.add(length != n).only_enforce_if(exact.Not())
                             if policy['definition']['severity'] == 'mandatory':
-                                model.add(counted <= rule['maximum']).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if([exact, focused_run])
+                                model.add(counted <= rule['maximum']).with_name(focal_name()).only_enforce_if([exact, focused_run])
                             elif extension:
                                 excess = soft_excess(counted, rule['maximum'], [exact, focused_run], len(days), 'consecutive_preference')
                                 penalise(excess, policy, min(3, max(1, len(days) - rule['maximum'])), len(days))
@@ -276,7 +279,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                                 penalise((n - rule['maximum']) * violation, policy,
                                     min(3, max(1, len(days) - rule['maximum'])), len(days))
                     elif policy['definition']['severity'] == 'mandatory':
-                        model.add(counted <= rule['maximum']).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(focused_run)
+                        model.add(counted <= rule['maximum']).with_name(focal_name()).only_enforce_if(focused_run)
                     else:
                         excess = soft_excess(counted, rule['maximum'], [focused_run], len(days), 'consecutive_preference')
                         # Excess days along a run; three days over is the worst plausible value.
@@ -339,14 +342,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                                 pairs = [(participant['supervisor_person_id'], x)]
                             if not pairs:
                                 if policy['definition']['severity'] == 'mandatory':
-                                    model.add(x == 0).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(enabled())
+                                    model.add(x == 0).with_name(focal_name()).only_enforce_if(enabled())
                                 else:
                                     penalise(soft_excess(x, 0, enabled(), 1, 'supervisor_preference'), policy)
                             if pairs:
                                 missing = model.new_bool_var('supervisor_attribution_missing')
                                 model.add_max_equality(missing, [0, x - sum(pair for _, pair in pairs)])
                                 if policy['definition']['severity'] == 'mandatory':
-                                    model.add(missing == 0).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(enabled())
+                                    model.add(missing == 0).with_name(focal_name()).only_enforce_if(enabled())
                                 else:
                                     penalise(soft_excess(missing, 0, enabled(), 1, 'supervisor_preference'), policy)
                             for supervisor, pair in pairs:
@@ -372,7 +375,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise):
                         active = enabled() + [either(focused_groups[key])]
                     if policy['definition']['severity'] == 'mandatory':
                         bound = max(maximum, context_totals.get(key, 0)) if rule['kind'] in {'max_hours', 'max_duties'} else maximum
-                        model.add(sum(terms) <= bound).with_name(policy_name(policy, data=data, person_ids=[pid], session_ids=[row[0]['id'] for row in focal])).only_enforce_if(active)
+                        model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)
                     else:
                         excess = soft_excess(sum(terms), maximum, active, ceiling, 'workload_preference')
                         # Over the limit by the limit itself (at least one duty or one hour) is fully broken.

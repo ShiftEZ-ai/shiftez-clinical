@@ -102,6 +102,7 @@ import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_che
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {notificationsPanel,notificationPolicyPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise} from './notifications.js';
+import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -5730,6 +5731,7 @@ function plannerScroll(){
   return ()=>{
     if(!view||key()!==view)return;
     const nodes=at().slice(0,kept.length),positions=new Map<HTMLElement,KeptScroll>(),host=document.querySelector('#main');
+    const pending=new Set(nodes);
     const off=new AbortController(),signal=off.signal,end=()=>plannerPutBack.end();
     let runs=0,measuring=false,owed=false;
     const geometry=(event:Event)=>{
@@ -5767,7 +5769,8 @@ function plannerScroll(){
         // An owned fit already captured both coordinates before measuring. Its temporary writes have no scroll intent.
         if(!afterMeasure)read();
         // A CSSOM write can abort native motion on both axes, even if it only restores the omitted one.
-        if(motion)return;
+        // After a fit, record the seen offsets so a clamp is not read as a new scroll intent later.
+        if(motion){if(afterMeasure){top.seen=node.scrollTop;left.seen=node.scrollLeft;}return;}
         if(node.scrollTop!==top.wanted||node.scrollLeft!==left.wanted){
           // Restoration owns this write. Only a caller's move can replace the wanted offset.
           Reflect.apply(Element.prototype.scrollTo,node,[{top:top.wanted,left:left.wanted,behavior:'instant'}]);
@@ -5805,20 +5808,20 @@ function plannerScroll(){
       for(const e of ['wheel','pointerdown','keydown','touchstart'])node.addEventListener(e,end,{passive:true,signal});
       const boxes=[node,...node.children];
       for(const box of [node.parentElement,...boxes])box?.addEventListener(PLANNER_BOX_CHANGE,geometry,{signal});
-      const sizes=boxes.map(box=>observeSize(box,()=>{
+      const sizes=boxes.map(box=>observeSize(box,(_el,size)=>{
         if(key()!==view)return end();
-        put();settle();
+        put();if(size.width||size.height)pending.delete(node);if(!pending.size)settle();
       },read));
       return ()=>{motion=undefined;sizes.forEach(stop=>stop());plannerScrollWrites.delete(node);};
     });
     document.body.addEventListener('keydown',e=>{if(e.target===document.body)end();},{passive:true,signal});
-    host?.setAttribute('data-placing-scroll','');settle();scrollKept={view,positions};
+    host?.setAttribute('data-placing-scroll','');if(!pending.size||typeof ResizeObserver==='undefined')settle();scrollKept={view,positions};
     const plainFit=plannerPutBack.fit;
     plannerPutBack.fit=measure=>{
       if(measuring){measure();return;}
       positions.forEach(position=>position.put());
       measuring=true;
-      try{measure();}finally{measuring=false;if(!signal.aborted)positions.forEach(position=>position.put(true));}
+      try{measure();}finally{measuring=false;if(!signal.aborted){positions.forEach(position=>position.put(true));if(!pending.size)settle();}}
     };
     plannerPutBack.end=()=>{off.abort();stops.forEach(s=>s());positions.clear();host?.removeAttribute('data-placing-scroll');scrollKept=null;plannerPutBack.fit=plainFit;plannerPutBack.end=()=>{};};
   };
@@ -6060,6 +6063,21 @@ async function departmentSettingsPage(target:HTMLElement){
   const receiptWindow=field('Event receipt window · days','number',dept.event_receipt_window_days,{required:true,min:1,max:EVENT_HORIZON_MAX_DAYS,step:1});
   about(eventHorizon.wrap,eventHorizon.input,'Repeat events appear this many days ahead. The window advances daily.');
   about(receiptWindow.wrap,receiptWindow.input,'Daily checks prepare receipts this many days ahead. Delivery, reading and responses record receipts when needed.');
+  const alertHours=d.cover_alert_lead_hours??COVER_ALERT_LEAD_TIMES.default;
+  const coverAlerts=field('Cover alert lead times (hours)','text',alertHours.join(', '),{required:true});
+  const leadParts=()=>coverAlerts.input.value.split(',').map(value=>value.trim());
+  const leadHours=()=>leadParts().map(Number);
+  const {min_hours,max_hours,max_count}=COVER_ALERT_LEAD_TIMES;
+  about(coverAlerts.wrap,coverAlerts.input,
+    `Coordinators are alerted when a published duty is below mandatory cover. Separate hours with commas, for example ${COVER_ALERT_LEAD_TIMES.default.join(', ')}.`);
+  inlineCheck(coverAlerts,()=>{
+    if(!coverAlerts.input.value.trim())return 'Enter at least one lead time.';
+    const values=leadHours();
+    if(values.length>max_count)return `Enter up to ${max_count} lead times.`;
+    if(leadParts().some((part,index)=>!/^\d+$/.test(part)||values[index]<min_hours||values[index]>max_hours))
+      return `Enter whole hours from ${min_hours} to ${max_hours}, separated by commas.`;
+    return new Set(values).size!==values.length?'Use each lead time once.':'';
+  });
   // Announcements: when a notice that starts on a later day reaches inboxes, and automatic reminders to whoever has not read
   // (or, when required, acknowledged) it. Blank days means no automatic reminders; the interval also spaces manual ones.
   const sendTime=field('Announcements reach inboxes at','time',d.announcement_send_time||'07:00',{required:true});
@@ -6083,6 +6101,7 @@ async function departmentSettingsPage(target:HTMLElement){
     ['announcements',TERMS.announcements,grid(sendTime.wrap,reminderDays.wrap,reminderGap.wrap)],
     ['governance','Governance',grid(retireApprovals.wrap)],
     ['advanced','Advanced',grid(scoreCheck.wrap,el('h3',{class:'span-all'},'Events'),eventHorizon.wrap,receiptWindow.wrap,
+      el('h3',{class:'span-all'},'Published cover'),coverAlerts.wrap,
       el('h3',{class:'span-all'},'Bulk changes'),...(bulkUnread?[el('div',{class:'span-all'},note(`${couldntLoad('the bulk limits')} ${bulkUnread} They keep their saved values; reload to change them.`,'warning'))]:[]),...bulkInputs.map(([,x])=>x.wrap))]];
   const sections=tabs('Department settings',panels.map(([key,label,panel])=>[key,label,()=>panel]),departmentTab,k=>{departmentTab=k;});
   const form=el('form',{class:'settings-form',novalidate:true},sections);
@@ -6098,6 +6117,7 @@ async function departmentSettingsPage(target:HTMLElement){
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
+      cover_alert_lead_hours:leadHours(),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
       ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
       // Sent only when changed: saving another setting keeps the deployment's limits rather than copying them here.
@@ -10110,7 +10130,8 @@ function noteRead(n:Row){return !!(n.read_at||n.acknowledged_at);}
 const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','teal','Feedback'],publication:['check','violet','Rota published'],review:['shield','indigo','Review'],
   bulk_review:['shield','indigo','Review'],returned:['shield','amber','Returned'],request:['leave','sky','Request'],availability:['leave','amber','Leave or absence'],swap:['swap','pink','Swap'],
   announcement:['bell','teal','Announcement'],self_approval:['shield','slate','Self-approval'],rule:['rules','indigo','Rule'],
-  generation_finished:['sparkle','teal',TERMS.autoSchedule]};
+  generation_finished:['sparkle','teal',TERMS.autoSchedule],
+  [COVER_ALERT_EVENT_ID]:['bell','amber',PWA_NOTIFICATION_EVENTS.find(event=>event.id===COVER_ALERT_EVENT_ID)!.label]};
 const noteKindOf=(n:Row)=>NOTE_KIND[n.kind]||['bell','slate','Other'] as [IconName,string,string];
 const ackNote=(n:Row)=>command('notification.ack',{reason:'Explicit acknowledgement by recipient'},n.id,n.revision);
 const ackAll=()=>command('notification.ack_all',{reason:'Read'});  // one request for the whole inbox
@@ -10122,6 +10143,11 @@ function ago(value:string){const m=Math.round((Date.now()-Date.parse(value))/600
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
   if(!noteRead(n))await ackNote(n).catch(()=>undefined);
+  if(n.kind===COVER_ALERT_EVENT_ID){
+    const current=await alertNotification(new URL('/n/'+n.id,location.origin));
+    if(current)openNoteTarget(current as Row);else navigate('inbox');
+    return;
+  }
   openNoteTarget(n);
 }
 /** Where a notification leads, through the router (and its unsaved-changes guard). An alert's tap opens it this way
@@ -10130,6 +10156,8 @@ function openNoteTarget(n:Row){
   const l=n.link||{};
   if(l.staged_id){void openStaged(String(l.staged_id)).catch(e=>{if(!sessionChanged(e))notify((e as Error).message,'error',undefined,e);});void loadNavBadges(true);return;}  // a change sent for independent review
   if(n.kind==='generation_finished'&&l.workspace_id)void rotaMeta(l.workspace_id).then(d=>openPaletteRota(d.workspace,true)).catch(reportError);
+  else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
+    navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}else if(l.workspace_id){ctx().setWorkspace(l.workspace_id);navigate('schedule');}
   else if(l.swap_id||l.request_id)navigate('requests?open='+encodeURIComponent(l.swap_id||l.request_id));else if(n.kind==='availability')navigate('requests');
@@ -10455,16 +10483,24 @@ async function operationsPage(target:HTMLElement){
   // Health at a glance: tiles coloured by state, one queue grid, and the measurement notes on demand.
   const age=(v:number|null)=>v===null?'None':duration(v);
   const tile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
+  const slots=m.worker_slots as WorkerSlotUsage|undefined;
+  const slotTile=(s:WorkerSlotUsage)=>{
+    const inUse=s.department_interactive_in_use+s.department_long_solve_in_use;
+    const limit=s.interactive_limit+s.long_solve_limit;
+    const full=(s.interactive_limit>0&&s.department_interactive_in_use>=s.interactive_limit)||(s.long_solve_limit>0&&s.department_long_solve_in_use>=s.long_solve_limit);
+    return tile('Worker slots',`${inUse}/${limit} in use`,full?'warn':'ok',`Short ${s.department_interactive_in_use}/${s.interactive_limit} · Long ${s.department_long_solve_in_use}/${s.long_solve_limit} · CPU cap ${s.cpu_cap}`);
+  };
   target.append(el('div',{class:'ov-stats ops-stats'},
     tile('Service',me?.deployment==='production'?'Production':'Test','ok',`Database ${data.database_backend} · notifications ${String(data.notification_channel).replaceAll('_',' ')}`),
     tile('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),m.worker_liveness==='running'?'ok':'warn',m.worker_liveness==='running'?plural(m.workers_running,'worker')+' checked in within a minute':m.worker_last_seen_age_seconds!=null?`Last seen ${Math.round(m.worker_last_seen_age_seconds/60)} min ago — notifications paused`:'No worker yet — notifications paused'),
+    ...(slots?[slotTile(slots)]:[]),
     tile('Notifications due',String(m.outbox_due_count),m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'Nothing waiting':`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),
     tile('Background jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':age(m.oldest_queued_job_age_seconds),m.expired_running_job_leases||m.running_jobs_without_lease_start?'err':'ok',m.expired_running_job_leases||m.running_jobs_without_lease_start?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'No stuck jobs'),
     tile('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds)+' ago',m.source_completeness==='unqualified'?'na':'ok',m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`)));
   const queues:[string,string][]=[['outbox_states','Notifications'],['job_states','Scheduling jobs'],['import_states','Imports']];
   const bad=new Set(['failed','retry','cancelled']);
   const measurements:HTMLButtonElement=iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
-    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds.'))),{label:'How these are measured'}),{class:'bare'});
+    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the shared worker limits.'))),{label:'How these are measured'}),{class:'bare'});
   // Only the states that hold something; a queue with nothing in it says so once.
   target.append(el('section',{class:'panel'},sectionHead('Queue observations',`Observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`,measurements),
     el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);

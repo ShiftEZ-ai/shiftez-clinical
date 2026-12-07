@@ -67,20 +67,40 @@ def post_login(client, username=USERNAME, password=PASSWORD, **kwargs):
     return client.post("/auth/login", json={"username": username, "password": password}, **kwargs)
 
 
-def load_host_csrf_cookie(client, proof):
-    response = httpx.Response(200, headers={"set-cookie": f"__Host-rota_csrf={proof}; Path=/; Secure; SameSite=lax"},
+def load_cookie(client, name, value, attributes="Path=/; Secure; SameSite=lax"):
+    response = httpx.Response(200, headers={"set-cookie": f"{name}={value}; {attributes}"},
                               request=httpx.Request("POST", client.base_url.join("/auth/login")))
     client.cookies.extract_cookies(response)
 
 
-def assert_host_csrf_expired(response):
+def load_host_csrf_cookie(client, proof):
+    load_cookie(client, "__Host-rota_csrf", proof)
+
+
+def pre_stage_a_proof(cookies):
+    """The CSRF reader shipped before Stage A: the legacy name only."""
+    return cookies.get("rota_csrf") or ""
+
+
+def stage_a_proof(cookies):
+    """The Stage A reader: a present host-bound cookie wins, even when empty."""
+    return cookies["__Host-rota_csrf"] if "__Host-rota_csrf" in cookies else pre_stage_a_proof(cookies)
+
+
+def assert_csrf_twins(response, *, expired=False):
+    """Stage B writes the host-bound and legacy CSRF cookies together, with one value and the same attributes."""
     cookies = SimpleCookie()
     for header in response.headers.get_list("set-cookie"):
         cookies.load(header)
-    cookie = cookies["__Host-rota_csrf"]
-    assert cookie.value == "" and cookie["max-age"] == "0" and cookie["expires"]
-    assert cookie["path"] == "/" and cookie["secure"] and cookie["samesite"].lower() == "lax"
-    assert not cookie["domain"] and not cookie["httponly"]
+    host, legacy = cookies["__Host-rota_csrf"], cookies["rota_csrf"]
+    for cookie in (host, legacy):
+        assert cookie["path"] == "/" and cookie["secure"] and cookie["samesite"].lower() == "lax"
+        assert not cookie["domain"] and not cookie["httponly"]
+        if expired:
+            assert cookie.value == "" and cookie["max-age"] == "0" and cookie["expires"]
+        else:
+            assert cookie.value and int(cookie["max-age"]) > 0
+    assert host.value == legacy.value and host["max-age"] == legacy["max-age"]
     return cookies
 
 
@@ -182,21 +202,22 @@ def test_managed_password_login_and_logout_in_production(pg, tmp_path, monkeypat
         assert set(response.json()) == {"expires_at", "display_name"}
         cookie = next(cookie for cookie in client.cookies.jar if cookie.name == "__Host-rota")
         assert cookie.secure and cookie.path == "/" and not cookie.domain_specified and cookie.has_nonstandard_attr("HttpOnly")
-        cookies = assert_host_csrf_expired(response)
+        cookies = assert_csrf_twins(response)
         assert set(cookies) == {"__Host-rota", "rota_csrf", "__Host-rota_csrf"}
         for name in ("__Host-rota", "rota_csrf"):
             assert cookies[name]["secure"] and cookies[name]["samesite"].lower() == "lax"
             assert cookies[name]["path"] == "/" and not cookies[name]["domain"]
             assert bool(cookies[name]["httponly"]) == (name == "__Host-rota")
             assert cookies[name].value and int(cookies[name]["max-age"]) > 0
-        assert "__Host-rota_csrf" not in client.cookies
+        # The renewed proof replaces the stale host cookie, and both readers see the same proof.
+        assert stage_a_proof(client.cookies) == pre_stage_a_proof(client.cookies) == cookies["rota_csrf"].value
         assert client.get("/api/me").status_code == 200
-        client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
+        client.headers["x-csrf-token"] = client.cookies["__Host-rota_csrf"]
         assert client.post("/auth/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
         load_host_csrf_cookie(client, "stale-proof")
         ended = client.post("/auth/logout")
         assert ended.status_code == 200 and ended.json() == {"signed_out": True}
-        assert_host_csrf_expired(ended)
+        assert_csrf_twins(ended, expired=True)
         assert not any("oidc_reauthenticate" in cookie.name for cookie in client.cookies.jar)
         assert not {"__Host-rota", "rota_csrf", "__Host-rota_csrf"} & set(client.cookies)
         assert client.get("/api/me").status_code == 401
@@ -251,12 +272,10 @@ def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_pat
 
         refreshed = second.post("/auth/refresh", headers=proof)
         assert refreshed.status_code == 200 and refreshed.headers["x-session-id"] == issued["session_id"]
-        cookies = assert_host_csrf_expired(refreshed)
+        # Renewal replaces the stale host proof (and any stale legacy one) with one renewed proof under both names.
+        cookies = assert_csrf_twins(refreshed)
         assert set(cookies) == {"__Host-rota", "rota_csrf", "__Host-rota_csrf"}
-        legacy = cookies["rota_csrf"]
-        assert legacy["secure"] and legacy["path"] == "/" and legacy["samesite"].lower() == "lax"
-        assert not legacy["domain"] and not legacy["httponly"] and int(legacy["max-age"]) > 0
-        assert "__Host-rota_csrf" not in first.cookies
+        assert first.cookies["__Host-rota_csrf"] == first.cookies["rota_csrf"]
         renewed = first.cookies["rota_csrf"]
         assert renewed == cookies["rota_csrf"].value and renewed != issued["csrf"]
         assert first.head("/auth/session", headers=proof).status_code == 403
@@ -272,8 +291,62 @@ def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_pat
         assert first.get("/api/me/notification-preferences").json()["revision"] == 3
         ended = second.post("/auth/logout", headers=headers)
         assert ended.status_code == 200 and ended.json() == {"signed_out": True}
-        assert_host_csrf_expired(ended)
+        assert_csrf_twins(ended, expired=True)
         assert first.get("/api/me").status_code == 401
+
+
+@pytest.mark.parametrize("jar", ["stage-a", "stage-b", "host-only"], ids=[
+    "legacy-only-left-by-stage-a-or-rollback", "both-names", "host-only",
+])
+@pytest.mark.parametrize("reader", [pre_stage_a_proof, stage_a_proof], ids=["pre-stage-a-tab", "stage-a-tab"])
+def test_open_tab_saves_pending_edit_once_after_secure_renewal(h, tmp_path, monkeypatch, reader, jar):
+    """A tab opened before the switch, on either bundle, keeps its pending edit after another tab renews the session."""
+    from apps.api import live
+    settings, _, identity_id = provision(h, tmp_path)
+    settings = production(replace(settings, database_url="postgresql+psycopg://fixture@localhost/fixture"), monkeypatch)
+    monkeypatch.setattr(live, "listen", lambda _url: None)
+    department_id = h.seed["department_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        issued = auth.issue_session(db, db.get(m.Identity, identity_id), department_id, settings, method="password")
+
+    with (
+        client_for(h, settings) as tab,
+        closing(TestClient(tab.app, base_url=tab.base_url, headers=tab.headers)) as other,
+    ):
+        load_cookie(tab, "__Host-rota", issued["token"], "Path=/; Secure; HttpOnly; SameSite=lax")
+        if jar != "host-only":
+            load_cookie(tab, "rota_csrf", issued["csrf"])
+        if jar != "stage-a":
+            load_host_csrf_cookie(tab, issued["csrf"])
+        other.cookies.jar = tab.cookies.jar
+        # The proof this tab read when its page loaded, held while the person edits.
+        binding = {"x-session-id": issued["session_id"], "x-csrf-token": issued["csrf"]}
+
+        renewed = other.post("/auth/refresh", headers={**binding, "x-csrf-token": stage_a_proof(other.cookies)})
+        assert renewed.status_code == 200
+        proof = assert_csrf_twins(renewed)["rota_csrf"].value
+        assert proof != issued["csrf"]
+
+        body = {"kind": "notification.preferences.update", "expected_revision": 1,
+                "payload": {"department_id": department_id, "reason": "Synthetic pending edit"}}
+        refused = tab.post("/api/commands", headers={**binding, "idempotency-key": str(uuid.uuid4())}, json=body)
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "CSRF_FAILED"
+        # The client's rotation recovery: re-read the cookie with this bundle's reader and confirm it with the server.
+        token = reader(tab.cookies)
+        assert token == proof
+        assert tab.head("/auth/session", headers={**binding, "x-csrf-token": token}).status_code == 204
+        headers = {**binding, "x-csrf-token": token, "idempotency-key": str(uuid.uuid4())}
+        saved = tab.post("/api/commands", headers=headers, json=body)
+        assert saved.status_code == 200 and saved.json()["revision"] == 2
+        replay = tab.post("/api/commands", headers=headers, json=body)
+        assert replay.status_code == 200 and replay.json() == saved.json()
+        assert tab.get("/api/me/notification-preferences").json()["revision"] == 2
+
+        ended = tab.post("/auth/logout", headers=headers)
+        assert ended.status_code == 200 and ended.json() == {"signed_out": True}
+        assert_csrf_twins(ended, expired=True)
+        assert not {"__Host-rota", "rota_csrf", "__Host-rota_csrf"} & set(tab.cookies)
+        assert other.get("/api/me").status_code == 401
 
 
 @pytest.mark.parametrize("failure", ["wrong_password", "unknown", "disabled", "unaccepted", "store_disabled"])

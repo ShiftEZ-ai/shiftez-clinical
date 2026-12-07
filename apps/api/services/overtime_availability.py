@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from itertools import groupby
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
 from packages.domain.conditions import evaluate, scope_tree, with_tags
@@ -16,7 +16,7 @@ from packages.domain.validation import (ancestor_ids, location_type_allowed, loc
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import json_array_rows, record
 from .common import history_many
 
 
@@ -297,6 +297,32 @@ def _request_facts(db, actor, request_id):
                           *(fact for fact in [*db.new, *db.dirty] if isinstance(fact, m.SchedulingFact))])
     return [fact for fact in rows if fact not in db.deleted and fact.department_id == actor.department_id
             and fact.request_id == request_id]
+
+
+def offer_reader_reason(db, actor):
+    """Project the retirement and the retained approval without changing the operative offer."""
+    from .audit_log import AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, can_read_withdrawal, shared_overtime_fact
+
+    fact, history, request = m.SchedulingFact, m.DefinitionHistory, m.RequestRecord
+    withdrawn = json_array_rows(db, request.overtime['withdrawn_facts'], 'withdrawn_offer_ids', strings=True)
+    reason = case((can_read_withdrawal(actor, request, history.actor_id), history.reason), else_=REQUEST_WITHDRAWAL_REASON)
+    retired = (select(reason).select_from(request).join(withdrawn, true())
+        .join(history, and_(history.object_id == fact.id, history.department_id == fact.department_id,
+            history.object_revision == fact.revision, history.kind == 'scheduling_fact'))
+        .where(request.id == fact.request_id, request.department_id == fact.department_id, request.person_id == fact.person_id,
+               request.status == 'withdrawn', withdrawn.c.value == fact.id,
+               history.snapshot['status'].as_string() == 'retired').correlate(fact).scalar_subquery())
+    return case((and_(fact.kind == 'overtime_offer', fact.request_id.is_not(None)),
+        func.coalesce(case((fact.status == 'retired', retired)),
+            case((shared_overtime_fact(db, fact), AMBIGUOUS_DECISION_REASON)), fact.reason)), else_=fact.reason)
+
+
+def project_offer_reasons(db, actor, rows):
+    offers = {row['id']: row for row in rows if row['kind'] == 'overtime_offer' and row.get('request_id')}
+    if offers:
+        for ident, wording in db.execute(select(m.SchedulingFact.id, offer_reader_reason(db, actor)).where(
+                m.SchedulingFact.department_id == actor.department_id, m.SchedulingFact.id.in_(offers))):
+            offers[ident]['reason'] = wording
 
 
 def retire(db, actor, row, reason):

@@ -52,7 +52,10 @@ def _read_column(db, cls, name, actor):
         return displayed_reason(db, actor, cls).label(name)
     if cls is m.RequestRecord and name == "decision_reason":
         from .availability import request_decision_reason
-        return request_decision_reason(actor, cls)
+        return request_decision_reason(db, actor, cls)
+    if cls is m.SchedulingFact and name == "reason":
+        from .overtime_availability import offer_reader_reason
+        return offer_reader_reason(db, actor).label(name)
     return cls.attachment_mentor_id.label(name) if cls is m.Rotation and name == "mentor_id" else getattr(cls, name)
 
 
@@ -516,6 +519,10 @@ def _status_tree(collection, tree):
 
 def _project_records(db, actor, collection, source):
     records = [json_value(dict(row)) for row in source]
+    if collection == "requests":
+        from .audit_log import SHARED_DECISION_STATES, project_shared_decision, shared_decision_narratives
+        shared = shared_decision_narratives(db, {row['id'] for row in records if row.get('status') in SHARED_DECISION_STATES})
+        return [project_shared_decision(row, shared.get(row['id'])) for row in records]
     if collection == "people":
         for row in records:
             if actor.permits('admin', 'coordinator'):
@@ -764,7 +771,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
     columns.append(_status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).label("status"))
     source = list(db.execute(query.with_only_columns(*columns).order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
     require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
-    if collection in {"people", "wishes", "policies"}:
+    if collection in {"people", "wishes", "policies", "requests"}:
         source = _project_records(db, actor, collection, source)
     if not tree and not deferred and not parent_field and collection not in {"policy_lines", "issues", "sessions", "events"} \
             and not (where.get("q") and deferred_search) \
@@ -1209,6 +1216,9 @@ def _rows_key(db, actor, selection, sort, group, day):
         # Reapply scope even on a hit; exact identities catch replacements with unchanged counts/revision sums.
         # Some canonical read states change without a record revision (passive inbox reads).
         columns = [cls.id, cls.revision, _status_column(cls, day, org.timezone)]
+        if cls in {m.AuditEvent, m.RequestRecord, m.SchedulingFact}:
+            from .audit_log import erased_people
+            columns.append(select(func.count()).select_from(erased_people(actor.organisation_id).subquery()).scalar_subquery())
         if cls is m.Rotation:
             columns.append(cls.attachment_mentor_id)
         if cls in {m.RoleBinding, m.Notification}:

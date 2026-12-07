@@ -245,16 +245,16 @@ def test_rule_effect_read_failure_distinguished_from_no_effect(browser, live_ser
         navigate(page, f"rules/workload_limit/{mine['id']}")
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
-        note = panel.locator('.rc-effect-status .read-unavailable')
+        note = panel.locator('.rc-effect-box .read-failed')
         expect(note).to_be_visible()
-        expect(note).to_contain_text('Couldn’t load the rule impact.')
-        expect(panel.locator('.rc-effect')).not_to_contain_text('No draft rotas affected')
+        expect(note).to_contain_text('Couldn’t load the effect of this change.')
+        expect(panel.locator('.rc-effect')).to_have_count(0)
 
         # Unroute and retry: server effect replaces unavailable state.
         page.unroute('**/api/rules/catalogue/workload_limit/effect')
         with page.expect_response(lambda r: '/effect' in r.url and r.status == 200):
-            note.get_by_role('button', name='Retry loading rule impact', exact=True).click()
-        expect(panel.locator('.rc-effect-status .read-unavailable')).to_have_count(0)
+            note.get_by_role('button', name='Retry', exact=True).click()
+        expect(panel.locator('.rc-effect-box .read-failed')).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

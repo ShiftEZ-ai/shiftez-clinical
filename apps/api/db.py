@@ -411,18 +411,33 @@ def isolated_publication(session, workspace, inputs):
                        fact_may_set_quota(H.snapshot['data'])))))
 
 
-def _event_audience_input_organisations(session, organisation_ids):
+def _role_input_organisations(session, organisation_ids):
     if not organisation_ids:
         return organisation_ids
     from . import models as m
     from .services.events import has_blocking_audience_inputs
 
-    # Historical fixtures can load role rows from a schema predating events.
+    # Historical fixtures can load role rows from a schema predating these inputs.
     inspector = inspect(session.connection())
-    if not all(inspector.has_table(cls.__tablename__) for cls in (m.Event, m.EventOccurrence)):
+    if not all(inspector.has_table(cls.__tablename__) for cls in (m.Event, m.EventOccurrence, m.Policy, m.DefinitionHistory)):
         return organisation_ids
-    return {ident for ident in organisation_ids if has_blocking_audience_inputs(session,
-        select(m.Department.id).where(m.Department.organisation_id == ident))}
+
+    def may_read_roles(rule):
+        return or_(and_(rule['kind'].as_string() == 'minimum_cover',
+                       rule['when_conditions']['conditions'].as_string().is_not(None)),
+                   and_(rule['kind'].as_string() == 'catalogue', rule['id'].as_string() == 'companion_cover'))
+
+    affected = set()
+    for ident in organisation_ids:
+        departments = select(m.Department.id).where(m.Department.organisation_id == ident)
+        # Historical versions may still bind in captured drafts. Treat any companion selector as a possible reader.
+        current = select(m.Policy.id).where(m.Policy.department_id.in_(departments),
+            may_read_roles(m.Policy.definition['rule'])).exists()
+        captured = select(m.DefinitionHistory.id).where(m.DefinitionHistory.department_id.in_(departments),
+            m.DefinitionHistory.kind == 'policy', may_read_roles(m.DefinitionHistory.snapshot['definition']['rule'])).exists()
+        if session.scalar(select(current | captured)) or has_blocking_audience_inputs(session, departments):
+            affected.add(ident)
+    return affected
 
 
 @event.listens_for(Session, 'before_flush')
@@ -473,7 +488,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
             audience.update(ids)
         else:
             (availability if category == 'availability' else general).update(ids)
-    availability.update(_event_audience_input_organisations(session, audience))
+    availability.update(_role_input_organisations(session, audience))
     if general:
         bump_snapshot_input_revisions(session, general)
     if availability:
@@ -620,7 +635,7 @@ def stamp_snapshot_input_statement(execution):
                     # ORM evaluation of explicit bind parameters can also retain a stale value.
                     session.expire(row, updated_columns.get(id(row)) or None)
         if cls in (Identity, RoleBinding):
-            ids = _event_audience_input_organisations(session, ids)
+            ids = _role_input_organisations(session, ids)
         if ids:
             bump_snapshot_input_revisions(session, ids, availability=category == 'availability')
         return result
