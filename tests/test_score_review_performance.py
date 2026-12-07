@@ -106,4 +106,5 @@ def test_department_score_review_reuses_current_validation_and_bounds_queries_po
 def test_department_score_review_elapsed_budget(department_score_review_measurement):
     _, (_, _, statements, elapsed, _), warm = department_score_review_measurement
     assert elapsed < python_budget(3), (elapsed, statements)
-    assert all(read[3] < python_budget(0.5) for read in warm), [read[3] for read in warm]
+    warm_cpu = [cpu for _, _, _, cpu, _ in warm]
+    assert all(cpu < python_budget(0.5) for cpu in warm_cpu), warm_cpu
