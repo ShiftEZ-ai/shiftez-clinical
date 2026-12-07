@@ -199,6 +199,35 @@ def test_solver_keeps_lead_flag_when_a_person_is_rewritten(h):
     assert [(r['participant']['overtime'], r['participant']['team_lead']) for r in result['additions']] == [(False, True)]
 
 
+def test_solver_clears_ineligible_lead_in_every_workload_entry(h, monkeypatch):
+    from packages.domain import cp_sat_workload
+
+    split, regular, qualified = h.seed['people']
+    typ = lead_type(h, lead={'minimum': 1, 'maximum': 3, 'capability_ids': [h.seed['supervisor_capability']]},
+                    requirements=[{'minimum': 3, 'maximum': 3}])
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': split, 'assignment_type_id': typ}, 'advisory')
+    workspace = h.shift(h.workspace(), typ=typ, people=[
+        {'person_id': pid, 'start': START, 'end': END, 'team_lead': True}
+        for pid in (split, regular, qualified)])['workspace']
+    data = only_lead_capable(h.snapshot(workspace), qualified)
+    data['generation_options'] = {'mode': 'rebalance'}
+    before = copy.deepcopy(data)
+    add_limits = cp_sat_workload.add_workload_limits
+    observed = []
+
+    def observe(model, data, by_person, pairings, penalise):
+        observed.append({pid: [(p['overtime'], p['team_lead']) for _, p, *_ in entries]
+                         for pid, entries in by_person.items()})
+        return add_limits(model, data, by_person, pairings, penalise)
+
+    monkeypatch.setattr(cp_sat_workload, 'add_workload_limits', observe)
+    result = generate(data, 5, deterministic=True)
+    assert observed == [{split: [(False, False), (True, False)], regular: [(False, False)],
+                         qualified: [(False, True)]}]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert data == before
+
+
 def test_greedy_names_a_lead_among_assigned_people(h):
     a, b, c = h.seed['people']
     typ = lead_type(h)

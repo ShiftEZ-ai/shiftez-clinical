@@ -139,6 +139,8 @@ def test_identical_n_drafts_share_every_score_component_and_persist_snapshot(h):
                         {'person_id': h.seed['people'][0]}, severity='advisory')
     mandatory = h.policy({'kind': 'restriction', 'weekdays': [0], 'start_time': '00:00', 'end_time': '24:00'},
                          {'person_id': h.seed['people'][1]})
+    # Keep the assignment made before the restriction, and compare all three drafts against the approved rules.
+    source = h.refresh_draft_baseline(source)
     with transaction(h.app.state.engine, write=True) as db:
         second = clone(db, h, source)
         third = clone(db, h, source, 'Third draft')
@@ -398,12 +400,12 @@ def test_frontend_view_all_read_roles_without_auto_or_database_writes(h, role):
 
 
 def test_frontend_projection_aligns_n_drafts_rules_fairness_gaps_and_preference_points(h):
-    source = imported(h)
     advisory = h.policy({'kind': 'max_hours', 'hours': 1, 'window': 'week'},
                         {'person_id': h.seed['people'][0]}, severity='advisory')
     for person, points in zip(h.seed['people'][:2], (1, 3)):
         h.command('coordinator', 'wish.create', {'person_id': person, 'first_day': '2026-10-04',
             'last_day': '2026-10-04', 'kind': 'prefer_off', 'points': points})
+    source = imported(h)
     with transaction(h.app.state.engine, write=True) as db:
         request = command('score_check.auto', workspace_id=source['id'])
         request.expected_revision = source['revision']
@@ -513,11 +515,12 @@ def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engi
     from apps.worker.main import process_one
     from packages.domain.solver_rules import COMPILER_VERSION
 
-    source = imported(h)
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
         department.generation_defaults = {**(department.generation_defaults or {}),
             'search_minutes': 1, 'stop_without_improvement_seconds': 1}
+    source = imported(h)
+    with transaction(h.app.state.engine) as db:
         source_before = snapshots.workspace_content(db, db.get(m.Workspace, source['id']))
         validation_before = copy.deepcopy(db.get(m.Workspace, source['id']).validation)
         assert db.scalar(select(func.count()).select_from(m.ScoreCheckExtractionJob)) == 0

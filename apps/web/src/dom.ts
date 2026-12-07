@@ -2,7 +2,7 @@ import {TERMS} from './terms.js';
 import {openPicker,LONG_LIST} from './picker.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,get,sessionChanged,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,onSessionReset,type Undone} from './api.js';
+import {ApiError,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,withdrawApprovals,redoable,redoDraft,ownErrors,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay} from './date_picker.js';
 import {busy,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -671,6 +671,34 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
+export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
+  if (!label) return help;
+  // A <legend> must remain the direct first child of its <fieldset>: glue the icon to the legend's final word and keep
+  // the fieldset's accessible name equal to the legend text without the help button's own aria-label.
+  if (label.tagName === 'LEGEND') {
+    const text = (label.textContent || '').trimEnd();
+    if (text && label.parentElement?.tagName === 'FIELDSET' && !label.parentElement.hasAttribute('aria-label')) {
+      label.parentElement.setAttribute('aria-label', text.trim());
+    }
+    const cut = text.search(/\S+$/);
+    if (cut >= 0) {
+      label.replaceChildren(text.slice(0, cut), el('span', {class: 'help-tail'}, text.slice(cut), help));
+      return help;
+    }
+    label.append(help);
+    return help;
+  }
+  const parent = label.parentElement;
+  if (parent && parent.matches('.field,.pick-field')) {
+    const row = el('div', {class: 'field-head'});
+    label.replaceWith(row);
+    row.append(label, help);
+    return help;
+  }
+  label.after(help);
+  return help;
+}
 /** Report this problem for an unexpected error, sending `message` (the words the report leads with); '' when none can be sent. */
 export const reportButton=(message:string,error?:unknown)=>{const r=reporter(error);if(!r)return '';
   const b=el('button',{type:'button',class:'link-button notice-report'},REPORT_PROBLEM);b.addEventListener('click',()=>r.report(message));return b;};
@@ -1854,16 +1882,47 @@ if(typeof window!=='undefined'&&typeof document!=='undefined'&&typeof document.a
  *  never writes into another page's footer. Keep the node to update it later. An empty one keeps the footer clear.
  *  Without one, a page with a single list shows that list's row count there. */
 export const footerStatus=(...children:Child[])=>el('div',{class:'footer-status'},...children);
+type MountWaiter={node:Node;run:()=>void;abandon?:()=>void};
 /** The page the shell is building, detached until it is shown (app.ts renderPage): its reads may answer before then. */
 let pageBuilding:HTMLElement|null=null;
+let mountWaiters:MountWaiter[]=[];
+let mountResetWired=false;
+const abandonBuildingPage=()=>{
+  const waiters=mountWaiters;
+  pageBuilding=null;mountWaiters=[];
+  for(const w of waiters)w.abandon?.();
+};
+const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
 export const buildingPage=(content:HTMLElement|null)=>{
-  // The legend can paint off-page. Fit it on mount before the first resize callback.
-  if(!content&&pageBuilding?.isConnected)fitLegends(pageBuilding);
-  pageBuilding=content;
+  wireMountReset();
+  if(content===pageBuilding)return;
+  const prev=pageBuilding,waiters=mountWaiters;
+  pageBuilding=content;mountWaiters=[];
+  if(!content&&prev?.isConnected){
+    // The legend can paint off-page. Fit it on mount before the first resize callback.
+    fitLegends(prev);
+    for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
+  }else for(const w of waiters)w.abandon?.();
 };
 /** Whether a late answer may still draw into `node`: it is on screen, or in the page being built. Never `isConnected`
  *  alone, which drops an answer that lands before the page is shown; a replaced page's detached nodes stay gone. */
 export const alive=(node:Node|null|undefined)=>!!node&&(node.isConnected||!!pageBuilding?.contains(node));
+/** Run `run` once `node` is mounted in the live document: immediately if already connected, or when the current building
+ *  page mounts if `node` belongs to it. If `node` is attached synchronously later in the same turn (such as a panel
+ *  built before its caller appends it), resolves in a microtask. Abandoned builds invalidate pending waiters immediately
+ *  (calling `abandon`, never `run`). */
+export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
+  wireMountReset();
+  if(node.isConnected){run();return;}
+  if(pageBuilding?.contains(node)){mountWaiters.push({node,run,abandon});return;}
+  const session=sessionKey(),building=pageBuilding;
+  queueMicrotask(()=>{
+    if(sessionKey()!==session){abandon?.();return;}
+    if(node.isConnected){run();return;}
+    if(pageBuilding&&pageBuilding===building&&pageBuilding.contains(node)){mountWaiters.push({node,run,abandon});return;}
+    abandon?.();
+  });
+}
 /* maintenance: footer controls (rota health, score, overlap, proposal, Needs a check) and the Schedule's Auto-schedule button
  * act through one delegated handler, never a listener of their own. The footer and the top bar redraw often (a check finishing, a live update, a save): a press that began on a
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
@@ -2238,7 +2297,7 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
-  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label');
+  const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
   return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
@@ -2759,7 +2818,7 @@ export function refusalWords(e:unknown,form?:ParentNode):string{
 export function fieldCue(required:number,optional:number):'optional'|'required'|null{
   return !required||!optional?null:required>optional?'optional':'required';
 }
-const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label';
+const CUE_LABELS='.field label,.date-range>.field-label,fieldset>legend,.pick-field>.pick-label,.field-head>.field-label,.field-head>.pick-label';
 /** Marks a form's fields as fieldCue decides; the labels that already say so by hand count and are left as they are.
  *  Run it again when a field's required state changes (a duty type that needs a clinic): the earlier cues go first. */
 export function markFields(root:HTMLElement){
