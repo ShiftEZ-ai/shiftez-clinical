@@ -664,7 +664,7 @@ def validated_saved_proposal(job, *, preparation_key=None):
     return (job.read_metadata or {}).get('_candidate_preparation_key') == preparation_key
 
 
-def recover_saved_checkpoint(job, terminal):
+def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     from packages.domain.cp_sat import (checkpoint_assignments, checkpoint_candidate, checkpoint_has_unexpected_errors,
                                        set_diagnostic_mode, valid_decision_prefix)
     from packages.domain.generation import assignment_fixed
@@ -675,7 +675,7 @@ def recover_saved_checkpoint(job, terminal):
     status = terminal.get('status')
     translation_failed = status == 'translation_error'
     if not (translation_failed or status in RESUMABLE_GENERATION_RESULTS
-            and terminal.get('stop_reason') == 'operator_stop'):
+            and (cache_expired or terminal.get('stop_reason') == 'operator_stop')):
         return None
     snapshot = job.input_snapshot
     checkpoint = job.resume_checkpoint or {}
@@ -749,6 +749,10 @@ def recover_saved_checkpoint(job, terminal):
                 continue
         recovered = {key: value for key, value in recovered.items()
                      if key not in {'checkpoint_assignments', 'solver_status', 'weighted_status', 'generation_outcome'}}
+        if translation_failed and (message := terminal.get('message')):
+            warnings = recovered.get('warnings') or []
+            if message not in warnings:
+                recovered['warnings'] = [*warnings, message]
         return {**recovered, 'optimality_proven': False, 'score_completed': False, 'score': None,
                 GENERATION_RECOVERY_MARKER: status,
                 **{key: terminal[key] for key in ('solver_status', 'weighted_status', 'stop_reason', 'search_stop',
@@ -1051,6 +1055,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             resume_available = generation_resume_available(db, old, days=resume_days(db), error=old.error_code,
                                                            expired=expired_cache)
             if not resume_available:
+                # The new attempt cannot inherit an expired private checkpoint.
                 clear_generation_resume(db, job_id=old.id)
                 if isinstance(old.result, dict):
                     old.result = {key: value for key, value in old.result.items() if key != 'resume_available'}
@@ -1257,7 +1262,8 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
             if has_saved_proposal and terminal.get('status') in RESUMABLE_GENERATION_RESULTS | {None}:
                 result = saved
             elif recover_checkpoint:
-                result = recover_saved_checkpoint(job, terminal) or result
+                # Finish the current attempt with its confirmed checkpoint before clearing expired preparation.
+                result = recover_saved_checkpoint(job, terminal, cache_expired=cache_expired) or result
         if error:
             saved = job.result
             if not recover_current:
