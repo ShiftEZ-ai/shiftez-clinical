@@ -126,7 +126,8 @@ def test_over_staffed_session_is_not_an_open_place(browser, live_server, h):
         expect(footer.get_by_role('button', name=re.compile(r'needs? staff$'))).to_have_count(0)
         expect(footer.get_by_role('button', name=re.compile(r'must fix · open the fix list$'))).to_be_visible()
         pick_view(page, 'Coverage')
-        expect(page.locator('.cov-cell.full')).to_have_count(1)
+        # Two people on a one-place session: Overfilled (#2979), never Short.
+        expect(page.locator('.cov-cell.over')).to_have_count(1)
     finally:
         context.close()
 

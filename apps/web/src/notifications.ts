@@ -34,6 +34,70 @@ const choiceOf=(c:Channels,email:boolean)=>CHOICES.find(x=>x.push===(on(c.push)?
  *  (maintenance: the bell said 525 while the first page of 100 said 100). */
 export const unreadCount=(n:number)=>({text:n>99?'99+':String(n),label:n?`${n.toLocaleString('en-GB')} unread`:'All caught up'});
 
+export type InboxAlertItem={id?:unknown;title?:unknown;message?:unknown;read_at?:unknown;acknowledged_at?:unknown;[k:string]:unknown};
+export type InboxAlertState={seen:number|null;toasted:number|null;readSeq:number;settledSeq:number;announced:Set<string>};
+const MAX_ANNOUNCED_IDS=500;
+
+export function freshInboxAlerts():InboxAlertState{
+  return {seen:null,toasted:null,readSeq:0,settledSeq:0,announced:new Set()};
+}
+
+/** Record an authoritative unread baseline (boot's pulse, the bell menu, or a mark-read reply), superseding earlier reads. */
+export function setInboxBaseline(state:InboxAlertState,unread:number|null){
+  state.seen=unread;
+  state.toasted=unread;
+  state.settledSeq=++state.readSeq;
+}
+
+/** Update the seen unread count for a live pulse; return rise metadata only when unread rose above the prior baseline. */
+export function beginInboxRise(state:InboxAlertState,unread:number):{before:number;seq:number}|null{
+  const before=state.seen;
+  // A first pulse or a drop in unread supersedes any pre-drop in-flight read so a late reply cannot raise `toasted` above `seen`.
+  if(before===null||unread<before){setInboxBaseline(state,unread);return null;}
+  state.seen=unread;
+  if(unread===before){if(state.toasted===null||unread<state.toasted)state.toasted=unread;return null;}
+  if(state.toasted===null)state.toasted=before;
+  return {before,seq:++state.readSeq};
+}
+
+/** Roll back `seen` when a rise's notification read fails so a later pulse retries it, unless a newer pulse or read moved on. */
+export function failInboxRise(state:InboxAlertState,seq:number,unread:number,before:number){
+  if(seq<=state.settledSeq)return;
+  if(state.seen===unread)state.seen=state.toasted??before;
+}
+
+/** Select newly arrived unread notifications (oldest first) from a rise's server reply without mutating the caller's list,
+ *  re-toasting pre-baseline unread rows, or duplicating items already announced by an overlapping read. */
+export function takeInboxArrivals<T extends InboxAlertItem>(
+  state:InboxAlertState,seq:number,pulseUnread:number,reply:{notifications:readonly T[];unread_total?:number},
+):T[]{
+  if(seq<=state.settledSeq)return [];
+  const replyUnread=typeof reply.unread_total==='number'?reply.unread_total:pulseUnread;
+  const baseline=state.toasted??pulseUnread;
+  const count=Math.max(0,replyUnread-baseline);
+  state.settledSeq=seq;
+  state.toasted=Math.max(baseline,replyUnread);
+  if(state.seen!==null&&state.toasted>state.seen)state.seen=state.toasted;
+  if(!count)return [];
+  const fresh:T[]=[];
+  for(const item of reply.notifications){
+    if(item.read_at||item.acknowledged_at)continue;
+    const id=item.id!=null?String(item.id):'';
+    if(id&&state.announced.has(id))continue;
+    fresh.push(item);
+    if(fresh.length>=count)break;
+  }
+  for(const item of fresh){
+    if(item.id==null)continue;
+    state.announced.add(String(item.id));
+    if(state.announced.size>MAX_ANNOUNCED_IDS){
+      const oldest=state.announced.values().next().value;
+      if(oldest!==undefined)state.announced.delete(oldest);
+    }
+  }
+  return fresh.reverse();
+}
+
 // ---------------------------------------------------------------- P4 · My notifications
 /** The server lists only the events this person's roles receive (build/contracts/PWA-BE.md). */
 export function notificationsPanel(departmentId:string){

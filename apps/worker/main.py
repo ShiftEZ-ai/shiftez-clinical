@@ -43,7 +43,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  generation_search_receipt, search_seconds)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, active_slot_counts,
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, admissible_queued_clauses,
                                          expired_lease)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
@@ -936,12 +936,19 @@ def oldest_queued_job(engine):
 
 
 def job_available(db, *, recovering_worker=None, kinds=None):
+    """Read-only poll: take the writer only for lease recovery or a queued job claim_job would admit."""
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
+    now = m.now()
     enabled = enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
-    lost = expired_lease(m.now(), seconds=JOB_LEASE_SECONDS)
+    lost = expired_lease(now, seconds=JOB_LEASE_SECONDS)
     if recovering_worker is not None:
         lost = or_(lost, m.Job.worker_id == recovering_worker)
-    return db.scalar(select(m.Job.id).where(enabled, or_((m.Job.status == 'queued') & generation_sequence.ready_to_lease(),
-        (m.Job.status == 'running') & lost)).limit(1)) is not None
+    # Recovery never waits on full slots; claim_job recovers before it counts them.
+    if db.scalar(select(m.Job.id).where(enabled, m.Job.status == 'running', lost).limit(1)) is not None:
+        return True
+    return db.scalar(select(m.Job.id).where(
+        enabled, m.Job.status == 'queued', generation_sequence.ready_to_lease(),
+        *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS)).limit(1)) is not None
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1068,21 +1075,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             clear_clash_candidate_evidence(db, old)
         old.revision += 1
         queue_generation_outcome(db, old)
-    queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease())
     # Count paused features and other departments until their leases expire, under the same lock as the claim.
-    interactive_used, long_solve_used = active_slot_counts(db, now, lease_seconds=JOB_LEASE_SECONDS)
-    if interactive_used >= settings.worker_interactive_slots:
-        queued = queued.where(m.Job.kind.not_in(SHORT_KINDS))
-    if long_solve_used >= settings.worker_long_solve_slots:
-        queued = queued.where(m.Job.kind.in_(SHORT_KINDS))
-    # Catalogue proofs retain exclusive use of the shared heavy-job slot.
-    proof_slot = or_(m.Job.kind.not_in(SHORT_KINDS), m.Job.kind.in_(('feasibility', 'swap_audience')))
-    live_proof_slot = select(m.Job.id).where(proof_slot, m.Job.status == 'running',
-                                          lease_expired.is_not(True)).correlate(None)
-    queued = queued.where(
-        or_(~proof_slot, ~live_proof_slot.where(m.Job.kind == 'catalogue_proof').exists()),
-        or_(m.Job.kind != 'catalogue_proof', ~live_proof_slot.exists()),
-    )
+    queued = select(m.Job).where(wanted, m.Job.status == "queued", generation_sequence.ready_to_lease(),
+                                 *admissible_queued_clauses(db, now, settings, lease_seconds=JOB_LEASE_SECONDS))
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
     job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
@@ -2802,6 +2797,44 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
             listener.close()
 
 
+_CGROUP_ROOT = Path('/sys/fs/cgroup')
+_PROC_SELF_CGROUP = Path('/proc/self/cgroup')
+
+
+def _cpu_max_whole_cpus(path):
+    """Whole CPUs allowed by one cgroup v2 cpu.max file, at least 1; None for max, missing or malformed."""
+    try:
+        quota, period = (int(value) for value in path.read_text(encoding='ascii').split())
+    except (OSError, ValueError):
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return max(1, quota // period)
+
+
+def _cgroup_cpu_limit(cgroup_root=None, proc_cgroup=None):
+    """Strictest finite cpu.max on the cgroup v2 path from this process's leaf up to the cgroup root."""
+    root = Path(cgroup_root or _CGROUP_ROOT)
+    relative = ''
+    try:
+        lines = Path(proc_cgroup or _PROC_SELF_CGROUP).read_text(encoding='utf-8').splitlines()
+    except (OSError, ValueError):
+        lines = []
+    for line in lines:
+        hierarchy, _, rest = line.partition(':')
+        controllers, unified, path = rest.partition(':')
+        if hierarchy == '0' and unified and not controllers:
+            relative = path
+            break
+    parts = [part for part in relative.split('/') if part not in ('', '.')]
+    if '..' in parts:
+        # The leaf sits outside this cgroup mount (for example another cgroup namespace); only the root is ours.
+        parts = []
+    limits = [_cpu_max_whole_cpus(root.joinpath(*parts[:depth], 'cpu.max')) for depth in range(len(parts), -1, -1)]
+    limits = [limit for limit in limits if limit is not None]
+    return min(limits) if limits else None
+
+
 def _solver_worker_count():
     configured = os.getenv('ROTA_SOLVER_WORKERS')
     if configured is not None:
@@ -2817,13 +2850,10 @@ def _solver_worker_count():
             available = len(os.sched_getaffinity(0))
         except (AttributeError, OSError):
             available = 1
-    try:
-        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text(encoding='ascii').split()
-        if quota != 'max':
-            available = min(available, max(1, int(quota) // int(period)))
-    except (OSError, ValueError, ZeroDivisionError):
-        # An unavailable quota leaves the process CPU count as the limit.
-        pass
+    quota = _cgroup_cpu_limit()
+    if quota is not None:
+        # No readable finite quota leaves the process CPU count as the limit.
+        available = min(available, quota)
     return max(1, min(8, available))
 
 

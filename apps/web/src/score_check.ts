@@ -7,6 +7,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_list.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice,PAGE_WHY} from './dom.js';
+import {dateValue} from './date_picker.js';
 import {ApiError} from './api.js';
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
@@ -259,7 +260,7 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
     form.addEventListener('submit',e=>{e.preventDefault();
       if(!value.person||!value.duty_code){err.textContent='Choose the person and the duty code.';return;}
       if(!form.reportValidity())return;
-      void decide(item,{kind:'confirm',reading:{...item.reading_context!,person:value.person,date:date.input.value,duty_code:value.duty_code,
+      void decide(item,{kind:'confirm',reading:{...item.reading_context!,person:value.person,date:dateValue(date.input),duty_code:value.duty_code,
         ...(value.clinic?{clinic:value.clinic}:{}),start:start.input.value||null,end:end.input.value||null}})
         .then(close,er=>{err.textContent=(er as Error).message;});});  // stays open on a refusal, saying why
     panel.append(form);(form.querySelector('button') as HTMLButtonElement).focus();},{label:'What cell '+(item.reading_context?.cell_ref||'')+' says'});

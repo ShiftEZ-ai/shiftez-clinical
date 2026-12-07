@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules
 from apps.api.errors import require
 from apps.api.serialization import json_array_rows, json_value, record
-from packages.contracts.audit import SYSTEM_ROLE_GRANT_LABELS
+from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -201,9 +201,10 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None):
         system_role_grant_source(e).label('actor_source'),
         (masked_reason(e) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
-        case((e.detail['leave_allowance_changes'].as_string().is_not(None), e.id), else_='').label('allowance_event')).subquery()
+        case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None),
+                  e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
     order = (source.c.created_at.desc(), source.c.seq.desc())
-    signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'allowance_event')]
+    signature = [source.c[key] for key in ('action', 'actor_id', 'actor_source', 'reason', 'catalogue', 'day', 'separate_event')]
     position = func.row_number().over(order_by=order)
     ranked = select(source, position.label('position'),
         (position - func.row_number().over(partition_by=signature, order_by=order)).label('island')).cte()
@@ -292,9 +293,84 @@ def _stored(event):
     return detail.get('subject') if event['kind'] in RELATIONSHIP_ITEMS else None
 
 
+RULE_SUBJECT_ACTIONS = {action for action in AUDIT_ACTION_CATALOGUE if action.startswith('policy.')} | {
+    'rule.propose', 'rule.migrate_to_catalogue',
+}
+
+
+def _rule_label(name, revision):
+    if name:
+        return f'{name} v{revision}' if revision else name
+    return None
+
+
+def _rule_result_label(result, target=None):
+    rows = [result['record']] if result.get('record') else result.get('records', [])
+    if target and all(row.get('id') != target for row in rows):
+        return None
+    return ', '.join(_rule_label(row['name'], row['revision']) for row in rows
+                     if row.get('name') and row.get('revision')) or None
+
+
+def _bulk_rule_labels(result):
+    labels = {}
+    for item in result.get('items', []):
+        for reply in item.get('results', []):
+            command = (reply.get('authorization_command') or {}).get('kind')
+            if command in RULE_SUBJECT_ACTIONS and (label := _rule_result_label(reply)):
+                action = event_action(command, reply)
+                row = reply.get('record') or {}
+                for target in {row.get('id'), item.get('target_id')} - {None}:
+                    key = (action, target)
+                    # Legacy bulk proposals could point at the previous rule. A repeated target needs other evidence.
+                    labels[key] = label if labels.get(key, label) == label else None
+    return labels
+
+
+def _rule_history_labels(db, department_id, event_ids):
+    if not event_ids:
+        return {}
+    e, h, p = m.AuditEvent, m.DefinitionHistory, m.Policy
+    history = select(h.id).where(h.department_id == e.department_id, h.kind == 'policy',
+        h.object_id == e.target_id, h.created_at <= e.created_at
+    ).order_by(h.object_revision.desc()).limit(1).correlate(e).scalar_subquery()
+    rows = db.execute(select(e.id, h.snapshot['name'].as_string(), h.object_revision, p.name,
+        case((p.revision == 1, p.revision))).select_from(e).outerjoin(h, h.id == history).outerjoin(p,
+        and_(p.department_id == e.department_id, p.id == e.target_id, p.created_at <= e.created_at)
+    ).where(e.department_id == department_id, e.id.in_(event_ids)))
+    return {ident: _rule_label(old_name or name, revision or initial_revision)
+            for ident, old_name, revision, name, initial_revision in rows}
+
+
+def _historical_rule_labels(db, department_id, events):
+    """Resolve event-time names in page-sized batches. A current record alone cannot prove a past revision."""
+    receipt_ids = {event['detail']['receipt_id'] for event in events if (event.get('detail') or {}).get('receipt_id')}
+    r = m.CommandReceipt
+    receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in db.execute(
+        select(r.id, r.actor_id, r.result, r.command_kind).where(r.department_id == department_id,
+            r.id.in_(receipt_ids)))} if receipt_ids else {}
+    bulk_labels = {key: _bulk_rule_labels(result) for key, (result, kind) in receipts.items() if kind == 'bulk.apply'}
+    labels, unresolved = {}, set()
+    for event in events:
+        key = ((event.get('detail') or {}).get('receipt_id'), event.get('actor_id'))
+        result, kind = receipts.get(key, ({}, None))
+        action, target = event['action'], event.get('target_id')
+        if kind == 'bulk.apply':
+            label = bulk_labels[key].get((action, target))
+        else:
+            label = _rule_result_label(result, target) if kind and event_action(kind, result) == action else None
+        if label:
+            labels[event['id']] = label
+        elif target:
+            unresolved.add(event['id'])
+    return {**_rule_history_labels(db, department_id, unresolved), **labels}
+
+
 def subjects(db, department_id, events):
-    """Resolve historical access targets in bounded batches, preferring the event-time snapshot."""
+    """Resolve historical targets in bounded batches, preferring the event-time snapshot."""
     pending = [event for event in events if not (event.get('detail') or {}).get('target_label') and not _stored(event)]
+    rule_labels = _historical_rule_labels(db, department_id, [event for event in pending
+        if event['action'] in RULE_SUBJECT_ACTIONS])
     receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending if event['kind'] in SUBJECT_MODELS}
     receipt_ids.discard(None)
     receipts = {ident: _result_value(result) for ident, result in db.execute(
@@ -316,10 +392,10 @@ def subjects(db, department_id, events):
     values = {id(event): _stored(event) or receipts.get((event.get('detail') or {}).get('receipt_id'))
               or records.get((event['kind'], event.get('target_id'))) for event in events}
     names = _names(db, department_id, values.values())
-    from packages.contracts.audit import audit_summary
     for event in events:
         value = values[id(event)]
-        event['target_label'] = (event.get('detail') or {}).get('target_label') or (_subject(event['kind'], value, names) if value else None)
+        event['target_label'] = ((event.get('detail') or {}).get('target_label') or rule_labels.get(event.get('id'))
+                                 or (_subject(event['kind'], value, names) if value else None))
         event['summary'] = audit_summary(event['action'], event.get('count') or 1, event['target_label'])
     return events
 
@@ -330,7 +406,7 @@ def event_action(kind, result):
 
 
 def subject_detail(db, kind, result, *, department_id=None):
-    """Persist only an access-event description, never account credentials or private request text."""
+    """Persist only the subject and selected evidence needed to describe the change."""
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
     if kind == 'department.create':
@@ -338,8 +414,11 @@ def subject_detail(db, kind, result, *, department_id=None):
                 'first_admin_binding_id': result['first_admin_binding']['id'], 'created': result['created']}
     if kind.startswith('workspace.') and any(result.get(k) for k in ('review_items', 'gap_acknowledgements', 'rejected_review_items', 'review_item_decisions')):
         return {k: result[k] for k in ('review_items', 'gap_acknowledgements', 'rejected_review_items', 'review_item_decisions') if k in result}
-    if kind in {"policy.retire", "policy.restore"} and result.get("approval"):
-        return {"approval": result["approval"]}
+    if kind in RULE_SUBJECT_ACTIONS:
+        detail = {'approval': result['approval']} if kind in {'policy.retire', 'policy.restore'} and result.get('approval') else {}
+        if label := _rule_result_label(result):
+            detail['target_label'] = label
+        return detail
     head = kind.split('.', 1)[0]
     if head not in SUBJECT_MODELS:
         return {}

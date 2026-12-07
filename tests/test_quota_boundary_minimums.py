@@ -232,6 +232,7 @@ def test_selected_draft_replaces_only_its_days_in_published_context(h):
     def external():
         return {(row['workspace_id'], row['start'][:10]) for row in h.snapshot(later)['shifts']}
 
-    assert external() == {(official['id'], first), (source['id'], start)}
+    # The published duty at a different time on the draft's day still counts.
+    assert external() == {(official['id'], first), (official['id'], start), (source['id'], start)}
     h.lifecycle(source, 'archive')
     assert external() == {(official['id'], first), (official['id'], start)}

@@ -39,6 +39,7 @@ from packages.contracts import schemas as s
 from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
+from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
@@ -245,6 +246,10 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
+
+    def limit_exports(request):
+        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
+                "Too many reports or exports in a short time; wait a minute and try again")
 
     def actor_for(request, db, write=False):
         actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
@@ -1192,6 +1197,19 @@ def create_app(settings: Settings | None = None, engine=None):
         if body is None:
             return Response(status_code=304, headers={"ETag": tag})
         return JSONResponse(jsonable_encoder(body), headers={"ETag": tag})
+
+    @app.post(s.SCHEDULE_EXPORT_PATH, response_class=Response, responses={200: {"content": {
+        media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
+    }}})
+    def schedule_download(request: Request, value: s.ScheduleExportInput):
+        from .services.schedule_export import download
+        limit_exports(request)
+        admit_before_writer(request, csrf=True)
+        reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        with transaction(reader, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+            return download(db, actor, value, request.state.correlation_id)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -2812,7 +2830,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if not postgres:
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
+            require_permission(actor, "planning.read")
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
             from .snapshots import fingerprints as read_fingerprints
@@ -3130,10 +3148,6 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"evaluation": result, "publication_id": pub.id, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(),
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance."}
-
-    def limit_exports(request):
-        enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
-                "Too many reports or exports in a short time; wait a minute and try again")
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
@@ -4491,7 +4505,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     batch = list(db.execute(query.add_columns(reason).offset(offset).limit(min(1000, cap - offset))))
                     # what_changed is the on-screen sentence (packages/contracts/audit.py), subjects resolved per batch.
                     for (e, name, visible_reason), event in zip(batch, subjects(db, actor.department_id, [
-                            {'kind': e.action.split('.', 1)[0], 'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
+                            {'id': e.id, 'actor_id': e.actor_id, 'kind': e.action.split('.', 1)[0],
+                             'action': e.action, 'detail': e.detail, 'target_id': e.target_id}
                             for e, _, _ in batch])):
                         writer.writerow([safe_cell(v) for v in ((e.created_at if e.created_at.tzinfo else e.created_at.replace(tzinfo=s.timezone.utc)).astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), name or e.actor_id,
                                          e.action, event['summary'], visible_reason, "yes" if (e.detail or {}).get("self_approved") else "no", e.correlation_id)])

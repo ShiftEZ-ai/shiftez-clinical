@@ -519,7 +519,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A retained or refused proposal offers no Undo (it would undo the edit before).
   'generation.apply':(p,x)=>applyWrote(x)?draftEdit('Suggestions applied to the draft')(p,x):{said:'',undo:[]},
   'workspace.target_override':draftEdit('Target saved'),'workspace.rule_adjust':draftEdit('Rule changed for this rota'),
-  'workspace.resolve_overlap':draftEdit('Rota dates changed'),'workspace.context':draftEdit('Earlier draft changed'),
+  'workspace.resolve_overlap':draftEdit('Rota dates changed'),
+  'workspace.context':(p,x)=>x?.workspace?.archived_at?{said:'',undo:[]}:draftEdit('Earlier draft changed')(p,x),
   // A Redo is an edit like any other: its Undo takes it off again (SW3-A-06).
   'workspace.redo':draftEdit('Redone'),
   // Bulk draft edits keep the arrangement before them too (one server Undo for the whole batch).
@@ -897,6 +898,11 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
     try{const answer=await load(...args);return mine===last?answer:undefined;}catch(err){if(mine===last)throw err;return undefined;}};
 }
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
+/** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
+export const freshBackground=<T=any>(path:string):Promise<T>=>{
+  inflight.delete('page|'+path);inflight.delete('app|'+path);
+  return read<T>(path,'app');
+};
 export const readAfresh=()=>inflight.clear();
 setRetryAfresh(readAfresh);
 

@@ -122,7 +122,8 @@ def test_planner_list_and_coverage_share_column_wrap_actions(browser, live_serve
         expect(coverage.locator('thead .dt-sort')).to_have_count(0)
         expect(coverage.get_by_role('columnheader', name='Duty', exact=True)).to_be_visible()
         expect(coverage.locator('thead th[data-rk-pin]')).not_to_have_count(0)
-        staffed = coverage.locator('button.cov-cell.full').first
+        # A staffed cell: Fully staffed or Overfilled (#2979 marks the two-person session of one place .over).
+        staffed = coverage.locator('button.cov-cell:is(.full,.over)').first
         staffed.click()
         expect(page.get_by_role('dialog', name=re.compile('QA clinic sessions on'))).to_be_visible()
         # A phone names people short by default (app.ts labelNow: full names default to the short label on a phone).
