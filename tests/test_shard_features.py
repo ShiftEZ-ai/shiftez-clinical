@@ -1,17 +1,20 @@
 """Keep CI shard setup conservative against the live test inventory."""
 
+import ast
 import base64
 import gzip
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import pytest
 import yaml
 
+from scripts import affected_tests
 from tests.test_postgres_markers import COLLECTION_AUDIT
 
 
@@ -126,7 +129,7 @@ def test_cli_writes_isolated_outputs(candidate, tmp_path, monkeypatch):
     command = [sys.executable, "-I", str(SCRIPT), "--suite", "unit", "--shard", "1",
                "--candidate-root", str(candidate), "--candidate-sha", SHA,
                "--plan-file", "", "--plan-encoded", encoded_plan(plan([TEST_FILE]))]
-    expected = "needs_postgres=false\nneeds_web_build=false\n"
+    expected = "needs_postgres=false\nneeds_web_build=false\nweb_scan_version=2\n"
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     assert subprocess.check_output(command, text=True) == expected
     default = tmp_path / "github-output"
@@ -233,6 +236,18 @@ def sqlite_helper():
     ("test_client_example.py", PURE_TEST),
     ("test_example.py", "from scripts import compiled_client\n" + PURE_TEST),
     ("test_example.py", "DIST = 'apps/web/dist'\n" + PURE_TEST),
+    ("test_example.py", "from packages import web_assets\n" + PURE_TEST),
+    ("test_example.py", "from packages.web_assets import asset_url\n" + PURE_TEST),
+    ("test_example.py", "url = '/sw.js'\n" + PURE_TEST),
+    ("test_example.py", "url = '/assets/print.css'\n" + PURE_TEST),
+    ("test_example.py", "url = '/api/branding'\n" + PURE_TEST),
+    ("test_example.py", "url = '/api/admin/branding'\n" + PURE_TEST),
+    ("test_example.py", "command = 'branding.update'\n" + PURE_TEST),
+    ("test_example.py", "command = 'branding.undo'\n" + PURE_TEST),
+    ("test_example.py", "document = branding.public(organisation)\n" + PURE_TEST),
+    ("test_example.py", "url = '/api/reports/coverage?format=print'\n" + PURE_TEST),
+    ("test_example.py", "params = {'format': 'print'}\n" + PURE_TEST),
+    ("test_example.py", 'params = {"format": "print"}\n' + PURE_TEST),
 ])
 def test_web_build_inputs(candidate, name, source):
     path = Path("tests", name)
@@ -284,6 +299,34 @@ raise SystemExit(pytest.main(['--collect-only', '--assert=plain', '-qq', 'tests'
     assert database_free > len(files) / 2
 
 
+def test_live_unit_inventory_has_no_web_build_false_negatives():
+    # Branding representations and printable reports call asset_url even if the test never opens the bundle.
+    asset_routes = re.compile(r"/(?:api/(?:admin/)?branding(?:/|$)|assets/|sw\.js$)|[?&]format=print(?:&|$)")
+    branding_commands = {"branding.update", "branding.undo", "branding.public"}
+    paths = [Path(file) for file in affected_tests.test_files(ROOT) if affected_tests.suite(file) == "unit"]
+    required = set()
+    for path in paths:
+        tree = ast.parse((ROOT / path).read_bytes())
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.ImportFrom) and node.module == "packages.web_assets"
+                    or isinstance(node, ast.alias) and node.name in {"packages.web_assets", "web_assets", "asset_url"}
+                    or isinstance(node, ast.Attribute) and node.attr == "asset_url"
+                    or isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and (node.value in branding_commands or node.value == "print" or asset_routes.search(node.value))):
+                required.add(path)
+                break
+
+    sources = features.shard_sources(ROOT, paths)
+    detected = {path for path in paths if features.needs_web_build(path, sources(path))}
+    missed = sorted(required - detected)
+    web_free = len(paths) - len(detected)
+    print(f"Web build false negatives: {len(missed)}/{len(required)}. "
+          f"Unit files classified web-build-free: {web_free}/{len(paths)} ({web_free / len(paths):.2%}).")
+    assert required, "The inventory oracle must find branding, print and asset consumers"
+    assert not missed, f"Web-dependent files missed: {missed}"
+    assert web_free / len(paths) >= 0.8
+
+
 @pytest.fixture
 def shard_steps():
     workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
@@ -318,7 +361,7 @@ def test_shard_workflow_passes_option_like_plan_values(shard_steps, candidate, t
     env = {**os.environ, "SUITE": "unit", "SHARD_INDEX": "1", "CANDIDATE_SHA": SHA,
            "PLAN_FILE": "--missing-plan", "SHARD_PLAN": "--bad-base64", "GITHUB_OUTPUT": str(output)}
     subprocess.run(["bash", "-e", "-c", detector["run"]], cwd=candidate.parent, env=env, check=True)
-    assert output.read_text().splitlines() == ["needs_postgres=true", "needs_web_build=true"]
+    assert output.read_text().splitlines() == ["needs_postgres=true", "needs_web_build=true", "web_scan_version=2"]
 
 
 @pytest.mark.parametrize("required", ["true", "false"])

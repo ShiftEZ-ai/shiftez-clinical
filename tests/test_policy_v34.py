@@ -462,7 +462,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(pin['env']['TRUSTED_SHA'], '${{ needs.checks.outputs.trusted_sha }}')
         self.assertLess(pin['run'].index('merge-base --is-ancestor'), pin['run'].index('checkout --detach'))
         self.assertIn('test "$(git rev-parse HEAD)" = "$TRUSTED_SHA"', pin['run'])
-        self.assertEqual(len(affected_steps), 6)
+        self.assertEqual(len(affected_steps), 4)
         controls, candidate = affected_steps[:2]
         for checkout in (controls, candidate):
             self.assertEqual(checkout['if'], f"github.event_name == 'pull_request' && {affected}")
@@ -470,7 +470,7 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertEqual(controls['with']['ref'], '${{ github.event.pull_request.base.sha }}')
         self.assertEqual(candidate['with']['path'], 'candidate')
         self.assertEqual(candidate['with']['ref'], '${{ github.sha }}')
-        self.assertIn('affected_unit_pilot.py\" test', affected_steps[4]['run'])
+        self.assertIn('affected_unit_pilot.py\" test', affected_steps[2]['run'])
         for following in after_check:
             if following not in affected_steps:
                 self.assertIn(fallback, following['if'])
@@ -669,7 +669,7 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
                 }
                 for shard, limit in limits.items():
@@ -772,7 +772,7 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['unit']['with']['pr_unit_only'],
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 4 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
                     'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
                 }
                 for shard, limit in limits.items():

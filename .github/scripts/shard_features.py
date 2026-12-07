@@ -16,6 +16,7 @@ import zlib
 
 MAX_ENCODED_PLAN = 65_536
 MAX_PLAN = 2 * 1024 * 1024
+WEB_SCAN_VERSION = 2
 DATABASE_NAMES = {
     "pg", "postgres", "postgresql", "postgres_worker_url", "postgres_template",
     "worker_postgres_template", "postgres_harness", "disposable_postgres_url",
@@ -23,6 +24,9 @@ DATABASE_NAMES = {
 WEB_TERMS = (
     "apps/web/dist", "compiled_client", "client_modules", "bundle_directory",
     "preload_web", "build_web", "index.html", "app.js",
+    "web_assets", "asset_url", "sw.js", "/assets/",
+    "/api/branding", "/api/admin/branding", "branding.update", "branding.undo",
+    "branding.public", "format=print", "'print'", '"print"',
 )
 
 
@@ -266,12 +270,16 @@ def needs_postgres(fixture_requirements, sources):
     return autouse or any(pattern.search(source) for source in sources)
 
 
+def needs_web_build(path, sources):
+    return path.name.startswith(("test_web_", "test_client_")) or any(
+        term in source for source in sources for term in WEB_TERMS
+    )
+
+
 def scan_unit_shard(root, files, fixture_requirements):
     sources = shard_sources(root, files)
     postgres = any(needs_postgres(fixture_requirements, sources(path)) for path in files)
-    web = any(path.name.startswith(("test_web_", "test_client_")) for path in files) or any(
-        term in source for path in files for source in sources(path) for term in WEB_TERMS
-    )
+    web = any(needs_web_build(path, sources(path)) for path in files)
     return postgres, web
 
 
@@ -300,7 +308,8 @@ def main():
     plan_file = Path(args.plan_file) if args.plan_file else None
     postgres, web = requirements(args.suite, args.shard, args.candidate_root, args.candidate_sha,
                                  plan_file=plan_file, plan_encoded=args.plan_encoded)
-    result = f"needs_postgres={str(postgres).lower()}\nneeds_web_build={str(web).lower()}\n"
+    result = (f"needs_postgres={str(postgres).lower()}\nneeds_web_build={str(web).lower()}\n"
+              f"web_scan_version={WEB_SCAN_VERSION}\n")
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as output:
             output.write(result)
