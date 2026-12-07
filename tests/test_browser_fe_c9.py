@@ -24,11 +24,11 @@ def test_offer_swap_opens_one_new_request_sheet_when_the_page_redraws_during_its
         page.evaluate("key => { location.hash = '#' + key; }", f'requests?new=1&type=swap&duty={ids[days[1].isoformat()]}')
         wait_held(page, held)
         first = len(held)
-        reconnect(page)  # a refresh redraws the page under its first load
-        deadline = time.monotonic() + 30
-        while len(held) <= first and time.monotonic() < deadline:  # the redraw's own list read
-            page.evaluate('0')
-        assert len(held) > first, 'the refresh never redrew Requests'
+        with page.expect_response(lambda r: r.url.endswith('/api/me') and r.status == 200):
+            reconnect(page)  # a refresh redraws the page under its first load
+        # The overlapping render shares firstRead and Requests supplies its own badge count (no extra /api/requests/all read).
+        page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+        assert len(held) == first
         for route in held:  # released once each, before unroute (unroute continues whatever it still holds)
             route.continue_()
         page.unroute(re.compile(r'/api/requests/all\?'))

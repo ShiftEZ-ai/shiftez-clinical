@@ -367,6 +367,14 @@ def test_the_approver_reads_the_coordinators_submit_note(browser, live_server, h
         page.get_by_role('button', name='Approve rota').click()
         note = page.get_by_role('dialog').get_by_role('region', name='Submitted with this note')
         expect(note).to_contain_text('“Weekend cover agreed with the lead”')
+        align = note.evaluate("""sec => {
+            const h3 = sec.querySelector('h3').getBoundingClientRect();
+            const q = sec.querySelector('blockquote.fix-quote');
+            const qr = q.getBoundingClientRect();
+            return {headingLeft: Math.round(h3.left), quoteLeft: Math.round(qr.left), marginLeft: getComputedStyle(q).marginLeft};
+        }""")
+        assert align['marginLeft'] == '0px', align
+        assert abs(align['quoteLeft'] - align['headingLeft']) <= 1, align
         shot(page, 'approver-submit-note')
     finally:
         context.close()

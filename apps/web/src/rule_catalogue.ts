@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -977,9 +977,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
     // The line's own number (its stored order), as the Rules list's rail and the check's messages number it.
     position={...(at||positionOf(next)),prefix:e.name+' › ',number:fresh?draft.lines.length+1:draft.lines.indexOf(line)+1};
     const w=clone(line),read:(()=>void)[]=[];
+    let stopRelate=()=>{};
     dockPanel({key:'rule-line',scope:e.id,className:'rc-line-panel',title:title(line),sub:status(next),width:560,position,mark:rowMark(next),
       // A new line closed before it has a number holds nothing: it goes, without a question.
-      onClose:leaving=>{if(id===next){id=null;dock=null;reached=null;editing=null;checkedLine=null;s.point?.(null);}if(pendingLines.get(e.id)?.id===next)pendingLines.delete(e.id);
+      onClose:leaving=>{stopRelate();if(id===next){id=null;dock=null;reached=null;editing=null;checkedLine=null;s.point?.(null);}if(pendingLines.get(e.id)?.id===next)pendingLines.delete(e.id);
         // A line link (#rules/<rule>/<line>) ends with the panel: a reload or a shared link shows the rule, not a closed line.
         // Closed by navigating (leaving), the address is the destination's: a line link followed from here keeps its line.
         // A redraw (a live update) replaces the panel with the same line's: that is not an end, so the link stays.
@@ -1027,8 +1028,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const effectList=el('ul',{class:'rc-lp-list rc-effect'}),effectSec=section(el('span',{},'Effect',effectHelp(w)),effectList);  // in the panel only once the check has an effect
         const withW=()=>fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l);
         let relTimer=0,relAsked=0;
-        const relate=(again=false)=>{if(!s.editable||!canCheck)return;window.clearTimeout(relTimer);
-          relTimer=window.setTimeout(()=>{const n=++relAsked,key=JSON.stringify(w);
+        const relSession=sessionKey();
+        const offRelReset=onSessionReset(()=>{window.clearTimeout(relTimer);relTimer=0;});
+        stopRelate=()=>{window.clearTimeout(relTimer);relTimer=0;offRelReset();};
+        const relate=(again=false)=>{if(!s.editable||!canCheck||relSession!==sessionKey())return;window.clearTimeout(relTimer);
+          relTimer=window.setTimeout(()=>{if(relSession!==sessionKey()||!d.body.isConnected)return;const n=++relAsked,key=JSON.stringify(w);
             // A line not edited here is the draft the page has checked (a link's detail read): no second check.
             const held=!again&&!fresh&&JSON.stringify(w)===JSON.stringify(line)?s.current?.()??null:null;
             void (held?Promise.resolve(held):checkLines(e,{on:true,lines:withW(),settings:draft.settings,day:s.day},undefined,again)).then(async c=>{
@@ -1950,9 +1954,10 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
   // The drafts' effect checks this panel queues: at most CHECKS_AT_ONCE at a time (the server runs them one by one), and
   // none once it is closed; a coordinator's close also cancels the ones it queued (approvers may not cancel jobs).
   const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.OPERATOR);
+  let stopReviewPoll=()=>{};
   dockPanel({key:'rule-proposal',className:'rc-line-panel',title,width:560,
     sub:[p.created_by_name||(mine?'You':'Another person'),when].filter(Boolean).join(' · '),
-    onClose:()=>{life.closed=true;
+    onClose:()=>{life.closed=true;stopReviewPoll();
       if(mayStop&&life.jobs.size)void command('bulk.apply',{item_kind:'job.cancel',reason:'Closed the rule review before its checks finished',
         items:[...life.jobs].map(id=>({target_id:id}))}).catch(()=>undefined);},
     build:d=>{
@@ -1991,6 +1996,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // that never ends); Stop cancels a check that hangs (job.cancel: coordinators). Approving without a complete check
       // is offered once no check runs, with a reason, as the server requires (rule_effects can_decide).
       let startError='',pollError='',timer=0;
+      const reviewSession=sessionKey();
+      const offReviewReset=onSessionReset(()=>{window.clearTimeout(timer);timer=0;});
+      stopReviewPoll=()=>{window.clearTimeout(timer);timer=0;offReviewReset();};
       const failure=el('div',{'aria-live':'polite'});
       const start=async(xs:Effect[])=>{if(life.closed)return;startError='';const at=new Date().toISOString();for(const x of xs)started.set(x.workspace_id,at);if(xs.length)paint();
         // In the order the drafts are listed (what the person sees first), CHECKS_AT_ONCE at a time; none after close.
@@ -2039,11 +2047,11 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         disabledWhy(approve,needsReviewer?'Ask a different approver to activate this proposal':checking()?waitsWhy:!decidable?(blockedWhy||'A draft’s check failed; check it again')
           :ask&&!understood.input.checked?'Tick the box above first':(mine||ask)&&why.input.value.trim().length<3?'Give a reason (3 characters or more)':'',[],approveWhy);};
       // An effect not checked yet is checked now (each overlapping draft once), then read again until every one is known.
-      const load=async()=>{if(!d.body.isConnected)return;
+      const load=async()=>{if(!d.body.isConnected||reviewSession!==sessionKey()){offReviewReset();return;}
         if(canCheck)await start(rows.filter(needsFirstCheck));paint();
-        window.clearTimeout(timer);if(checking()||pollError)timer=window.setTimeout(()=>void poll(),3000);};
-      const poll=()=>proposalReview(String(p.id)).then(r=>{pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
-        err=>{if(sessionChanged(err)||!d.body.isConnected)return;pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
+        window.clearTimeout(timer);if(reviewSession===sessionKey()&&d.body.isConnected&&(checking()||pollError))timer=window.setTimeout(()=>void poll(),3000);};
+      const poll=()=>proposalReview(String(p.id)).then(r=>{if(reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
+        err=>{if(sessionChanged(err)||reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
       const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;
       // The review: the shared skeleton while it is read ("Still loading · 0:18" past 15 s), then the effect; a failed
@@ -2316,14 +2324,52 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
 const pendingLines=new Map<string,RuleLine>();
 /** The line the rule line panel shows now, across redraws of the page (a redraw replaces the panel with itself). */
 let lineShown:string|null=null;
-export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElement,draft:{lines:RuleLine[]},changed:()=>void,open?:(id:string)=>void){
+/** Choices for "+ New line": Everyone first (no who-filter), then each rule condition field's active records with
+ *  same-named choices told apart by their own facts (a person's code or rank via `distinct`), and labels shared
+ *  across different kinds labelled by their kind so two kinds never collide under bare numbers. */
+export function newLineChoices(ctx:Context):Choice[]{
   // "Can work at" names people by the clinics they may work at: said so, so it is never taken for the clinic itself.
   // A new line names what is in use: inactive programmes, ranks, people… are not offered (lines already naming them stay).
   const inactive=(field:string,id:string)=>{const kind=RULE_FIELDS.find(x=>x.key===field)?.kind;return !!kind&&(ctx.catalogues[kind]||[]).some(r=>r.id===id&&r.active===false);};
-  // The section here is the field (Person, Rank…), so a person's rank and its place are not carried: one list by name under Person.
-  const choices=ruleConditionFields(ctx).flatMap(f=>f.choices.filter(c=>!inactive(f.key,c.value)).map(c=>({...c,value:f.key+'|'+c.value,group:c.group==='Tags'?'Tags':f.label,groupOrder:undefined,
-    label:f.key==='eligible_service_ids'?'Can work at '+c.label:f.key==='usual_assignee_ids'?'Usually '+c.label:c.label})));
+  const raw:Choice[]=[{value:'',label:'Everyone'}];
+  for(const f of ruleConditionFields(ctx)){
+    const active=f.choices.filter(c=>!inactive(f.key,c.value));
+    // People tags are offered once under Tags (from `tags`); skip their duplicate copy under `person_ids`.
+    const records=distinct(active.filter(c=>c.group!=='Tags'));
+    const tags=f.key==='person_ids'?[]:active.filter(c=>c.group==='Tags');
+    for(const c of [...records,...tags]){
+      const isTag=c.group==='Tags';
+      // Preserve a person's rank in the trailing hint (unless distinct already put it in the label) and in keywords.
+      const rank=c.groupOrder!==undefined&&c.group&&!c.label.split(' · ').includes(c.group)?c.group:'';
+      const hint=[rank,c.hint].filter(Boolean).join(' · ')||undefined;
+      const keywords=[c.keywords,c.groupOrder!==undefined?c.group:''].filter(Boolean).join(' ')||undefined;
+      const group=isTag&&f.key!=='usual_assignee_ids'?'Tags':f.label;
+      const label=f.key==='eligible_service_ids'?'Can work at '+c.label:c.label;
+      raw.push({...c,value:f.key+'|'+c.value,label,group,groupOrder:undefined,hint,keywords});
+    }
+  }
+  // Labels shared across different kinds (e.g. Person vs Usual assignee, Clinic vs Location, Tags vs Usual assignee)
+  // gain their kind in place, keeping each choice in its own section instead of colliding or swapping across sections.
+  const groupsByLabel=new Map<string,Set<string>>();
+  for(const c of raw)if(c.value!==''&&c.group){
+    const k=c.label.trim().toLocaleLowerCase();
+    let set=groupsByLabel.get(k);if(!set)groupsByLabel.set(k,set=new Set());
+    set.add(c.group);
+  }
+  return raw.map(c=>{
+    if(c.value===''||!c.group||(groupsByLabel.get(c.label.trim().toLocaleLowerCase())?.size||0)<=1)return c;
+    if(c.label.split(' · ').includes(c.group))return c;
+    return {...c,label:`${c.label} · ${c.group}`};
+  });
+}
+export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElement,draft:{lines:RuleLine[]},changed:()=>void,open?:(id:string)=>void){
+  const choices=newLineChoices(ctx);
   openPicker(anchor,anchor.parentElement!,{label:'New line',choices,multiple:false,selected:new Set(),onPick:value=>{
+    if(!value){
+      const line:RuleLine={...newLine(e),numbers:{}};
+      if(open){pendingLines.set(e.id,line);open(line.id);return;}
+      draft.lines.push(line);changed();return;
+    }
     const [key,id]=value.split('|'),tree:Conditions={match:'all',conditions:[{field:key as Condition['field'],op:'any',values:[id]}]};
     const line:RuleLine={...newLine(e),numbers:{},...(SESSION_FIELDS.includes(key)?{where:tree}:{who:tree})};
     if(open){pendingLines.set(e.id,line);open(line.id);return;}

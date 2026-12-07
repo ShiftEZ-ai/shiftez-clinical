@@ -807,8 +807,10 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         if pop.get_by_role('button', name='Clear all filters', exact=True).count():
             pop.get_by_role('button', name='Clear all filters', exact=True).click()
         page.keyboard.press('Escape')
+        from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
+        phone_label = next(t['name'] for t in DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone')
         settings = toolbar(main, 'View settings')
-        for name in ('Title', 'Short code', 'Work phone'):
+        for name in ('Title', 'Short code', phone_label):
             box = settings.get_by_role('checkbox', name=name, exact=True)
             if not box.is_checked():
                 box.check()
@@ -833,7 +835,7 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         stage_bar(main).get_by_role('button', name=re.compile('Discard all')).click()
         people_view(page, 'Table')
         expect(main.get_by_role('button', name=re.compile('^Group'))).to_contain_text('Status')
-        for name in ('Title', 'Short code', 'Work phone'):
+        for name in ('Title', 'Short code', phone_label):
             expect(main.locator('th', has_text=name)).to_have_count(1)
     finally:
         context.close()

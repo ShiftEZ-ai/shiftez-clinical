@@ -481,7 +481,8 @@ def test_fill_options_counts_focus_instead_of_1054_context_duties(h, monkeypatch
     peer = source['shifts'][0]
     context = [{**peer, 'id': m.uid(), 'workspace_id': m.uid(), 'participants': [],
                 'start': '2026-09-01T08:00:00+02:00', 'end': '2026-09-01T12:00:00+02:00'} for _ in range(1054)]
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: {**copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args, **kwargs: {
+        **copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
     sid, aid = peer['id'], peer['participants'][0]['id']
     result = h.client('coordinator').post('/api/planner/fill-options', json={'workspace_id': draft['id'], 'expected_revision': draft['revision'], 'shift_id': sid, 'replace_assignment_id': aid})
     assert result.status_code == 200, result.text
