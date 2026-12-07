@@ -2,10 +2,11 @@
 from copy import deepcopy
 
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.generation import generate as basic_generate
 from packages.domain.input_manifest import digest
 from packages.domain.rule_effects import observed_effect
-from packages.domain.validation import evaluate, finding_observations
+from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
 from tests.golden_checks import disabled, feasible, register_check, shift, solve
 from tests.golden_safety import policy, resolve, witness
 from tests.scheduler_departments import apply
@@ -46,6 +47,26 @@ def named(data, sid, supervisor):
     return len(rows)
 
 
+def check_quota_prechecks(data, ids, expected, seed):
+    # The fixed supervisor has an applicable minimum even when no trainee can enter the duty.
+    no_trainees = {**data, 'generation_scope': {'conditions': {'conditions': [
+        {'field': 'person_ids', 'values': expected['supervisor_only']}]}, 'protection': 'rebalance_selected'}}
+    capped = deepcopy(data)
+    limit = policy(capped, ids['limit'])
+    limit['kind'] = 'supervision_limit'
+    limit['definition'] = PolicyDefinition.model_validate({**limit['definition'],
+        'rule': {'kind': 'supervision_limit', **expected['capacity']}}).model_dump(mode='json')
+
+    for trial, findings in ((data, []), (no_trainees, []), (capped, [expected['shortfall']])):
+        rows = quota_shortfalls(prepare_assignment_trials(trial))
+        assert all(row['rule_ids'] == [ids['quota']] for row in rows), rows
+        assert [(row['code'], row['person_ids'], row['required'], row['possible']) for row in rows] == [
+            (row['code'], sorted(row['people']), row['required'], row['possible']) for row in findings]
+        result = solve(trial, seed)
+        assert [row['code'] for row in result.get('precheck_issues', ())] == [row['code'] for row in findings], result
+        assert result['status'] in ('candidate_feasible', 'candidate_with_gaps', 'requirements_conflict'), result
+
+
 @register_check
 def check_uncapped_supervision(data, ids, spec):
     expected, sid, tid, rid = spec['expect'], ids['duty'], ids['duty_type'], ids['limit']
@@ -54,6 +75,8 @@ def check_uncapped_supervision(data, ids, spec):
     # The API stored and returned an omitted cap, not a number standing in for one.
     assert data['types'][tid]['definition']['supervision']['trainees_per_supervisor'] is None
     assert shift(data, sid)['type_snapshot']['definition']['supervision']['trainees_per_supervisor'] is None
+    check_quota_prechecks(data, ids, resolve(expected['quota_precheck'], ids), expected['seed_robustness']['seeds'][0])
+    data = disabled(data, ids['quota'])
 
     boundary = witness(data, ids, expected['boundary'])
     assert evaluate(boundary)['valid'], evaluate(boundary)
