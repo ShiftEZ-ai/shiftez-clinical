@@ -366,7 +366,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   // ---- Week paper grid ----
   function buildWeek():HTMLElement{
     const days=data.days;
-    const g=el('div',{class:'wk-grid sp-grid sp-week'+(data.compact?' compact':'')+(days.length>7?' long':''),role:'grid','aria-label':'Week schedule'});
+    const g=el('div',{class:'wk-grid sp-grid sp-week'+(data.compact?' compact':'')+(days.length>7?' long':''),role:'table','aria-label':'Week schedule'});
     g.style.setProperty('--days',String(days.length));
     const cornerLabel=({service:'Service',type:'Duty type',location:'Location',time:'Duty time',none:'Session'} as Record<string,string>)[data.group_by]||'Service';
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
@@ -418,14 +418,14 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const groupRow=(name:string,all:PrintSession[],sub:boolean)=>{
       const hue=sub?'slate':groupHue(all);
       const gh=el('div',{class:`wk-group-head sp-group-head duty-${hue}`,role:'rowheader'},
-        el('span',{class:'wk-toggle'},el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}),el('strong',{class:'clamp-2'},name),el('span',{class:'wk-count'},String(all.length))));
+        el('span',{class:'sp-group-title'},el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}),el('strong',{class:'clamp-2'},name),el('span',{class:'wk-count'},String(all.length))));
       if(!sub&&all[0]&&coloursGroups&&all[0].colour_key&&!(dropDutyTypes&&isDutyKey(all[0].colour_key.key)))stampColour(gh,all[0].colour_key);
       const row=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},gh);
       for(const d of days){
         const wknd=isWknd(d),out=outside(d);
         const t=tally(all.filter(s=>s.day===d));
         const showSum=data.staffing&&!out&&(ordered.length>1||sub);
-        const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'gridcell'},
+        const cell=el('div',{class:`wk-cell${showSum?' wk-sum':''}${wknd?' weekend':''}${out?' sd-ctx':''}`,role:'cell'},
           !showSum?'':!t.sessions?el('span',{class:'wk-none'},'—'):data.checked&&t.need?el('span',{class:t.open?'short':'ok'},el('b',{},`${t.have}/${t.need}`),t.open?' short':' filled'):el('span',{class:'wk-none'},plural(t.sessions,'session')));
         if(wknd)stampWeekend(cell);
         row.append(cell);
@@ -445,7 +445,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         for(const d of days){
           const wknd=isWknd(d),out=outside(d);
           const here=r.shifts.filter(s=>s.day===d).sort((a,b)=>a.start.localeCompare(b.start));
-          const cell=el('div',{class:`wk-cell sp-cell${wknd?' weekend':''}${out?' sd-ctx':''}${here.length===1?' sp-block duty-'+here[0].colour:''}`,role:'gridcell'});
+          const cell=el('div',{class:`wk-cell sp-cell${wknd?' weekend':''}${out?' sd-ctx':''}${here.length===1?' sp-block duty-'+here[0].colour:''}`,role:'cell'});
           if(wknd)stampWeekend(cell);
           if(here.length===1){
             const s=here[0];
@@ -483,7 +483,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   function buildMonth():HTMLElement{
     const days=data.days,js=(data.week_start+1)%7;
     const cols=[...new Set(days.map(dayDow))].sort((a,b)=>(a-js+7)%7-(b-js+7)%7);
-    const g=el('div',{class:'wk-grid sp-grid sp-month mo'+(data.compact?' compact':''),role:'grid','aria-label':'Month schedule'});
+    const g=el('div',{class:'wk-grid sp-grid sp-month mo'+(data.compact?' compact':''),role:'table','aria-label':'Month schedule'});
     g.style.setProperty('--days',String(cols.length));
 
     // Single weekday header row (never repeated between calendar weeks on printed Month sheets).
@@ -507,7 +507,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const t=tally(daySessions);
         const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions)):null;
         const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
-        const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'gridcell','data-day':d},
+        const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));
         if(wknd&&inMonth)stampWeekend(cell);
         if(out){stampOutside(cell);if(inForce(d))stampCtx(cell);}

@@ -5454,14 +5454,20 @@ button.tl-ag-item{cursor:pointer}
 .sp-marks{display:inline;margin-inline-start:3px}
 .sp-marks>*+*{margin-inline-start:2px}
 .sp-grid{font-variant-numeric:tabular-nums}
-.export-body .sp-week{--wk-head:120px;--wk-col:175px;--pill-fs:10.5px;--pill-gap:2px;--pill-pad:3px}
+.export-body .sp-week{--wk-head:120px;--wk-col:175px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
 .export-body .sp-week .wk-day{padding:3px 5px;font-size:10.5px}
 .export-body .sp-week .wk-group-head{padding:2px 6px;font-size:10.5px}
+.export-body .sp-group-title{display:flex;align-items:center;gap:7px;width:100%;min-height:22px;padding:0 4px;color:var(--ink);font:inherit;font-size:10.5px;text-align:left;min-width:0}
+.export-body .sp-group-title strong{font-weight:700;min-width:0;color:var(--duty-ink);white-space:normal;overflow:visible;line-height:1.3}
+.export-body .sp-group-title strong.clamp-2{overflow:hidden}
+.export-body .wk-subgroup .sp-group-title{padding-left:20px}
+.export-body .wk-subgroup .sp-group-title strong{font-weight:600;color:var(--ink)}
 .export-body .sp-week .sp-rowhead{padding:2px 6px}
 .export-body .sp-week .sp-rowhead .sp-duty-pill{font-size:10px;padding:0 4px}
 .export-body .sp-week .sp-rowhead small{font-size:9px;line-height:1.2}
 .export-body .sp-week .sp-cell{padding:2px 3px;min-height:18px;gap:1px 3px}
-.sp-month{grid-template-columns:repeat(var(--days),minmax(0,1fr));--pill-fs:10px;--pill-gap:2px;--pill-pad:3px}
+.sp-month{grid-template-columns:repeat(var(--days),minmax(0,1fr));--pill-fs:10px;--sp-gap:2px;--pill-pad:3px}
+.export-body :is(.sp-week,.sp-month) .pchip{gap:var(--sp-gap)}
 .sp-grid .wk-day.weekend,.sp-grid .wk-cell.weekend{background:var(--print-wkend)}
 .sp-month .sp-mo-cell.mo-out{background:var(--surface);color:var(--muted)}
 .sp-block[class*="duty-"]{background:color-mix(in srgb,var(--duty-bg) 55%,var(--surface));border-radius:var(--r-xs)}
