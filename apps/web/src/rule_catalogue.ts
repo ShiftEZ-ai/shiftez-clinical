@@ -319,13 +319,18 @@ export function ruleCounts(lines:readonly RuleLine[],names:Namer,day:string,on:b
   const inForce=lines.filter(l=>at(l)==='active').length;
   return [plural(lines.length,'line'),...(on&&inForce!==lines.length?[`${inForce} in force`]:[]),`who: ${sideCounts(lines,'who',names,'everyone')}`,`where: ${sideCounts(lines,'where',names,'all clinics')}`].join(' · ');
 }
+/** Whether a live line truly matches no one today (not Starts later or Ended): the rules list hides candidate applied
+ *  strengths on these lines and excludes those hidden blank strengths from the rule summary so both always agree. */
+export const hidesAppliedStrength=(e:Pick<Entry,'reach'>,l:RuleLine,at:RuleLineValidity['effective'])=>e.reach[l.id]===0&&at==='active';
 /** A rule's strength, said once on its row: its one level when every number shares it, else Mandatory and Advisory. A
  *  blank strength reads as the live read applies it (`applied`: each level it applies at, Strength couldn’t be read for null);
  *  one the server does not list (a captured source, a changed draft) as the rule's fallback level. `defining`: a number
- *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). */
-export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false):string[]{
-  const all=[...new Set(lines.flatMap((l:RuleLine&LineNumbers)=>Object.entries(l.numbers||{}).flatMap(([k,n]):string[]=>{const cell=applied?.[l.id]?.[k],own=n?.level;
-    return l.mandatory_reasons?.[k]?['mandatory']:own!=null?[own]:cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];})))].filter(v=>v!=='off');
+ *  that varies also adds Strength varies (the pack's Definitions, for the words its lines use). `hideBlank`: lines whose
+ *  blank-strength badge is hidden on the rules list, so the rule summary never disagrees with its lines. */
+export function ruleLevels(e:RuleCatalogueEntry,lines:readonly RuleLine[],applied?:Applied,defining=false,hideBlank?:(l:RuleLine)=>boolean):string[]{
+  const all=[...new Set(lines.flatMap((l:RuleLine&LineNumbers)=>{const hidden=!!hideBlank?.(l);
+    return Object.entries(l.numbers||{}).flatMap(([k,n]):string[]=>{const cell=applied?.[l.id]?.[k],own=n?.level;
+      return l.mandatory_reasons?.[k]?['mandatory']:own!=null?[own]:hidden?[]:cell===undefined?[fallbackLevel(e,k)]:!cell?.length?[UNRESOLVED]:[...cell,...(defining&&cell.length>1?[VARIES]:[])];});}))].filter(v=>v!=='off');
   return all.length<=1?all:[...new Set(all.map(v=>v==='mandatory'||v===VARIES||v===UNRESOLVED?v:'advisory'))];
 }
 /** Captures show the stored strength, including blank values that inherit from broader lines. */

@@ -33,8 +33,8 @@ const termField=(f:string)=>f==='eligible_service_ids'?'service_ids':f;
 const FIELD=new Map<string,{label:string;kind:string}>(CONDITION_FIELD_DEFINITIONS.map(d=>[d.key,{label:d.label,kind:d.kind}]));
 const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 const REVIEW='This record does not approve, change or activate any rule.';
-// Above the rules when any printed strength couldn't be read (UNRESOLVED): the pack is not ready to sign.
-const UNREAD='Some strengths couldn’t be read. Reload the pack before signing it.';
+// Above the rules when any printed strength couldn't be read (UNRESOLVED): a reload cannot supply those facts.
+const UNREAD='Some strengths depend on duty or role facts not shown in this pack. Each duty is still checked at the strength that applies to it.';
 const DECISIONS=['Agree','Agree with comments','Do not agree'];
 
 /** What a view's scope holds: its name, the catalogue rules it lists and its active filters in words; `all`: it lists

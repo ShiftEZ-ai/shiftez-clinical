@@ -330,7 +330,10 @@ def test_applied_strength_words_for_one_several_unresolved_missing_and_none(clie
     assert got['tips'][4] == f"{got['tips'][1]}: Mandatory, Advisory · low"
 
 
-UNREAD = 'Some strengths couldn’t be read. Reload the pack before signing it.'
+UNREAD = (
+    'Some strengths depend on duty or role facts not shown in this pack. '
+    'Each duty is still checked at the strength that applies to it.'
+)
 
 
 def test_a_pack_line_that_varies_says_its_levels_and_one_that_couldnt_be_read_asks_for_a_reload(client_modules):
@@ -353,3 +356,185 @@ def test_a_pack_line_that_varies_says_its_levels_and_one_that_couldnt_be_read_as
     assert {'- Strength varies', '- Strength couldn’t be read'} <= {x.split(':')[0] for x in reading}
     # A pack whose strengths were all read has no such line.
     assert UNREAD not in _strength_pack(client_modules, [{'entries': ['order', 'workload', 'rest']}])['out'][0]['text']
+
+
+def test_sign_off_pack_unread_strength_note_explains_duty_or_role_facts_without_reload(client_modules):
+    applied = {'order': {'a1': {'session_priority': ['mandatory']}, 'a2': {'session_priority': None}}}
+    got = _strength_pack(client_modules, [{'entries': ['order']}], applied)
+    text = got['out'][0]['text']
+    lines = text.split('\n')
+    at = lines.index(UNREAD)
+    assert lines[at - 1] == '' and lines[at + 1] == ''
+    assert 'duty or role facts' in UNREAD.lower()
+    assert 'reload' not in text.lower()
+
+
+def test_rules_list_shows_known_strength_for_future_and_ended_lines_and_keeps_summary_matching_visible_badges(client_modules):
+    """Issue 2678: lines that start later or have ended keep their resolved applied strength badge on the rules list,
+    while active lines matching no one hide candidate blank strengths on both the line row and the rule summary."""
+    script = r"""
+class N {
+  constructor(t){this.tag=t;this.kids=[];this.attrs={};this.dataset={};this.className='';this.style={setProperty(){}};this.parentElement=null;this._t='';}
+  get classList(){const s=()=>this.className.split(/\s+/).filter(Boolean);return{contains:c=>s().includes(c),
+    add:(...cs)=>{const cur=s();for(const c of cs)if(c&&!cur.includes(c))cur.push(c);this.className=cur.join(' ');},
+    remove:(...cs)=>{this.className=s().filter(x=>!cs.includes(x)).join(' ');},
+    toggle:(c,on)=>{const has=s().includes(c);if(on===undefined?has:!on)this.classList.remove(c);else this.classList.add(c);}};}
+  setAttribute(k,v){if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=String(v);else{this.attrs[k]=String(v);if(k==='placeholder'||k==='value'||k==='type')this[k]=String(v);}}
+  get placeholder(){return this.attrs.placeholder??'';}set placeholder(v){this.attrs.placeholder=String(v);}
+  getAttribute(k){return k.startsWith('data-')?this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]??null:this.attrs[k]??null;}
+  hasAttribute(k){return this.getAttribute(k)!==null;}
+  removeAttribute(k){if(k.startsWith('data-'))delete this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())];else delete this.attrs[k];}
+  get textContent(){return this._t+this.kids.map(k=>k.textContent).join('');}
+  set textContent(v){this._t=String(v);this.kids=[];}
+  get children(){return this.kids.filter(k=>k instanceof N);}
+  get firstElementChild(){return this.children[0]||null;}
+  get childElementCount(){return this.children.length;}
+  get tagName(){return this.tag.toUpperCase();}
+  get previousSibling(){const p=this.parentElement;if(!p)return null;const i=p.kids.indexOf(this);return i>0?p.kids[i-1]:null;}
+  get isConnected(){let n=this;while(n.parentElement)n=n.parentElement;return n===document.body;}
+  addEventListener(){}removeEventListener(){}dispatchEvent(){}focus(){}
+  cloneNode(){const c=new N(this.tag);c.className=this.className;c.attrs={...this.attrs};c.dataset={...this.dataset};c._t=this._t;return c;}
+  getBoundingClientRect(){return{left:0,top:0,right:0,bottom:0,width:0,height:0};}
+  closest(s){let n=this;while(n){if(n.matches(s))return n;n=n.parentElement;}return null;}
+  contains(x){return x===this||this.kids.some(k=>k instanceof N&&k.contains(x));}
+  append(...ns){for(const n of ns){if(n==null||n==='')continue;if(typeof n==='string'||typeof n==='number'){this.kids.push(new T(String(n),this));continue;}n.remove();n.parentElement=this;this.kids.push(n);}}
+  prepend(...ns){for(const n of [...ns].reverse()){if(n==null||n==='')continue;if(typeof n==='string'||typeof n==='number'){this.kids.unshift(new T(String(n),this));continue;}n.remove();n.parentElement=this;this.kids.unshift(n);}}
+  replaceChildren(...ns){for(const k of this.kids)k.parentElement=null;this._t='';this.kids=[];this.append(...ns);}
+  remove(){const p=this.parentElement;if(p){const i=p.kids.indexOf(this);if(i>=0)p.kids.splice(i,1);this.parentElement=null;}}
+  matches(s){
+    const tag=s.match(/^([a-z]+)/i)?.[1]?.toUpperCase();if(tag&&this.tagName!==tag)return false;
+    const cls=[...s.replace(/\[[^\]]*\]/g,'').matchAll(/\.([\w-]+)/g)].map(x=>x[1]);
+    const attrs=[...s.matchAll(/\[data-([\w-]+)=["']([^"']*)["']\]/g)];
+    return cls.every(c=>this.classList.contains(c))&&attrs.every(([,k,v])=>this.dataset[k.replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]===v);
+  }
+  all(){return this.kids.flatMap(k=>k instanceof N?[k,...k.all()]:[]);}
+  querySelector(s){return this.querySelectorAll(s)[0]||null;}
+  querySelectorAll(s){
+    const parts=s.trim().split(/\s+/);
+    let cur=[this];
+    for(const part of parts)cur=cur.flatMap(n=>n.all().filter(x=>x.matches(part)));
+    return [...new Set(cur)];
+  }
+}
+class T {
+  constructor(text,p){this.textContent=text;this.parentElement=p;}
+  remove(){const p=this.parentElement;if(p){const i=p.kids.indexOf(this);if(i>=0)p.kids.splice(i,1);this.parentElement=null;}}
+}
+const store=new Map();
+const body=new N('body');
+globalThis.Node=N;globalThis.Element=N;globalThis.HTMLElement=N;globalThis.HTMLButtonElement=N;globalThis.HTMLInputElement=class extends N{};
+globalThis.MutationObserver=class{observe(){}disconnect(){}};
+globalThis.ResizeObserver=class{observe(){}disconnect(){}};
+globalThis.CSS={escape:s=>s};
+globalThis.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
+globalThis.document={cookie:'',body,activeElement:null,addEventListener(){},removeEventListener(){},
+  createElement:t=>t==='input'?new globalThis.HTMLInputElement(t):new N(t),
+  createElementNS:(_,t)=>new N(t),createTextNode:t=>new T(String(t),null),
+  querySelector:s=>body.querySelector(s),querySelectorAll:s=>body.querySelectorAll(s)};
+globalThis.window=globalThis;globalThis.addEventListener=()=>{};globalThis.removeEventListener=()=>{};
+globalThis.location={hash:''};globalThis.history={pushState(){},replaceState(){}};
+globalThis.matchMedia=()=>({matches:false,addEventListener(){}});
+globalThis.requestAnimationFrame=()=>{};
+globalThis.fetch=async()=>new Response(JSON.stringify([]),{status:200});
+
+const rc=await import(__RC__),g=await import(__GEN__),tree=await import(__TREE__);
+const day='2026-11-28';
+const ctx={
+  me:{identity_id:'u1',display_name:'Coordinator',roles:['coordinator'],department:{id:'d1',name:'Department'},organisation:{timezone:'UTC'}},
+  catalogues:{categories:[{id:'k1',name:'Senior'}],tags:[],services:[],locations:[],assignment_types:[],programmes:[],capabilities:[],people:[]},
+  permits:()=>true,
+};
+const period={measure:'duties',period:{kind:'calendar_week'}};
+const rank={match:'all',conditions:[{field:'category_ids',op:'any',values:['k1']}]};
+const ln=(id,numbers,more={})=>({id,who:null,where:null,numbers,weekdays:[0,1,2,3,4,5,6],settings:{},...more});
+const base=(catId,id,lines,reach,applied)=>({...g.RULE_CATALOGUE_V2.find(e=>e.id===catId),id,
+  rule:{id:'r_'+id,revision:1,status:'active',definition:{rule:{on:true,lines,settings:{}}}},
+  proposed:null,reach,people:3,overlaps:0,applied_strengths:applied});
+
+const futureRule=base('workload_limit','r_future',[
+  ln('fm',{max:{value:5,level:'mandatory'}},period),
+  ln('fa',{max:{value:3,level:null}},{...period,who:rank,starts_on:'2026-12-10'}),
+],{fm:3,fa:0},{fm:{max:['mandatory']},fa:{max:['high']}});
+
+const endedRule=base('allocation_order','r_ended',[
+  ln('em',{session_priority:{value:20,level:'mandatory'}}),
+  ln('ea',{session_priority:{value:10,level:null}},{who:rank,ends_on:'2026-11-20'}),
+],{em:2,ea:0},{em:{session_priority:['mandatory']},ea:{session_priority:['low']}});
+
+const nobodyBlankRule=base('workload_limit','r_nobody_blank',[
+  ln('nm',{max:{value:5,level:'mandatory'}},period),
+  ln('nb',{max:{value:3,level:null}},{...period,who:rank}),
+],{nm:3,nb:0},{nm:{max:['mandatory']},nb:{max:['high']}});
+
+const nobodyExplicitRule=base('workload_limit','r_nobody_explicit',[
+  ln('xm',{max:{value:5,level:'mandatory'}},period),
+  ln('xe',{max:{value:3,level:'medium'}},{...period,who:rank}),
+],{xm:3,xe:0},{xm:{max:['mandatory']},xe:{max:['medium']}});
+
+const safetyNobodyRule=base('duty_spacing','r_safety_nobody',[
+  ln('sn',{min:{value:11,level:null}},{mode:'elapsed_rest',mandatory_reasons:{min:'Safety rules are always mandatory'}}),
+],{sn:0},{sn:{min:['mandatory']}});
+
+const entries=[futureRule,endedRule,nobodyBlankRule,nobodyExplicitRule,safetyNobodyRule];
+// Open all five rules and include Ended lines in the rendered view so endedRule's ended line renders too.
+store.set('rota.rules.tree.u1.d1',JSON.stringify({
+  mode:'rules',q:'',filters:{valid:['Current or later','Ended']},conditions:null,group:'family',question_default:true,
+  sort:null,then_sort:[],open:entries.map(e=>e.id),wrap:[],hidden:[],order:[],widths:{},viewId:'',
+}));
+const host=new N('div');body.append(host);
+tree.rulesDatabase(ctx,host,{families:g.RULE_FAMILIES.map(([id,name])=>({id,name})),entries,day,attention:[],catalogue_version:2},
+  {parts:[],openTag(){},navigate(){}},false,async()=>{},null);
+
+const readRule=id=>{
+  const item=host.querySelector(`li.rt-item[data-rule="${id}"]`);
+  const summary=item.querySelectorAll('.rt-levels .rc-level').map(b=>b.textContent);
+  const lines=Object.fromEntries(item.querySelectorAll('li.rt-ln').map(li=>[
+    li.dataset.line,
+    {badges:li.querySelectorAll('.rt-ln-after .rc-level').map(b=>b.textContent),
+     flags:li.querySelector('.rt-ln-flags').textContent},
+  ]));
+  return {summary,lines};
+};
+console.log(JSON.stringify({
+  future:readRule('r_future'),
+  ended:readRule('r_ended'),
+  nobodyBlank:readRule('r_nobody_blank'),
+  nobodyExplicit:readRule('r_nobody_explicit'),
+  safetyNobody:readRule('r_safety_nobody'),
+  hides:{
+    future:rc.hidesAppliedStrength(futureRule,futureRule.rule.definition.rule.lines[1],'future'),
+    ended:rc.hidesAppliedStrength(endedRule,endedRule.rule.definition.rule.lines[1],'ended'),
+    nobody:rc.hidesAppliedStrength(nobodyBlankRule,nobodyBlankRule.rule.definition.rule.lines[1],'active'),
+    active:rc.hidesAppliedStrength(futureRule,futureRule.rule.definition.rule.lines[0],'active'),
+  },
+}));
+process.exit(0);
+"""
+    for marker, module in (('__RC__', 'rule_catalogue.js'), ('__GEN__', 'generated.js'), ('__TREE__', 'rules_tree.js')):
+        script = script.replace(marker, json.dumps((client_modules / module).as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                         encoding='utf-8', timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    # Starts later: known applied strength shows on the line row and matches the mixed rule summary.
+    assert sorted(got['future']['summary']) == ['Advisory', 'Mandatory']
+    assert got['future']['lines']['fm']['badges'] == ['Mandatory']
+    assert got['future']['lines']['fa']['badges'] == ['Advisory · high']
+    assert got['future']['lines']['fa']['flags'] == 'Starts later'
+    # Ended: known applied strength shows on the line row and matches the mixed rule summary.
+    assert sorted(got['ended']['summary']) == ['Advisory', 'Mandatory']
+    assert got['ended']['lines']['em']['badges'] == ['Mandatory']
+    assert got['ended']['lines']['ea']['badges'] == ['Advisory · low']
+    assert got['ended']['lines']['ea']['flags'] == 'Ended'
+    # Active line matching no one with blank strength: hidden on BOTH the line row and the rule summary (never mixed).
+    assert got['nobodyBlank']['summary'] == ['Mandatory']
+    assert got['nobodyBlank']['lines']['nm']['badges'] == []
+    assert got['nobodyBlank']['lines']['nb']['badges'] == []
+    assert got['nobodyBlank']['lines']['nb']['flags'] == '⚠ No one'
+    # Active line matching no one with an explicit advisory strength: shown on BOTH the rule summary and the line row.
+    assert sorted(got['nobodyExplicit']['summary']) == ['Advisory', 'Mandatory']
+    assert got['nobodyExplicit']['lines']['xm']['badges'] == ['Mandatory']
+    assert got['nobodyExplicit']['lines']['xe']['badges'] == ['Advisory · medium']
+    # Hard Limit 1: a safety rule always remains Mandatory even if its line reaches no one today.
+    assert got['safetyNobody']['summary'] == ['Mandatory']
+    assert got['hides'] == {'future': False, 'ended': False, 'nobody': True, 'active': False}

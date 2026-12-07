@@ -256,7 +256,10 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
     assert [(r['rule_id'], r.get('revision')) for r in again['rules']] == [(r['rule_id'], r.get('revision')) for r in explained['rules']]
 
 
-UNREAD = 'Some strengths couldn’t be read. Reload the pack before signing it.'
+UNREAD = (
+    'Some strengths depend on duty or role facts not shown in this pack. '
+    'Each duty is still checked at the strength that applies to it.'
+)
 UNRESOLVED_WORDS = 'Strength couldn’t be read'
 
 
