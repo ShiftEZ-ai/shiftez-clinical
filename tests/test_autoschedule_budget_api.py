@@ -726,6 +726,46 @@ def test_completed_proposal_and_apply_keep_no_private_cache(budget_h):
         assert row.status == 'applied' and row.resume_state is None and row.resume_checkpoint is None
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('result_status,checkpoint,pruned_on_finish', [
+    pytest.param('requirements_conflict', {'key': 'retained-input'}, True, id='no-strict-conflict'),
+    pytest.param('requirements_conflict', {'key': 'retained-input', 'strict_conflict': {'strict_status': 'INFEASIBLE'}},
+                 False, id='strict-conflict'),
+    pytest.param('needs_more_time', {'hint': [1]}, False, id='resumable-result'),
+])
+def test_generation_resume_prunes_after_finish_or_expiry(h, monkeypatch, result_status, checkpoint, pruned_on_finish):
+    from apps.api.services.generation_resume import prune_generation_resume
+
+    finished_at = freeze_clock(monkeypatch)
+    workspace = h.workspace()
+    snapshot = {'generation_engine': 'cp_sat'}
+    prepared = {'model': 'disposable preparation'}
+    result = {'status': result_status}
+    retained = (prepared, checkpoint)
+    cleared = (None, None)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='running',
+                    input_fingerprint='retained-input', input_snapshot=snapshot,
+                    resume_state=prepared, resume_checkpoint=checkpoint)
+        db.add(row)
+        db.flush()
+        assert prune_generation_resume(db, days=7) == 0
+        assert (row.resume_state, row.resume_checkpoint) == retained
+
+        row.status, row.completed_at, row.result = 'succeeded', finished_at, result
+        db.flush()
+        assert prune_generation_resume(db, days=7) == int(pruned_on_finish)
+        db.refresh(row)
+        assert (row.resume_state, row.resume_checkpoint) == (cleared if pruned_on_finish else retained)
+
+        freeze_clock(monkeypatch, finished_at + timedelta(days=8))
+        assert prune_generation_resume(db, days=7) == int(not pruned_on_finish)
+        db.refresh(row)
+        assert (row.resume_state, row.resume_checkpoint) == cleared
+        assert row.input_snapshot == snapshot and row.result == result
+
+
 @pytest.mark.postgres
 def test_postgres_resume_move_and_retention_preserve_evidence_and_use_sql_null(pg):
     from apps.api.services.generation_resume import prune_generation_resume

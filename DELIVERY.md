@@ -89,7 +89,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   affected unit tests and run formatting, lint, typechecking, privacy and any required verdict. Demonstrate that
   the selector catches an affected failure. An unreadable diff, workflow or CI/test controls, shared fixtures or
   configuration, dependency locks, generated contracts, a removed or renamed test module, or unresolved test
-  ownership or inventory runs all Tier 1 checks. Require `review-verdict` after its App cutover (§ Review).
+  ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
+  Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
@@ -107,10 +108,16 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
+  and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
+  `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
+  select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
-  generated contracts, the migration head and the protected pipeline tests.
+  generated contracts, the migration head and the protected pipeline tests. Static runs the affected pipeline
+  tests using the bounded `affected_unit_files` output. It runs all pipeline tests when the full Unit inventory
+  is selected or the output is too large.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.

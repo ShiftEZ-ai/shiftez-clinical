@@ -632,6 +632,153 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
         context.close()
 
 
+def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keeping_drag_and_scroll(browser, live_server, h):
+    """WCAG 2.2 SC 2.5.7 (issue 1745): on a touch desktop, Select range picks a rectangular range with two taps (no
+    drag or Shift), unlocking Change N cells… and Copy; touch scrolling stays native and leaves armed/selected state
+    intact, Escape and a second tap cancel cleanly, and mouse drag still selects a range."""
+    walk_in(h)
+    context, page = sign_in(browser, live_server, CRED, has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        from_col, until_col = headers.index('From'), headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        live = page.locator('#sr-live')
+        select_range = bar.get_by_role('button', name='Select range', exact=True)
+        fill = bar.get_by_role('button', name='Fill down', exact=True)
+
+        def at(r, c):
+            return rows.nth(r).get_by_role('gridcell').nth(c)
+
+        # Native touch scrolling is kept on the sheet scroll container and cells (never touch-action: none).
+        touch_actions = page.evaluate("""() => ({
+            scroll: getComputedStyle(document.querySelector('.sheet-scroll')).touchAction,
+            cell: getComputedStyle(document.querySelector('.sheet-grid td.cell')).touchAction,
+        })""")
+        assert touch_actions['scroll'] != 'none' and touch_actions['cell'] != 'none', touch_actions
+
+        # Tap start cell, arm Select range, simulate an interrupted touch scroll (pointerdown + pointercancel)
+        # before tapping the far corner: Select range stays armed and then selects all 6 cells.
+        at(0, from_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_have_count(0)
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        expect(bar).to_contain_text('Choose the last cell of the range.')
+        expect(live).to_have_text('Choose the last cell of the range.')
+
+        at(1, from_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, from_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+
+        at(2, until_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+        expect(grid.locator('td.sel-range')).to_have_count(6)
+        expect(bar).to_contain_text('6 cells selected')
+        expect(live).to_have_text('6 cells selected.')
+
+        # A touch scroll gesture over the grid after selecting a range leaves the 6-cell selection intact.
+        at(1, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, until_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Copy works both from the Copy button (no keyboard needed) and from the grid copy event.
+        page.evaluate("""() => {
+            window.__copiedSheetText = null;
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: async (t) => { window.__copiedSheetText = t; } },
+            });
+        }""")
+        bar.get_by_role('button', name='Copy', exact=True).tap()
+        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.').last).to_be_visible()
+        copied_btn = page.evaluate("() => window.__copiedSheetText")
+        copied_evt = page.evaluate("""() => {
+            const c = document.querySelector('[role=grid] td[tabindex="0"]');
+            const data = new DataTransfer();
+            c.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+            return data.getData('text/plain');
+        }""")
+        assert copied_btn == copied_evt, (copied_btn, copied_evt)
+        lines = [ln.split('\t') for ln in copied_btn.splitlines()]
+        assert len(lines) == 3 and all(len(row) == 2 for row in lines), lines
+        assert all(row == ['1 Oct 2026', '31 Oct 2026'] for row in lines), lines
+
+        # Change 6 cells… opens the bulk Change panel for the 3 selected rows with both editable columns preset.
+        bar.get_by_role('button', name='Change 6 cells…', exact=True).tap()
+        dock = page.locator('.dock-panel.bulk-panel')
+        expect(dock).to_be_visible()
+        expect(dock).to_contain_text('3 clinic permissions')
+        expect(dock.locator('.bulk-changes .cond-row')).to_have_count(2)
+        dock.get_by_role('button', name='Close panel', exact=True).tap()
+        expect(dock).to_have_count(0)
+
+        # Reverse direction (bottom-right to top-left) selects the same rectangle.
+        at(2, until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+        select_range.tap()
+        at(0, from_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Cancel via Escape and via tapping Select range again; switching to Fill down disarms Select range.
+        at(0, until_col).tap()
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+
+        select_range.tap()
+        fill.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(fill).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(fill).to_have_attribute('aria-pressed', 'false')
+
+        # Mouse pointer drag still selects a range identically.
+        at(0, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'mouse', 'bubbles': True})
+        at(2, until_col).dispatch_event('pointerover', {'pointerType': 'mouse', 'bubbles': True})
+        page.evaluate("window.dispatchEvent(new PointerEvent('pointerup', {pointerType: 'mouse'}))")
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('3 cells selected')
+        expect(bar.get_by_role('button', name='Change 3 cells…', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+    # A read-only role can also select a range and copy with single taps (no Fill down or Change N cells…).
+    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        until_col = headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        rows.nth(0).get_by_role('gridcell').nth(until_col).tap()
+        bar.get_by_role('button', name='Select range', exact=True).tap()
+        rows.nth(2).get_by_role('gridcell').nth(until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('Read only · 3 cells selected')
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Fill down', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_a_paste_choice_holds_only_while_its_line_still_names_that_record(browser, live_server, h):
     """Review #1: the record chosen for an ambiguous pasted line is dropped when that line changes (here to a staff
     number that matches nobody), so Stage never changes a record the paste no longer names."""
