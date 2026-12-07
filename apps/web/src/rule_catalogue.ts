@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -2352,14 +2352,52 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
 const pendingLines=new Map<string,RuleLine>();
 /** The line the rule line panel shows now, across redraws of the page (a redraw replaces the panel with itself). */
 let lineShown:string|null=null;
-export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElement,draft:{lines:RuleLine[]},changed:()=>void,open?:(id:string)=>void){
+/** Choices for "+ New line": Everyone first (no who-filter), then each rule condition field's active records with
+ *  same-named choices told apart by their own facts (a person's code or rank via `distinct`), and labels shared
+ *  across different kinds labelled by their kind so two kinds never collide under bare numbers. */
+export function newLineChoices(ctx:Context):Choice[]{
   // "Can work at" names people by the clinics they may work at: said so, so it is never taken for the clinic itself.
   // A new line names what is in use: inactive programmes, ranks, people… are not offered (lines already naming them stay).
   const inactive=(field:string,id:string)=>{const kind=RULE_FIELDS.find(x=>x.key===field)?.kind;return !!kind&&(ctx.catalogues[kind]||[]).some(r=>r.id===id&&r.active===false);};
-  // The section here is the field (Person, Rank…), so a person's rank and its place are not carried: one list by name under Person.
-  const choices=ruleConditionFields(ctx).flatMap(f=>f.choices.filter(c=>!inactive(f.key,c.value)).map(c=>({...c,value:f.key+'|'+c.value,group:c.group==='Tags'?'Tags':f.label,groupOrder:undefined,
-    label:f.key==='eligible_service_ids'?'Can work at '+c.label:f.key==='usual_assignee_ids'?'Usually '+c.label:c.label})));
+  const raw:Choice[]=[{value:'',label:'Everyone'}];
+  for(const f of ruleConditionFields(ctx)){
+    const active=f.choices.filter(c=>!inactive(f.key,c.value));
+    // People tags are offered once under Tags (from `tags`); skip their duplicate copy under `person_ids`.
+    const records=distinct(active.filter(c=>c.group!=='Tags'));
+    const tags=f.key==='person_ids'?[]:active.filter(c=>c.group==='Tags');
+    for(const c of [...records,...tags]){
+      const isTag=c.group==='Tags';
+      // Preserve a person's rank in the trailing hint (unless distinct already put it in the label) and in keywords.
+      const rank=c.groupOrder!==undefined&&c.group&&!c.label.split(' · ').includes(c.group)?c.group:'';
+      const hint=[rank,c.hint].filter(Boolean).join(' · ')||undefined;
+      const keywords=[c.keywords,c.groupOrder!==undefined?c.group:''].filter(Boolean).join(' ')||undefined;
+      const group=isTag&&f.key!=='usual_assignee_ids'?'Tags':f.label;
+      const label=f.key==='eligible_service_ids'?'Can work at '+c.label:c.label;
+      raw.push({...c,value:f.key+'|'+c.value,label,group,groupOrder:undefined,hint,keywords});
+    }
+  }
+  // Labels shared across different kinds (e.g. Person vs Usual assignee, Clinic vs Location, Tags vs Usual assignee)
+  // gain their kind in place, keeping each choice in its own section instead of colliding or swapping across sections.
+  const groupsByLabel=new Map<string,Set<string>>();
+  for(const c of raw)if(c.value!==''&&c.group){
+    const k=c.label.trim().toLocaleLowerCase();
+    let set=groupsByLabel.get(k);if(!set)groupsByLabel.set(k,set=new Set());
+    set.add(c.group);
+  }
+  return raw.map(c=>{
+    if(c.value===''||!c.group||(groupsByLabel.get(c.label.trim().toLocaleLowerCase())?.size||0)<=1)return c;
+    if(c.label.split(' · ').includes(c.group))return c;
+    return {...c,label:`${c.label} · ${c.group}`};
+  });
+}
+export function newLinePicker(ctx:Context,e:RuleCatalogueEntry,anchor:HTMLElement,draft:{lines:RuleLine[]},changed:()=>void,open?:(id:string)=>void){
+  const choices=newLineChoices(ctx);
   openPicker(anchor,anchor.parentElement!,{label:'New line',choices,multiple:false,selected:new Set(),onPick:value=>{
+    if(!value){
+      const line:RuleLine={...newLine(e),numbers:{}};
+      if(open){pendingLines.set(e.id,line);open(line.id);return;}
+      draft.lines.push(line);changed();return;
+    }
     const [key,id]=value.split('|'),tree:Conditions={match:'all',conditions:[{field:key as Condition['field'],op:'any',values:[id]}]};
     const line:RuleLine={...newLine(e),numbers:{},...(SESSION_FIELDS.includes(key)?{where:tree}:{who:tree})};
     if(open){pendingLines.set(e.id,line);open(line.id);return;}

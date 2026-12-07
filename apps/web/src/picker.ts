@@ -144,7 +144,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const firstChosen = new Set(cfg.multiple && !short ? cfg.selected : []);  // "already chosen" section, fixed while open
   const recentKey = cfg.recentKey || cfg.label;
   // Recent picks lead longer lists (when not searching); anything already chosen is shown under Chosen instead.
-  const recent = new Set(cfg.recent !== false && cfg.choices.length > LONG_LIST ? recentOf(recentKey).filter(v => cfg.choices.some(c => c.value === v && !c.disabled) && !firstChosen.has(v)) : []);
+  const recent = new Set(cfg.recent !== false && cfg.choices.length > LONG_LIST ? recentOf(recentKey).filter(v => v && cfg.choices.some(c => c.value === v && !c.disabled) && !firstChosen.has(v)) : []);
+  // A leading ungrouped empty-value choice (Everyone, No grouping) stays first without an Others heading or Recent entry.
+  const lead = (it: Item) => !it.c.value && !it.c.group && it.index === 0;
   // Group chips narrow a longer list to one or more groups (for example a rank), then search and select within them.
   const groupNames = [...new Set(inGroupOrder(items).map(it => it.c.group).filter(Boolean) as string[])];
   const onlyGroups = new Set<string>();
@@ -182,7 +184,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   };
 
   function rowFor(it: Item, words: string[], withGroup: boolean): HTMLElement {
-    const chosen = cfg.selected.has(it.c.value), hinted = !!(it.c.hint || (withGroup && it.c.group));
+    const chosen = cfg.selected.has(it.c.value);
+    const showGroup = !!(withGroup && it.c.group && !it.c.label.split(' · ').includes(it.c.group));
+    const hinted = !!(it.c.hint || showGroup);
     const row = el('div', {class: 'picker-row' + (chosen ? ' chosen' : '') + (it.c.disabled ? ' disabled' : ''), id: `${id}-o${it.index}`,
       role: 'option', 'aria-selected': String(chosen), ...(it.c.disabled ? {'aria-disabled': 'true'} : {}),
       // Multiple choice: named by its value (its hint describes it) and checked like the box it draws.
@@ -193,7 +197,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
       : el('span', {class: 'picker-tick', 'aria-hidden': 'true'}, chosen ? icon('check') : '');
     if (it.c.divider) row.classList.add('divider-before');
     row.append(mark, ...(it.c.glyph ? [el('span', {class: 'picker-glyph', 'aria-hidden': 'true'}, icon(it.c.glyph))] : []), el('span', {class: 'picker-label'}, ...marked(it.c.label, words)),
-      ...(hinted ? [el('span', {class: 'picker-hint', id: `${id}-h${it.index}`}, [withGroup ? it.c.group : '', it.c.hint].filter(Boolean).join(' · '))] : []));
+      ...(hinted ? [el('span', {class: 'picker-hint', id: `${id}-h${it.index}`}, [showGroup ? it.c.group : '', it.c.hint].filter(Boolean).join(' · '))] : []));
     const meta = cfg.meta?.(it.c);
     if (meta) row.append(el('span', {class: 'picker-meta'}, meta));
     row.addEventListener('pointerdown', e => e.preventDefault());  // keep focus in the search box
@@ -212,7 +216,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
 
   function choose(it: Item) {
     if (it.c.disabled) return;
-    if (!cfg.multiple) { if (cfg.recent !== false) remember(recentKey, [it.c.value]); cfg.onPick(it.c.value); close(true); return; }
+    if (!cfg.multiple) { if (cfg.recent !== false && it.c.value) remember(recentKey, [it.c.value]); cfg.onPick(it.c.value); close(true); return; }
     const on = !cfg.selected.has(it.c.value);
     // An exclusive value (a relative one, "Me") stands alone: choosing it clears the others, and another clears it.
     const off = on ? cfg.choices.filter(c => c.value !== it.c.value && cfg.selected.has(c.value) && (it.c.exclusive || c.exclusive)).map(c => c.value) : [];
@@ -231,8 +235,8 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     else if (words.length && cfg.lookupOnly) shown = [];
     else if (words.length) {
       shown = items.map(it => [it, rank(it, words, whole)] as const).filter(([, r]) => r >= 0).sort((a, b) => a[1] - b[1] || a[0].index - b[0].index).map(([it]) => it);
-    } else shown = [...items.filter(it => firstChosen.has(it.c.value)), ...items.filter(it => recent.has(it.c.value)),
-      ...items.filter(it => !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
+    } else shown = [...items.filter(lead), ...items.filter(it => !lead(it) && firstChosen.has(it.c.value)), ...items.filter(it => !lead(it) && recent.has(it.c.value)),
+      ...items.filter(it => !lead(it) && !firstChosen.has(it.c.value) && !recent.has(it.c.value))];
     if (onlyGroups.size) shown = shown.filter(it => onlyGroups.has(it.c.group || ''));
     chips.replaceChildren(...groupNames.map(name => {
       const on = onlyGroups.has(name), n = items.filter(it => it.c.group === name).length;
@@ -265,15 +269,16 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     };
     // A single choice never sections a group with a configured place (a person's rank): the row says it instead.
     const onRow = (it: Item) => !cfg.multiple && it.c.groupOrder !== undefined;
-    const sectionOf = (it: Item) => firstChosen.has(it.c.value) ? 'Chosen' : recent.has(it.c.value) && !onlyGroups.size ? 'Recent' : (!onRow(it) && it.c.group) || 'Others';
+    const sectionOf = (it: Item) => lead(it) ? '' : firstChosen.has(it.c.value) ? 'Chosen' : recent.has(it.c.value) && !onlyGroups.size ? 'Recent' : (!onRow(it) && it.c.group) || 'Others';
     // A short list keeps the groups its values have (Relative values, a rank) but no Chosen / Recent sections.
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
-    const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && new Set(drawn.map(sectionOf)).size > 1;
+    const sectionNames = new Set(drawn.map(sectionOf));
+    const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && sectionNames.size > 1 && !(sectionNames.size === 2 && sectionNames.has('') && sectionNames.has('Others'));
     const mixedGroups = new Set(drawn.map(it => it.c.group).filter(Boolean)).size > 1;
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
-        if (name !== group) { group = name; startGroup(name, shown.filter(s => sectionOf(s) === name)); }
+        if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
       }
       // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
       const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups); rows.push(row); section.append(row);

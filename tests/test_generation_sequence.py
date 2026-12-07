@@ -231,16 +231,44 @@ def test_sequence_admission_checks_role_scope_and_link_order(cp_sat_engine):
     h = cp_sat_engine
     drafts = linked(h)
     sequence = begin(h, drafts)
+    events = f'/api/events?once=true&job_id={sequence}'
+    assert h.client('admin').get(events).status_code == 200
     h.command('approver', 'generation.sequence.start', request(drafts), status=403)
     detail(h, sequence, role='approver', status=403)
+    h.get('approver', events, status=403)
     h.command('coordinator', 'generation.sequence.start', request(drafts[::-1]), status=409)
     with transaction(h.app.state.engine, write=True) as db:
         from apps.api.auth import PASSWORDS
         from tests.conftest import TEST_PASSWORD
         second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
     detail(h, sequence, role='b_coordinator', status=404)
+    h.get('b_coordinator', events, status=404)
     h.command('b_coordinator', 'generation.sequence.start', request(drafts), status=404)
     assert set(job_rows(h)) == {drafts[0]['id']}
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('access_check', ['mixed', 'step_visibility', 'private_owner'])
+def test_sequence_event_subscription_checks_owner_and_every_workspace(cp_sat_engine, backend, access_check):
+    h = cp_sat_engine
+    first, later = linked(h, private_terminal=True)
+    sequence = begin(h, [first, later])
+    h.get('admin', '/api/workspaces/' + first['id'])
+    if access_check == 'step_visibility':
+        # The workspace check must hold even without the sequence's private marker.
+        with transaction(h.app.state.engine, write=True) as db:
+            job = db.get(m.Job, sequence)
+            assert job.input_snapshot['private'] is True
+            job.input_snapshot = {key: value for key, value in job.input_snapshot.items() if key != 'private'}
+    elif access_check == 'private_owner':
+        h.command('coordinator', 'workspace.share', {'reason': 'Share the synthetic draft'},
+                  later['id'], later['revision'])
+    h.get('admin', '/api/workspaces/' + later['id'], status=200 if access_check == 'private_owner' else 404)
+    events = f'/api/events?once=true&job_id={sequence}'
+    owner = h.client('coordinator').get(events)
+    assert owner.status_code == 200 and 'event: pulse' in owner.text
+    denied = h.get('admin', events, status=404)['error']
+    assert (denied['code'], denied['message']) == ('NOT_FOUND', 'Job not found')
 
 
 

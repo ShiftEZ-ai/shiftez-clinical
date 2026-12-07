@@ -6,7 +6,7 @@ import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type Ap
 import {conditionBuilder,conditionsText,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
 import {tagLabel} from './tags.js';
-import {readViews,openingView,savedViewItems,collectionToolbar,type SavedView} from './table_view.js';
+import {readViews,openingView,savedViewItems,collectionToolbar,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
@@ -98,18 +98,18 @@ const readsOf=(path:string)=>FOLLOWS_DRAFTS.test(path)?DRAFT_READS:PUBLISHED_REA
 export const fairnessRead=(path:string):Promise<Row>=>keptRead<Row>(path,signal=>request<Row>(path,{signal}),readsOf(path)).p;
 // `find`: the people search over the Distribution list (not part of a saved view).
 // `goalPick`: the goal the Distribution shows (its own figures), '' for the reference; this visit only.
-let view:View={...DEFAULT},viewId='',saved:SavedView<Saved>[]|null=null,find='',findOptions:SearchOptions|undefined,goalPick='';
+let view:View={...DEFAULT},viewId='',preset='',saved:SavedView<Saved>[]|null=null,find='',findOptions:SearchOptions|undefined,goalPick='';
 /** R-3: the month whose rota the score and Balance goals show ('YYYY-MM'; '' = the rota in focus, else this month). */
 let rotaMonth='';
 let periodChosen=false;
 /** Sign-out: forget the chosen view and the saved views (they belong to the account). */
-export function resetFairness(){view={...DEFAULT};viewId='';saved=null;find='';findOptions=undefined;goalPick='';rotaMonth='';periodChosen=false;}
+export function resetFairness(){view={...DEFAULT};viewId='';preset='';saved=null;find='';findOptions=undefined;goalPick='';rotaMonth='';periodChosen=false;}
 /** A checked Undo must replace this dashboard's own view and list cache before redraw. */
 export function restoreFairnessViews(done:Undone){
   for(const item of done){
     const restored=item.kind.startsWith('table_view.')&&item.result?.view;
     if(!restored||restored.table_key!=='fairness')continue;
-    view=normal(restored.definition.fairness);viewId=restored.id;saved=null;rotaMonth='';
+    view=normal(restored.definition.fairness);viewId=restored.id;preset='';saved=null;rotaMonth='';
   }
 }
 const clone=(v:View):View=>JSON.parse(JSON.stringify(v));
@@ -313,13 +313,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   let viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null;
   if(savedOutcome.status!=='unavailable'){
     saved=savedOutcome.data;
-    const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
+    const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
   }
   const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
     viewsError=null;saved=outcome.data;
     const open=openingView('fairness',saved);
-    if(open!==undefined&&(open?.id||'')!==viewId){viewId=open?.id||'';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';draw();return;}
+    if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';draw();return;}
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
@@ -500,12 +500,21 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         // Manual activation: each density change reloads the dashboard.
         el('div',{class:'dt-pop-label',id:'fx-density'},'Density'),el('div',{class:'segmented',role:'radiogroup',activation:'manual','aria-labelledby':'fx-density'},...(['comfortable','compact'] as const).map(d=>{
           const b=el('button',{type:'button',role:'radio','aria-checked':String(view.density===d)},d[0].toUpperCase()+d.slice(1));b.addEventListener('click',()=>{panel.querySelectorAll('[role=radio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));change({density:d});});return b;})))},
-      saved:!planner?undefined:{name:()=>(saved||[]).find(x=>x.id===viewId)?.name||'',dirty:()=>{const a=(saved||[]).find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
-        unavailable:()=>viewsError?{error:viewsError,retry:retrySavedViews}:null,
-        items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved||[],activeId:viewId,
-          current:()=>({fairness:clone(view)}),dirty:d=>JSON.stringify(normal(d.fairness))!==JSON.stringify(normal(view)),close,
-          apply:v=>{viewId=v?.id||'';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;draw();},
-          done:(list,id)=>{saved=list;viewsError=null;viewId=id;draw();}})}});
+      saved:!planner?undefined:(()=>{
+        const applyPreset=(label:string,patch:Partial<View>)=>{viewId='';preset=label;view={...DEFAULT,...patch};rotaMonth='';periodChosen=false;draw();};
+        const builtins:BuiltinView[]=[
+          {label:'Default view',on:!viewId&&!preset,apply:()=>{viewId='';preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;draw();}},
+          ...(GROUPS.some(g=>g.value==='category_ids')?[{label:'Grouped by rank',on:!viewId&&preset==='Grouped by rank',apply:()=>applyPreset('Grouped by rank',{group_by:'category_ids'})}]:[]),
+          {label:'Variance from fair share',on:!viewId&&preset==='Variance from fair share',apply:()=>applyPreset('Variance from fair share',{sort:'gap',group_by:'',hidden:[]})},
+        ];
+        return {name:()=>(saved||[]).find(x=>x.id===viewId)?.name||preset,dirty:()=>{const a=(saved||[]).find(x=>x.id===viewId);return !!a&&JSON.stringify(normal(a.definition.fairness))!==JSON.stringify(normal(view));},
+          unavailable:()=>viewsError?{error:viewsError,retry:retrySavedViews}:null,
+          items:close=>savedViewItems<Saved>({key:'fairness',noun:'fairness charts',saved:saved||[],activeId:viewId,builtins,
+            current:()=>({fairness:clone(view)}),dirty:d=>JSON.stringify(normal(d.fairness))!==JSON.stringify(normal(view)),close,
+            apply:v=>{viewId=v?.id||'';preset='';view=v?normal(v.definition.fairness):{...DEFAULT};rotaMonth='';periodChosen=false;draw();},
+            done:(list,id)=>{saved=list;viewsError=null;viewId=id;if(id)preset='';draw();},
+            reset:()=>{preset='';view={...DEFAULT};rotaMonth='';periodChosen=false;draw();}})};
+      })()});
     bar.root.classList.add('fx-toolbar');
     // What the filter counts, in words under the toolbar; repainted in place as the live filter changes.
     const scopeLine=el('p',{class:'fx-scope muted'});
