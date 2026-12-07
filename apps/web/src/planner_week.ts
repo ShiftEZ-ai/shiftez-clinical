@@ -4,7 +4,7 @@ import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead} from './side_panel.js';
+import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
@@ -1491,7 +1491,7 @@ function helpPanel(close:()=>void){
     ['Change things from here','Open session details to edit a draft. Grid and People shortcuts can add sessions, record leave or propose rules and exceptions. They use the same forms as Configuration.'],
     ['Your views',`Press ${SCHED_VIEWS.slice(0,-1).map(v=>v.letter).join(', ')} or ${SCHED_VIEWS.at(-1)!.letter} to switch views; Saved views keep a view with its filters. ‹ Today › moves through time across every rota.`]];
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close help','data-tip':'Close · Esc'},icon('close'));x.addEventListener('click',close);
-  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),x),
+  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),el('div',{class:'side-head-actions'},panelResizeButton(),x)),
     el('ol',{class:'wk-help'},...items.map(([t,b],i)=>el('li',{},el('span',{class:'wk-num'},String(i+1)),el('span',{},el('strong',{},t),el('span',{},b))))));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}});return sidePanel(aside,{key:'schedule',dismiss:close});
 }

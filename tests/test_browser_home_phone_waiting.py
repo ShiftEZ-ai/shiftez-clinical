@@ -103,7 +103,7 @@ def test_phone_coordinator_needs_you_and_today(browser, live_server, h, theme):
         expect(main.get_by_role('region', name='Away today')).to_be_visible()
         sizes(page, theme, 'b6-home-on-phone--coord')
         rows.nth(0).get_by_role('button', name='Replace', exact=True).click()
-        expect(page).to_have_url(re.compile(rf'#schedule/week/{day}\?source=pub-1&shift=shift-1$'))
+        expect(page).to_have_url(re.compile(rf'#schedule/week/{day}\?source=pub-1&shift=shift-1&replace=a-1$'))
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

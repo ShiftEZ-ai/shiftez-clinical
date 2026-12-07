@@ -403,8 +403,28 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
+export type SwapHistoryEvent={action:string;actor?:string|null};
+/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
+ *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
+ *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
+export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
+  if((r.effective_status||r.status)!=='withdrawn')return null;
+  if(r.declined_by_name)return String(r.declined_by_name);
+  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
+  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
+    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
+  if(!history?.length)return null;
+  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
+  if(!closed?.actor)return null;
+  const offered=history.find(e=>e.action==='swap.offered');
+  const proposer=offered?.actor||r.proposer_name;
+  if(!proposer||closed.actor===proposer)return null;
+  return String(r.recipient_name||closed.actor);
+}
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
-export const swapNext=(r:Row,ctx?:Context)=>{
+export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
+  const declined=swapDeclinedBy(r,history);
+  if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -414,7 +434,7 @@ export const swapNext=(r:Row,ctx?:Context)=>{
     return r.audience_pending?'Checking eligibility before notifying colleagues'
       :`Waiting for an eligible colleague to ${r.kind==='give'?'accept this duty':'offer a duty in return'}`;
   }
-  // Whose turn it is is the status word ("Your turn", "Waiting for Staff 02(test)"): this line names only the step.
+  // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
   offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
@@ -449,8 +469,14 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
   if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(button('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&row.workspace_id)out.push(button('Open rota',()=>{ctx.setWorkspace(row.workspace_id);ctx.navigate('schedule');},'secondary small'));
   const menu:RowAction[]=[];
-  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id))))menu.push({label:'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction('Withdraw from swap',row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',async reason=>{
-    await command('swap.withdraw',{reason},row.id,row.revision);notify('Swap withdrawn.');await ctx.refresh();},'Withdraw',undefined,true)});
+  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id)))){
+    const declining=state==='offered'&&row.recipient_person_id===ctx.me.person_id&&row.proposer_id!==ctx.me.identity_id;
+    menu.push({label:declining?'Decline offer':'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction(
+      declining?'Decline swap offer':'Withdraw from swap',
+      row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',
+      async reason=>{await command('swap.withdraw',{reason},row.id,row.revision);notify(declining?'Offer declined.':'Swap withdrawn.');await ctx.refresh();},
+      declining?'Decline offer':'Withdraw',undefined,true)});
+  }
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
     await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap')});
   return {buttons:out,menu};
