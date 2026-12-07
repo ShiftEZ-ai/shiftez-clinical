@@ -12,8 +12,8 @@ import {segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViews,type SavedView} from './table_view.js';
-import {PRINT_IMAGE_DPI,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
-import {BUILT_INS,INCLUDES,normalise,samePrint,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
+import {PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,type PrintSettings,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,listPresets,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 
 export interface ExportSource{
@@ -31,6 +31,8 @@ export interface ExportSource{
   prune?:boolean;
   /** The days this copy was asked for (its range within the chosen dates) and those it draws (without the weekdays the view hides). */
   days?:{asked:string[];shown:string[]};
+  /** Department week start (Monday 0 … Sunday 6) for week-aware horizontal day-column splitting. */
+  weekStart?:number;
   /** Each group (People × Days, drawn with `groups`): who is in each group over the whole range, and blocking leave by
    *  person and day (absent: this role cannot read leave). */
   group?:ExportGroups;away?:Map<string,Set<string>>;
@@ -45,6 +47,10 @@ export interface ExportHost{
   weekdays?:number[]|null;days:[string,string];
   /** Whether a rota is in view (Range › This rota). */
   rota:boolean;
+  /** Department readability floor for Fit on one page (defaults to PRINT_MIN_SCALE_DEFAULT). */
+  minScale?:number;
+  /** Department week start (Monday 0 … Sunday 6) for week-aware horizontal day-column splitting. */
+  weekStart?:number;
   /** Draws the view and range asked for behind the dialog, one chunk per week or month when pages break so, and
    *  returns a copy of each (the view on screen as it is, when nothing else is asked); `restore` puts the Schedule back.
    *  `from` and `to` (Choose dates) draw exactly those days, each chunk clipped to them. */
@@ -330,26 +336,84 @@ function pageCopy(m:Measured,p:Plan,last:boolean,repeat:boolean):HTMLElement{
   if(p.postOnly)c.remove();
   return copy;
 }
-/** The zoom a page's content is drawn at, and the width it is laid out at before zooming. */
-function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number){
-  if(s.scale==='custom')return s.scale_percent!/100;
+/** Cooperative ~16 ms frame budget for off-screen layout, pagination and PNG rasterization. */
+export const FRAME_BUDGET_MS=16;
+/** Yield once to the browser event loop (setTimeout(0) stays responsive in background tabs where rAF pauses). */
+export const nextTick=():Promise<void>=>new Promise(resolve=>setTimeout(resolve,0));
+/** Time-slicer that yields whenever elapsed work reaches `budgetMs` and checks `stop()` before and after each yield. */
+export function timeSlicer(budgetMs=FRAME_BUDGET_MS,stop:()=>boolean=()=>false):()=>Promise<boolean>{
+  let since=typeof performance!=='undefined'?performance.now():Date.now();
+  const now=()=>typeof performance!=='undefined'?performance.now():Date.now();
+  return async()=>{
+    if(stop())return false;
+    if(now()-since>=budgetMs){
+      await nextTick();
+      since=now();
+      if(stop())return false;
+    }
+    return true;
+  };
+}
+/** Valid department readability floor for Fit on one page (falls back to the contract default when unset or invalid). */
+export function floorOf(minScale?:number|null):number{
+  const v=Number(minScale);
+  return typeof minScale==='number'&&Number.isFinite(v)&&v>=PRINT_MIN_SCALE_LIMITS.minimum&&v<=PRINT_MIN_SCALE_LIMITS.maximum?v:PRINT_MIN_SCALE_DEFAULT;
+}
+const weekKey=(d:string,weekStart:number)=>{const t=Date.parse(d+'T12:00:00Z'),dow=(new Date(t).getUTCDay()+6)%7;return iso(t-((dow-weekStart+7)%7)*864e5);};
+/** Split ordered ISO day strings into week-aware horizontal column groups fitting `capacity` columns per page:
+ *  packs whole calendar weeks (respecting `weekStart`, Monday 0 … Sunday 6) up to `capacity`; when a single week
+ *  exceeds `capacity`, splits that week into the fewest equal column parts rather than cutting mid-week arbitrarily. */
+export function dayRanges(days:readonly string[],capacity:number,weekStart=0):string[][]{
+  if(!days.length)return [];
+  const cap=Math.max(1,Math.floor(capacity)),ws=((Math.floor(weekStart)%7)+7)%7;
+  if(days.length<=cap)return [[...days]];
+  const weeks:string[][]=[];
+  let curKey='';
+  for(const d of days){
+    const key=weekKey(d,ws);
+    if(!weeks.length||key!==curKey){weeks.push([d]);curKey=key;}
+    else weeks.at(-1)!.push(d);
+  }
+  const out:string[][]=[];
+  let bucket:string[]=[];
+  for(const wk of weeks){
+    if(wk.length<=cap){
+      if(bucket.length&&bucket.length+wk.length<=cap)bucket.push(...wk);
+      else{if(bucket.length)out.push(bucket);bucket=[...wk];}
+    }else{
+      if(bucket.length){out.push(bucket);bucket=[];}
+      const parts=Math.ceil(wk.length/cap),base=Math.floor(wk.length/parts),rem=wk.length%parts;
+      let at=0;
+      for(let p=0;p<parts;p++){const size=base+(p<rem?1:0);out.push(wk.slice(at,at+size));at+=size;}
+    }
+  }
+  if(bucket.length)out.push(bucket);
+  return out;
+}
+/** The zoom a page's content is drawn at, enforcing the readability floor in Fit on one page mode. */
+function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number):{zoom:number;hitFloor:boolean}{
+  if(s.scale==='custom')return {zoom:s.scale_percent!/100,hitFloor:false};
   const t=TEXT[s.text_size];
-  if(s.scale==='actual')return t;
+  if(s.scale==='actual')return {zoom:t,hitFloor:false};
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
   // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
   const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
   const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
-  const z=fitW(t);
-  if(s.scale!=='fit_page')return z;
+  const start=s.scale==='fit_page'?Math.max(t,floor):t;
+  const z=fitW(start);
+  if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
   const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
-  return h<z?fitW(h):h;
+  const raw=h<z?fitW(h):h;
+  if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
+  return {zoom:Math.max(floor,raw),hitFloor:false};
 }
-/** Summary notes for pages wider or taller than the paper: never advises Fit width when a fit mode is active. */
-export function exportNotes(s:Pick<Print,'scale'|'orientation'>,clipped:boolean,tall:number):string{
+/** Summary notes for pages wider or taller than the paper, or split by the readability floor. */
+export function exportNotes(s:Pick<Print,'scale'|'orientation'>&{paper?:Paper},clipped:boolean,tall:number,floorPages=0):string{
   const wide=!clipped?'':s.scale==='fit_width'||s.scale==='fit_page'
     ?(s.orientation==='portrait'?' · wider than the page: choose Landscape or wider paper':' · wider than the page: choose wider paper')
     :' · wider than the page: choose Fit width';
-  return wide+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
+  const floor=floorPages>1?` · Doesn't fit on one page at a readable size: ${floorPages} pages${s.paper&&s.paper!=='a3'?' · Try A3 paper.':''}`:'';
+  return wide+floor+(tall?` · ${tall} ${tall===1?'row is':'rows are'} taller than a page and continue on the next`:'');
 }
 /** The zoom, from `z` down, whose drawn height fits `room`: each try measures the height drawn at that zoom and shrinks by
  *  the overflow. A few tries settle it; anything still over goes on to a next page (the summary counts it). */
@@ -358,67 +422,220 @@ export function fitZoom(z:number,room:number,drawn:(zoom:number)=>number,tries=4
   return z;
 }
 
-/** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
- *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
-export function pagesOf(sources:ExportSource[],s:Print):{doc:HTMLElement;count:number;clipped:boolean;tall:number}{
-  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
-  const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k);
-  const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
-  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
-  const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[];let clipped=false,tall=0;
+export interface PagesOptions{
+  minScale?:number|null;
+  weekStart?:number;
+  stop?:()=>boolean;
+}
+export interface PagesResult{
+  doc:HTMLElement;
+  count:number;
+  clipped:boolean;
+  tall:number;
+  floorLimited:boolean;
+  owners:number[];
+}
+interface PreparedSlice{
+  src:ExportSource;
+  owner:number;
+  copy:HTMLElement;
+  legends:HTMLElement[];
+  dropDutyTypes:boolean;
+  period:string;
+  subtitle:string|null;
+}
+/** Slice a cleaned People × Days or legacy Week DOM grid down to the day columns at `keep` indices (preserving caller snapshots). */
+function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet<number>):HTMLElement{
+  const clone=base.cloneNode(true) as HTMLElement;
+  const grid=clone.querySelector<HTMLElement>(kind==='people'?'.people-grid:not(.tl-grid)':'.wk-grid:not(.mo)');
+  if(!grid)return clone;
+  grid.style.setProperty('--days',String(keep.size));
+  if(kind==='week-dom'){
+    grid.classList.toggle('long',keep.size>7);
+    const head=grid.querySelector(':scope>.wk-head');
+    head?.querySelectorAll(':scope>.wk-day').forEach((n,i)=>{if(!keep.has(i))n.remove();});
+    grid.querySelectorAll(':scope>.wk-row:not(.wk-head)').forEach(r=>{
+      r.querySelectorAll(':scope>.wk-cell').forEach((n,i)=>{if(!keep.has(i))n.remove();});
+    });
+  }else{
+    const head=grid.querySelector(':scope>.pg-head');
+    head?.querySelectorAll(':scope>.pg-day').forEach((n,i)=>{if(!keep.has(i))n.remove();});
+    grid.querySelectorAll(':scope>.pg-row:not(.pg-head):not(.pg-group)').forEach(r=>{
+      r.querySelectorAll(':scope>.pg-cell').forEach((n,i)=>{if(!keep.has(i))n.remove();});
+    });
+  }
+  return clone;
+}
+/** Detect a day-column schedule and expand it into week-aware horizontal slices when it exceeds `box.width` at `zTest`. */
+function prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,floor:number,defaultWeekStart:number):PreparedSlice[]{
+  const incKey=s.include.includes('key');
+  let copy:HTMLElement,legends:HTMLElement[],dropDutyTypes=false;
+  if(src.data){
+    const built=renderSchedulePrint(src.data);
+    copy=built.root;
+    legends=incKey?[built.legend]:[];
+    dropDutyTypes=built.dropDutyTypes;
+  }else{
+    copy=cleanCopy(src.view,s,!!src.prune);
+    legends=[...copy.querySelectorAll<HTMLElement>('.view-legend')];
+    legends.forEach(n=>n.remove());
+  }
+  const single:PreparedSlice={src,owner,copy,legends,dropDutyTypes,period:src.period,subtitle:null};
+  if(s.scale!=='fit_page'&&s.scale!=='custom')return [single];
+  const zTest=s.scale==='fit_page'?floor:s.scale_percent!/100;
+  let kind:'data'|'people'|'week-dom'|null=null,days:string[]=[];
+  if(src.data&&src.data.mode==='week'&&src.data.days.length>1){
+    kind='data';days=src.data.days;
+  }else if(!src.data){
+    const pg=copy.querySelector<HTMLElement>('.people-grid:not(.tl-grid)');
+    const pgDays=pg?[...pg.querySelectorAll(':scope>.pg-head>.pg-day')]:[];
+    if(pg&&pgDays.length>1){
+      const row=pg.querySelector(':scope>.pg-row.person-group,:scope>.pg-row.pg-open-row');
+      const cellDays=row?[...row.querySelectorAll<HTMLElement>(':scope>.pg-cell')].map(c=>c.dataset.day||''):[];
+      days=cellDays.length===pgDays.length&&cellDays.every(Boolean)?cellDays:(src.days?.shown?.length===pgDays.length?src.days.shown:[]);
+      if(days.length===pgDays.length)kind='people';
+    }else{
+      const wk=copy.querySelector<HTMLElement>('.wk-grid:not(.mo)');
+      const wkDays=wk?[...wk.querySelectorAll(':scope>.wk-head>.wk-day')]:[];
+      if(wk&&wkDays.length>1&&src.days?.shown?.length===wkDays.length){
+        kind='week-dom';days=src.days.shown;
+      }
+    }
+  }
+  if(!kind||days.length<2)return [single];
+  const probe=measure(copy.cloneNode(true) as HTMLElement,box.width/zTest,host,zTest).copy;
+  if(probe.scrollWidth*zTest<=box.width+1)return [single];
+  let fixedW=0,maxColW=0;
+  if(kind==='people'){
+    const head=probe.querySelector('.people-grid:not(.tl-grid)>.pg-head');
+    if(head){
+      const kids=[...head.children];
+      fixedW=kids.filter(c=>!c.matches('.pg-day')).reduce((a,c)=>a+c.getBoundingClientRect().width,0);
+      maxColW=Math.max(1,...kids.filter(c=>c.matches('.pg-day')).map(c=>c.getBoundingClientRect().width));
+    }
+  }else{
+    const head=probe.querySelector('.wk-grid:not(.mo)>.wk-head');
+    if(head){
+      const corner=head.querySelector(':scope>.wk-corner');
+      fixedW=corner?corner.getBoundingClientRect().width:0;
+      maxColW=Math.max(1,...[...head.querySelectorAll(':scope>.wk-day')].map(c=>c.getBoundingClientRect().width));
+    }
+  }
+  if(maxColW<=0)return [single];
+  const cap=Math.min(days.length-1,Math.max(1,Math.floor((box.width-fixedW)/maxColW)));
+  const ws=src.data?.week_start??src.weekStart??defaultWeekStart;
+  const ranges=dayRanges(days,cap,ws);
+  if(ranges.length<=1)return [single];
+  const indexByDay=new Map(days.map((d,i)=>[d,i]));
+  return ranges.map((subDays,idx)=>{
+    const period=datesLabel(subDays[0],subDays.at(-1)!);
+    const subtitle=`${period} · Part ${idx+1} of ${ranges.length}`;
+    if(kind==='data'){
+      const built=renderSchedulePrint({...src.data!,days:subDays});
+      return {src,owner,copy:built.root,legends:incKey?[built.legend]:[],dropDutyTypes:built.dropDutyTypes,period,subtitle};
+    }
+    const keep=new Set(subDays.map(d=>indexByDay.get(d)!).filter(i=>i!==undefined));
+    return {src,owner,copy:sliceDayGrid(copy,kind,keep),legends,dropDutyTypes,period,subtitle};
+  });
+}
+
+function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
+  sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):{clipped:boolean;tall:number;floorLimited:boolean}{
+  const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
+  const inc=(k:Print['include'][number])=>s.include.includes(k);
   const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum=''):{foot:HTMLElement;right:HTMLElement}=>{
     const right=el('div',{class:'export-foot-right'},meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
+  const isSplit=!!subtitle;
+  const head=isSplit||inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
+    el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
+      el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
+      inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':src.status):''),
+    isSplit?el('div',{class:'export-subtitle'},subtitle):'',
+    inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
+  const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
+  const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
+  const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
+  const sampleMeta=[inc('title')?`${src.title} · ${period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+  const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
+  host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
+  const page0=host.firstElementChild as HTMLElement,footH=page0.querySelector('footer')!.getBoundingClientRect().height+6;
+  const headH=head?head.getBoundingClientRect().height+10:0,signH=sign?sign.getBoundingClientRect().height+16:0;
+  const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
+  const {zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor);
+  // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
+  const m=measure(copy,box.width/z,host,z,rows);
+  const clipped=m.copy.scrollWidth*z>box.width+1;
+  const tall=m.heights.filter(h=>h>rows).length;  // a row taller than a page continues on the next sheet
+  const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
+    // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
+    i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
+  plans.forEach((p,i)=>{
+    const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
+    body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
+    const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
+    const meta=[i>0&&inc('title')?`${src.title} · ${period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+    const {foot:footer,right}=makeFooter(keyEl,meta);
+    const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
+    sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
+  });
+  const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
+  return {clipped,tall,floorLimited};
+}
+
+/** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
+ *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
+export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
+  const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
+  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
+  let clipped=false,tall=0,floorLimited=false;
   try{
-    for(const src of sources){
-      const head=inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
-        el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
-          el('span',{},[inc('title')?src.department:'',inc('period')?src.period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
-          inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':src.status):''),
-        inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
-      const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
-      let copy:HTMLElement,legends:HTMLElement[],dropDutyTypes=false;
-      if(src.data){
-        const built=renderSchedulePrint(src.data);
-        copy=built.root;
-        legends=inc('key')?[built.legend]:[];
-        dropDutyTypes=built.dropDutyTypes;
-      }else{
-        copy=cleanCopy(src.view,s,!!src.prune);
-        legends=[...copy.querySelectorAll<HTMLElement>('.view-legend')];
-        legends.forEach(n=>n.remove());
+    sources.forEach((src,owner)=>{
+      const slices=prepareSlices(src,owner,s,box,host,floor,ws);
+      for(const slice of slices){
+        const r=layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners);
+        if(r.clipped)clipped=true;
+        tall+=r.tall;
+        if(r.floorLimited)floorLimited=true;
       }
-      const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
-      // Measure the combined footer baseline (compact wrapping key on the left + printed-by + Page N of M on the right).
-      const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
-      const sampleMeta=[inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
-      const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
-      host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
-      const page0=host.firstElementChild as HTMLElement,footH=page0.querySelector('footer')!.getBoundingClientRect().height+6;
-      const headH=head?head.getBoundingClientRect().height+10:0,signH=sign?sign.getBoundingClientRect().height+16:0;
-      const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
-      const z=zoomOf(copy,s,box,host,rows-headH);
-      // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
-      const m=measure(copy,box.width/z,host,z,rows);
-      if(m.copy.scrollWidth*z>box.width+1)clipped=true;
-      tall+=m.heights.filter(h=>h>rows).length;  // a row taller than a page continues on the next sheet
-      const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
-        // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
-        i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
-      plans.forEach((p,i)=>{
-        const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
-        body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
-        const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
-        const meta=[i>0&&inc('title')?`${src.title} · ${src.period}`:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
-        const {foot:footer,right}=makeFooter(keyEl,meta);
-        const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
-        sheets.push({page,foot:footer,right});doc.append(page);
-      });
-    }
+    });
   }finally{host.remove();}
   sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
-  return {doc,count:sheets.length,clipped,tall};
+  return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
+}
+
+/** Cooperative async layout and pagination: yields in ~16 ms slices so Cancel/Escape and UI repaints remain responsive,
+ *  returning null immediately when `opts.stop()` signals cancellation. */
+export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOptions):Promise<PagesResult|null>{
+  const stop=opts?.stop||(()=>false);
+  if(stop())return null;
+  const step=timeSlicer(FRAME_BUDGET_MS,stop);
+  const box=pageBox(s),host=el('div',{class:'export-offscreen export-png','aria-hidden':'true'});document.body.append(host);
+  const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
+  const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
+  doc.style.setProperty('--pw',box.pw+'mm');doc.style.setProperty('--ph',box.ph+'mm');doc.style.setProperty('--pm',box.m+'mm');
+  const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
+  let clipped=false,tall=0,floorLimited=false;
+  try{
+    for(let owner=0;owner<sources.length;owner++){
+      if(!await step())return null;
+      const slices=prepareSlices(sources[owner],owner,s,box,host,floor,ws);
+      for(const slice of slices){
+        if(!await step())return null;
+        const r=layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners);
+        if(r.clipped)clipped=true;
+        tall+=r.tall;
+        if(r.floorLimited)floorLimited=true;
+      }
+    }
+  }finally{host.remove();}
+  if(stop())return null;
+  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
+  return {doc,count:sheets.length,clipped,tall,floorLimited,owners};
 }
 
 // ---- Output ----
@@ -452,8 +669,9 @@ export async function pagePng(doc:HTMLElement,index:number,dpi:number,stop:()=>b
       if(stop())return null;
       // The page's margin is paper white: a transparent corner means the browser drew nothing.
       if(sheet.getContext('2d')?.getImageData(1,1,1,1).data[3]!==255)throw new Error(TOO_LARGE);
-      return await new Promise<Blob>((ok,no)=>{try{sheet.toBlob(b=>b?ok(b):no(new Error(TOO_LARGE)),'image/png');}
+      const blob=await new Promise<Blob>((ok,no)=>{try{sheet.toBlob(b=>b?ok(b):no(new Error(TOO_LARGE)),'image/png');}
         catch{no(new Error('This browser does not allow saving the image. Save a PDF instead.'));}});
+      return stop()?null:blob;
     }finally{sheet.width=sheet.height=0;}
   }finally{host.remove();}
 }
@@ -741,11 +959,11 @@ export function exportDialog(host:ExportHost){
     // One menu for presets, defaults included (savedViewItems: set as my / department default, follow the department's).
     const presetItems=(closeMenu:()=>void):HTMLElement[]=>paged?builtinViewItems(builtIns.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)})),closeMenu):savedViewItems<TableViewDefinition>({key:PRINT_KEY,noun:'print settings',thing:'preset',saved:presets,
       activeId:presetId.startsWith('builtin:')?'':presetId,close:closeMenu,shareable:host.canShare,
-      current:()=>({schema_version:1,print:s}),dirty:d=>!samePrint(d.print||{},s),
+      current:()=>({schema_version:1,print:s}),dirty:d=>!samePreset(d.print||{},s),
       apply:v=>{if(v)use(v.id,normalise(v.definition.print));},done:(next,id)=>{presets=next as View[];if(id)presetId=id;else if(!presets.some(v=>v.id===presetId))presetId=BUILT_INS[0].id;if(saving)pendingPresets=true;else sync();},
       builtins:BUILT_INS.map(b=>({label:b.name,on:presetId===b.id,apply:()=>use(b.id,b.print)}))});
-    // A preset is how pages look: several views chosen stay chosen (one follows the preset's).
-    const use=(id:string,print:Print)=>{if(closed||saving)return;applyDefault=false;presetId=id;s={...print};if(s.groups)keptGroups=s.groups;if(views.length<2)views=[s.view_id];refresh();build();void draw();};
+    // A preset is how pages look: What (views/view_id), Range (range/dates) and Format (format/groups) are preserved.
+    const use=(id:string,print:Print)=>{if(closed||saving)return;applyDefault=false;presetId=id;s=paged?{...print,view_id:s.view_id,range:s.range,format:s.format}:applyPreset(s,print);refresh();build();void draw();};
     // shortcut: fetchViews (cached per session, cleared by any saved-view change) only fills the shared menu's default
     // choices, beside listPresets' fresh read; one read once table_view.ts can return a list's defaults with its views.
     // Reads answer in any order: only the latest one started is applied, so an older list never replaces a newer one.
@@ -856,15 +1074,16 @@ export function exportDialog(host:ExportHost){
     }
     /** The preset button (name, and "changed" when the settings differ from it), the action and the summary. */
     function sync(){
-      const changed=!samePrint(presetPrint(),s)||presetPrint().format!==s.format;
+      const changed=paged?!samePrint(presetPrint(),s)||presetPrint().format!==s.format:!samePreset(presetPrint(),s);
       presetButton.replaceChildren(el('span',{class:'truncate'},presetName()),changed?el('span',{class:'badge'},'Changed'):'');
       presetButton.setAttribute('aria-label',`Preset: ${presetName()}${changed?', changed':''}`);
       const many=sets.length>1,short=phoneQuery.matches,each=grouped();
-      go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='text'?'Save TXT':'Save CSV';
+      if(!saving)go.lastChild!.textContent=each?(failed?'Save again':'Save images'):s.format==='print'?'Print…':many?(short?'Save (.zip)':s.format==='png'?'Save images (.zip)':'Save CSV (.zip)'):s.format==='png'?'Save PNG':s.format==='text'?'Save TXT':'Save CSV';
       kept.last={id:presetId,print:s};
       // Several sets: every page of every set is saved (no Page to save); the sets, how they are made, the paper and pixels.
       // Each group: the group-and-page select above the preview takes Page to save's place.
       pageSlot.hidden=many||each;groupSlot.hidden=!each;able();
+      if(saving)return;
       if(each){const px=pagePixels(s,dpiOf(s)),n=groupIds().length+(s.groups!.everyone_else?1:0),combos=sets.length/Math.max(1,n);
         summary.textContent=failed||(sets.length>MAX_SETS?`At most ${MAX_SETS} sets in one download. Remove a group, a view or a date range.`:!n?'Add a group or choose Everyone else.':nobody?NOBODY
           :[combos>1?plural(sets.length,'set'):'Published schedule',plural(n,'group'),combos>1||groupPages===null?'':plural(groupPages,'page'),`${px.width} × ${px.height} px`,G!.leave?'':'without leave'].filter(Boolean).join(' · '));}
@@ -913,6 +1132,13 @@ export function exportDialog(host:ExportHost){
       hostQueue=next.then(()=>{},()=>{});
       return next;
     };
+    const layoutOpts=(stop:()=>boolean):PagesOptions=>({minScale:host.minScale,weekStart:host.weekStart,stop});
+    const showProgress=(current:number,total:number,extra='',clockEl?:HTMLElement)=>{
+      const words=`Making images · ${current} of ${Math.max(current,total)}${extra?' · '+extra:''}`;
+      const nodes:Node[]=[el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},words)];
+      if(clockEl)nodes.push(clockEl);
+      summary.replaceChildren(...nodes);
+    };
     async function draw(){
       if(closed||bundling)return;
       if(paged){const mine=++serial;ready=false;able();
@@ -921,25 +1147,30 @@ export function exportDialog(host:ExportHost){
             // Fitted to one page's width: on a phone the pages sit side by side and scroll sideways.
             const first=out.doc.querySelector<HTMLElement>('.export-page');out.doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/(first||out.doc).offsetWidth)));}
           else stage.replaceChildren(el('pre',{class:'export-csv'},out.text||''));
-          summary.textContent=out.summary;ready=true;able();
+          if(!saving)summary.textContent=out.summary;ready=true;able();
         // A read that failed is an error with Retry (DESIGN.md); the host's own refusal (too many rules) stays its words.
         }catch(error){if(mine===serial&&!closed){stage.replaceChildren(error instanceof ApiError?readFailed('the rules',error,()=>void draw()):el('p',{class:'muted export-wait'},(error as Error).message));able();}}
         return;}
       const i=at,x=sets[i],table=s.format==='csv',mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
-      const want=wantOf(x,s);
+      const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;
       if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       try{
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
           const next=await hostDraw({view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined},()=>!bundling&&mine===serial);
-          if(!next||!next.length||closed||bundling||mine!==serial)return;sources=next;drawn=want;
+          if(!next||!next.length||stale())return;sources=next;drawn=want;
           if(info[i]?.state==='failed'){info[i]={...info[i],state:undefined,error:''};paintSets();}
         }
         if(x.group!==undefined){
-          // Every group of this view and dates, paged (the summary counts every page); the preview shows one page.
+          // Every group of this view and dates, paged cooperatively (the summary counts every page); the preview shows one page.
           drawnGroups=sources[0]?.group;const ids=groupIds(),days=daysIn(sources);groupDocs=new Map();let total=0;
-          sets.forEach((y,j)=>{if(wantOf(y,s)!==want)return;const got=groupSources(sources,y.group!,y.group_name!,ids),r=got?pagesOf(got,s):null;
-            if(r?.count)groupDocs.set(j,r.doc);total+=r?.count||0;info[j]={...info[j],images:r?.count||0,days};});
+          for(let j=0;j<sets.length;j++){
+            const y=sets[j];if(wantOf(y,s)!==want)continue;
+            const got=groupSources(sources,y.group!,y.group_name!,ids);
+            const r=got?await pagesOfAsync(got,s,layoutOpts(stale)):null;
+            if(stale())return;
+            if(r?.count)groupDocs.set(j,r.doc);total+=r?.count||0;info[j]={...info[j],images:r?.count||0,days};
+          }
           groupPages=total;nobody=!total&&sets.every(y=>wantOf(y,s)===want);
           if(!groupDocs.has(at))groupPage1=1;pickGroupPage();showGroupPage();paintSets();paintGroups();ready=true;sync();return;
         }
@@ -947,14 +1178,16 @@ export function exportDialog(host:ExportHost){
           const csv=csvOf(sources[0].view);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`:'';
+          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
-        const {doc,count:n,clipped,tall}=pagesOf(sources,s);
+        const laid=await pagesOfAsync(sources,s,layoutOpts(stale));
+        if(!laid||stale())return;
+        const {doc,count:n,clipped,tall,floorLimited}=laid;
         show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
-        notes=exportNotes(s,clipped,tall);
+        notes=exportNotes(s,clipped,tall,floorLimited?n:0);
         if(n!==pages){pages=n;pickPage();}
-        summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
+        if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
         ready=true;able();
       }catch(error){if(mine===serial&&!closed&&!bundling){stage.replaceChildren(el('p',{class:'muted export-wait'},(error as Error).message));ready=false;able();
         info[i]={...info[i],state:'failed',error:(error as Error).message};paintSets();}}
@@ -967,8 +1200,10 @@ export function exportDialog(host:ExportHost){
       const print={...s},runSets=sets.map(x=>({...x})),n=runSets.length,short=phoneQuery.matches,table=print.format==='csv',chunk=!table&&(print.page_break==='week'||print.page_break==='month')?print.page_break:null;
       const items:BundleItem[]=[],files:{name:string;data:Uint8Array}[]=[],all:ExportSource[]=[];let i=0,department='';
       const each=grouped(),ids=groupIds(),skipped:string[]=[];let last='',raw:ExportSource[]=[];
-      // Each group: one working line, "Saving page i of n · group", and the time so far (no estimate; the clock is not read out).
-      const line=el('span',{}),clock=el('span',{'aria-hidden':'true'}),t0=Date.now();
+      const knownCounts:(number|undefined)[]=runSets.map((_,k)=>info[k]?.images);
+      const totalImages=()=>Math.max(files.length+1,knownCounts.reduce<number>((a,c)=>a+(c??1),0));
+      // One cancellable progress line ("Making images · i of N"), with elapsed clock for Each group.
+      const clock=el('span',{'aria-hidden':'true'}),t0=Date.now();
       const tick=()=>{const sec=Math.floor((Date.now()-t0)/1000);clock.textContent=` · ${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`;};
       const timer=each?setInterval(tick,1000):0;
       // Settings are disabled while saving (the disabled tokens); the same controls come back after.
@@ -976,46 +1211,56 @@ export function exportDialog(host:ExportHost){
       const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
         ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
       serial++;bundling=true;failed='';host.keep?.(print);for(const c of locked)c.disabled=true;info=runSets.map((_,k)=>({...info[k],state:'waiting' as const}));
-      const say=(images:number,page='')=>{
-        if(each){go.lastChild!.textContent='Save images';const words=`${page||'Saving'} · ${runSets[i]?.group_name||''}`;
-          if(line.textContent!==words)line.textContent=words;tick();if(!summary.contains(line))summary.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),line,clock);return;}
+      const say=(current:number)=>{
+        if(print.format==='png'){
+          go.lastChild!.textContent=each?'Save images':'Saving…';
+          if(each)tick();
+          showProgress(current,totalImages(),each?runSets[i]?.group_name||'':'',each?clock:undefined);
+          return;
+        }
         go.lastChild!.textContent=short?'Saving…':`Saving set ${i+1} of ${n}…`;
-        summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n} · ${plural(images,'image')} so far`;};
-      paintSets();say(0);
+        summary.textContent=short?`Set ${i+1} of ${n}`:`Saving set ${i+1} of ${n}`;};
+      paintSets();say(1);
       try{
         // Wait for any in-flight preview draw on the host to settle before starting bundle draws.
         await hostQueue;
         if(closed)return;
         for(;i<n;i++){
-          const x=runSets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length);
+          const x=runSets[i];at=i;info[i]={...info[i],state:'drawing',page:''};paintSets();say(files.length+1);
           const want=wantOf(x,print);
           if(want!==last){const next=await hostDraw({view_id:x.view_id,range:print.range,from:x.from,to:x.to,chunk,table,groups:each},()=>!closed);if(!next||!next.length||closed)return;raw=next;last=want;}
           drawn='';department||=raw[0]?.department||'';let srcs=raw;
           if(each){const got=groupSources(raw,x.group!,x.group_name!,ids);
-            if(!got){skipped.push(x.group_name!);info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;}
+            if(!got){skipped.push(x.group_name!);knownCounts[i]=0;info[i]={...info[i],images:0,days:daysIn(raw),state:'ready',page:''};paintSets();continue;}srcs=got;}
           const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
           if(table){const csv=csvOf(srcs[0].view);if(!csv)throw new Error('Nothing to list for these days and filters.');
             items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
           else if(print.format==='print')all.push(...srcs);
           else{
-            // Pages are numbered across the set; each page's days are its own chunk's (pagesOf is called once per set).
-            const {doc,count}=pagesOf(srcs,print),owner=srcs.length>1?srcs.flatMap((z,k)=>Array(pagesOf([z],print).count).fill(k) as number[]):[];
+            // Pages are numbered across the set; each page's days are its own chunk's.
+            const laid=await pagesOfAsync(srcs,print,layoutOpts(()=>closed));if(!laid||closed)return;
+            const {doc,count,owners}=laid;
+            knownCounts[i]=count;
             show(doc.cloneNode(true) as HTMLElement);info[i]={...info[i],images:count};
-            for(let k=0;k<count;k++){info[i]={...info[i],page:`Page ${k+1} of ${count}`};paintSets();if(each)say(files.length,`Saving page ${k+1} of ${count}`);
+            for(let k=0;k<count;k++){info[i]={...info[i],page:`Page ${k+1} of ${count}`};paintSets();say(files.length+1);
+              await nextTick();if(closed)return;
               const png=await pagePng(doc,k,dpiOf(print),()=>closed);if(!png||closed)return;
-              const z=srcs[owner[k]??0],own=z.days||d;
+              const bytes=new Uint8Array(await png.arrayBuffer());if(closed)return;
+              const z=srcs[owners[k]??0],own=z.days||d;
               items.push({view:(each?z.department:z.title)||x.name,group:x.group_name||undefined,asked:own.asked,shown:own.shown,page:k+1,pages:count,draft:z.draft,ext:'png'});
-              files.push({name:'',data:new Uint8Array(await png.arrayBuffer())});if(closed)return;say(files.length);}
+              files.push({name:'',data:bytes});}
           }
           // A week or month whose days the view all hides is not drawn: its days stay in the contents, as not shown.
           if(x.from&&x.to&&items.length>start){const got=new Set(items.slice(start).flatMap(t=>t.asked)),miss=daysFrom(x.from,x.to).filter(t=>!got.has(t)),end=items.at(-1)!;
             if(miss.length)end.asked=[...end.asked,...miss].sort();}
           info[i]={...info[i],state:'ready',page:''};paintSets();
         }
-        if(print.format==='print'){printPdf(pagesOf(all,print).doc,print);close();return;}
+        if(closed)return;
+        if(print.format==='print'){const laid=await pagesOfAsync(all,print,layoutOpts(()=>closed));if(!laid||closed)return;printPdf(laid.doc,print);close();return;}
         // Every group empty in every range: nothing to save, said where Save is.
         if(each&&!files.length){failed=NOBODY;return;}
         const list=bundleFiles(items),enc=new TextEncoder();
+        if(closed)return;
         download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items));
         if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(done.text,done.tone);}
         else notify(`Saved ${plural(files.length,table?'file':'image')} (.zip)`,'success');
@@ -1043,21 +1288,41 @@ export function exportDialog(host:ExportHost){
           close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=`${src.title} ${src.period}${src.draft?' (draft, not published)':''}`;
-        if(print.format==='csv'){const csv=csvOf(src.view);if(csv)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
-        else{const {doc}=pagesOf(from,print);if(print.format==='print')printPdf(doc,print);
-          else if(page==='all'&&count>1){
+        if(print.format==='csv'){const csv=csvOf(src.view);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
+        else if(print.format==='print'){
+          const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
+          printPdf(laid.doc,print);
+        }else{
+          // Layout + PNG rendering tracked through one cancellable progress line ("Making images · i of N").
+          const estTotal=page==='all'&&count>1?count:1;
+          go.lastChild!.textContent='Saving…';
+          showProgress(1,estTotal);
+          const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
+          const {doc,count:total}=laid;
+          if(page==='all'&&total>1){
             // Every page, one at a time (only one picture is held while drawing), then one ZIP of them.
             const files:{name:string;data:Uint8Array}[]=[];
-            for(let i=0;i<count;i++){go.lastChild!.textContent=`Saving ${i+1} of ${count}…`;
-              const png=await pagePng(doc,i,dpiOf(print),()=>closed);if(!png||closed)return;
-              files.push({name:fileName(`${name} page ${String(i+1).padStart(String(count).length,'0')}.png`),data:new Uint8Array(await png.arrayBuffer())});if(closed)return;}
-            download(new Blob([zipStore(files)],{type:'application/zip'}),name+'.zip');}
-          else{const at=page==='all'?1:page;go.lastChild!.textContent='Saving…';const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
-            download(png,name+(count>1?` page ${at}`:'')+'.png');
+            for(let k=0;k<total;k++){
+              showProgress(k+1,total);
+              await nextTick();if(closed)return;
+              const png=await pagePng(doc,k,dpiOf(print),()=>closed);if(!png||closed)return;
+              const bytes=new Uint8Array(await png.arrayBuffer());if(closed)return;
+              files.push({name:fileName(`${name} page ${String(k+1).padStart(String(total).length,'0')}.png`),data:bytes});
+            }
+            if(closed)return;
+            download(new Blob([zipStore(files)],{type:'application/zip'}),name+'.zip');
+          }else{
+            const at=page==='all'?1:Math.min(page,total);
+            showProgress(1,1);
+            await nextTick();if(closed)return;
+            const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
+            download(png,name+(total>1?` page ${at}`:'')+'.png');
             // Several pages: the dialog stays for the next one.
-            if(count>1){notify(`Page ${at} of ${count} saved.`,'success');if(at===pick&&pick<pages){pick++;pickPage();}return;}}}
+            if(total>1){notify(`Page ${at} of ${total} saved.`,'success');if(at===pick&&pick<pages){pick++;pickPage();}return;}
+          }
+        }
         close();
-      }catch(error){notify((error as Error).message,'error',undefined,error);}
+      }catch(error){if(!closed)notify((error as Error).message,'error',undefined,error);}
       finally{saving=false;if(!closed){const syncMenu=pendingPresets;pendingPresets=false;able();sync();if(syncMenu)redrawMenu();}}
     };
     body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},

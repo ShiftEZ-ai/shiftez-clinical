@@ -115,7 +115,7 @@ import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS} from './generated.js';
+import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -2913,6 +2913,7 @@ function baselineSettingValue(field:string,value:unknown):Child{
       if(key.endsWith('_percent'))return `${value}%`;
       if(key==='scoring.wish_debt_cap')return `${value}×`;
     }
+    if(field==='display_settings.print_min_scale'&&typeof value==='number')return `${Math.round(value*100)}%`;
   }
   if(typeof value==='string'){
     if(field==='display_settings.names_default')return nameModeLabels[value as NameMode]??value;
@@ -4194,7 +4195,7 @@ function exportView(){
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
   const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
-  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days}});
+  const copy=():ExportSource=>({...scheduleExport!(),view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws});
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
   // redraw() sets drawFailure; TypeScript keeps the null assigned before the await, so it is read through its declared type.
@@ -4220,8 +4221,11 @@ function exportView(){
   // The saved view on screen keeps the print settings last used from it, when this person can change it.
   const onScreen=plannerMemo?.views.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
   const onScreenDays=asked();
+  const deptMinScale=(()=>{const d=me!.department as Row,v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
+    return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
   exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name,weekdays:v.definition.planner?.weekdays??null})),weekdays:viewDays.weekdays,
     days:[onScreenDays[0],onScreenDays.at(-1)!],rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
+    minScale:deptMinScale,weekStart:viewDays.week_start??ws,
     publishedSheet:printSheet,kept:onScreen?.definition.print,
     keep:own&&(print=>{const now=plannerMemo?.views.find(v=>v.id===own.id);
       if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
@@ -5973,6 +5977,11 @@ async function departmentSettingsPage(target:HTMLElement){
   about(sendTime.wrap,sendTime.input,'For announcements that start on a later day, in the scheduling timezone.');
   const reminderDays=field('Remind people who have not read after (days)','number',d.announcement_auto_reminder_days??'',{min:1,step:1,placeholder:'No automatic reminders'});
   const reminderGap=field('Hours between reminders','number',d.announcement_reminder_interval_hours??24,{required:true,min:1,step:1});
+  const minScaleNow=(()=>{const v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
+    return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
+  const minScalePctNow=Math.round(minScaleNow*100);
+  const printMinScale=field('Minimum print scale (%)','number',minScalePctNow,{required:true,min:Math.round(PRINT_MIN_SCALE_LIMITS.minimum*100),max:Math.round(PRINT_MIN_SCALE_LIMITS.maximum*100),step:1});
+  about(printMinScale.wrap,printMinScale.input,'Smallest readable size when Fit on one page shrinks a schedule. Schedules wider or taller than one page split across pages instead.');
   // The setting can raise the safety retirement minimum, which also applies at the default of one.
   const retireApprovals=field('Approvals to retire or restore a rule','number',d.policy_retire_approvals_required??1,{required:true,min:1,max:MAX_APPROVALS_REQUIRED,step:1});
   retireApprovals.input.setAttribute('aria-describedby','safety-retirement-minimum');
@@ -5980,7 +5989,7 @@ async function departmentSettingsPage(target:HTMLElement){
   // One form in tabs, the same layout as Auto-schedule & scoring (C-06): each tab a grid across the panel's width.
   const grid=(...children:Node[])=>el('div',{class:'form-grid'},...children);
   const panels:[string,string,HTMLElement][]=[
-    ['general','General',grid(departmentName.wrap,organisationName.wrap,timezone.wrap,weekStart.wrap,weekend.wrap,workCalendar.wrap,leave.wrap)],
+    ['general','General',grid(departmentName.wrap,organisationName.wrap,timezone.wrap,weekStart.wrap,weekend.wrap,workCalendar.wrap,leave.wrap,printMinScale.wrap)],
     ['swaps','Swaps',grid(swapKinds.wrap,openOffers.wrap,swapRoute.wrap,autoPrepare.wrap,autoPublish.wrap,swapWindow.wrap,swapCap.wrap)],
     ['announcements',TERMS.announcements,grid(sendTime.wrap,reminderDays.wrap,reminderGap.wrap)],
     ['governance','Governance',grid(retireApprovals.wrap)],
@@ -6001,6 +6010,7 @@ async function departmentSettingsPage(target:HTMLElement){
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
+      ...(Number(printMinScale.input.value)!==minScalePctNow?{print_min_scale:Math.round(Number(printMinScale.input.value))/100}:{}),
       // Sent only when changed: saving another setting keeps the deployment's limits rather than copying them here.
       ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},deptBase.id,orgBase.revision),accessUnread?null:access);}
     catch(e){if(!stale.refused(e))throw e;}},'Save settings');},'primary',{disabled:true,why:TERMS.nothingChanged});
