@@ -2580,6 +2580,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         return found
 
     compiled_score_complete = True
+    split_coverage = True
     if has_solution or (checkpoint_fixations is not None and not control.stopped):
         if has_solution and (not isinstance(hint, (list, tuple)) or len(hint) != score_variable_start):
             return {**result, 'status': 'translation_error', 'weighted_status': 'UNKNOWN',
@@ -2601,6 +2602,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 return {**result, 'status': 'translation_error', 'weighted_status': 'UNKNOWN',
                         'message': 'The saved solution no longer satisfies its prepared model.'}
             # Rebuilt assignment pairs can still seed repair or broader search after their fixations are released.
+        elif completion_status == cp_model.UNKNOWN and control.search_open():
+            # Use the remaining search budget on the full model. A coverage-only solve would
+            # need another completion after the bounded attempt to finish the saved assignments.
+            split_coverage = False
         else:
             return {**result, 'status': 'model_invalid' if completion_status == cp_model.MODEL_INVALID else
                     'unknown_time_limit' if feasibility_only else 'needs_more_time', 'weighted_status': 'UNKNOWN',
@@ -2895,7 +2900,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 control.fairness_loss = components['fairness'][0] if control.fairness_plateau and 'fairness' in components else None
                 search_model = model
                 # The joint witness must already satisfy the full model when projection starts its Stop grace.
-                if (components and names[tier] in {'coverage', 'desired_coverage'}
+                if (split_coverage and components and names[tier] in {'coverage', 'desired_coverage'}
                         and '_group_witness_population' not in snapshot):
                     # Only total, derived score arithmetic is omitted; every hard constraint remains in this clone.
                     control.check()

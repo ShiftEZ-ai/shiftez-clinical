@@ -866,6 +866,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .issue-text small{font-size:12px;color:var(--muted)}
 .issue-text .issue-since{align-self:flex-start}
 .popover .menu-list{max-height:min(420px,60vh);overflow:auto}
+.dt-saved-menu{scrollbar-gutter:stable;overflow-anchor:none}
 /* Schedule tools: the whole menu uses the room below its button (the popover scrolls only when that is too short) */
 .popover .menu-list.sched-tools{max-height:none;overflow:visible}
 /* The draft switcher: wide enough that every rota's dates and status show whole (DESIGN: dates are never cut) */
@@ -5674,7 +5675,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .sheet-grid td.cell.is-changed::after{content:'';position:absolute;top:0;left:0;border-style:solid;border-width:8px 8px 0 0;border-color:var(--ok) transparent transparent transparent}
 .sheet-grid tr.row-staged>td{background:var(--warn-soft)}
 .sheet-grid .fill-handle{position:absolute;right:-4px;bottom:-4px;width:9px;height:9px;background:var(--accent);border:1px solid var(--surface);cursor:crosshair;z-index:1}
-.stage-bar{position:sticky;bottom:0;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
+.stage-bar{position:sticky;bottom:var(--status-footer-height,0px);z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft);color:var(--warn-text);font-size:13px}
 .stage-bar[hidden]{display:none}
 .sheet .dt-more-row{padding:6px 4px}
 .sheet-paste-lines td{vertical-align:middle}
@@ -5877,6 +5878,8 @@ input[type=search]::-webkit-search-cancel-button:hover{background:var(--ink)}
 .brand-logos figcaption{font-size:12px;color:var(--ink-2)}
 .brand-preview{display:flex;flex-wrap:wrap;gap:8px}
 .brand-preview-tile{display:grid;place-items:center;padding:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--print-bg)}
+.brand-preview-emblem .brand-preview-tile{min-height:62px}
+.brand-preview-wordmark .brand-preview-tile{min-height:86px}
 .brand-preview-tile.dark{background:var(--preview-dark);border-color:var(--preview-dark)}
 .brand-preview img{display:block;width:auto;height:auto;max-width:220px;max-height:64px;object-fit:contain}
 .brand-preview-emblem img{max-height:40px}

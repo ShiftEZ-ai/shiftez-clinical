@@ -1149,11 +1149,11 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
     recover_saved = worker.recover_saved_checkpoint
     checkpoints, terminal = [], []
 
-    def recover_before_write(db_job, terminal_result):
+    def recover_before_write(db_job, terminal_result, **kwargs):
         from sqlalchemy.orm import object_session
 
         assert 'rota_write' not in object_session(db_job).connection().info
-        return recover_saved(db_job, terminal_result)
+        return recover_saved(db_job, terminal_result, **kwargs)
 
     def capture_write(db, claim, state, **kwargs):
         alive = checkpoint_job(db, claim, state, **kwargs)
@@ -1295,7 +1295,9 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         assert h.process_jobs(solver_workers=1)
     assert checkpoints and terminal[0]['status'] == error_status
     failed = ending == 'exception'
-    for view in generation_views(h, workspace['id'], job_id):
+    receipt = terminal[-1]
+    views = generation_views(h, workspace['id'], job_id)
+    for view in views:
         assert view['status'] == ('failed' if failed else 'succeeded')
         assert view['outcome'] == ('partial' if recovered and not failed else 'failed')
         if failed:
@@ -1303,6 +1305,11 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         assert view['solver_status'] == view['result']['solver_status'] == terminal[0]['solver_status'] == 'UNKNOWN'
         assert view['result']['status'] == expected and 'checkpoint_assignments' not in view['result']
         assert view['result']['search_stop']['reason'] == 'failed'
+        assert view['result']['search_stop']['detail'] == receipt['search_stop']['detail']
+    if recovered:
+        detail, full, _, _ = views
+        for view in (detail, full):
+            assert receipt['message'] in view['result']['warnings']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert '_checkpoint_recovery' not in row.result
@@ -1316,6 +1323,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         assert bool(row.resume_checkpoint) is (recovered and not failed)
         if recovered:
             assert row.result['validation']['valid'] and row.result['additions'] == checkpoints[0]['result']['additions']
+            assert row.result['warnings'] == [receipt['message']]
         else:
             assert row.result['additions'] == row.result['removals'] == []
     if failed:
@@ -1586,6 +1594,52 @@ def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatc
         row = db.get(m.Job, job_id)
         assert row.result == {'status': 'needs_more_time'}
         assert row.resume_state is None and row.resume_checkpoint is None
+
+
+@pytest.mark.parametrize('checkpoint_kind', ['confirmed', 'provisional', 'unexpired'])
+def test_finish_recovers_only_confirmed_timeout_checkpoint_when_resume_expires(budget_h, checkpoint_kind):
+    h = budget_h
+    duty_type = h.configure('assignment_types', {'name': 'Checkpoint duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    workspace = h.shift(h.workspace(), typ=duty_type, people=[])['workspace']
+    job_id = h.command('coordinator', 'job.create', {
+        'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': {'shortlist_width': 0},
+    }, revision=workspace['revision'])['job']['id']
+    engine = h.app.state.engine
+    claim = retry_write(engine, worker.claim_job)
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    # A full solve writes a confirmed witness. Simulate a later attempt to finish
+    # search that runs out of time before it can return a validated candidate.
+    state = native_checkpoint(claim['input'])
+    assert state['provisional'] is False and state['result']['additions']
+    if checkpoint_kind == 'provisional':
+        state = {**state, 'provisional': True}
+        state.pop('confirmed', None)
+    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
+    expired = checkpoint_kind != 'unexpired'
+    if expired:
+        with transaction(engine, write=True) as db:
+            db.get(m.Job, job_id).created_at -= timedelta(days=h.settings.generation_resume_days + 1)
+    assert worker.prune_generation_state(engine, settings=h.settings) == 0
+
+    terminal = {'status': 'needs_more_time', 'stop_reason': 'time_limit', 'solver_status': 'UNKNOWN',
+                'additions': [], 'removals': []}
+    claim['_generation_finish'] = worker.prepare_generation_finish(engine, claim, terminal, None,
+                                                                    progress=None, error_detail=None)
+    assert claim['_generation_finish'] is not None
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, terminal, None))
+
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.result['solver_status'] == terminal['solver_status']
+        if checkpoint_kind == 'confirmed':
+            assert row.result['status'] == 'candidate_feasible'
+            assert row.result['validation']['valid'] and row.result['additions'] == state['result']['additions']
+            assert not row.result['optimality_proven'] and row.result['score_completed'] is False
+        else:
+            assert row.result['status'] == 'needs_more_time' and row.result['additions'] == []
+        assert bool(row.resume_state) is bool(row.resume_checkpoint) is (not expired)
+        assert bool(row.result.get('resume_available')) is (not expired)
 
 
 def test_crash_after_final_checkpoint_preserves_proposal_across_ttl_and_input_invalidation(h):
