@@ -1105,3 +1105,30 @@ def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_serve
     finally:
         fail_second[0] = False
         context.close()
+
+
+def test_fit_width_never_falsely_warns_on_wide_people_export(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'schedule/people/2026-10-04?edit=none'); settled(page)
+        dialog, preview = open_export(page)
+        # Full month in People × Days is >2,000 px wide at zoom=1 and must scale down sharply under Fit width.
+        dialog.get_by_label('Range', exact=True).select_option('month')
+        expect(preview.locator('.export-page').first).to_be_visible()
+        status = dialog.get_by_role('status')
+        for scale in ('fit_width', 'fit_page'):
+            dialog.get_by_label('Scale', exact=True).select_option(scale)
+            for orientation in ('landscape', 'portrait'):
+                dialog.get_by_label('Orientation', exact=True).select_option(orientation)
+                expect(status).to_contain_text(f'A4 {orientation}')
+                expect(status).not_to_contain_text('choose Fit width')
+                expect(status).not_to_contain_text('wider than the page')
+        # Actual size on A4 portrait genuinely overflows and rightly advises Fit width; returning to Fit width clears it.
+        dialog.get_by_label('Scale', exact=True).select_option('actual')
+        expect(status).to_contain_text('wider than the page: choose Fit width')
+        dialog.get_by_label('Scale', exact=True).select_option('fit_width')
+        expect(status).not_to_contain_text('wider than the page')
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+    finally:
+        context.close()

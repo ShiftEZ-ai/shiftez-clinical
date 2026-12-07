@@ -21,6 +21,8 @@ SAFETY_RULES = {
     'min_rest': {'hours': 12},
     'forbidden_transition': {'from_type_ids': ['00000000-0000-4000-8000-000000000001'],
                              'to_type_ids': ['00000000-0000-4000-8000-000000000001']},
+    'max_consecutive_duty_days': {'assignment_type_ids': ['00000000-0000-4000-8000-000000000001'], 'maximum': 2},
+    'rest_after_duty_run': {'assignment_type_ids': ['00000000-0000-4000-8000-000000000001'], 'run_days': 2, 'hours': 12},
     'supervision_limit': {'mode': 'capacity', 'maximum': 2},
     'minimum_cover': {'minimum': 2},
     'maximum_participants': {'maximum': 2},

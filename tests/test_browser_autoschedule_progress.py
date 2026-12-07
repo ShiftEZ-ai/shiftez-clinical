@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 
 from apps.worker.main import process_one
 from packages.contracts.schemas import GenerationOptions
+from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, open_rota, sign_in, wait_run_created  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota, STEP
@@ -221,6 +222,7 @@ def test_setup_is_one_card_and_a_queued_run_offers_only_cancel(browser, cp_serve
 def test_a_rota_check_runs_in_the_footer_not_the_panel(browser, cp_server, h):
     """D76: a check queued while the panel is open is the footer's working item, with Cancel; the panel keeps its setup."""
     w, _ = rota(h, [(5, 8, [])], name='Check in footer')
+    worker_up(h)  # Leave the job queued for this test's worker to pick up instead of letting the browser take it over.
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         open_rota(page, w['id'])
@@ -229,11 +231,11 @@ def test_a_rota_check_runs_in_the_footer_not_the_panel(browser, cp_server, h):
         panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         footer = page.locator('.app-footer')
         # DL D-063, kept by DL-018 (Design Lead) + Master 10 Nov: one wording rule; a queued check says Waiting to check
-        expect(footer.get_by_role('status').filter(has_text='Waiting to check')).to_be_visible()
+        expect(footer.locator('[data-check-line]').filter(has_text='Waiting to check')).to_be_visible()
         expect(footer.get_by_role('button', name='Cancel: waiting to check', exact=True)).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Run auto-schedule', exact=True)).to_be_visible()
         assert process_one(h.app.state.engine)
-        expect(footer.get_by_role('status').filter(has_text=re.compile('Waiting to check|Checking the rota'))).to_have_count(0, timeout=20000)
+        expect(footer.locator('[data-check-line]').filter(has_text=re.compile('Waiting to check|Checking the rota'))).to_have_count(0, timeout=20000)
     finally:
         context.close()

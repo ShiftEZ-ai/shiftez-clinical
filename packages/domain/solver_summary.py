@@ -25,6 +25,7 @@ NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotati
 FINDING_NAMES = {'TIME_OVERLAP': 'already working then', 'MIN_REST': 'minimum rest', 'MAX_HOURS': 'hours limit',
                  'MAX_DUTIES': 'duty limit', 'CONSECUTIVE_DAYS': 'consecutive days limit',
                  'CONSECUTIVE_WEEKENDS': 'consecutive weekends limit', 'FORBIDDEN_TRANSITION': 'next-day combination',
+                 'CONSECUTIVE_DUTY_DAYS': 'consecutive duty days limit', 'REST_AFTER_DUTY_RUN': 'rest after a duty run',
                  'TRAVEL_BUFFER': 'travel time', 'QUOTA_ABOVE_MAXIMUM': 'quota maximum',
                  'COVERAGE_TARGET': 'desired cover not reached', 'SUPERVISION_PAIRING': 'supervision',
                  'SUPERVISION_GAP': 'supervision', 'SUPERVISION_LEVEL': 'supervision', 'LEAD_GAP': 'team lead', 'LEAD_NOT_QUALIFIED': 'team lead'}
@@ -35,6 +36,7 @@ FINDING_NAMES = {'TIME_OVERLAP': 'already working then', 'MIN_REST': 'minimum re
 REASON_KIND = {'UNAVAILABLE': 'LEAVE', 'UNAVAILABLE_LEAVE': 'LEAVE', 'EXTERNAL_ROTATION': 'AWAY', 'TIME_OVERLAP': 'CLASH',
                'MIN_REST': 'REST', 'TRAVEL_BUFFER': 'REST', 'FORBIDDEN_TRANSITION': 'REST', 'MAX_HOURS': 'HOURS',
                'MAX_DUTIES': 'HOURS', 'CONSECUTIVE_DAYS': 'HOURS', 'CONSECUTIVE_WEEKENDS': 'HOURS',
+               'CONSECUTIVE_DUTY_DAYS': 'HOURS', 'REST_AFTER_DUTY_RUN': 'REST',
                'QUOTA_ABOVE_MAXIMUM': 'HOURS', 'NOT_ELIGIBLE': 'NOT ELIGIBLE', 'PERSON_INACTIVE': 'NOT ELIGIBLE',
                'MEMBERSHIP_MISSING': 'NOT ELIGIBLE', 'RANK_NOT_ALLOWED': 'NOT ELIGIBLE', 'ELIGIBILITY_MISSING': 'NOT ELIGIBLE',
                 'OVERTIME_NOT_ALLOWED': 'NOT ELIGIBLE',
@@ -70,6 +72,8 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if not inactive(s) and s['id'] in focus}
     policy_names = {p['id']: p['name'] for p in data['policies']}
+    categories = data.get('_duty_categories') or data.get('categories', {})
+    capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
     reasons = {}
     decisive = set()
     proven_places = defaultdict(dict)
@@ -94,11 +98,11 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
             service = data.get('services', {}).get(exclusion.get('service_id'), {}).get('name')
             return label + (f' for {service}' if service else '')
         if code == 'RANK_NOT_ALLOWED':
-            ranks = [data.get('categories', {}).get(cid, {}).get('name')
+            ranks = [categories.get(cid, {}).get('name')
                      for cid in exclusion.get('allowed_category_ids', [])]
             return label + (' (allowed: ' + ', '.join(rank for rank in ranks if rank) + ')' if any(ranks) else '')
         if code == 'CAPABILITY_NOT_GRANTED':
-            capability = data.get('capabilities', {}).get(exclusion.get('capability_id'), {}).get('name')
+            capability = capabilities.get(exclusion.get('capability_id'), {}).get('name')
             return f'missing required skill: {capability}' if capability else label
         if code == 'RESTRICTION' and policy_names.get(exclusion.get('rule_id')):
             return 'restricted by ' + policy_names[exclusion['rule_id']]

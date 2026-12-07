@@ -23,8 +23,25 @@ export function noteDriftInputs(changes:readonly LiveChange[]|null|undefined,inp
  *  nothing until then, so a filter change under it reads nothing (maintenance). */
 export function applyDriftInputs(){if(owed){owed=false;epoch++;}}
 
+/** Only an active draft with a saved baseline can check baseline drift against current department settings. */
+export function canCheckBaselineDrift(w:{status?:unknown;archived_at?:unknown;baseline?:unknown;[key:string]:unknown}|null|undefined):boolean{
+  return !!w&&w.status==='draft'&&!w.archived_at&&!!w.baseline;
+}
+
+export type BaselineDriftEntry<C=unknown>=
+  |{status:'pending'}
+  |{status:'ready';changes:C[]}
+  |{status:'failed';error:unknown};
+
+/** Whether a drift read should start for `entry`: once initially, never duplicating an in-flight read, and again on Retry (`force`). */
+export function shouldStartBaselineDrift(entry:BaselineDriftEntry|undefined,force=false):boolean{
+  if(entry?.status==='pending')return false;
+  return force||!entry;
+}
+
 /** The one place that decides when the page asks for a draft's drift count: once per draft and baseline, and again
  *  only after department inputs moved (noteDriftInputs). A redraw or the draft's own save keeps the same key. */
-export function baselineDriftKey(w:{id:string;baseline?:{snapshot_hash?:unknown}|null}){
-  return `${w.id}:${String(w.baseline?.snapshot_hash||'')}:${epoch}`;
+export function baselineDriftKey(w:{id:string;baseline?:{id?:string;snapshot_hash?:unknown}|null}){
+  // Recording omitted defaults can create a new baseline with the same captured payload hash.
+  return `${w.id}:${w.baseline?.id||''}:${String(w.baseline?.snapshot_hash||'')}:${epoch}`;
 }

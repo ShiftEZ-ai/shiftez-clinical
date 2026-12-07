@@ -97,8 +97,8 @@ def capture_catalogue_sources(db, organisation_id, workspaces, *, captured_at, i
         history_scope = or_(history_scope, history.kind == 'exception',
             history.kind.in_(('date_sets', 'policy', 'catalogue_conversion')) & (history.created_at <= latest_issue))
 
-    sources = {cls: department(cls) for _, cls, _, scope, shape, _ in snapshot_input_specs()
-               if scope == 'department' and shape is not None}
+    sources = {spec.model: department(spec.model) for spec in snapshot_input_specs()
+               if spec.scope == 'department' and spec.shape is not None}
     sources.update({
         m.Organisation: m.Organisation.id == organisation_id,
         m.Department: m.Department.id.in_(department_ids),

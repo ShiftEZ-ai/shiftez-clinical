@@ -66,7 +66,7 @@ function paint(){
   for(const n of document.querySelectorAll('[data-brand-name]'))n.textContent=current.app_name;
   for(const n of document.querySelectorAll('[data-brand-short]'))n.textContent=current.short_name;
   for(const n of document.querySelectorAll('[data-brand-home]'))n.setAttribute('aria-label','Home · '+current.app_name);
-  if(titleStem)documentTitle(titleStem);
+  documentTitle(titleStem);
 }
 let asked=0;
 /** Shows new branding everywhere it is drawn. The names apply at once; each logo swaps in only once it has loaded, so a
