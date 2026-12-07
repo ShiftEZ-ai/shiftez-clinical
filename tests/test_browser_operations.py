@@ -12,6 +12,19 @@ from .test_browser_operations_history_query import caption
 pytestmark = pytest.mark.browser
 
 
+def test_auditor_sees_deployment_wide_worker_configuration(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'auditor')
+    try:
+        navigate(page, 'system/operations')
+        limits = page.locator('section').filter(has=page.get_by_role('heading', name='Deployment-wide worker limits'))
+        expect(limits.get_by_text('These settings apply across all departments.', exact=True)).to_be_visible()
+        expect(limits.locator('dt')).to_have_text(['Interactive job slots', 'Long solve slots', 'Worker CPU cap'])
+        expect(limits.locator('dd')).to_have_text([str(h.settings.worker_interactive_slots),
+                                                 str(h.settings.worker_long_solve_slots), str(h.settings.worker_cpu_cap)])
+    finally:
+        context.close()
+
+
 def test_operator_can_find_old_failed_event_and_retry_from_ui(browser, live_server, h):
     with transaction(h.app.state.engine, write=True) as db:
         for _ in range(105): outbox(db, h.seed["department_id"], "available_in_app")
