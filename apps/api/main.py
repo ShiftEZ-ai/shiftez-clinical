@@ -4412,7 +4412,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
-        masked = audit_log.displayed_reason(db, actor, e)
+        query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []
         if f['collection_filter'].search_options is not None:
             from .services.search import predicate
@@ -4747,7 +4747,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require(receipt is not None, "RECEIPT_NOT_FOUND", "No committed receipt was found for this operation key", 404)
             authorize_receipt(db, actor, receipt)
             return {"status": "committed", "result": receipt_result(receipt.command_kind, receipt.result,
-                                                                  db=db, actor=actor, settings=settings)}
+                                                                  db=db, actor=actor, settings=settings, receipt=receipt)}
 
     @app.get("/api/contracts")
     def contracts(request: Request):

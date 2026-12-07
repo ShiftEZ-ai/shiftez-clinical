@@ -16,7 +16,7 @@ from .db import DatabaseWriteTimeout, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
-from .serialization import compact_reply, json_value, record
+from .serialization import bulk_result_rows, compact_reply, json_value, record
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, staff_import
@@ -657,13 +657,17 @@ def authorize_receipt(db, actor, receipt):
         for value in manifest:
             authorize_command_context(actor, value, checked)
     if kind == "bulk.apply":
-        rotations, requests = [], []
-        for item in receipt.result.get("items", []):
+        rotations, requests, legacy_requests, legacy_patterns = [], [], [], []
+        items = (receipt.result.get('items') or ()) if receipt.result.get('items') == receipt.result.get('rows') else (
+            bulk_result_rows(receipt.result))
+        for item in items:
             for reply in item.get("results", []):
                 value = reply.get("authorization_command")
-                if value is None:
-                    require(not actor.permits("programme_lead") or actor.permits("admin", "coordinator"),
-                            "FORBIDDEN", "This historical change has no current programme authority context", 403)
+                if not value:
+                    if 'pattern' in reply:
+                        legacy_patterns.append((item.get('target_id'), reply))
+                    else:
+                        legacy_requests.append((reply, availability.legacy_bulk_request_records(item, reply, patterns=True)))
                     continue
                 command = authorize_command_context(actor, value, checked)
                 catalogue_kind = command.payload.get("catalogue")
@@ -676,6 +680,23 @@ def authorize_receipt(db, actor, receipt):
         if rotations:
             from .services.training import rotation_records_access
             rotation_records_access(db, actor, rotations)
+        if legacy_requests or legacy_patterns:
+            from .services.audit_log import bulk_request_events
+            targets = {row['id'] for _, rows in legacy_requests for row in rows}
+            targets.update(reply['pattern'].get('id') for _, reply in legacy_patterns if isinstance(reply['pattern'], dict))
+            executions = bulk_request_events(db, receipt, targets - {None}, patterns=True)
+            for target, reply in legacy_patterns:
+                action = _legacy_pattern_action(target, reply['pattern'], executions)
+                require(action is not None, 'FORBIDDEN', 'This historical weekly change is unverified', 403)
+                authorize_command_context(actor, {'kind': action, 'payload': {}}, checked)
+                _authorize_result(db, actor, action, reply)
+            for reply, rows in legacy_requests:
+                recovered = _legacy_request_result(reply, rows, executions, receipt.id)
+                if recovered is not None:
+                    requests.append(recovered)
+                else:
+                    require(not actor.permits('programme_lead') or actor.permits('admin', 'coordinator'),
+                            'FORBIDDEN', 'This historical change has no current programme authority context', 403)
         _authorize_request_results(db, actor, requests)
         return
     catalogue_kind = next((value.get("payload", {}).get("catalogue") for value in manifest or []
@@ -692,6 +713,42 @@ def _rotation_result_records(result):
     previous = result.get("previous_values", [result.get("previous_value")])
     return records + [{**item, **previous[index], "revision": item["revision"] - 1}
                       for index, item in enumerate(records) if index < len(previous) and previous[index]]
+
+
+def _legacy_request_result(reply, rows, executions, receipt_id):
+    """Restore the old operation's source boundaries from receipt-linked executions."""
+    if not rows:
+        return None
+    plural = 'records' in reply and 'record' not in reply
+    if plural:
+        require(len(rows) == len(reply['records']), 'FORBIDDEN', 'This historical decision is unverified', 403)
+    elif 'record' not in reply:
+        return None
+
+    def executed(row, operation):
+        pattern = plural and row['source'] == 'pattern'
+        statuses = ({'active', 'declined'} if operation == 'decide' else {'proposed'}) if pattern else (
+            {'approved', 'rejected', 'withdrawn'} if operation == 'decide' else {'approved', 'submitted'})
+        prefix = 'availability_pattern' if pattern else 'request'
+        return row.get('status') in statuses and (row['id'], f'{prefix}.{operation}') in executions
+
+    for operation in ('decide', 'undo'):
+        if all(executed(row, operation) for row in rows):
+            kind = 'request.decide_many' if plural and operation == 'decide' else f'request.{operation}'
+            return kind, {**reply, 'batch_id': reply.get('batch_id') or receipt_id} if plural else reply
+    require(not plural, 'FORBIDDEN', 'This historical decision is unverified', 403)
+    return None
+
+
+def _legacy_pattern_action(target, saved, executions):
+    if not isinstance(saved, dict) or not (ident := saved.get('id')) or target not in (None, ident):
+        return None
+    actions = {'active': ('decide', 'propose', 'restore'), 'declined': ('decide',),
+               'proposed': ('undo', 'propose', 'restore'), 'ended': ('end',)}
+    candidates = (f'availability_pattern.{operation}' for operation in actions.get(saved.get('status'), ())
+                  if target == ident or operation == 'propose')
+    matches = [action for action in candidates if (ident, action) in executions]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _authorize_request_results(db, actor, results):
@@ -757,6 +814,14 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
         availability.lead_protects(db, actor, item["kind"], item["person_id"], item["start"], item["end"])
     if kind in {"request.decide", "request.decide_many", "request.undo"}:
         _authorize_request_results(db, actor, [(kind, result)])
+    if kind.startswith('availability_pattern.') and isinstance(saved := result.get('pattern'), dict):
+        row = scoped(db, m.AvailabilityPattern, saved.get('id'), actor)
+        require(row.person_id == saved.get('person_id') and row.department_id == saved.get('department_id'),
+                'NOT_FOUND', 'Weekly availability not found', 404)
+        if kind in {'availability_pattern.decide', 'availability_pattern.undo'}:
+            require_role(actor, 'coordinator')
+        else:
+            availability_patterns.require_pattern_person(actor, row.person_id)
     if kind in {"request.edit", "request.undo_edit"}:
         row = scoped(db, m.RequestRecord, result['record']['id'], actor)
         person_access(db, actor, row.person_id)
@@ -792,7 +857,7 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
             require_role(actor, "admin", "coordinator")
 
 
-def receipt_result(kind, result, *, db=None, actor=None, settings=None):
+def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=None):
     """Return safe receipt outcomes while retaining the original stored evidence."""
     if kind == 'department.create' and settings is not None:
         from .services.departments import require_test_administrator, require_test_deployment
@@ -800,16 +865,15 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
         if db is not None:
             require_test_administrator(db.get(m.Identity, result['first_admin_binding']['identity_id']))
     from .services import bulk_staged
-    result = (bulk_staged.receipt_reply(db, actor, result) if db is not None else
+    result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
     if db is not None:
         from .services.leave_disclosure import overlap_labels
         if kind == "bulk.apply":
             from .services.bulk import read_reply
-            result = read_reply(db, actor, result)
+            result = read_reply(db, actor, result, receipt=receipt)
         elif not kind.startswith("bulk."):
-            if kind == "request.decide_many" or kind == "request.undo" and "batch_id" in result:
-                availability.project_absence_receipt(db, actor, kind, result)
+            availability.project_absence_receipt(db, actor, kind, result)
             result = overlap_labels(db, actor, result)
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
@@ -1160,7 +1224,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 return existing_invite
         existing = existing_receipt(db, actor)
         if existing:
-            return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings)
+            return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         if activation_command:
             db.info['_activation_timing'] = True
             policies.activation_phase_timings(db)
@@ -1396,7 +1460,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
                     require_role(actor, *command_roles(command))
                     if existing := existing_receipt(db, actor):
-                        return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings)
+                        return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
                     require_workspace_command(db, actor, command)
                     workspace = scoped(db, m.Workspace, command.target_id, actor)
                     since = m.now()
@@ -1424,7 +1488,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
             if existing := existing_receipt(db, actor):
-                return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings)
+                return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
     except (OperationalError, DatabaseWriteTimeout):
         if external_export:
