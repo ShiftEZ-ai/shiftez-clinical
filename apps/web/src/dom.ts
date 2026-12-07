@@ -2513,19 +2513,33 @@ export type Choice={value:string;label:string;group?:string;hint?:string;keyword
   /** Multiple choice: this value stands alone (a relative "Me"): choosing it clears the others and another clears it. */exclusive?:boolean};
 /** Choices that read alike told apart (two people with the same name), for every field and picker: each repeated
  *  label gains what differs between them (their hint, such as a short code, else their group, such as a rank, else
- *  their place in the order by value), and the repeats take that one stable order by value. Unique labels are unchanged
- *  (the same list comes back), so applying it again changes nothing. */
+ *  both together, falling back to their place in the order by value only for entries still tied), and the repeats take
+ *  that one stable order by value. Unique labels are unchanged (the same list comes back), so applying it again
+ *  changes nothing. */
 export function distinct(choices:Choice[]):Choice[]{
   const same=new Map<string,Choice[]>();
   for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase();same.set(k,[...(same.get(k)||[]),c]);}
   const repeats=[...same.values()].filter(xs=>xs.length>1);if(!repeats.length)return choices;
   const next=new Map<Choice,Choice>();
+  const both=(c:Choice)=>[c.group,c.hint].filter(Boolean).join(' · ');
   for(const xs of repeats){
     const ordered=[...xs].sort((a,b)=>a.value<b.value?-1:a.value>b.value?1:0);
     const tells=(f:(c:Choice)=>string|undefined)=>xs.every(c=>f(c))&&new Set(xs.map(f)).size===xs.length;
-    const by=tells(c=>c.hint)?'hint':tells(c=>c.group)?'group':'';
-    // A hint moved into the label is not said twice beside it.
-    xs.forEach((c,i)=>{const o=ordered[i];next.set(c,{...o,label:`${o.label} · ${by==='hint'?o.hint:by==='group'?o.group:i+1}`,...(by==='hint'?{hint:undefined}:{})});});
+    const by=tells(c=>c.hint)?'hint':tells(c=>c.group)?'group':tells(both)?'both':'';
+    if(by){
+      // A hint moved into the label is not said twice beside it.
+      xs.forEach((c,i)=>{const o=ordered[i],extra=by==='hint'?o.hint:by==='group'?o.group:both(o);
+        next.set(c,{...o,label:`${o.label} · ${extra}`,...(by==='hint'||by==='both'?{hint:undefined}:{})});});
+      continue;
+    }
+    const keys=ordered.map(both),partial=ordered.every((_,i)=>keys[i])&&new Set(keys).size>1;
+    const bucket=new Map<string,Choice[]>();
+    if(partial)ordered.forEach((o,i)=>bucket.set(keys[i],[...(bucket.get(keys[i])||[]),o]));
+    xs.forEach((c,i)=>{const o=ordered[i];
+      if(!partial){next.set(c,{...o,label:`${o.label} · ${i+1}`});return;}
+      const k=keys[i],tied=bucket.get(k)!;
+      const extra=tied.length>1?`${k} · ${tied.indexOf(o)+1}`:k;
+      next.set(c,{...o,label:`${o.label} · ${extra}`,hint:undefined});});
   }
   return choices.map(c=>next.get(c)||c);
 }
