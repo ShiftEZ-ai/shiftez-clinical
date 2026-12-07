@@ -1,4 +1,4 @@
-import {probeValidity,el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
+import {probeValidity,el,field,select,check,button,armed,tabs,plural,sparkline,duration,durationField,helpButton,attachHelp,type DurationField} from './dom.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -12,9 +12,10 @@ const STRENGTHS=Object.entries(STRENGTH_LABELS) as [string,string][];
 // The input keeps the label's own words as its name (the "?" inside the label would otherwise join it).
 const hint=<T extends {wrap:HTMLElement,input:HTMLElement}>(f:T,text:string)=>{const label=f.wrap.querySelector('label'),name=label?.textContent||'';
   f.input.setAttribute('aria-label',name);
-  label?.append(el('button',{type:'button',class:'icon-button bare score-help','aria-label':`About ${name}`,'data-help':'','data-tip':text},icon('help')));return f;};
+  attachHelp(label,helpButton(`About ${name}`,text,'score-help'));return f;};
 // The "?" is a 24 px target (WCAG 2.5.8), the size of every icon button.
-const group=(legend:string,help:string,...children:Node[])=>el('fieldset',{class:'score-grid'},el('legend',{},legend,help?el('button',{type:'button',class:'icon-button bare score-help','aria-label':`About ${legend}`,'data-help':'','data-tip':help},icon('help')):null),...children);
+const group=(legend:string,help:string,...children:Node[])=>{const leg=el('legend',{},legend),fs=el('fieldset',{class:'score-grid'},leg,...children);
+  if(help)attachHelp(leg,helpButton(`About ${legend}`,help,'score-help'));return fs;};
 
 /** Run presets come from the contracts: each sets the score weights one run optimises (null = the department's own).
  *  The first is the department default. Coverage and must rules always come first, whatever the preset. */
