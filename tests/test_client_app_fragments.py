@@ -576,10 +576,11 @@ def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_set
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
-    got = node(f"const {{withoutOwnCheck}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,
-  deferredPulse=null,seenActivity=5,catalogues={},inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now(),plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
 const view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='w1',
   autoCheckKey='w1:4:pending',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
