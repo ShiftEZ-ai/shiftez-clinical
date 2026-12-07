@@ -246,7 +246,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                               'slice_limit': 'time_limit'}.get(final_stop_reason, final_stop_reason)
         if search_stop_reason == 'optimal' and outcome['status'] != 'OPTIMAL':
             search_stop_reason = 'model_proven'
-        if search_stop_reason not in {'optimal', 'model_proven', 'time_limit', 'plateau', 'gap', 'score', 'clock', 'operator_stop'}:
+        if search_stop_reason not in {'optimal', 'model_proven', 'time_limit', 'plateau', 'gap', 'score', 'clock', 'operator_stop', 'failed'}:
             search_stop_reason = 'no_search' if not control.search_spent and not control.improvements_found else 'time_limit'
         search_stop_detail = result.get('message', '')
     search_seconds = result.get('search_elapsed_seconds', control.search_spent)
@@ -2776,13 +2776,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.check()
             if not control.search_open():
                 break
-            if not pending_tiers:
-                tier, extension_after = exhausted
-                exhausted = None
-                if not search_extended(extension_after):
-                    break
-                coverage_gate_blocked = False
-                pending_tiers.extend(t for t in searched if t >= tier)
+            if exhausted is not None:
+                first_deferred, extension_after = exhausted
+                extension_after = max(extension_after, control.search_spent)
+                if not pending_tiers or control.search_budget > extension_after:
+                    if not search_extended(extension_after):
+                        break
+                    exhausted = None
+                    coverage_gate_blocked = False
+                    pending_tiers = deque(t for t in searched if t >= first_deferred)
             tier = pending_tiers.popleft()
             coverage_tier = next((index for index, name in enumerate(names) if name == 'coverage'), None)
             if (values is not None and coverage_tier is not None and tier > coverage_tier and coverage_tier in searched
@@ -2813,12 +2815,17 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 continue
             control.check()
             remaining = available_search()
+            if exhausted is not None and control.search_budget > max(exhausted[1], control.search_spent):
+                continue  # A control poll during setup found more time for an earlier tier.
             if remaining <= 0:
-                if shortlist or not managed_search or not search_extended(control.search_spent):
-                    if control.search_open():
-                        control.mark_stop('time_limit')
+                if not control.search_open():
                     break
-                remaining = available_search()
+                control.mark_stop('time_limit')
+                if shortlist or not managed_search:
+                    break
+                exhausted = exhausted or (tier, control.search_budget)
+                pending_tiers.clear()
+                continue
             allocated_budget = control.search_budget
             if fill_budget is not None and managed_search and allocated_budget > fill_budget_total:
                 fill_extension = (allocated_budget - fill_budget_total) * options.fill_tier_time_share
@@ -2872,7 +2879,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     outcome[tier] = {'tier': tier, 'name': names[tier], 'value': round(current()),
                                      'proven_optimal': False, 'stopped_without_improvement': False,
                                      'search_status': 'NOT_RUN'}
+                    if not shortlist and managed_search and options.fill_tier_time_share:
+                        exhausted = exhausted or (tier, allocated_budget)
                     continue  # The incumbent bound above preserves this tier while quality uses the reserve.
+            # Reallocate extensions in tier order and preserve the configured fill share.
+            extend_slice = exhausted is None and not is_fill and not (
+                names[tier] == 'desired_coverage' and fill_budget is not None and options.fill_tier_time_share)
             strict_attempt = record_strict_attempts and values is None
             first_candidate_wall = managed_strict_search and values is None
             protected = remaining - limit
@@ -2932,7 +2944,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if strict_attempt:
                     attempt_started = time.monotonic() if deterministic else control.search_spent
                 control.checkpoint_provisional = search_model is not model
-                control.extend_search_slice = not (is_fill and first_round_share)
+                control.extend_search_slice = extend_slice
                 try:
                     status = control.solve(solver, search_model, tier)
                 finally:
@@ -2994,9 +3006,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 if status == cp_model.INFEASIBLE:
                     # The incumbent satisfies this tier's bound; infeasibility cannot be a proof.
                     outcome[tier]['solver_inconsistency'] = True
+                    if names[tier] == 'weighted' and fair_share_active and not shortlist:
+                        control.mark_stop('failed')
                     solver_warning(tier, 'infeasible_incumbent',
                         f'Solver inconsistency in {stage_label(names[tier])}: search reported INFEASIBLE despite a '
-                        'feasible incumbent. The incumbent was kept; this stage has no optimality proof.')
+                        'feasible incumbent. The attempt kept the incumbent and provided no optimality proof.')
             elif not compiled_score_complete:
                 # The kept coverage incumbent has a deficit value even without compiled score values.
                 outcome = {t: row for t, row in outcome.items() if t < tier}
@@ -3018,23 +3032,25 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                  'stopped_without_improvement': control.stalled, 'search_status': solver.status_name(status)}
             if attempted and control.fairness_plateau:
                 outcome[tier]['search'] = control.last_search
+                if outcome[tier].get('solver_inconsistency'):
+                    outcome[tier]['search'] = {**control.last_search, 'stop_reason': 'failed'}
             if feasibility_only:
                 break
             remaining = available_search()
             stop_reason = control.last_search_stop_reason if attempted else None
-            timed_out = short_slice or (
+            used_budget = allocated_budget
+            if attempted and extend_slice and control.last_search_budget is not None:
+                used_budget = max(used_budget, control.last_search_budget)
+            inconsistent_exhaustion = status == cp_model.INFEASIBLE and managed_search and (
+                control.search_spent >= used_budget)
+            if inconsistent_exhaustion:
+                control.mark_stop('time_limit')
+            timed_out = short_slice or inconsistent_exhaustion or (
                 status in (cp_model.UNKNOWN, cp_model.FEASIBLE)
                 and (stop_reason in {'time_limit', 'slice_limit'} or stop_reason is None and remaining <= 0))
-            if not shortlist and managed_search:
-                if timed_out:
-                    if not proven:
-                        # Reconcile under the job lock only when no more tiers can use this allocation.
-                        used_budget = (control.last_search_budget or allocated_budget) if attempted else allocated_budget
-                        exhausted = tier, max(control.search_spent, allocated_budget, used_budget)
-                    elif remaining > 0:
-                        exhausted = None
-                elif attempted:
-                    exhausted = None
+            if not shortlist and managed_search and timed_out and not proven:
+                # Keep the earliest unfinished priority while later tiers use this allocation.
+                exhausted = exhausted or (tier, used_budget)
             if names[tier] == 'coverage' and not proven and (not feasible or pending_tiers):
                 if not shortlist or not feasible and not timed_out:
                     coverage_gate_blocked = True

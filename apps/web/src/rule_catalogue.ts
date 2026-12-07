@@ -12,7 +12,7 @@ import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,effectWords,effectReady,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
-import {get,background,command,request,readAfresh,keptRead,forgetRead,sessionChanged,sessionKey,onSessionReset,ApiError,type KeptReadOptions,type Undone} from './api.js';
+import {get,background,command,request,readAfresh,keptRead,forgetRead,newest,sessionChanged,sessionKey,onSessionReset,ApiError,type KeptReadOptions,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -2030,12 +2030,15 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
             err=>{started.delete(one.workspace_id);if(!sessionChanged(err))startError='Some drafts couldn’t start their check.';});}};
         await Promise.all(Array.from({length:Math.min(CHECKS_AT_ONCE,queue.length)},worker));
         for(const x of queue)started.delete(x.workspace_id);};  // closed before they were started
-      const reread=async()=>{const r=await proposalReview(String(p.id));review=r;rows=r.effect||[];paint();};
+      // Review answers apply in the order they were asked: an older read (a poll armed before Stop or Check again) never
+      // overwrites a newer one, nor ends the polling with its out-of-date state.
+      const reviewed=newest(()=>proposalReview(String(p.id)));
+      const reread=async()=>{const r=await reviewed();if(!r||reviewSession!==sessionKey()||!d.body.isConnected)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();};
       const recheck=button('Check',async()=>{understood.input.checked=false;const done=busy(recheck);try{await start(rows.filter(x=>!effectRunning(x)&&effectRecheckable(x)));await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small');
       const stop=mayStop?button('Stop',async()=>{const done=busy(stop!);
         try{await command('bulk.apply',{item_kind:'job.cancel',reason:'Stopped the rule check',
-          items:rows.filter(effectRunning).filter(x=>x.job_id).map(x=>({target_id:String(x.job_id)}))});await reread();}
+          items:rows.filter(effectRunning).filter(x=>x.job_id).map(x=>({target_id:String(x.job_id)}))});await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small'):null;
       const needsFirstCheck=(x:Effect)=>x.status==='not_checked'&&effectRecheckable(x)&&!started.has(x.workspace_id);
       let paintedEffects='';
@@ -2072,7 +2075,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const load=async()=>{if(!d.body.isConnected||reviewSession!==sessionKey()){offReviewReset();return;}
         if(canCheck)await start(rows.filter(needsFirstCheck));paint();
         window.clearTimeout(timer);if(reviewSession===sessionKey()&&d.body.isConnected&&(checking()||pollError))timer=window.setTimeout(()=>void poll(),3000);};
-      const poll=()=>proposalReview(String(p.id)).then(r=>{if(reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
+      const poll=()=>reviewed().then(r=>{if(reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}if(!r)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();return load();},
         err=>{if(sessionChanged(err)||reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}pollError=(err as Error).message;paint();window.clearTimeout(timer);timer=window.setTimeout(()=>void poll(),3000);});
       const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;

@@ -205,3 +205,22 @@ def test_archiving_and_restoring_a_context_draft_invalidates_its_reader(database
     h.lifecycle(archived, 'restore')
     assert input_revision(h) == revision + 2
     assert h.snapshot(reader)['context_draft'] == before['context_draft']
+
+
+@pytest.mark.parametrize('database', DATABASES)
+def test_approval_requires_official_context_when_earlier_draft_is_restored(database, request):
+    h = request.getfixturevalue(database)
+    earlier = month(h, 'Earlier draft', '2026-10-01', '2026-11-01', '2026-10-05')
+    reader = month(h, 'Context reader', '2026-11-01', '2026-12-01', '2026-11-09')
+    reader = h.command('coordinator', 'workspace.context', {
+        'context_draft_id': earlier['id'], 'reason': 'Use the earlier draft as context',
+    }, reader['id'], reader['revision'])['workspace']
+    earlier = h.lifecycle(earlier, 'archive')['workspace']
+    submitted = h.lifecycle(reader, 'submit')['workspace']
+    assert 'context_draft' not in h.snapshot(submitted)
+
+    h.lifecycle(earlier, 'restore')
+
+    refused = h.lifecycle(submitted, 'approve', 'approver', status=409)
+    assert refused['error']['code'] == 'CONTEXT_DRAFT_UNPUBLISHED'
+    assert h.detail(submitted)['workspace']['status'] == 'submitted'

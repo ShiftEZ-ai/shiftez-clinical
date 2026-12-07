@@ -139,6 +139,7 @@ def copy_body(response, output, max_bytes, deadline):
             raise GitHubRequestError("failed (could not write response)") from None
     if length is not None and received != length:
         raise IncompleteRead(b"", length - received)
+    return received
 
 
 class GitHubBody(bytes):
@@ -158,7 +159,8 @@ class GitHubAPI:
         self.origin = https_origin(base)
         if not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*/?", urlsplit(base).path) or "?" in base:
             raise ValueError("Invalid GitHub API base URL")
-        self.actions = f"{base.rstrip('/')}/repos/{repo}/actions/"
+        self.repository_url = f"{base.rstrip('/')}/repos/{repo}"
+        self.actions = self.repository_url + "/actions/"
         token = os.getenv("GH_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()
         if not token or not re.fullmatch(r"[!-~]+", token):
             raise ValueError("A GitHub API token is required")
@@ -169,20 +171,26 @@ class GitHubAPI:
             "User-Agent": "shiftez-ci",
         }
 
-    def get(self, url, output, *, seconds, max_bytes):
+    def get(self, url, output, *, seconds, max_bytes, archive_size=None):
         if https_origin(url) != self.origin:
             raise ValueError("GitHub request URL is outside the API origin")
+        # Each listing attempt gets its usual timeout. An archive shares its budget across retries.
+        archive_deadline = monotonic() + seconds if archive_size is not None else None
+        timeout_detail = f"timed out after {seconds}s"
         opener = request.build_opener(HTTPSRedirect())
         for attempt in range(ATTEMPTS):
             output.seek(0)
             output.truncate()
             req = request.Request(url, headers=self.headers, method="GET")
-            req.deadline = monotonic() + seconds
+            req.deadline = monotonic() + seconds if archive_deadline is None else archive_deadline
             retry_after = None
             try:
-                with opener.open(req, timeout=seconds) as response:
-                    copy_body(response, output, max_bytes, req.deadline)
-                    return response.geturl(), response.headers
+                timeout = seconds if archive_deadline is None else remaining_time(archive_deadline)
+                with opener.open(req, timeout=timeout) as response:
+                    received = copy_body(response, output, max_bytes, req.deadline)
+                    if archive_size is None or received == archive_size:
+                        return response.geturl(), response.headers
+                detail = f"incomplete ({received} of {archive_size} bytes)"
             except GitHubRequestError:
                 raise
             except HTTPError as error:
@@ -195,11 +203,15 @@ class GitHubAPI:
                 reason = error.reason if isinstance(error, URLError) else error
                 if isinstance(reason, SSLError):
                     raise GitHubRequestError("failed (TLS error)") from None
-                detail = (f"timed out after {seconds}s" if isinstance(reason, TimeoutError)
-                          else "failed (transport error)")
+                detail = timeout_detail if isinstance(reason, TimeoutError) else "failed (transport error)"
+            if archive_deadline is not None and monotonic() >= archive_deadline:
+                raise GitHubRequestError(timeout_detail) from None
             if attempt + 1 == ATTEMPTS:
                 raise GitHubRequestError(detail) from None
-            sleep(retry_delay(retry_after, attempt))
+            delay = retry_delay(retry_after, attempt)
+            if archive_deadline is not None and monotonic() + delay >= archive_deadline:
+                raise GitHubRequestError(f"{detail}; retry would exceed the {seconds}s download budget") from None
+            sleep(delay)
 
     def read(self, url, *, seconds, max_bytes=LIST_MAX_BYTES):
         body = BytesIO()
@@ -278,7 +290,7 @@ def download(repo, run, destinations, reports, report_attempt, scratch, unpack, 
         try:
             with archive.open("wb") as output:
                 api.get(api.actions + f"artifacts/{artifact_id}/zip", output,
-                        seconds=limit, max_bytes=min(size, ARCHIVE_MAX_BYTES))
+                        seconds=limit, max_bytes=min(size, ARCHIVE_MAX_BYTES), archive_size=size)
         except GitHubRequestError as error:
             raise SystemExit(f"Run artifact {artifact_id} download {error}") from None
         finally:

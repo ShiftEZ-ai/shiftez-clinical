@@ -404,6 +404,7 @@ def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, u
     with TestClient(create_app(settings, h.app.state.engine), base_url=origin) as client:
         client.headers["origin"] = origin
         client.cookies.set("rota_oidc_browser", "untrusted-legacy-binding", domain="rota.test", path="/auth")
+        client.cookies.set("__Host-rota_csrf", "stale-proof", domain="rota.test", path="/")
         started = client.get("/auth/start", follow_redirects=False)
         assert started.status_code == 303
         state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
@@ -414,6 +415,11 @@ def test_production_oidc_cookies_are_host_bound(h, institutional, monkeypatch, u
         cookies = SimpleCookie()
         for header in done.headers.get_list("set-cookie"):
             cookies.load(header)
+        expired = cookies["__Host-rota_csrf"]
+        assert expired.value == "" and expired["max-age"] == "0" and expired["expires"]
+        assert expired["path"] == "/" and expired["secure"] and expired["samesite"].lower() == "lax"
+        assert not expired["domain"] and not expired["httponly"]
+        assert "__Host-rota_csrf" not in client.cookies
         for name in ("__Host-rota", "rota_csrf"):
             cookie = cookies[name]
             assert cookie["secure"] and cookie["samesite"].lower() == "lax" and cookie["path"] == "/"

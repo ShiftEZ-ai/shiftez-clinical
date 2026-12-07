@@ -6086,6 +6086,16 @@ class RuleExplainedSentence(Schema):
     source_line_ids: list[ID] = Field(default_factory=list, max_length=20)
 
 
+class ExplainedPersonBinding(Schema):
+    """The single binding value the server resolved for one person across overlapping lines."""
+    sentence: str
+    number: str
+    reason: str
+    winning_line_id: ID
+    line_ids: list[ID] = Field(min_length=2, max_length=200)
+    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=200)
+
+
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
     rule_id: ID
@@ -6099,6 +6109,7 @@ class ExplainedRule(Schema):
     summary_sentence: str | None = None
     summary_short: str | None = None
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
+    person_bindings: dict[ID, ExplainedPersonBinding] = Field(default_factory=dict)
 
 
 class ExplainedConflictReach(Schema):
@@ -7948,7 +7959,8 @@ class LeadContextSegment(InstantInterval):
 
 
 class LeadContextFailure(InstantInterval):
-    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED']
+    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
+    message: str
     sources: list[LeadSource]
 
 
@@ -8274,7 +8286,7 @@ class JobResult(BaseModel):
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
-                         'slice_limit', 'operator_stop', 'conflict'] | None = Field(default=None,
+                         'slice_limit', 'operator_stop', 'conflict', 'failed'] | None = Field(default=None,
                          exclude_if=lambda value: value is None)
     search_stop: GenerationSearchStop | None = Field(default=None, exclude_if=lambda value: value is None)
     breaks: list[SolverConflictBreak] = Field(default_factory=list, max_length=10000)

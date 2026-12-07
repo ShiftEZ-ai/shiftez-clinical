@@ -260,12 +260,18 @@ def create_app(settings: Settings | None = None, engine=None):
             with transaction(engine) as db:
                 actor_for(request, db, write=csrf)
 
+    def expire_host_csrf(response):
+        if secure:
+            response.delete_cookie("__Host-rota_csrf", path="/", secure=True, httponly=False, samesite="lax")
+
     def install_cookies(response, values, max_age=None):
         if max_age is None:
             max_age = session_cookie_max_age(values.get("cookie_expires_at", values["expires_at"]))
         options = {"secure": secure, "samesite": "lax", "path": "/", "max_age": max_age}
         response.set_cookie(cookie_name, values["token"], httponly=True, **options)
         response.set_cookie("rota_csrf", values["csrf"], httponly=False, **options)
+        # On rollback, a stale host cookie would take precedence over the renewed legacy proof.
+        expire_host_csrf(response)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -706,6 +712,7 @@ def create_app(settings: Settings | None = None, engine=None):
         response = JSONResponse({"signed_out": True, **({"end_session_url": end_session_url} if institutional else {})})
         response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="lax")
         response.delete_cookie("rota_csrf", path="/", secure=secure, samesite="lax")
+        expire_host_csrf(response)
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         response.delete_cookie("rota_oidc_return", path="/auth", secure=secure, httponly=True, samesite="lax")
         if institutional:
