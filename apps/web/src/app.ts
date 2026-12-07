@@ -23,7 +23,7 @@ import {exportDialog,awayMap,type ExportSource,type ExportGroups} from './schedu
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,defaultRota,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -1649,8 +1649,12 @@ function navigate(target:string){
   if(!leaving(()=>navigate(target),pageName(target)))return;
   const from=pageStep();setRoute(target);applyScheduleRoute();
   // D-075: a bare Schedule (New rota, Open rota: setWorkspace then navigate('schedule')) names the draft it shows at once,
-  // not only when its draw ends (a reload meanwhile would open another rota).
-  if(view==='schedule'&&!routeParts.length&&!routeQuery.size&&workspaceId)routeQuery.set('edit',workspaceId);
+  // not only when its draw ends (a reload meanwhile would open another rota). A phone nav tap without an explicit draft
+  // open drops any earlier desktop draft so it lands on the phone published schedule instead of the desktop notice.
+  if(view==='schedule'&&!routeParts.length&&!routeQuery.size&&workspaceId){
+    if(phoneLite('schedule')&&!jumpToDraft&&!phoneReview)workspaceId='';
+    else routeQuery.set('edit',workspaceId);
+  }
   const to=routeHash(view,routeParts,routeQuery);
   // The page already open, chosen again: the person asks for it afresh, so its kept replies do not answer (never a dead click).
   if(location.hash===to)forgetReads(new Set((paths[view]||paths.home).live));
@@ -2796,7 +2800,9 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // A draft's Undo redraws reading only the draft (patchDraft); if the rest could not be kept, the page is read again.
   undoInPlace(done=>done.every(d=>d.kind==='workspace.undo'||d.kind==='workspace.redo')&&!!plannerMemo&&redraw().then(()=>true));
   // A phone shows published duties; the planner opens on a desktop except for supported review steps.
-  const planner=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)&&(!phoneLite()||!!phoneReview&&workspaceId===phoneReview&&canReadPhoneReview()),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
+  const plannerRole=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+  const planner=plannerRole&&(!phoneLite()||!!phoneReview&&workspaceId===phoneReview&&canReadPhoneReview()),zoneNow=zone(),today=toLocal(new Date().toISOString(),zoneNow).slice(0,10),ws=me!.organisation.week_start;
+  const bareSchedule=!routeParts.length&&!routeQuery.size;
   // A view change, period move or search reuses what this visit already read (rota list, saved views, the draft, published
   // windows): no request. Any save, refresh or live update reads again (a conditional GET answers 304 when unchanged).
   const memo=reuseFor===renderSerial&&plannerMemo&&plannerMemo.offset===workspaceListOffset?plannerMemo:null;
@@ -2829,7 +2835,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   const savedViews=memo?.views?Promise.resolve(memo.views):fetchViews<PlannerSaved>('planner').catch(()=>[] as SavedView<PlannerSaved>[]);
   const listAhead=!memo&&!workspaceListOffset&&ahead?.id===workspaceId&&ahead.epoch===scheduleEpoch?ahead.list:null;
   // An automatic rota choice also writes the address. Wait for the current list instead of choosing from a kept reply.
-  const readList=workspaceId||draftNone||sourcePublication?get:background;
+  const readList=workspaceId||draftNone||sourcePublication||bareSchedule?get:background;
   const page=planner?memo?.page||await (listAhead||readList<RotaList>(`/api/workspaces?limit=50&offset=${workspaceListOffset}`)):{workspaces:[] as Row[],total:0,has_more:false};
   const work:Row[]=[...page.workspaces];
   if(routeView){const saved=(await savedViews).find(x=>x.id===routeView);if(saved){applyPlannerView(saved.definition.planner,saved.definition.conditions,routeQuery);setTableColumns('planner-list',saved.definition);plannerViewId=saved.id;if(routeQuery.has('person'))schedFilters={...schedFilters,person_ids:[routeQuery.get('person')||'']};}routeView='';}
@@ -2866,30 +2872,24 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
   // Year is the current published overview, not a rendering of one immutable publication.
   if(schedView==='year'&&source){sourcePublication='';source=null;draftNone=true;notify('Year shows currently published rotas.','info');}
   const drafts=work.filter(w=>LIVE.includes(w.status)&&!w.archived_at);
-  // Open on what this person acts on: coordinators their draft, reviewers the rota waiting for review (nothing about rotas is kept in browser storage).
-  // A link to a day opens a rota that covers the days it shows: a draft in that period (the editable one first, then
-  // the newest of a state; the others show as "N other drafts"), else the published rota. Never a draft elsewhere in time.
-  // shortcut: "newest" is the list order (created_at desc); the API has no last-changed time. Use one if it is added.
-  // Undated, it opens today's week of the rota covering today: a draft on those days, else the published rota (a draft
-  // elsewhere in time only through the draft switcher); with nothing published today, the draft you act on.
-  // The choice is made once: a view change (Year, Month…) keeps the source, published or draft (draftNone below).
-  if(!workspaceId&&!draftNone&&planner&&!source){
-    // The days of the default Week around the anchor, whatever view opens (S-30): an undated Year or Month link must not
-    // pick a draft months away and jump there.
-    // A dated Year or Month link keeps the day it names: only a draft covering that day, not its week (LIVE-43).
-    const shown=planDayFromRoute&&['year','month'].includes(schedView)?[planDay]:periodFor('week',planDay||today,ws).days,covering=drafts.filter(w=>shown.some(d=>w.starts_on<=d&&d<w.ends_on)&&
-      // F-11/F19: an undated Schedule over a published week shows it as published; an amendment opens from its link or the switcher.
-      !(w.base_publication_id&&!planDayFromRoute));
-    const publishedToday=!planDayFromRoute&&work.some(w=>w.status==='published'&&w.starts_on<=today&&today<w.ends_on);
-    const pool=planDayFromRoute||publishedToday||covering.length?covering:drafts;
-    const first=defaultRota(pool,me!.roles,new Set());
-    // A kept Home reply can predate a submission or decision in another tab.
-    const review=first?.status!=='approved'&&pool.some(w=>w.status==='submitted')
-      ?await get<HomeData>('/api/home',{quiet:true,fresh:true}).then(reviewAttention,()=>undefined):undefined;
-    if(mySerial!==renderSerial)return;
-    workspaceId=(review?defaultRota(pool,me!.roles,new Set(review.rota_ids||[])):first)?.id||'';
-    if(workspaceId)jumpToDraft=true;else if(planDayFromRoute||drafts.length)draftNone=true;
-    draftWhy=!workspaceId?'':planDayFromRoute?'covers the linked day':pool===covering?'covers today':`your newest ${pool.find(w=>w.id===workspaceId)?.status==='draft'?'draft':'rota in review'}`;}
+  // Single source for Schedule's default landing across desktop and phone (schedule.ts `scheduleDefaultLanding`):
+  // bare `#schedule` lands on the published department schedule at both desktop and phone widths; explicit planning
+  // addresses (`#planner`, dated links) pick the covering or next actionable rota when allowed.
+  if(!workspaceId&&!draftNone&&!source){
+    const landingInput={bareSchedule,datedRoute:planDayFromRoute,explicitEdit:'',hasSource:false,hasPerson:!!onePerson(),
+      plannerRole,canAutoOpenDraft:planner,view:schedView,planDay,today,weekStart:ws,rotas:work,roles:me!.roles};
+    let landing=scheduleDefaultLanding(landingInput);
+    if(landing.needsReviewCheck){
+      // A kept Home reply can predate a submission or decision in another tab.
+      const review=await get<HomeData>('/api/home',{quiet:true,fresh:true}).then(reviewAttention,()=>undefined);
+      if(mySerial!==renderSerial)return;
+      if(review)landing=scheduleDefaultLanding({...landingInput,reviewIds:new Set(review.rota_ids||[])});
+    }
+    workspaceId=landing.workspaceId;
+    draftNone=landing.draftNone;
+    if(landing.jumpToDraft)jumpToDraft=true;
+    draftWhy=landing.draftWhy;
+  }
   const cached=workspaceId?scheduleCache.drafts.get(workspaceId):undefined;
   let draftData:WorkspaceData|null=!workspaceId?null:selectedData||(earlyId===workspaceId?await earlyData:undefined)||(warm(workspaceId)||!needDraft)&&cached||null;
   // An amendment opens on its change's week (change_diff, in the whole detail only): it is read whole.
