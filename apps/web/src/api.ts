@@ -30,7 +30,19 @@ export const signingOutNow=()=>signingOut;
 /** Changes whenever the signed-in account may have changed: caches keyed by it never cross accounts. */
 export const sessionKey=()=>sessionGeneration;
 function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
-function csrf():string {return decodeURIComponent(document.cookie.split('; ').find(v=>v.startsWith('rota_csrf='))?.split('=').slice(1).join('=') || '');}
+function csrf():string {
+  const legacy='rota_csrf=';
+  const cookies=document.cookie.split(';').map(cookie=>cookie.trimStart());
+  // A pre-rollout session still uses the legacy cookie until rotation. A present host cookie takes priority.
+  const cookie=cookies.find(value=>value.startsWith(`__Host-${legacy}`))??cookies.find(value=>value.startsWith(legacy));
+  if(!cookie)return '';
+  try {
+    const token=decodeURIComponent(cookie.slice(cookie.indexOf('=')+1));
+    return /[^!-~]/.test(token)?'':token;
+  } catch {
+    return '';
+  }
+}
 const SESSION_HEADER='X-Session-Id',SESSION_LOCK='rota.session-renewal';
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
