@@ -1,5 +1,7 @@
-import {command,get} from './api.js';
-import {area,button,el,formDialog,labelOf,note,notify,readFailed,select,showDialog,statusBadge,table} from './dom.js';
+import {command,get,sessionChanged} from './api.js';
+import {area,button,el,formDialog,labelOf,note,notify,readFailed,select,statusBadge,table} from './dom.js';
+import {skeleton} from './loading.js';
+import {dockPanel} from './side_panel.js';
 import {recordText} from './record_text.js';
 import type {Context} from './forms.js';
 import type {AssignmentTypeInput,RequirementSegment} from './generated.js';
@@ -81,14 +83,22 @@ function reviewChange(ctx:Context,entry:PendingStaffing){
 }
 
 export function dutyStaffingReviews(ctx:Context){
-  showDialog('Duty staffing approvals','Review proposed duty type changes before they apply.',(body,close)=>{
-    const load=()=>void readStaffing().then(({proposals})=>{
-      body.replaceChildren(...(proposals.length?proposals.map(entry=>el('section',{class:'form-section'},
-        el('h3',{},entry.current.name),el('p',{},entry.proposal.reason),
-        button('Review '+entry.current.name,()=>{close();reviewChange(ctx,entry);},'secondary')))
-        :[note('No duty staffing changes are waiting for approval.')]));
-    }).catch(error=>body.replaceChildren(readFailed('duty staffing proposals',error,load)));
-    body.append(el('p',{role:'status'},'Loading duty staffing proposals.'));
+  dockPanel({key:'pending-rules',title:'Duty staffing approvals',sub:'Review proposed duty type changes before they apply.',width:640,build:({body,close})=>{
+    let loads=0;
+    const load=()=>{
+      const mine=++loads;
+      body.replaceChildren(skeleton('lines','Loading duty staffing proposals…'));
+      void readStaffing().then(({proposals})=>{
+        if(!body.isConnected||mine!==loads)return;
+        body.replaceChildren(...(proposals.length?proposals.map(entry=>el('section',{class:'form-section'},
+          el('h3',{},entry.current.name),el('p',{},entry.proposal.reason),
+          button('Review '+entry.current.name,()=>{close();reviewChange(ctx,entry);},'secondary')))
+          :[note('No duty staffing changes are waiting for approval.')]));
+      }).catch(error=>{
+        if(!body.isConnected||mine!==loads||sessionChanged(error))return;
+        body.replaceChildren(readFailed('duty staffing proposals',error,load));
+      });
+    };
     load();
-  });
+  }});
 }
