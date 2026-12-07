@@ -117,3 +117,12 @@ def test_search_wraps_size_from_placeholder_length_and_checkbox_column_aligns():
     assert '#main:has(#schedule-view .empty-state .button.primary) .planner-toolbar .add-session{display:none}' in css
     assert re.search(r'\.dt-check\{[^}]*padding-left:8px!important[^}]*text-align:left', css)
     assert '.dt-table:has(.dt-check-head) td.dt-check{text-align:center}' not in css
+
+
+def test_rule_info_buttons_use_shared_help_button():
+    """Rule About and family info buttons reuse helpButton (data-help + icon-button) so touch taps open them and phone
+    targets reach 44 px through the shared touch-target block."""
+    src = (SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
+    assert not re.search(r"el\('button',[^)]*'rc-info'", src)
+    assert len(re.findall(r"helpButton\([^)]*'rc-info'", src)) == 2
+

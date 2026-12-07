@@ -1,9 +1,10 @@
 import {TIMES_OF_DAY_DEFAULTS,TIMES_OF_DAY_LIMIT,type TimeOfDay} from './generated.js';
 import {el,button,field,select,saveBar,confirmAction,sectionHead,notify,inlineCheck,COLOUR_NAMES,PALETTE} from './dom.js';
-import {command,undoInPlace} from './api.js';
+import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
+import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {TERMS} from './terms.js';
-import type {Row} from './types.js';
+import type {Me,Row} from './types.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 
 /** The department's times of day by start (DisplaySettingsInput.times_of_day): the contract's defaults until it saves its own. */
@@ -23,12 +24,14 @@ export const clashOf=(times:readonly TimeOfDay[],self:number,key:'name'|'code'|'
 
 export interface TimesOfDayDeps{department:Row;
   /** The command's reply patches the session and draws the page again (app.ts settingsSaved). */saved:(result:Row)=>Promise<void>;
-  /** A save refused as stale says so in `slot` with Reload (app.ts settingsMoved): false for any other error. */moved:(e:unknown,slot:HTMLElement)=>boolean;
+  /** Reloads fresh settings cleanly (clears leave guard and refreshes). */reload:()=>unknown;
   discard:()=>unknown;setLeave:(dirty:(()=>boolean)|null)=>void}
 /** Configuration › Times of day: the department's named parts of the day (name, one-character code, start, colour) that
  *  Colour by › Time of day draws duties in. Saved through department.display: versioned, audited, with Undo. */
 export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   const base=drawnBase(d.department as {id:string;revision:number}),conflict=el('div',{});
+  const stale=watchChangedWhileEditing({slot:conflict,what:'times of day',scopes:['settings'],reload:d.reload,
+    check:async()=>(await background<Me>('/api/me')).department.revision!==base.revision});
   const draft:TimeOfDay[]=[...timesOfDay(d.department)].map(t=>({...t})).sort((a,b)=>a.start.localeCompare(b.start));
   const list=el('div',{class:'tod-list'}),actions=el('div',{class:'actions'});
   const save=button('Save',()=>{
@@ -36,7 +39,7 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
     const want=draft.map(t=>({...t,name:t.name.trim()})).sort((a,b)=>a.start.localeCompare(b.start));
     confirmAction('Save times of day',want.map(t=>`${t.code} ${t.name} ${t.start}`).join(' · '),async reason=>{
       try{const result=await command('department.display',{times_of_day:want,reason},base.id,base.revision);notify('Times of day saved.');await d.saved(result);}
-      catch(e){if(!d.moved(e,conflict))throw e;}},'Save');},'primary',{disabled:true,why:TERMS.nothingChanged});
+      catch(e){if(!stale.refused(e))throw e;}},'Save');},'primary',{disabled:true,why:TERMS.nothingChanged});
   const touch=()=>{save.disabled=false;};
   // Rows keep their place while edited (a new start re-orders them at the next draw); "Until" follows at once.
   function draw(focus?:TimeOfDay){

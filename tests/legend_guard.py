@@ -39,7 +39,7 @@ MARKS = ", ".join([
     ".pg-day.weekend", ".pg-day.today", ".pg-cell.weekend", ".pg-cell.today", ".wk-day.weekend", ".wk-cell.weekend",
     ".coverage-table .weekend", ".ag-open",
     ".pg-cell.leave", ".pg-cell.leave-soft",  # People × Days and codes grid: a day of leave (hatched or dashed cell)
-    ".sg-count.short",             # Schedule grid: a count cell red when short of staff
+    ".sg-count.short", ".sg-count.over",  # Schedule grid: count cells red when short, blue when overfilled
     ".tl-more",                    # Schedule grid: "+N" more sessions in a cell
     ".pg-breach",                  # People × Days: a breach of the person's own rule
     ".wk-lock",                    # Week/Month: a locked session's lock

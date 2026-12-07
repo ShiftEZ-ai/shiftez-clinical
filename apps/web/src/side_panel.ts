@@ -128,7 +128,9 @@ export type DockOptions={key:string;title:Child;sub?:Child;className?:string;wid
   /** Drawn again with fresh data (a live update), not opened: focus stays where it is unless it was inside. */
   refresh?:boolean;
   /** The rota the panel edits: it closes when the page no longer shows that rota (dockOutlived, D-139). */
-  rota?:string};
+  rota?:string;
+  /** The record or rule the panel edits, so discarding its draft closes matching panels even if stacked. */
+  scope?:string};
 type Open={aside:HTMLElement;key:string;inner:HTMLElement;g:ReturnType<typeof guard>;opener:Opener|null;mark?:string;onClose?:(leaving:boolean)=>void;o:DockOptions;h2:HTMLElement;outlived?:string};
 let open:Open|null=null,pending:(()=>void)|null=null,sequence=0;
 let focusReturn:{mark:string;fallback:HTMLElement;route:string}|null=null;
@@ -295,6 +297,12 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
 /** Close the docked panel at once (after an action inside it, or when what it shows is gone); a page panel it covers
  *  comes back. */
 export const closeDock=()=>{stack=[];const back=!!covered;finish(!back);if(back)uncover(true);};
+/** Close the docked panel if it (or a panel stacked behind it) matches `key` (and `scope`, when given). */
+export function closeDockKey(key:string,scope?:string){
+  const hit=(o:DockOptions)=>o.key===key&&(scope===undefined||o.scope===scope);
+  const cur=live();
+  if(cur&&hit(cur.o)||stack.some(x=>hit(x.o)))closeDock();
+}
 /** Whether the docked panel holds unsaved changes (live updates wait). */
 export const dockDirty=()=>!!live()?.g.dirty();
 /** Navigation: a clean panel closes; one with unsaved changes asks first and the navigation waits for the answer.

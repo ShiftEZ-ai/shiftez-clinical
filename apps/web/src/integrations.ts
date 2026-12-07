@@ -3,7 +3,8 @@
  *  never sends it back (only its last four characters). Test, Replace and Disconnect are audited on the server. */
 import {brand} from './brand.js';
 import {el,button,field,sectionHead,note,notify,armed,badge,ruleFacts,formatDate,formatTime,type Child} from './dom.js';
-import {get,command} from './api.js';
+import {get,background,command,ownErrors} from './api.js';
+import {watchChangedWhileEditing,type ChangedWhileEditingWatcher} from './changed_while_editing.js';
 import type {GithubIntegrationStatus} from './generated.js';
 
 const NEW_TOKEN='https://github.com/settings/personal-access-tokens/new',TOKENS='https://github.com/settings/personal-access-tokens';
@@ -24,6 +25,10 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
 
   function draw(){
     setLeave(null);
+    const conflict=el('div',{}),revision=s.revision;
+    const stale=watchChangedWhileEditing({slot:conflict,what:'integration settings',scopes:['settings'],
+      reload:async()=>{setLeave(null);replacing=false;apply(await get<GithubIntegrationStatus>('/api/integrations/github'));},
+      check:async()=>(await background<GithubIntegrationStatus>('/api/integrations/github')).revision!==revision});
     const app=s.source==='app',left=s.token_expires_at?Date.parse(s.token_expires_at)-Date.now():null;
     const state=!s.connected?badge('Not connected','neutral'):s.last_test_ok===false?badge('Last check failed','err'):badge(app?'Connected':'Connected from server settings','ok');
     const notices:HTMLElement[]=[];
@@ -52,19 +57,21 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
         notify(r.last_test_ok?'GitHub accepted the token.':'GitHub refused the token. Replace it.',r.last_test_ok?'success':'warning');}),'secondary');
       const replace=button('Replace token…',()=>{replacing=true;draw();panel.querySelector<HTMLInputElement>('input[name=github-token]')?.focus();},'secondary',{disabled:!s.key_configured,why:'No token saved yet.'});
       const disconnect=armed(button('Disconnect',one(async()=>{
-        const r=await command<GithubIntegrationStatus>('integration.github.disconnect',{revision:s.revision});apply(r);
-        notify(`GitHub disconnected. ${brand().app_name} no longer holds the token; delete it on GitHub too if it is not used elsewhere.`,'success',{label:'Open GitHub tokens',run:()=>window.open(TOKENS,'_blank','noopener')});}),'ghost'),'Disconnect?');
+        try{const r=await ownErrors(()=>command<GithubIntegrationStatus>('integration.github.disconnect',{revision:s.revision}));apply(r);
+          notify(`GitHub disconnected. ${brand().app_name} no longer holds the token; delete it on GitHub too if it is not used elsewhere.`,'success',{label:'Open GitHub tokens',run:()=>window.open(TOKENS,'_blank','noopener')});}
+        catch(e){if(!stale.refused(e))throw e;}}),'ghost'),'Disconnect?');
       actions.append(test,replace,disconnect);
     }
     panel.replaceChildren(
       el('div',{class:'integration-head'},el('h3',{id:'integration-github'},'GitHub issues'),state),
+      conflict,
       el('p',{class:'muted'},'Developers create a GitHub issue from a feedback report; its text is shown first, without screenshots or names.'),
       ...notices,...(facts.length?[ruleFacts(facts)]:[]),
-      ...(app&&!replacing?[actions]:s.key_configured?[connectForm()]:[]));
+      ...(app&&!replacing?[actions]:s.key_configured?[connectForm(stale)]:[]));
   }
 
   /** Connect (or Replace): the repository and a token. The server checks both with GitHub before saving. */
-  function connectForm(){
+  function connectForm(stale:ChangedWhileEditingWatcher){
     const app=s.source==='app';
     const repo=field('Repository','text',s.repo||'',{required:true,maxLength:300,placeholder:'owner/repository',autocomplete:'off',spellcheck:'false'});
     const token=field('Token','password','',{required:true,minLength:8,maxLength:16384,autocomplete:'off',name:'github-token',spellcheck:'false'});
@@ -84,9 +91,9 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
       if(cancel)cancel.disabled=true;
       repo.input.readOnly=token.input.readOnly=true;
       try{
-        const r=await command<GithubIntegrationStatus>('integration.github.connect',{repo:repo.input.value.trim(),token:token.input.value},undefined,app?s.revision??undefined:undefined);
+        const r=await ownErrors(()=>command<GithubIntegrationStatus>('integration.github.connect',{repo:repo.input.value.trim(),token:token.input.value},undefined,app?s.revision??undefined:undefined));
         replacing=false;apply(r);notify('GitHub connected. The token was checked with GitHub and saved encrypted.');
-      }finally{if(cancel?.isConnected)cancel.disabled=false;repo.input.readOnly=token.input.readOnly=false;}},'primary');
+      }catch(e){if(!stale.refused(e))throw e;}finally{if(cancel?.isConnected)cancel.disabled=false;repo.input.readOnly=token.input.readOnly=false;}},'primary');
     form.addEventListener('submit',e=>{e.preventDefault();send.click();});
     setLeave(()=>token.input.value!==''||repo.input.value.trim()!==(s.repo||''));
     const footer=el('div',{class:'form-footer'},...(cancel?[cancel]:[]),send);
