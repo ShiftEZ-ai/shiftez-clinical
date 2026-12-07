@@ -1008,24 +1008,35 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
         expect(dialog).not_to_be_visible()
         saved = h.get('coordinator', '/api/table-views?table=people')['views']
         assert next(v for v in saved if v['name'] == 'On 1 September')['definition']['as_of'] == '2026-09-01'
-        # A list remembering a named view draws once, for that view's day: until the views arrive People shows its loading
-        # state, never a usable page that the dated draw would then replace under a click (issue 2414). The reload lands
-        # on People. A Filter count was no proof the day was back: "1" also matched "1 Sep" in the dated label.
+        # A list remembering a named view draws once, for that view's day: until the views arrive People keeps its own
+        # toolbar in place (drawn disabled) under the real page header, never a whole-page skeleton that shifts in when
+        # views arrive (issues 2414, 2501). The reload lands on People. A Filter count was no proof the day was back:
+        # "1" also matched "1 Sep" in the dated label.
         views = re.compile(r'/api/table-views\?table=people')
         with holding(page) as held:
             held.hold(views)
             page.reload()
             wait_held(page, held[views])
-            expect(page.locator('#main .loading.page-sk[aria-busy="true"]')).to_be_attached()
-            expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'people')
-            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+            main = page.locator('#main')
+            tools, body = main.locator('.dt-toolbar'), main.locator('.dt-body')
+            expect(tools).to_be_visible()
+            expect(tools.locator('button.dt-saved')).to_be_disabled()
+            expect(tools.locator('button:not(:disabled), input:not(:disabled), select:not(:disabled)')).to_have_count(0)
+            expect(body).to_have_attribute('aria-busy', 'true')
+            expect(body).to_contain_text('Loading saved views…')
             # The one polite status says what People waits for (the Design Lead's words), not "Loading People…".
             expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
+            before_box = tools.bounding_box()
             held.release(views)
         expect_loaded(page, 'people')
         main = page.locator('#main')
         expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
         expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
+        expect(main.locator('.dt-body')).to_have_attribute('aria-busy', 'false')
+        after_box = main.locator('.dt-toolbar').bounding_box()
+        assert before_box and after_box and all(abs(before_box[k] - after_box[k]) <= 0.5 for k in ('x', 'y', 'width', 'height')), (
+            f'People toolbar shifted when saved views arrived: {before_box} -> {after_box}'
+        )
         # One People page after the reload: the old code drew it at once and again for the view's day.
         assert people_renders(page) == 1, 'People drew more than once after the reload'
         pop = toolbar(main, 'Filter')
@@ -1193,24 +1204,33 @@ def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server,
         context.close()
 
 
-def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_page_header_works(browser, live_server, h):
-    """Issue 2414 (the Design Lead's decision): a list opening on a remembered saved view waits for the views before its
-    first draw. Its toolbar is drawn but disabled, "Loading saved views…" says why, the rows are a skeleton and the page
-    header stays usable. The views read starts at start-up and the list joins it: one request."""
-    h.command('admin', 'table_view.create', {'table_key': 'catalogue-services', 'name': 'Services by name', 'definition': {}})
-    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/services')
+@pytest.mark.parametrize(('role', 'table_key', 'route', 'view_name', 'definition', 'action_label', 'dialog_title'), [
+    ('admin', 'catalogue-services', 'configuration/services', 'Services by name', {}, 'New service', 'New service'),
+    ('coordinator', 'people', 'people', 'On 1 January 2021', {'as_of': '2021-01-01'}, 'New person', 'New person'),
+], ids=['services', 'people'])
+def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_page_header_works(
+    browser, live_server, h, role, table_key, route, view_name, definition, action_label, dialog_title
+):
+    """Issues 2414 and 2501 (the Design Lead's decision): a list opening on a remembered saved view waits for the views
+    before its first draw. Its toolbar is drawn in place but disabled, "Loading saved views…" says why, the rows are a
+    skeleton, the page header stays usable, and nothing shifts when the views arrive. The views read starts at start-up
+    and the list joins it: one request."""
+    h.command(role, 'table_view.create', {'table_key': table_key, 'name': view_name, 'definition': definition})
+    context, page = sign_in(browser, live_server, role, viewport=DESKTOP, route=route)
     try:
+        if table_key == 'people':
+            watch_people_renders(page)
         main = page.locator('#main')
-        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Services by name')).click()
-        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_visible()
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^' + view_name)).click()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: ' + view_name))).to_be_visible()
         navigate(page, 'home')
-        views = re.compile(r'/api/table-views\?table=catalogue-services')
+        views = re.compile(rf'/api/table-views\?table={re.escape(table_key)}$')
         with holding(page) as held:
             held.hold(views)
             page.reload()
             expect_loaded(page, 'home')
             wait_held(page, held[views])  # asked at start-up, before the list is opened
-            navigate(page, 'configuration/services')
+            navigate(page, route)
             tools, body = main.locator('.dt-toolbar'), main.locator('.dt-body')
             expect(tools).to_be_visible()
             expect(tools.locator('button.dt-saved')).to_be_disabled()
@@ -1222,16 +1242,27 @@ def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_p
                 return s.cursor === 'not-allowed' && (!i || getComputedStyle(i).color === s.color);})"""), 'a disabled tool looks usable'
             expect(body).to_have_attribute('aria-busy', 'true')
             expect(body).to_contain_text('Loading saved views…')
-            main.get_by_role('button', name='New service', exact=True).click()
-            dialog = page.get_by_role('dialog', name='New service', exact=True)
+            expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
+            before_box = tools.bounding_box()
+            page.get_by_role('button', name=action_label, exact=True).click()
+            dialog = page.get_by_role('dialog', name=dialog_title, exact=True)
             expect(dialog).to_be_visible()
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
             assert len(held[views]) == 1, 'the list asked for its saved views again'
             held.release(views)
-        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_enabled()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: ' + view_name))).to_be_enabled()
         expect(body).to_have_attribute('aria-busy', 'false')
         expect(body).not_to_contain_text('Loading saved views…')
+        expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
+        after_box = main.locator('.dt-toolbar').bounding_box()
+        assert before_box and after_box and all(abs(before_box[k] - after_box[k]) <= 0.5 for k in ('x', 'y', 'width', 'height')), (
+            f'{table_key} toolbar shifted when saved views arrived: {before_box} -> {after_box}'
+        )
+        if definition.get('as_of'):
+            expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        if table_key == 'people':
+            assert people_renders(page) == 1, 'People drew more than once after the views arrived'
     finally:
         context.close()
 
@@ -1267,13 +1298,16 @@ def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_
         context.close()
 
 
-@pytest.mark.parametrize('kept', [True, False], ids=['view-kept', 'view-deleted'])
-def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept):
-    """Issue 2414 (the Design Lead, round 5): views a Retry brings redraw nothing on their own. When the list has a
-    remembered or default view, the warning becomes "Saved views are back." in the info style with "Open <view name>",
-    which opens that view in one draw, for its day. With neither (the remembered view deleted meanwhile), the notice
-    clears. A keyboard Retry keeps its place: focus moves to "Open <view name>", else to the Saved views control, and
-    "Saved views are back." is said in the polite status."""
+@pytest.mark.parametrize(('kept', 'open_key'), [(True, 'Enter'), (True, 'Space'), (False, None)], ids=['view-kept-enter', 'view-kept-space', 'view-deleted'])
+def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept, open_key):
+    """Issues 2414 and 2506: views a Retry brings redraw nothing on their own. When the list has a remembered or default
+    view, the warning becomes "Saved views are back." in the info style with "Open <view name>", which opens that view
+    in one draw for its day and leaves keyboard focus on the Saved views control (never document.body). With neither
+    (the remembered view deleted meanwhile), the notice clears and focus moves to the Saved views control."""
+    ranked = h.configure('people', {'display_name': 'Fictional Ranked Since 2022'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': ranked['id'], 'category_id': h.seed['category'],
+                                                   'starts_on': '2022-01-01'})
+    rank = next(c['name'] for c in h.get('admin', '/api/catalogues')['categories'] if c['id'] == h.seed['category'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         watch_people_renders(page)
@@ -1287,6 +1321,7 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
         expect_loaded(page, 'people')
         notice = main.locator('.notice.warning', has_text='Couldn’t load saved views.')
         expect(notice).to_be_visible()
+        expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).to_contain_text(rank)
         if not kept:
             view = next(v for v in h.get('coordinator', '/api/table-views?table=people')['views'] if v['name'] == name)
             h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
@@ -1308,11 +1343,12 @@ def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, li
             return
         expect(back).to_be_visible()
         expect(back.get_by_role('button', name='Open ' + name, exact=True)).to_be_focused()
-        back.get_by_role('button', name='Open ' + name, exact=True).click()
+        page.keyboard.press(open_key)
         expect(dated_filter).to_be_visible()
         expect(back).to_have_count(0)
-        draws = people_renders(page)
-        assert draws == 2, f'Open {name} drew People {draws - 1} times'
+        expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).not_to_contain_text(rank)
+        expect(main.get_by_role('button', name=re.compile('^Saved views: ' + name))).to_be_focused()
+        assert people_renders(page) == 1, 'Open rebuilt the whole People page instead of redrawing in place'
     finally:
         context.close()
 
@@ -1356,10 +1392,12 @@ def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_
             expect(main.locator('.dt-body tr[data-row]', has_text=tag_name)).to_be_visible()
             expect(main.locator('button.dt-saved')).to_be_enabled()
             page.evaluate("location.hash = '#people'")
-            expect(main.locator('.loading.page-sk[aria-busy="true"]')).to_be_attached()
-            expect(main).not_to_have_attribute('data-loaded-view', 'people')
+            expect(main.locator('.dt-toolbar button.dt-saved')).to_be_disabled()
+            expect(main.locator('.dt-body')).to_have_attribute('aria-busy', 'true')
+            expect(main.locator('.dt-body')).to_contain_text('Loading saved views…')
             held.release(people)
             expect_loaded(page, 'people')
+            expect(main.locator('.dt-body')).to_have_attribute('aria-busy', 'false')
         expect(dated_filter).to_be_visible()
         expect(main.get_by_role('button', name=re.compile(r'^Saved views: On 1 January 2021'))).to_be_visible()
         assert people_renders(page) == 1, 'People drew more than once on its first open'
@@ -1401,7 +1439,7 @@ def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live
         row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
         row.get_by_label('From', exact=True).fill('01/01/2027')
         row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        submit(page, direct=True)
+        panel(page).get_by_role('button', name='Apply 1 change', exact=True).click()
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         changes = sent[0]['payload']['changes']
         assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes

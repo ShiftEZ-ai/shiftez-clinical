@@ -1,7 +1,7 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {grants,type Capability,announce,el,icon,legend,legendMark,markTag,button,note,badge,empty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
@@ -41,6 +41,68 @@ export function defaultRota(rotas:readonly Row[],roles:readonly string[],reviews
     const rota=rotas.find(w=>w.status===status&&(status==='submitted'?reviews.has(w.id):actsOn(status,roles)));
     if(rota)return rota;
   }
+}
+export type ScheduleLandingMode='explicit-draft'|'published'|'auto-draft';
+export interface ScheduleLandingInput {
+  /** Bare `#schedule` (no view/date path and no explicit query): one published-first default across desktop and phone. */
+  bareSchedule:boolean;
+  /** Route explicitly named a calendar day (`#schedule/<view>/<YYYY-MM-DD>`). */
+  datedRoute:boolean;
+  /** Explicit `?edit=<id>` or `?approve=<id>` (or `'none'` for `?edit=none`), empty when absent. */
+  explicitEdit:string;
+  hasSource:boolean;
+  hasPerson:boolean;
+  /** Account holds a planning/review role (coordinator, approver, programme lead, auditor). */
+  plannerRole:boolean;
+  /** Screen permits automatic draft opening (desktop or continued phone, never phone-lite employee Schedule). */
+  canAutoOpenDraft:boolean;
+  view:SchedView;
+  planDay:string;
+  today:string;
+  weekStart:number;
+  rotas:readonly Row[];
+  roles:readonly string[];
+  reviewIds?:ReadonlySet<string>;
+}
+export interface ScheduleLanding {
+  mode:ScheduleLandingMode;
+  workspaceId:string;
+  draftNone:boolean;
+  jumpToDraft:boolean;
+  draftWhy:string;
+  needsReviewCheck:boolean;
+}
+/** Single source for Schedule's initial rota/published landing across desktop and phone.
+ *  - Explicit draft/review links (`?edit=<id>`, `?approve=<id>`, `New rota`, `Open rota`) always target that rota.
+ *  - Explicit published links (`?edit=none`, `?source=`, `?person=`) stay on the published schedule.
+ *  - Bare `#schedule` always lands on the published department schedule at both desktop and phone widths for every role
+ *    so width never silently diverges into an empty or overlapping draft at desktop while showing published at phone.
+ *  - Explicit planning view/date links (`#planner` → `#schedule/week`, `#schedule/<view>/<day>`) pick the covering or
+ *    next actionable draft when the screen allows automatic draft opening, else stay on the published schedule. */
+export function scheduleDefaultLanding(input:ScheduleLandingInput):ScheduleLanding{
+  if(input.explicitEdit&&input.explicitEdit!=='none')
+    return {mode:'explicit-draft',workspaceId:input.explicitEdit,draftNone:false,jumpToDraft:!input.datedRoute,draftWhy:'',needsReviewCheck:false};
+  if(input.explicitEdit==='none'||input.hasSource||input.hasPerson)
+    return {mode:'published',workspaceId:'',draftNone:true,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  if(input.bareSchedule)
+    return {mode:'published',workspaceId:'',draftNone:input.plannerRole,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  if(!input.plannerRole||!input.canAutoOpenDraft)
+    return {mode:'published',workspaceId:'',draftNone:false,jumpToDraft:false,draftWhy:'',needsReviewCheck:false};
+  const drafts=input.rotas.filter(w=>LIVE.includes(String(w.status))&&!w.archived_at);
+  // The days of the default Week around the anchor, whatever view opens (S-30): an undated Year or Month link must not
+  // pick a draft months away and jump there. A dated Year or Month link keeps the day it names (LIVE-43).
+  const shown=input.datedRoute&&['year','month'].includes(input.view)?[input.planDay]:periodFor('week',input.planDay||input.today,input.weekStart).days;
+  const covering=drafts.filter(w=>shown.some(d=>String(w.starts_on)<=d&&d<String(w.ends_on))&&
+    // F-11/F19: an undated Schedule over a published week shows it as published; an amendment opens from its link or switcher.
+    !(w.base_publication_id&&!input.datedRoute));
+  const publishedToday=!input.datedRoute&&input.rotas.some(w=>w.status==='published'&&String(w.starts_on)<=input.today&&input.today<String(w.ends_on));
+  const pool=input.datedRoute||publishedToday||covering.length?covering:drafts;
+  const picked=defaultRota(pool,input.roles,input.reviewIds??new Set());
+  const needsReviewCheck=!input.reviewIds&&picked?.status!=='approved'&&pool.some(w=>w.status==='submitted');
+  if(!picked)
+    return {mode:'published',workspaceId:'',draftNone:input.datedRoute||drafts.length>0,jumpToDraft:false,draftWhy:'',needsReviewCheck};
+  const draftWhy=input.datedRoute?'covers the linked day':pool===covering?'covers today':`your newest ${picked.status==='draft'?'draft':'rota in review'}`;
+  return {mode:'auto-draft',workspaceId:String(picked.id),draftNone:false,jumpToDraft:true,draftWhy,needsReviewCheck};
 }
 /** The footer's left side for the rota on screen: the published layer's own status (its health, who is now away) unless a
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
@@ -136,13 +198,17 @@ export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
 let stepped=false;
 export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:string)=>void,anchor:string|(()=>string),days=7,zone=''){
   const unit=UNIT[view],go=(a:string)=>{stepped=true;move(a);};
-  if(stepped){stepped=false;announce(view==='week'?`Week of ${formatDate(p.days[0],'UTC')}`:periodLabel(view,p),true);}
+  const label=periodLabel(view,p);
+  if(stepped){stepped=false;announce(view==='week'?`Week of ${formatDate(p.days[0],'UTC')}`:label,true);}
   // Each step moves from the latest day asked for, not the one this navigator was drawn for: two quick presses while
   // the next week loads move two weeks (S-26).
-  const nav=periodNav(periodLabel(view,p),unit,p,page=>go(stepAnchor(view,typeof anchor==='function'?anchor():anchor,page,days)));
-  // The department's time zone, said only when it is not the viewer's own (S-33: not repeated in the footer).
-  const own=Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if(zone&&zone!==own)nav.querySelector('strong')?.setAttribute('title',`Times in ${zone}`);
+  const nav=periodNav(label,unit,p,page=>go(stepAnchor(view,typeof anchor==='function'?anchor():anchor,page,days)));
+  // The department's time zone, shown as visible text and in the navigator's accessible name only when it differs from
+  // the viewer's own (never tooltip-only; S-33: not repeated in the footer).
+  const tz=timeZoneLabel(zone);
+  nav.setAttribute('role','group');
+  nav.setAttribute('aria-label',tz?`${label} · ${tz}`:label);
+  if(tz)nav.append(el('span',{class:'wk-tz'},tz));
   const back=button('Today',()=>go(today),'secondary small',{'aria-label':'Go to today'});
   back.disabled=p.days.includes(today);
   nav.children[0]?.after(back);

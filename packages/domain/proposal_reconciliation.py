@@ -159,6 +159,8 @@ def retain_bundles(current, result, bundles, *, subset_search_percent):
     The final canonical comparison remains authoritative. A baseline that cannot be
     represented safely or is not proven optimal retains the proposal and commits nothing.
     """
+    if type(subset_search_percent) is not int or not 1 <= subset_search_percent <= 99:
+        raise ValueError('subset_search_percent must be an integer from 1 to 99')
     control = SolverControl()
     options = GenerationOptions.model_validate({**(current.get('generation_options') or {}), 'mode': 'rebalance'})
     deadline = control.started + options.diagnostic_seconds

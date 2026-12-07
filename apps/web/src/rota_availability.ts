@@ -99,7 +99,7 @@ function draw(root:HTMLElement,all:Availability[],days:string[],code:(rankId:str
   // The shared key (dom.ts legend): only the marks the rows in this view draw, in the strip's order.
   const awayWords_=(k:AwayKind)=>AWAY_KINDS.find(([x])=>x===k)![1];
   const key=legend('Key');key.root.classList.add('ra-key');
-  const bar=collectionToolbar({label:'People',
+  const bar=collectionToolbar({label:'People',key:'rota-availability',
     search:all.length>8?{value:keep.q,label:'Find a person',placeholder:`Search ${plural(all.length,'person','people')}`,onInput:q=>{keep.q=q;},apply:()=>render()}:undefined,
     saved:{name:()=>keep.view===first?'':VIEW_WORDS[keep.view],defaultName:()=>VIEW_WORDS[first],dirty:()=>false,
       items:close=>builtinViewItems(views.map(k=>({label:VIEW_WORDS[k],count:count(k),on:keep.view===k,apply:()=>{keep.view=k;render();bar.sync();}})),close)}});

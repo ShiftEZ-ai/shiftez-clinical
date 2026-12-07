@@ -29,6 +29,10 @@ PR_BROWSER_SMOKE = "tests/test_browser_schedule_smoke.py"
 PR_SMOKE = {"tests/test_domain.py", "tests/test_migration_ids.py", PR_BROWSER_SMOKE,
             "tests/test_legacy_prefix_guard.py"}
 PR_UNIT_ONLY = {"reason": "pr-unit-only"}
+PR_UNIT_TARGET_SECONDS = 60
+PR_UNIT_HEAVY_SECONDS = 280
+PR_UNIT_NODE_BUCKETS = 2
+BUCKET_COLLECTION_SUFFIX = ".bucket-collection.json"
 AFFECTED_UNIT_OUTPUT_LIMIT = 48 * 1024
 PR_HARD_LIMIT_TESTS = (
     ("clinical safety",
@@ -355,15 +359,17 @@ def verify_nightly_selection(plan, *, merge_group):
     return set(expected)
 
 
-def duration_shards(selected, seconds, count, smaller_count, *, workers=1):
+def duration_shards(selected, seconds, count, smaller_count, *, workers=1, target_seconds=120):
     if type(workers) is not int or workers < 1:
         raise ValueError("Worker count must be a positive integer")
+    if type(target_seconds) is not int or target_seconds < 1:
+        raise ValueError("Shard target seconds must be a positive integer")
     if not selected:
         return []
     median = statistics.median(seconds.values())
     total = sum(seconds.get(path, median) for path in selected)
     # The duration map sums test case seconds across workers.
-    count = min(count, len(selected), max(1, math.ceil(total / (120 * workers))))
+    count = min(count, len(selected), max(1, math.ceil(total / (target_seconds * workers))))
     shards = hosted.balance(selected, seconds, count)
     if count > smaller_count:
         # Extra runners only help when they shorten the longest planned shard.
@@ -371,6 +377,35 @@ def duration_shards(selected, seconds, count, smaller_count, *, workers=1):
         if max(row["expected_seconds"] for row in smaller) <= max(row["expected_seconds"] for row in shards):
             return smaller
     return shards
+
+
+def pr_unit_shards(selected, seconds, count, smaller_count, *, workers):
+    shards = duration_shards(selected, seconds, count, smaller_count, workers=workers,
+                             target_seconds=PR_UNIT_TARGET_SECONDS)
+    if not shards or len(shards) == count:
+        return shards
+    median = statistics.median(seconds.values())
+    weights = {file: seconds.get(file, median) for file in selected}
+    ordered = sorted(selected, key=lambda file: (-weights[file], file))
+    available = min(count - len(shards), count // PR_UNIT_NODE_BUCKETS)
+    heavy = [file for file in ordered if weights[file] > PR_UNIT_HEAVY_SECONDS][:available]
+    if not heavy:
+        return shards
+
+    # Reserve distinct shards for the buckets, then place whole files around them.
+    buckets = [{"files": [file], "expected_seconds": weights[file] / PR_UNIT_NODE_BUCKETS,
+                "node_bucket": {"file": file, "bucket": index, "buckets": PR_UNIT_NODE_BUCKETS}}
+               for file in heavy for index in range(PR_UNIT_NODE_BUCKETS)]
+    buckets.extend({"files": [], "expected_seconds": 0.0} for _ in range(len(shards) + len(heavy) - len(buckets)))
+    for file in ordered:
+        if file not in heavy:
+            shard = min(buckets, key=lambda row: (row["expected_seconds"], len(row["files"])))
+            shard["files"].append(file)
+            shard["expected_seconds"] += weights[file]
+    for shard in buckets:
+        shard["files"].sort()
+        shard["expected_seconds"] = round(shard["expected_seconds"], 3)
+    return buckets
 
 
 def plan(base, measurement, *, pr_unit_only=False):
@@ -442,9 +477,10 @@ def plan(base, measurement, *, pr_unit_only=False):
         count = config[suite + "_shards"]
         if pr_unit_only and suite == "browser":
             shards = []
+        elif pr_unit_only:
+            shards = pr_unit_shards(selected, seconds, count, pr_defaults["unit_shards"], workers=config["unit_workers"])
         elif selected_files is not None:
-            workers = config["unit_workers"] if pr_unit_only else 1
-            shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"], workers=workers)
+            shards = duration_shards(selected, seconds, count, pr_defaults[suite + "_shards"])
         else:
             shards = hosted.balance(selected, seconds, count)
         result["suites"][suite] = {"shards": shards,
@@ -503,7 +539,39 @@ def nightly_deselections(collected, nodes, sentinels):
     return deferred
 
 
-def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False, nightly_nodes=()):
+def partition_nodes(nodes, bucket_count):
+    groups = {}
+    for node in nodes:
+        name, bracket, parameter = node.split("::", 1)[1].partition("[")
+        key = parameter.removesuffix("]") if bracket else name.rsplit("::", 1)[-1]
+        groups.setdefault(key, set()).add(node)
+    if sum(map(len, groups.values())) != len(nodes):
+        raise ValueError("Duplicate nodes in bucket collection")
+
+    buckets = [set() for _ in range(bucket_count)]
+    for key in sorted(groups, key=lambda key: (-len(groups[key]), key)):
+        min(buckets, key=len).update(groups[key])
+    return buckets
+
+
+def pytest_configure(config):
+    """Match the bucket's trailing --deselect values as exact node IDs."""
+    count = int(os.environ["TRUSTED_BUCKET_DESELECTION_COUNT"])
+    deselect = config.getoption("deselect")
+    excluded = set(deselect[-count:])
+    config.option.deselect = deselect[:-count]
+
+    class ExactDeselection:
+        def pytest_collection_modifyitems(self, items):
+            deselected = [item for item in items if item.nodeid in excluded]
+            items[:] = [item for item in items if item.nodeid not in excluded]
+            config.hook.pytest_deselected(items=deselected)
+
+    config.pluginmanager.register(ExactDeselection())
+
+
+def invocation(targets, suite, report, extra, workers, base_targets=None, *, partial=False, nightly_nodes=(),
+               node_bucket=None):
     """Keep raw deliberate FAIL/ERROR; normalization removes only verified random sentinels."""
     flags=hardening.load()
     config_file = Path.cwd() / "pyproject.toml"
@@ -563,7 +631,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
                     "files":base_targets,"nodes":base_nodes}
             (report.parent/"base-census.json").write_text(json.dumps(ledger,indent=2)+"\n",encoding="utf-8")
         collected=[]
-        if flags['canaries'] or flags['node_census']:
+        if flags['canaries'] or flags['node_census'] or node_bucket:
             collection_code = subprocess.call([*command, "-n", "0", "--collect-only", "--junitxml=" + str(collection_raw)], env=env)
             collection_cases = list(ET.parse(collection_raw).getroot().iter("testcase"))
             if not collection_ok(collection_code,collection_cases):
@@ -573,6 +641,15 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
             deferred = nightly_deselections(collected, set(nightly_nodes), manifest.values())
             command.extend("--deselect=" + node for node in sorted(deferred))
             collected = [node for node in collected if node not in deferred]
+        if node_bucket:
+            bucket_nodes = [node for node in collected if node.partition("::")[0] == node_bucket["file"]]
+            partitions = partition_nodes(bucket_nodes, node_bucket["buckets"])
+            excluded = set(bucket_nodes) - partitions[node_bucket["bucket"]]
+            # Pytest normally treats --deselect as a prefix, which can also remove another scenario family.
+            if excluded:
+                env["TRUSTED_BUCKET_DESELECTION_COUNT"] = str(len(excluded))
+                command.extend(["-p", "trusted_ci", *("--deselect=" + node for node in sorted(excluded))])
+            collected = [node for node in collected if node not in excluded]
         # The parent retains the collection snapshot; the test process cannot change this in-memory copy.
         env.pop("TRUSTED_COLLECTION_OUTPUT")
         env["PW_TRACE_MODE"] = "off"
@@ -592,7 +669,7 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         parsed = ET.parse(raw)
         cases=list(parsed.getroot().iter('testcase'))
         selected = canaries.verify_cases(cases, manifest, collected, allow_empty=partial) if flags['canaries'] else [canaries.node(c) for c in cases]
-        if not flags['canaries'] and flags['node_census'] and sorted(selected)!=sorted(collected):
+        if not flags['canaries'] and (flags['node_census'] or node_bucket) and sorted(selected)!=sorted(collected):
             raise ValueError('Reported nodes differ from trusted collection')
         for parent in parsed.getroot().iter():
             for child in list(parent):
@@ -623,6 +700,10 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         report.with_suffix(".selection.json").write_text(json.dumps(selected) + "\n", encoding="utf-8")
         filtered_deselected = [n for n in json.loads(deselected.read_text()) if not any(t in n for t in manifest.values())]
         deselected.write_text(json.dumps(filtered_deselected) + "\n", encoding="utf-8")
+        if node_bucket:
+            if not excluded.issubset(filtered_deselected):
+                raise ValueError("Pytest did not deselect the other bucket")
+            report.with_suffix(BUCKET_COLLECTION_SUFFIX).write_text(json.dumps(bucket_nodes) + "\n", encoding="utf-8")
         if flags['canaries']:
             ledger = {"schema": 1, "sha": hosted.git("rev-parse", "HEAD"), "tree": hosted.git("rev-parse", "HEAD^{tree}"),
                       "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
@@ -631,9 +712,13 @@ def invocation(targets, suite, report, extra, workers, base_targets=None, *, par
         return int(any(canaries.outcome(c) in {"failed", "error"} for c in parsed.getroot().iter("testcase")))
 
 
-def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=()):
-    code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial, nightly_nodes=nightly_nodes)
+def invocation_receipt(targets, suite, report, extra, workers, base_targets, *, partial=False, nightly_nodes=(),
+                       node_bucket=None):
+    code = invocation(targets, suite, report, extra, workers, base_targets, partial=partial,
+                      nightly_nodes=nightly_nodes, node_bucket=node_bucket)
     files = (report, report.with_suffix(".selection.json"), report.with_suffix(".deselected.json"))
+    if node_bucket:
+        files += (report.with_suffix(BUCKET_COLLECTION_SUFFIX),)
     impact = report.with_suffix(".impact.json")
     if os.getenv("CI_RECORD_TEST_IMPACT") == "true" and impact.is_file():
         files += (impact,)
@@ -725,7 +810,7 @@ def main():
                        for suite in ("unit", "browser")})
         values.update({suite + "_count": len(row["shards"]) for suite, row in candidate["suites"].items()})
         if "selection" in candidate:
-            selected = sorted(path for shard in candidate["suites"]["unit"]["shards"] for path in shard["files"])
+            selected = sorted({path for shard in candidate["suites"]["unit"]["shards"] for path in shard["files"]})
             unit_count = sum(not Path(path).name.startswith("test_browser") for path in test_inventory())
             affected = json.dumps(selected)
             # NEEDS_JSON includes the escaped list, up to 64 KiB of compressed plan, and the other job outputs.
@@ -739,12 +824,18 @@ def main():
     if type(args.shard) is not int or not 1 <= args.shard <= len(shards):
         raise ValueError("Invalid shard")
     workers = str(settings()[args.suite + "_workers"])
-    selected = shards[args.shard - 1]["files"]
+    shard = shards[args.shard - 1]
+    selected = shard["files"]
+    node_bucket = shard.get("node_bucket")
     nightly_nodes = [node for node in candidate.get("nightly_nodes", []) if node.partition("::")[0] in selected]
     commands = [("junit.xml", selected, [])]
-    if args.suite == "unit" and hosted.TIMING_NODE.split("::")[0] in selected:
-        commands[0][2].append("--deselect=" + hosted.TIMING_NODE)
-        commands.append(("junit-timing.xml", [hosted.TIMING_NODE], []))
+    timing_file = hosted.TIMING_NODE.partition("::")[0]
+    if args.suite == "unit" and timing_file in selected:
+        deselect_timing = ["--deselect=" + hosted.TIMING_NODE]
+        commands[0][2].extend(deselect_timing)
+        # The gate expects the isolated timing report on every shard listing its file.
+        secondary = node_bucket and node_bucket["file"] == timing_file and node_bucket["bucket"] != 0
+        commands.append(("junit-timing.xml", [hosted.TIMING_NODE], deselect_timing if secondary else []))
     receipt = {"schema": 1, "sha": candidate["sha"], "tree": candidate["tree"], "plan_sha256": seal,
                "suite": args.suite, "shard": args.shard, "replica": args.replica,
                "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "reports": []}
@@ -762,7 +853,8 @@ def main():
         receipt["reports"].append(invocation_receipt(
             targets, args.suite, report, extra, "0" if name == "junit-timing.xml" else workers,
             base_targets, partial="selection" in candidate,
-            nightly_nodes=nightly_nodes if name == "junit.xml" else ()))
+            nightly_nodes=nightly_nodes if name == "junit.xml" else (),
+            node_bucket=node_bucket if name == "junit.xml" else None))
     if hardening.load()['node_census']:receipt["base_census_sha256"]=canaries.sha(reports/"base-census.json")
     (reports / "shard-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 

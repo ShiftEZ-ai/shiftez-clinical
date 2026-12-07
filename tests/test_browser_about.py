@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from apps.api.schema import supported_revision
 from apps.api.version import __version__, build
 from apps.worker.main import process_one, _beat
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from packages.domain.solver_rules import COMPILER_VERSION
 from .test_browser import browser, live_server, sign_in  # noqa: F401
 
@@ -14,9 +15,10 @@ pytestmark = pytest.mark.browser
 
 
 def open_about(page):
+    label = f"About {BRANDING_DEFAULTS['app_name']}"
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
-    page.get_by_role('dialog', name='Account').get_by_role('menuitem', name='About Rota').click()
-    about = page.get_by_role('dialog', name='About Rota')
+    page.get_by_role('dialog', name='Account').get_by_role('menuitem', name=label).click()
+    about = page.get_by_role('dialog', name=label)
     expect(about.locator('.about-release')).to_be_visible()
     return about
 
@@ -45,7 +47,7 @@ def test_about_shows_one_release_with_its_facts_and_copies_them(browser, live_se
         about.get_by_role('button', name='Copy details').click()
         expect(page.get_by_role('status').filter(has_text='Details copied.')).to_be_visible()
         copied = page.evaluate('navigator.clipboard.readText()').replace('\r\n', '\n')  # Windows clipboard line ends
-        assert copied.startswith(f'Rota {release}\n') and f'Solver: {COMPILER_VERSION}' in copied
+        assert copied.startswith(f"{BRANDING_DEFAULTS['app_name']} {release}\n") and f'Solver: {COMPILER_VERSION}' in copied
         page.keyboard.press('Escape')
         expect(about).to_have_count(0)
     finally:

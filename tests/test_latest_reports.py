@@ -492,6 +492,7 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
     steps = yaml.load((ROOT / ".github/workflows/ci.yml").read_bytes(), Loader=yaml.BaseLoader)["jobs"]["ci-gate"]["steps"]
     verify = next(step["run"] for step in steps if "EXPECTED_NAMES" in step.get("env", {}))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ci_artifacts, "monotonic", lambda: 0)
     archives = Mock()
 
     def fetch(names, files=None, *, fault=None, report_attempt="1", destinations=None,
@@ -503,12 +504,16 @@ def download_steps(tmp_path, monkeypatch, github_api_env):
             with ZipFile(data, "w") as archive:
                 for path, raw in (files or {}).get(name, {"junit.xml": b"report"}).items():
                     archive.writestr(path, raw)
-            payloads[artifact_id] = payload = b"corrupt archive" if fault == "corrupt" else data.getvalue()
+            payload = b"corrupt archive" if fault == "corrupt" else data.getvalue()
+            size = sizes.get(name, len(payload))
+            if fault is None and type(size) is int and size > len(payload):
+                # ZIP supports a prefix. Pad the fixture so the advertised size is exact.
+                payload = bytes(size - len(payload)) + payload
+            payloads[artifact_id] = payload
             digest = "0" * 64 if fault == "digest" else hashlib.sha256(payload).hexdigest()
             row = {"id": artifact_id, "name": name, "expired": False}
             if fault != "missing_digest":
                 row["digest"] = "sha256:" + digest
-            size = sizes.get(name, len(payload))
             if size is not None:
                 row["size_in_bytes"] = size
             artifacts.append(row)
@@ -668,8 +673,13 @@ def test_named_inputs_bind_exact_attempt_and_keep_each_destination(download_step
         assert (target / "proof.txt").read_bytes() == name.encode()
 
 
-@pytest.mark.parametrize("size, limit", [(1_000_000, 60), (211_079_956, 106), (500_000_000, 120)])
-def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, size, limit):
+@pytest.mark.parametrize("size, limit", [
+    pytest.param(160, 60, id="1000000-60"),
+    pytest.param(421, 106, id="211079956-106"),
+    pytest.param(1000, 120, id="500000000-120"),
+])
+def test_browser_archive_uses_size_bounded_deadline(download_steps, tmp_path, capsys, monkeypatch, size, limit):
+    monkeypatch.setattr(ci_artifacts, "ARCHIVE_BYTES_PER_SECOND", 4)
     fetch, _, _ = download_steps
     names = ["ci-browser-1", "ci-web-1", "ci-plan-1"]
     destinations = {name: tmp_path / name for name in names}
@@ -698,10 +708,11 @@ def test_browser_archive_timeout_is_terminal(download_steps, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name", ["ci-web-1", "ci-plan-1", "ci-test-1-unit-1-1", "ci-test-1-browser-1-1"])
-def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tmp_path, capsys, name):
+def test_run_artifact_deadline_scales_with_size_for_each_kind(download_steps, tmp_path, capsys, monkeypatch, name):
+    monkeypatch.setattr(ci_artifacts, "ARCHIVE_BYTES_PER_SECOND", 4)
     fetch, _, _ = download_steps
     destinations = None if name.startswith("ci-test-") else {name: tmp_path / name}
-    assert fetch([name], destinations=destinations, sizes={name: 121_000_000}, limits={name: 61}) == [name]
+    assert fetch([name], destinations=destinations, sizes={name: 241}, limits={name: 61}) == [name]
     assert f"{name} download:" in capsys.readouterr().out
 
 

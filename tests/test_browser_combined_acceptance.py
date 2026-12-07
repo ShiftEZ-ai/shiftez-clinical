@@ -213,7 +213,7 @@ def test_branding_raster_save_history_undo_and_invalid_guard(browser, live_serve
             expect(tile.locator('b')).to_have_text(name)
         expect(panel.locator('.splash-mini')).to_have_text(['Cedar clinical rota'] * 2)
         page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
-        expect(page.get_by_role('dialog', name='Account').get_by_role('menuitem', name='About Cedar', exact=True)).to_be_visible()
+        expect(page.get_by_role('dialog', name='Account').get_by_role('menuitem', name='About Cedar clinical rota', exact=True)).to_be_visible()
         close_popover(page)
         guest = new_context(browser, {'width': width, 'height': 900}, color_scheme=scheme)
         try:

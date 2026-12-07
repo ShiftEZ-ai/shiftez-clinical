@@ -186,3 +186,106 @@ console.log(JSON.stringify(out));process.exit(0);
     assert got['acted'] == {'ran': ['Export v2'], 'closed': True}
     assert got['gone'] == {'closed': True, 'more': False}
     assert got['cleared'] == {'closed': True}
+
+
+def test_kept_menu_and_selection_bar_rearm_redrawn_confirms_by_key(client_modules):
+    script = FAKE_DOM + SELECTORS + DESCENDANTS + f"""
+globalThis.HTMLButtonElement=N;globalThis.CSS={{escape:s=>s}};
+document.getElementById=id=>body.querySelector('#'+id);
+// Node's EventTarget has no capture phase; armed() registers its gate in capture before the button's own click handler.
+const add=N.prototype.addEventListener,disp=N.prototype.dispatchEvent;
+N.prototype.addEventListener=function(t,f,o){{if(o===true||o?.capture)(this._cap??=new Map()).set(t,[...(this._cap.get(t)||[]),f]);else add.call(this,t,f,o);}};
+N.prototype.dispatchEvent=function(e){{let stop=false;e.stopImmediatePropagation=()=>{{stop=true;}};
+  for(const f of this._cap?.get(e.type)||[]){{f.call(this,e);if(stop)return !e.defaultPrevented;}}return disp.call(this,e);}};
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const sb=await import({json.dumps((client_modules / 'selection_bar.js').as_uri())});
+const out={{}};
+
+// 1. Kept menu: an armed item stays armed across redraws via armed()'s key, keeps focus, runs for the current record,
+//    and clears if the item disappears or the menu closes.
+const host=document.createElement('div');body.append(host);
+const state={{v:1,removable:true}},ran=[];
+const actions=()=>[{{label:'Rename',icon:'edit',run:()=>ran.push('rename v'+state.v)}},
+  ...(state.removable?[{{label:'Remove',icon:'trash',danger:true,armed:true,run:()=>ran.push('remove v'+state.v)}}]:[])];
+dom.menuSource(host,actions);
+const drawBtn=()=>{{const b=document.createElement('button');b.id='arm-row';host.replaceChildren(b);return b;}};
+const openMenu=b=>dom.menu(b,'Row actions',actions(),{{keep:'#arm-row'}});
+const menu=()=>body.querySelector('[role=menu]'),items=()=>[...(menu()?.querySelectorAll('[role=menuitem]')||[])];
+
+let b=drawBtn();openMenu(b);
+const firstItem=items()[1];firstItem.focus();firstItem.click();
+out.menuArmed={{armed:firstItem.classList.contains('armed'),label:firstItem.getAttribute('aria-label'),ran:[...ran],from:firstItem.dataset.armedFrom??null}};
+state.v=2;drawBtn();await frames();
+const redrawnItem=items()[1];
+out.menuKept={{sameNode:redrawnItem===firstItem,armed:redrawnItem.classList.contains('armed'),label:redrawnItem.getAttribute('aria-label'),
+  focused:document.activeElement===redrawnItem,from:redrawnItem.dataset.armedFrom??null}};
+redrawnItem.click();await frames();
+out.menuConfirmed={{ran:[...ran],closed:!menu()}};
+
+// Disappearing armed item clears its armed state so a later redraw does not bring it back armed.
+ran.length=0;b=drawBtn();openMenu(b);items()[1].focus();items()[1].click();
+state.removable=false;drawBtn();await frames();
+state.removable=true;drawBtn();await frames();
+out.menuReturned={{armed:items()[1].classList.contains('armed'),label:items()[1].getAttribute('aria-label')}};
+
+// Closing and reopening starts unarmed.
+items()[1].focus();items()[1].click();dom.closePopover();
+openMenu(b);
+out.menuReopened={{armed:items()[1].classList.contains('armed')}};
+dom.closePopover();
+
+// 2. Selection bar: same key redraw keeps the armed action armed and focused; changing key or clearing disarms it;
+//    replacing a keyed bar with the same id and selection key keeps it armed too.
+const bar=sb.selectionBar(),barRan=[];body.append(bar.root);
+const barState=(key,v)=>({{count:1,noun:['line','lines'],key,clear(){{}},
+  actions:[{{label:'Remove lines',icon:'trash',danger:true,armed:true,run:()=>barRan.push(key+' v'+v)}}]}});
+const removeBtn=b=>b.root.querySelector('.sel-act');
+
+bar.show(barState('k1',1));
+const firstBtn=removeBtn(bar);firstBtn.focus();firstBtn.click();
+bar.show(barState('k1',2));
+const secondBtn=removeBtn(bar);
+out.barKept={{sameNode:secondBtn===firstBtn,armed:secondBtn.classList.contains('armed'),label:secondBtn.getAttribute('aria-label'),
+  focused:document.activeElement===secondBtn,ran:[...barRan],from:secondBtn.dataset.armedFrom??null}};
+secondBtn.click();
+out.barConfirmed={{ran:[...barRan],armed:secondBtn.classList.contains('armed')}};
+
+// Different selection key disarms so returning to the first key starts unarmed.
+bar.show(barState('k1',3));removeBtn(bar).click();
+bar.show(barState('k2',4));const otherArmed=removeBtn(bar).classList.contains('armed');
+bar.show(barState('k1',5));
+out.barChangedKey={{otherArmed,returnedArmed:removeBtn(bar).classList.contains('armed')}};
+
+// Clearing the bar disarms so re-selecting the same key starts unarmed.
+removeBtn(bar).click();bar.show(null);bar.show(barState('k1',6));
+out.barCleared={{armed:removeBtn(bar).classList.contains('armed')}};
+bar.show(null);
+
+// Full bar replacement sharing id and selection key keeps the confirm armed across the replacement.
+const replacedRan=[];
+const idState=(v)=>({{count:1,noun:['session','sessions'],key:'ws:s1',clear(){{}},
+  actions:[{{label:'Delete',icon:'trash',danger:true,armed:true,run:()=>replacedRan.push('v'+v)}}]}});
+const bar1=sb.selectionBar({{id:'shared-bar'}});body.append(bar1.root);bar1.show(idState(1));
+removeBtn(bar1).click();
+bar1.root.remove();
+const bar2=sb.selectionBar({{id:'shared-bar'}});body.append(bar2.root);bar2.show(idState(2));
+const nextBtn=removeBtn(bar2);
+out.barReplaced={{armed:nextBtn.classList.contains('armed'),label:nextBtn.getAttribute('aria-label')}};
+nextBtn.click();
+out.barReplacedRan=[...replacedRan];
+console.log(JSON.stringify(out));process.exit(0);
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got['menuArmed'] == {'armed': True, 'label': 'Confirm? Remove', 'ran': [], 'from': None}
+    assert got['menuKept'] == {'sameNode': False, 'armed': True, 'label': 'Confirm? Remove', 'focused': True, 'from': None}
+    assert got['menuConfirmed'] == {'ran': ['remove v2'], 'closed': True}
+    assert got['menuReturned'] == {'armed': False, 'label': None}
+    assert got['menuReopened'] == {'armed': False}
+    assert got['barKept'] == {'sameNode': False, 'armed': True, 'label': 'Confirm? Remove lines', 'focused': True, 'ran': [], 'from': None}
+    assert got['barConfirmed'] == {'ran': ['k1 v2'], 'armed': False}
+    assert got['barChangedKey'] == {'otherArmed': False, 'returnedArmed': False}
+    assert got['barCleared'] == {'armed': False}
+    assert got['barReplaced'] == {'armed': True, 'label': 'Confirm? Delete'}
+    assert got['barReplacedRan'] == ['v2']

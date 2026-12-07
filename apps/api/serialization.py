@@ -14,7 +14,8 @@ from packages.domain.generation_scope import selected_session_ids
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, coupled_witness, unvalidated_checkpoint
 
 
-CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope')
+CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
+                 'stale_since', 'stale_shift_ids')
 JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CANDIDATE_EVIDENCE_REF = 'candidate_evidence_ref'
@@ -738,6 +739,8 @@ def job_record(row, *, include_result=True, include_events=False, include_progre
     value['input_fingerprint'] = input_fingerprint
     value['progress'] = job_progress_record(value.get('progress'), include_events=include_events,
                                            focus_ids=snapshot.get('focus_ids') or ())
+    if row.kind == 'fill_options' and row.status not in {'queued', 'running'} and value['progress']:
+        value['progress'].pop('result', None)
     if value['progress'] is not None and not include_progress_solution and not include_events:
         # The workspace job list needs the current stage and score only. The candidate
         # solution is fetched by the job detail/status endpoints when the planner opens it.

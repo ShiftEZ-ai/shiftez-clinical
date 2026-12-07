@@ -3,12 +3,13 @@ import csv
 import io
 import json
 
-from sqlalchemy import delete, insert
+from sqlalchemy import insert
 from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import _write_timeouts
 from apps.api.models import JobCandidateEvidence
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
+from apps.api.services.generation_resume import clear_clash_candidate_evidence
 from apps.api.workspace_baselines import generation_manifest
 from packages.domain.input_manifest import digest
 
@@ -60,19 +61,14 @@ def prepare_completed_candidate_evidence(db, job, baseline, result):
 
 
 def persist_completed_candidate_evidence(db, job, batches):
-    replace = 'attempts_before_requeue' in (job.search_control or {})
-    if not batches and not replace:
-        return
-    connection = db.connection()
-    table = JobCandidateEvidence.__table__
-    if replace:
-        # Replace the clash phase's rows in the same transaction as the new result and reference.
-        connection.execute(delete(table).where(table.c.job_id == job.id))
+    # Replace the clash phase's rows in the same transaction as the new result and reference.
+    clear_clash_candidate_evidence(db, job, replacing=True)
     if not batches:
         return
+    connection = db.connection()
     if connection.dialect.name == 'postgresql':
         _copy_evidence(connection, batches)
     else:
-        statement = insert(table)
+        statement = insert(JobCandidateEvidence.__table__)
         for batch in batches:
             connection.execute(statement, batch)

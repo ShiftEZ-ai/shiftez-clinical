@@ -381,3 +381,61 @@ def test_issued_counts_carry_the_fix_lists_causes(h):
     causes = summary['fix_list']['summary']
     assert causes['must'] + causes['could'] > 0
     assert (summary['issued_counts']['must'], summary['issued_counts']['could']) == (causes['must'], causes['could'])
+
+
+def test_generation_fix_lists_deduplicates_same_session_replacements_without_mutating_inputs(h):
+    """changes_by_cause counts removing and re-adding the same person on the same session as 1 change, matching the UI."""
+    from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
+
+    p1, p2, p3 = h.seed['people'][:3]
+    w = h.workspace('Deduplicated change counts')
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[p2])['workspace']
+    w = h.shift(w, start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00', people=[])['workspace']
+    source = h.snapshot(w)
+    s1, s2, s3 = sorted(source['shifts'], key=lambda sh: sh['start'])
+    a1, a2 = s1['participants'][0], s2['participants'][0]
+
+    # 1 same-session replacement (p1 on s1), 1 pure removal (p2 on s2), 1 pure addition (p3 on s3),
+    # plus 1 cross-session move of p2 onto s3 (2 total for p2: removed from s2, added to s3) -> 4 deduplicated changes.
+    result = {
+        'input_fingerprint': source['fingerprint'],
+        'additions': [
+            {'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
+            {'shift_id': s3['id'], 'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}},
+            {'shift_id': s3['id'], 'participant': {**a2, 'id': 'new-a2', 'person_id': p2, 'start': s3['start'], 'end': s3['end']}},
+        ],
+        'removals': [
+            {'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1},
+            {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2},
+        ],
+    }
+    before_source, before_result = copy.deepcopy(source), copy.deepcopy(result)
+
+    projected = generation_fix_lists(source, result)
+    assert sum(row['changes'] for row in projected['changes_by_cause']) == 4
+    fallback = generation_fix_lists_fallback(source, result)
+    assert sum(row['changes'] for row in fallback['changes_by_cause']) == 4
+    assert source == before_source and result == before_result
+
+    # Removal carrying only assignment_id (no person_id) resolves person_id from source['shifts'] and still deduplicates.
+    without_pid = {
+        **result,
+        'removals': [
+            {'shift_id': s1['id'], 'assignment_id': a1['id']},
+            {'shift_id': s2['id'], 'assignment_id': a2['id']},
+        ],
+    }
+    projected_no_pid = generation_fix_lists(source, without_pid)
+    assert sum(row['changes'] for row in projected_no_pid['changes_by_cause']) == 4
+    fallback_no_pid = generation_fix_lists_fallback(source, without_pid)
+    assert sum(row['changes'] for row in fallback_no_pid['changes_by_cause']) == 4
+    assert source == before_source
+
+    # Replacing p1 on s1 with a DIFFERENT person (p3) stays 2 changes.
+    swap_people = {
+        'input_fingerprint': source['fingerprint'],
+        'additions': [{'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-p3', 'person_id': p3}}],
+        'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1}],
+    }
+    assert sum(row['changes'] for row in generation_fix_lists(source, swap_people)['changes_by_cause']) == 2

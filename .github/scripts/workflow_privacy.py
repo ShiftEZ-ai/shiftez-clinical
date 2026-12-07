@@ -1,4 +1,4 @@
-"""Check workflow triggers, action pins, hosted provenance and destination fields."""
+"""Check workflow triggers, action and container pins, hosted provenance and destination fields."""
 import os
 from pathlib import Path
 import re
@@ -13,6 +13,7 @@ HOSTED_STEP={"name":"Require GitHub-hosted execution","env":{"HOSTED_KIND":"${{ 
 ALLOWED_TRIGGERS = {"push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"}
 LOCAL_ACTIONS = "./.github/actions/"
 REUSABLE_WORKFLOW = "./.github/workflows/ci-tests.yml"
+CONTAINER_IMAGE = re.compile(r"ghcr\.io/shiftez-ai/shiftez-clinical-public@sha256:[0-9a-f]{64}")
 
 class WorkflowLoader(yaml.BaseLoader):
     pass
@@ -96,6 +97,12 @@ def check(text):
                 raise ValueError('External/unreviewed reusable workflow is forbidden: '+str(name))
             continue
         if job.get('runs-on')!='ubuntu-24.04':raise ValueError('Runnable job needs reviewed hosted label: '+str(name))
+        if "container" in job:
+            image = job["container"]
+            if isinstance(image, dict) and set(image) == {"image"}:
+                image = image["image"]
+            if not isinstance(image, str) or not CONTAINER_IMAGE.fullmatch(image):
+                raise ValueError(f"Job {name} container must use an approved digest-pinned image with no other fields")
         steps=job.get('steps',[])
         if (not isinstance(steps,list) or not steps or not isinstance(steps[0],dict)
                 or any(steps[0].get(k)!=v for k,v in HOSTED_STEP.items())

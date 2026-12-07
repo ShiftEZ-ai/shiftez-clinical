@@ -41,6 +41,7 @@ _KIND_LABELS = {
     'supervision_limit': ('trainees', 'maximum'), 'team_lead_requirement': ('team leads', 'minimum'),
     'run_length': ('working days in a row', 'maximum'), 'days_off_run': ('days off together', 'minimum'),
 }
+_OVERTIME_LABELS = {'only': 'overtime', 'exclude': 'non-overtime'}
 
 
 def _tree_values(tree, fields, *, positive_only=False):
@@ -586,12 +587,14 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         value = int(value)
     unit, direction = _KIND_LABELS.get(kind, (number.get('unit') or rule.get('metric') or 'units', None))
     unit = {'session_units': 'session units', 'duties': 'duties', 'hours': 'hours'}.get(unit, unit)
+    overtime = _OVERTIME_LABELS.get(rule.get('overtime')) if kind == 'block_quota' else None
+    prefix = f'{overtime} ' if overtime else ''
     if exact:
-        return f'exactly {value:g} {_singular(unit, value)}'
+        return f'exactly {value:g} {prefix}{_singular(unit, value)}'
     if line_numbers and line_comparison(line_numbers) == 'range':
         minimum = line_numbers['min']['value']
         maximum = line_numbers['max']['value']
-        return f'between {minimum:g} and {maximum:g} {_singular(unit, maximum)}'
+        return f'between {minimum:g} and {maximum:g} {prefix}{_singular(unit, maximum)}'
     if kind == 'block_quota':
         direction = {'minimum': 'at least', 'maximum': 'at most', 'target': 'aim for'}.get(rule.get('comparison'), 'aim for')
     else:
@@ -600,9 +603,7 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
         return f'priority {value}'
     if kind == 'balance_goal':
         return f'aim for {value:g} {unit}'
-    if kind == 'block_quota' and rule.get('comparison') == 'target':
-        return f'{direction} {value:g} {_singular(unit, value)}'
-    return f'{direction} {value:g} {_singular(unit, value)}'
+    return f'{direction} {value:g} {prefix}{_singular(unit, value)}'
 
 
 def rule_value_summary(policies, labels):
@@ -651,38 +652,31 @@ def _short_number(numbers):
     return None
 
 
-def _cell_text(copy, data, number, where, source_line=None, source_rule=None):
+def _cell_text(copy, number, where, period, rule, line):
     """Short cell wording built from the same number/scope/date inputs as the explainer sentence."""
-    rule = source_rule or copy['definition']['rule']
-    line = source_line or copy.get('template_line') or {
-        'where': copy['definition'].get('scope', {}),
-        'weekdays': copy['definition'].get('scope', {}).get('weekdays'),
-        'start_time': copy['definition'].get('scope', {}).get('start_time'),
-        'end_time': copy['definition'].get('scope', {}).get('end_time'),
-    }
     from packages.domain.rule_lines import measure, when
 
     catalogue_rule = rule.get('kind') == 'catalogue'
-    measured = measure(rule, line, block=True) if catalogue_rule else {rule.get('kind'): rule}
-    quota = measured.get('block_quota') or {}
-    limit = measured.get('max_duties') or measured.get('max_hours') or {}
-    settings = quota or limit
-    overtime = settings.get('overtime')
-    period = _period_words(rule, line)
+    effective_rule = copy['definition']['rule']
+    quota = effective_rule.get('kind') == 'block_quota'
+    if quota:
+        settings = effective_rule
+    else:
+        measured = measure(rule, line, block=True) if catalogue_rule else {rule.get('kind'): rule}
+        settings = measured.get('block_quota') or measured.get('max_duties') or measured.get('max_hours') or {}
+    overtime = _OVERTIME_LABELS.get(settings.get('overtime'))
     parts = []
     if where != 'All clinics and duties':
         parts.append(where)
-    if overtime == 'only':
-        parts.append('overtime')
-    elif overtime == 'exclude':
-        parts.append('non-overtime')
+    if overtime and not quota:
+        parts.append(overtime)
     rendered_number = _number_with_period(number, period)
     rendered = ' '.join([*parts, rendered_number]) if parts else rendered_number
     _, ends_on = when(rule, line) if catalogue_rule else (line.get('starts_on'), line.get('ends_on') or copy.get('ends_on'))
     if ends_on:
         end = date.fromisoformat(str(ends_on)) - timedelta(days=1)
         rendered += f', until {end.day} {end:%b}'
-    qualified = bool(parts or period or ends_on)
+    qualified = bool(parts or overtime or period or ends_on)
     return rendered, qualified
 
 
@@ -900,7 +894,7 @@ def _scope_reaches_person(data, scope, person_id, first, last):
         return scope_applies(data, scope, person_id, None, first, last)
 
 
-def _effective_scope(copy, authored_lines=None):
+def _effective_scope(copy, source_line):
     """Keep authored line predicates alongside resolver-added internal predicates.
 
     ``rule_lines.scope_of`` intentionally flattens simple positive predicates into
@@ -908,10 +902,6 @@ def _effective_scope(copy, authored_lines=None):
     line's trees to explain negative, grouped, or otherwise non-flat conditions.
     """
     scope = copy['definition']['scope']
-    source_id = (copy.get('template_line') or {}).get('id')
-    if not source_id or not authored_lines:
-        return scope
-    source_line = authored_lines.get((copy.get('id'), source_id)) or authored_lines.get(source_id)
     if not source_line:
         return scope
     trees = [source_line.get(key) for key in ('who', 'where') if source_line.get(key)]
@@ -931,20 +921,22 @@ def _effective_scope(copy, authored_lines=None):
 
 
 def _authored_line_index(policies):
-    """Index catalogue source lines once so explanation rendering stays bounded."""
+    """Index authored lines by their owning catalogue policy and line identity.
+
+    Generated policies can reuse another policy's line ID as provenance.
+    """
     index = {}
     for policy in policies:
-        if policy.get('definition', {}).get('rule', {}).get('kind') != 'catalogue':
+        rule = policy.get('definition', {}).get('rule', {})
+        if rule.get('kind') != 'catalogue':
             continue
-        for line in policy.get('definition', {}).get('rule', {}).get('lines') or ():
+        for line in rule.get('lines') or ():
             line_id = line.get('id')
             if line_id:
-                index[(policy.get('id'), line_id)] = line
-                index.setdefault(line_id, line)
+                index[(policy['id'], line_id)] = line
             source_id = line.get('_source_identity')
             if source_id:
-                index[(policy.get('id'), source_id)] = line
-                index.setdefault(source_id, line)
+                index[(policy['id'], source_id)] = line
     return index
 
 
@@ -979,6 +971,211 @@ def rule_set_fingerprint(source, day, rules, *, data=None):
     return digest(body), count, exception_ids
 
 
+def _overlap_binding_reason(count):
+    if count == 2:
+        return 'Both overlapping lines apply, so the strictest binds.'
+    return f'All {count} overlapping lines apply, so the strictest binds.'
+
+
+def _department_people(data, selected, first, last, zone):
+    """Active people belonging to the workspace's department during ``[first, last)``."""
+    dept = (data.get('workspace') or {}).get('department_id')
+    if not dept or 'memberships' not in data:
+        return sorted(selected)
+    people = data.get('people') or {}
+    rows = data.get('_person_rows') or index_person_rows(data)
+    active = []
+    for pid in sorted(selected):
+        end = person_active_end(people.get(pid), last, zone)
+        if end is None or first >= end:
+            continue
+        if any(row.get('department_id') == dept and within_dates(row, first, end, zone)
+               for row in rows['memberships'].get(pid, ())):
+            active.append(pid)
+    return active
+
+
+def _binding_cuts(runtime, matched, pid, first, person_end, zone):
+    """Collect every local midnight where line dates, person facts, or date predicates can change."""
+    from zoneinfo import ZoneInfo
+    from .conditions import _condition_points, _date_predicate_points
+    from .date_sets import resolve_date_sets
+
+    points = {first, person_end}
+    date_conditions = []
+    date_selections = set()
+
+    def visit(node):
+        if not node:
+            return
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                visit(child)
+        elif node.get('field') == 'date':
+            date_conditions.append(node)
+        elif node.get('field') == 'date_set_ids':
+            date_selections.add((
+                tuple(sorted(set(absolute_values(node) or []))),
+                tuple(sorted(set(node.get('entry_names') or []))),
+            ))
+
+    for entry, lo_bound, hi_bound in matched:
+        points.add(lo_bound)
+        points.add(hi_bound)
+        tree = scope_tree(entry['scope'])
+        points.update(point for point in _condition_points(runtime, tree, pid, first, person_end)
+                      if first <= point <= person_end)
+        visit(tree)
+    if date_conditions:
+        points.update(_date_predicate_points(date_conditions, first, person_end, zone))
+    if date_selections:
+        first_day = first.astimezone(ZoneInfo(zone)).date()
+        last_day = (person_end - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date()
+        for set_ids, names in sorted(date_selections):
+            for occurrence in resolve_date_sets(runtime, first_day, last_day, set_ids or None, names):
+                days = [date.fromisoformat(occurrence['first_day'])]
+                end = date.fromisoformat(occurrence['last_day'])
+                if end < last_day:
+                    days.append(end + timedelta(days=1))
+                points.update(point for day in days if first < (point := local_midnight(day, zone)) < person_end)
+    return sorted(points)
+
+
+def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, first, last, zone):
+    """Resolve the single binding value for each person reached by overlapping lines of one catalogue rule."""
+    from .rule_lines import binding_strictness, overlapping_line_groups, strictest_copy, tier
+    from .validation import named_people as scope_named_people
+
+    groups = overlapping_line_groups(original)
+    if not groups or not dept_people or not rendered_entries:
+        return {}
+    original_lines = (original.get('definition') or {}).get('rule', {}).get('lines') or ()
+    line_index_by_id = {line['id']: idx for idx, line in enumerate(original_lines) if line.get('id')}
+    tiers = {line['id']: tier(line) for line in original_lines if line.get('id')}
+
+    dept_set = set(dept_people)
+    prepared = []
+    for copy, scope, sentence, value_text in rendered_entries:
+        template = copy.get('template_line') or {}
+        line_id = template.get('id')
+        line_idx = line_index_by_id.get(line_id)
+        if line_idx is None:
+            continue
+        start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
+        end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+        if start >= end:
+            continue
+        listed = scope_named_people(scope)
+        candidates = dept_set if listed is None else dept_set & listed
+        slots = set((template.get('slot') or '').split('+'))
+        prepared.append({
+            'copy': copy, 'scope': scope, 'sentence': sentence, 'value_text': value_text,
+            'line_id': line_id, 'line_idx': line_idx, 'start': start, 'end': end,
+            'candidates': candidates, 'slots': slots,
+        })
+    if len(prepared) < 2:
+        return {}
+
+    grouped_entries = []
+    grouped_copy_ids = set()
+    for number_key, _, line_indexes in groups:
+        index_set = set(line_indexes)
+        entries = [entry for entry in prepared if entry['line_idx'] in index_set and number_key in entry['slots']]
+        if len(entries) >= 2:
+            grouped_entries.append(entries)
+            grouped_copy_ids.update(id(entry['copy']) for entry in entries)
+    if not grouped_entries:
+        return {}
+
+    other_entries = [entry for entry in prepared if id(entry['copy']) not in grouped_copy_ids]
+    is_safety = safety_rule(original['definition'])
+    has_exceptions = bool(not is_safety and runtime.get('exceptions'))
+    people = runtime.get('people') or {}
+
+    candidate_people = set()
+    for entries in grouped_entries:
+        counts = {}
+        for entry in entries:
+            for pid in entry['candidates']:
+                counts[pid] = counts.get(pid, 0) + 1
+        candidate_people.update(pid for pid, count in counts.items() if count >= 2)
+    if not candidate_people:
+        return {}
+
+    bindings = {}
+    for pid in sorted(candidate_people):
+        person_end = person_active_end(people.get(pid), last, zone)
+        if person_end is None or first >= person_end:
+            continue
+        if has_exceptions and exception_for(runtime, original, pid, first, person_end):
+            continue
+        if any(pid in entry['candidates']
+               and entry['start'] < min(entry['end'], person_end)
+               and _scope_reaches_person(runtime, entry['scope'], pid, entry['start'], min(entry['end'], person_end))
+               for entry in other_entries):
+            continue
+        resolved = []
+        for entries in grouped_entries:
+            matched = []
+            for entry in entries:
+                if pid not in entry['candidates']:
+                    continue
+                lo_bound, hi_bound = entry['start'], min(entry['end'], person_end)
+                if lo_bound >= hi_bound:
+                    continue
+                if _scope_reaches_person(runtime, entry['scope'], pid, lo_bound, hi_bound):
+                    matched.append((entry, lo_bound, hi_bound))
+            if matched:
+                resolved.append(matched)
+        if len(resolved) != 1 or len(resolved[0]) < 2:
+            continue
+        matched = resolved[0]
+        cuts = _binding_cuts(runtime, matched, pid, first, person_end, zone)
+        overlap_seen = False
+        consistent = True
+        winning_sig = None
+        full_winners = None
+        overlapping_entries = {}
+        for lo, hi in zip(cuts, cuts[1:]):
+            active_here = [entry for entry, lo_bound, hi_bound in matched
+                           if lo_bound <= lo and hi <= hi_bound
+                           and _scope_reaches_person(runtime, entry['scope'], pid, lo, hi)]
+            if not active_here:
+                continue
+            if len(active_here) >= 2:
+                overlap_seen = True
+                for entry in active_here:
+                    overlapping_entries[entry['line_idx']] = entry
+            best_copy = strictest_copy([entry['copy'] for entry in active_here], tiers=tiers)
+            if best_copy is None:
+                consistent = False
+                break
+            sig = binding_strictness(best_copy)
+            if winning_sig is None:
+                winning_sig = sig
+            elif sig != winning_sig:
+                consistent = False
+                break
+            tied_here = {entry['line_idx'] for entry in active_here if binding_strictness(entry['copy']) == sig}
+            full_winners = tied_here if full_winners is None else (full_winners & tied_here)
+        if not consistent or not overlap_seen or not full_winners or len(overlapping_entries) < 2:
+            continue
+        winner_candidates = [overlapping_entries[idx] for idx in full_winners if idx in overlapping_entries]
+        if not winner_candidates:
+            continue
+        winner_entry = min(winner_candidates, key=lambda entry: (-tiers.get(entry['line_id'], 0), entry['line_idx']))
+        ordered = [overlapping_entries[idx] for idx in sorted(overlapping_entries)]
+        bindings[pid] = {
+            'sentence': winner_entry['sentence']['text'],
+            'number': winner_entry['value_text'],
+            'reason': _overlap_binding_reason(len(ordered)),
+            'winning_line_id': winner_entry['line_id'],
+            'line_ids': [entry['line_id'] for entry in ordered],
+            'line_refs': [entry['line_idx'] + 1 for entry in ordered],
+        }
+    return bindings
+
+
 def explain_rules(data, *, who=None, where=None, rota=True):
     """Return the API's explained-rule contract for a snapshot.
 
@@ -1005,11 +1202,16 @@ def explain_rules(data, *, who=None, where=None, rota=True):
     authored_lines = _authored_line_index(data.get('policies') or ())
     grouped = {}
     order = []
+    rendered_copies = defaultdict(list)
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
-        if copy.get('id') not in originals or not within_dates(copy, first, last, zone):
+        original = originals.get(copy['id'])
+        if original is None or not within_dates(copy, first, last, zone):
             continue
-        scope = _effective_scope(copy, authored_lines)
+        template_line = copy.get('template_line') or {}
+        source_id = template_line.get('id')
+        source_line = authored_lines.get((original['id'], source_id))
+        scope = _effective_scope(copy, source_line)
         if not _where_matches(data, scope, where_tokens):
             continue
         if tokens:
@@ -1020,11 +1222,10 @@ def explain_rules(data, *, who=None, where=None, rota=True):
                 continue
         else:
             matches = set()
-        original = originals[copy['id']]
-        source_id = (copy.get('template_line') or {}).get('id')
-        kind = copy['definition']['rule'].get('kind')
         original_rule = (original.get('definition') or {}).get('rule') or {}
-        definition = copy.get('definition') or {}
+        definition = copy['definition']
+        rule = definition['rule']
+        kind = rule.get('kind')
         sentence_level = definition.get('severity', 'mandatory')
         level = 'mandatory' if sentence_level == 'mandatory' else 'advisory'
         question_group = QUESTION_GROUPS['who_where']
@@ -1040,23 +1241,18 @@ def explain_rules(data, *, who=None, where=None, rota=True):
             sentence_who = _who_text(data, scope, matches,
                                      {token.partition(':')[2] for token in tokens if token.startswith('rank:')})
             restriction_allowed = _restriction_allowed(data, scope, kind)
-            source_line = authored_lines.get((copy.get('id'), source_id)) or authored_lines.get(source_id)
-            sentence_when = _when_text(copy, workspace, zone, source_line, original.get('definition', {}).get('rule'), rota=rota)
+            sentence_when = _when_text(copy, workspace, zone, source_line, original_rule, rota=rota)
             sentence_where = _where_text(data, scope, kind=kind)
             line_numbers = source_line.get('numbers') if source_line else None
             exact = bool(line_numbers and line_comparison(line_numbers) == 'exact')
-            number = _number_text(copy['definition']['rule'], data, exact=exact, line_numbers=line_numbers)
+            number = _number_text(rule, data, exact=exact, line_numbers=line_numbers)
             weight = None if sentence_level == 'mandatory' else copy['definition'].get('strength')
-            period = _period_words(original_rule or copy['definition']['rule'], source_line or copy.get('template_line') or {
-                'where': copy['definition'].get('scope', {}),
-                'weekdays': copy['definition'].get('scope', {}).get('weekdays'),
-                'start_time': copy['definition'].get('scope', {}).get('start_time'),
-                'end_time': copy['definition'].get('scope', {}).get('end_time'),
-            })
+            display_rule = original_rule if source_line is not None else rule
+            display_line = source_line if source_line is not None else template_line
+            period = _period_words(display_rule, display_line)
             condition = _condition_text(data, scope.get('conditions'), restriction_allowed=restriction_allowed)
             question_group = _question_group(data, original, scope, kind, sentence_level)
-            cell, qualified = _cell_text(copy, data, number, sentence_where, source_line,
-                                         original_rule)
+            cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       condition=condition, level=level, weight=weight,
                                       restriction_allowed=restriction_allowed, period=period),
@@ -1078,6 +1274,8 @@ def explain_rules(data, *, who=None, where=None, rota=True):
             row['level'] = 'mandatory' if row['level'] == 'mandatory' or sentence['level'] == 'mandatory' else 'advisory'
             row['safety'] = bool(row['safety'] or sentence['safety'])
             _merge_effective_sentence(row, sentence)
+            if rota and original_rule.get('kind') == 'catalogue' and len(original_rule.get('lines') or ()) >= 2:
+                rendered_copies[rid].append((copy, scope, sentence, _number_with_period(number, period)))
         except Exception as error:
             if isinstance(error, (ValidationError, RuleExplanationInputError)) and not safety:
                 logger.warning(
@@ -1127,6 +1325,7 @@ def explain_rules(data, *, who=None, where=None, rota=True):
                     'level': 'advisory', 'safety': False, 'source_line_ids': []}
         grouped[exception['policy_id']]['sentences'].append(sentence)
     rows = [grouped[rid] for rid in order if grouped[rid]['sentences'] or grouped[rid].get('unexplained')]
+    dept_people = None
     for row in rows:
         row['summary_sentence'] = row['sentences'][0]['text'] if row['sentences'] else None
         row['summary_short'] = _summary_short(row['sentences'][0]) if row['sentences'] else None
@@ -1134,6 +1333,13 @@ def explain_rules(data, *, who=None, where=None, rota=True):
         order_by_line = {line.get('id'): index for index, line in enumerate(
             original.get('definition', {}).get('rule', {}).get('lines') or ())}
         row['line_ids'] = sorted(row['line_ids'], key=lambda line_id: (order_by_line.get(line_id, 10**9), line_id))
+        if rota and not row.get('unexplained') and rendered_copies.get(row['rule_id']):
+            if dept_people is None:
+                dept_people = _department_people(runtime, selected, first, last, zone)
+            row['person_bindings'] = _person_bindings_for_rule(
+                runtime, original, rendered_copies[row['rule_id']], dept_people, first, last, zone)
+        else:
+            row['person_bindings'] = {}
     # Safety obligations are easiest to audit first, followed by other Must rules and
     # finally Prefer rules.  This is presentation ordering only; active_rules remains
     # the authority for precedence and applicability.

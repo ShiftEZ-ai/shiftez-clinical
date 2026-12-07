@@ -9,12 +9,13 @@ import pytest
 
 from apps.api import models as m
 from apps.api.auth import Actor
+from apps.api.db import transaction
 from apps.api.services import policies as service
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 
 from packages.domain.rule_map import reach
 from packages.domain.time import local_midnight
-from packages.domain.validation import index_person_rows, person_in_scope
+from packages.domain.validation import evaluate, index_person_rows, person_in_scope
 from .test_rule_conditions import line, tree
 from .test_rule_map import U, big_department
 from .test_rule_templates import activate, propose
@@ -54,6 +55,36 @@ def test_reach_counts_people_per_rule_with_lines_overrides_and_proposals(h):
             h.get(role, f'/api/policies/reach?day={DAY}', status=403)
     for role in ('staff', 'operator'):
         h.get(role, f'/api/policies/reach?day={DAY}', status=403)
+
+
+def test_reach_matches_validator_for_fact_linked_to_retired_source(h):
+    rule = {'kind': 'max_duties', 'maximum': 5, 'window': 'week'}
+    source = h.policy(rule)
+    activate(h, propose(h, {**rule, 'maximum': 4}, replaces_id=source['id']))
+    workspace = h.shift(h.workspace())['workspace']
+    person = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        assert db.get(m.Policy, source['id']).status == 'retired'
+        # Reproduce a stored projection whose conversion binding rows are absent.
+        fact = m.SchedulingFact(
+            id=m.uid(), department_id=h.seed['department_id'], kind='workload', person_id=person,
+            status='active', proposed_by=h.seed['identities']['coordinator'],
+            approved_by=h.seed['identities']['approver'], reason='Synthetic linked workload limit',
+            data={'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'line': {
+                'id': m.uid(), 'numbers': {'max': {'value': 0, 'level': 'mandatory'}},
+                'settings': {'max_duties': {'window': 'week'}},
+                'source_bindings': {'max': {'policy_id': source['id'], 'revision': source['revision'],
+                    'number_key': 'max', 'primitive_kind': 'max_duties', 'precedence_partition': 'workload'}}}})
+        fact_id = fact.id
+        db.add(fact)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    snapshot = h.snapshot(h.refresh_draft_baseline(workspace))
+    assert snapshot['source_bindings'] == []
+    findings = [f for f in evaluate(snapshot)['findings'] if f['code'] == 'MAX_DUTIES']
+    assert {(f['rule_id'], f['person_id']) for f in findings} == {(source['id'], person)}
+    reached = counts(h)
+    assert {rule_id: reached[rule_id] for rule_id in reached.keys() & {source['id'], fact_id}} == {source['id']: 1}
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)
