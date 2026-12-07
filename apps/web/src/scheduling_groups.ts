@@ -5,7 +5,7 @@
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
 import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleAction,holders} from './dom.js';
-import {dateRange,lastDayIncluded,lastIncludedDate} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {dataTable} from './table_view.js';
@@ -116,7 +116,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
         if(!membership)throw new Error('Choose who is in this group.');
         if(!ownerIds.length)throw new Error('Choose who is responsible.');
         const definition:GroupDefinition={name:name.input.value.trim(),owner_identity_ids:ownerIds,co_editor_identity_ids:coIds.filter(id=>!ownerIds.includes(id)),
-          membership,primary_priority:Number(priority.input.value),starts_on:from.input.value,ends_on:until.input.value||null,active:d?.active??true};
+          membership,primary_priority:Number(priority.input.value),starts_on:dateValue(from.input),ends_on:dateValue(until.input)||null,active:d?.active??true};
         await command(g?'planning_group.update':'planning_group.create',{definition,reason:reason.input.value.trim()},g?.group_id,g?.revision);
         notify(g?'Scheduling group saved.':'Scheduling group added.');await redraw();};
     },g?'Save':'Add group');

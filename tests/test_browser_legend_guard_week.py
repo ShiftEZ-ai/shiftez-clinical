@@ -8,12 +8,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, sign_in, wait_until  # noqa: F401
+from .test_browser import ACTION_MS, browser, holding, live_server, new_context, sign_in, wait_until  # noqa: F401
 from .test_browser_kept_reads import live_pulse
 from .test_browser_team_box import fixture as team_fixture, open_view
 from .test_browser_legends import two_duties
 from .test_browser_qa_planner import clinic
-from .legend_guard import assert_legend_matches
+from .legend_guard import assert_legend_matches, legend_entries
 
 pytestmark = pytest.mark.browser
 ROOT = '#schedule-view'
@@ -69,6 +69,76 @@ def test_phone_day_agenda_keys_every_mark_it_draws(browser, live_server, h):
         guarded(page, teams, 'Week', 'Agenda', ['team', 'issue:error', 'issue:warning'])
         # The agenda's "N open" pill (Wed 7) is the shared Open place entry (live check 6cea25859 found it unkeyed).
         guarded(page, marked, 'Week', 'Agenda', ['tag:lead', 'clash', 'issue:error', 'open'])
+    finally:
+        context.close()
+
+
+def test_phone_day_agenda_guard_waits_for_a_live_redraw(browser, live_server, h):
+    """issue 2485: a live update redraws the phone day agenda in place, keeping the old one on screen while it reads.
+    The guard reads the agenda's key and marks only once that redraw is drawn (#main names its view again), never
+    the agenda being replaced; while the redraw reads, its wait says so."""
+    marked = marked_draft(h)
+    moved, sessions = [0], '**/api/schedule/sessions?**'
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    live_pulse(page, 'publication', moved)  # someone else published: the Schedule redraws in place
+    try:
+        open_view(page, marked, 'Week', 'Agenda')
+        expect(page.locator(f'{ROOT} .view-legend:visible')).to_have_count(1)
+        with holding(page) as held:
+            held.hold(sessions)
+            moved[0] = 1
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            wait_until(page, lambda: held[sessions], 'the live redraw never read the sessions')
+            expect(page.locator('#main:not([data-loaded-view])')).to_have_count(1)
+            page.set_default_timeout(1000)
+            try:
+                with pytest.raises(AssertionError, match='#main has no data-loaded-view: its render or redraw is under way'):
+                    assert_legend_matches(page, root=ROOT)
+            finally:
+                page.set_default_timeout(ACTION_MS)
+            held.release(sessions)
+        assert_legend_matches(page, root=ROOT, expect_marks=['tag:lead', 'clash', 'issue:error', 'open'])
+    finally:
+        context.close()
+
+
+VIEW = """<style>.view-legend {{ display: flex; list-style: none; margin: 0; padding: 0 }} .wraps {{ flex-wrap: wrap }}</style>
+    <div id="schedule-view" data-redraw-key="{scope}"><ul class="view-legend{wraps}" aria-label="Key" data-lg-key="{key}">
+      <li data-lg-entry="{key}:{entry}">{entry}</li></ul></div>"""
+FITTED = "() => { for (const k of document.querySelectorAll('.view-legend')) k.dataset.lgWidth = k.clientWidth; }"
+
+
+@pytest.mark.parametrize(('scope', 'gone'), [('rota|week|range', False), ('rota|month|range', True)])
+def test_the_guard_reads_the_key_a_redraw_put_in_place_of_the_one_it_found(browser, scope, gone):
+    """issue 2568: a live Schedule redraw (CI run 46806040402: an update held under View settings, replayed by the
+    10-second check) replaces the view right after the guard found its key. The guard reads the key now in that key's
+    place (same label and position under the same data-redraw-key), not the one replaced (which wraps here, so reading
+    it fails), and fails when the view is another one, with no key in its place."""
+    context = new_context(browser)
+    page = context.new_page()
+    try:
+        page.set_content(VIEW.format(scope='rota|week|range', wraps=' wraps', key='k1', entry='Old'))
+        page.evaluate(FITTED)
+        # Redraw just after the guard's find (its one page function) returns, before its next browser call.
+        page.evaluate(f"""html => {{
+            const all = document.querySelectorAll;
+            document.querySelectorAll = function (selector) {{
+                const found = all.call(this, selector);
+                if (selector === '.view-legend') {{
+                    delete document.querySelectorAll;
+                    queueMicrotask(() => {{ document.querySelector('#schedule-view').outerHTML = html; ({FITTED})(); }});
+                }}
+                return found;
+            }};
+        }}""", VIEW.format(scope=scope, wraps='', key='k2', entry='New'))
+        if gone:
+            with pytest.raises(AssertionError, match='The legend left the page, with no key in its place, before it could be read'):
+                with legend_entries(page, '.view-legend'):
+                    pass
+        else:
+            with legend_entries(page, '.view-legend') as entries:
+                expect(entries).to_have_text(['New'])
+        expect(page.locator('.view-legend[data-lg-key="k2"]')).to_have_count(1)  # the redraw ran inside the guard's read
     finally:
         context.close()
 

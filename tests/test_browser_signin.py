@@ -616,7 +616,8 @@ def test_institutional_department_choice_offers_only_allowed_departments_and_sig
         expect(page.get_by_role("button", name=re.compile(r"^Account menu, "))).to_be_visible(timeout=20000)
         assert calls["choose"] == [({"continuation": CHOICE, "department_id": DEPARTMENTS[1]["id"]}, live_server)], calls
         expect_loaded(page, "schedule")
-        expect(page).to_have_url(re.compile(rf"^{re.escape(live_server)}/#schedule/week/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$"))
+        # A bare #schedule lands on the published schedule (#2987): ?edit=none.
+        expect(page).to_have_url(re.compile(rf"^{re.escape(live_server)}/#schedule/week/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\?edit=none$"))
         assert "signin_choice" not in page.url, page.url
     finally:
         context.close()

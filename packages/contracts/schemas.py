@@ -11835,6 +11835,47 @@ class ScheduleWindow(ReadProjection):
     date_set_markers: dict[str, list[DateSetMarker]]
 
 
+SCHEDULE_EXPORT_PATH = "/api/schedule/export"
+SCHEDULE_EXPORT_MAX_SHIFTS = 2000
+ScheduleExportGrouping = Literal["day", "person", "service"]
+
+
+class ScheduleExportDraft(Schema):
+    kind: Literal["draft"]
+    id: ID
+    revision: int = Field(ge=1, strict=True)
+
+
+class ScheduleExportPublished(Schema):
+    kind: Literal["published"]
+    id: ID
+    sequence: int = Field(ge=1, strict=True)
+    current: bool = Field(strict=True)
+    in_force_until: date
+
+
+class ScheduleExportRange(Schema):
+    start: date
+    end: date
+
+
+class ScheduleExportInput(Schema):
+    source: Annotated[ScheduleExportDraft | ScheduleExportPublished, Field(discriminator="kind")]
+    format: Literal["csv", "xlsx"]
+    grouping: ScheduleExportGrouping | None = None
+    range: ScheduleExportRange | None = None
+    shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
+    person_id: ID | None = None
+
+    @model_validator(mode="after")
+    def download_scope(self):
+        if (self.format == "csv") != (self.grouping is not None):
+            raise ValueError("Choose a row grouping for CSV only")
+        if len(self.shift_ids) != len(set(self.shift_ids)):
+            raise ValueError("Only select each session once")
+        return self
+
+
 class DepartmentContentReceipt(ReadRecord):
     content_id: str | None
     event_occurrence_id: str | None

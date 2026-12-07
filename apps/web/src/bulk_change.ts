@@ -3,7 +3,7 @@ import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
 import {dockPanel} from './side_panel.js';
-import {dateInput,dateTimeInput,lastDayIncluded,shiftDay,showDay} from './date_picker.js';
+import {dateInput,dateTimeInput,dateValue,lastDayIncluded,shiftDay,showDay} from './date_picker.js';
 import {dataTable,type Column} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
@@ -559,9 +559,9 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
     const availability=collection==='availability'||action==='availability.record'||action==='availability.update';
     const allDay=availability&&(key==='start'||key==='end')?key:undefined;
     const input=el('input',{'aria-label':label,required:!optional}) as HTMLInputElement,node=dateTimeInput(input,label,{allDay});
-    return {node,read:async()=>!input.value&&optional?undefined:instant(input.value)};
+    return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v);}};
   }
-  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{if(!input.value){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return input.value;}};}
+  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return v;}};}
   if(type==='boolean'){const options=[{value:'true',label:'Yes'},{value:'false',label:'No'}];
     const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':String(f.schema?.default??true),!optional);
     s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>optional&&s.input.value===''?undefined:s.input.value==='true'};}

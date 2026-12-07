@@ -4,7 +4,7 @@ import {byLabel,distinct} from './dom.js';  // the one name order and duplicate 
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
 import {working} from './loading.js';
-import {dateRange,lastDayIncluded} from './date_picker.js';
+import {dateRange,dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
@@ -83,7 +83,7 @@ function routeForm(ctx:Context,existing?:Row,copy=false,urgentOn=false){
       form.append(name.wrap,purpose.wrap,dateRange('Dates',start,end),el('section',{class:'form-section'},el('h3',{},'Routine review steps'),el('p',{},'Every draft goes through these steps in order.'),routine.body),urgentEnabled.wrap,urgentWrap,
         note('Urgency never bypasses clinical eligibility, availability, coverage or staff consent. Rota review routes cannot overlap each other. Swap review routes may overlap.','warning'),reason.wrap);
       return async()=>{
-        const payload:ReviewRouteInput={name:name.input.value,purpose:purpose.input.value as 'rota'|'swap',starts_on:start.input.value,ends_on:end.input.value||null,
+        const payload:ReviewRouteInput={name:name.input.value,purpose:purpose.input.value as 'rota'|'swap',starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
           definition:{schema_version:1,steps:routine.read(),urgent_steps:urgentEnabled.input.checked?urgent.read():null},reason:reason.input.value};
         await command(existing&&!copy?'review_route.update':'review_route.create',payload,existing&&!copy?existing.id:undefined,existing&&!copy?existing.revision:undefined);
         await ctx.refresh();notify('Review route proposal saved. Independent activation is still required.');
@@ -106,7 +106,7 @@ function delegationForm(ctx:Context,routes:Row[],reviewers:Row[]){
       const [routeId,stepKey]=step.input.value.split('|');
       if(!routeId||!stepKey||!delegate.input.value)throw new Error('Choose an active step and another eligible reviewer.');
       const payload:ReviewDelegationInput={route_id:routeId,step_key:stepKey,delegate_id:delegate.input.value,
-        starts_at:await instant(start.input.value),expires_at:await instant(end.input.value),reason:reason.input.value};
+        starts_at:await instant(dateValue(start.input)),expires_at:await instant(dateValue(end.input)),reason:reason.input.value};
       await command('review_delegation.create',payload);notify('Review delegation recorded. No candidate was approved.');await ctx.refresh();
     };
   },'Record delegation');
@@ -370,7 +370,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   // it starts. The latest allowed is the window or the duty's start.
   const updateExpiry=()=>{const a=options.assignments.find(a=>a.assignment_id===duty.input.value);if(!a)return;const start=Date.parse(a.start)-60000;
     const dayBefore=Math.min(Date.parse(a.start)-86400000,Date.now()+days*86400000);
-    expires.input.value=toLocal(new Date(dayBefore>Date.now()?dayBefore:start).toISOString(),zone(ctx));
+    setDateValue(expires.input,toLocal(new Date(dayBefore>Date.now()?dayBefore:start).toISOString(),zone(ctx)));
     expires.input.max=toLocal(new Date(Math.min(Date.now()+days*86400000,start)).toISOString(),zone(ctx));};
   duty.input.addEventListener('change',updateExpiry);updateExpiry();
   duty.input.addEventListener('change',()=>void eligibleFor());void eligibleFor();
@@ -384,7 +384,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
     if(checking)throw new Error('Still checking who can take this duty.');if(eligible===0)throw new Error(nobody());
     const k=kind.input.value;
     await command('swap.offer',{kind:k==='give'?'give':'exchange',publication_id:a.publication_id,assignment_id:a.assignment_id,recipient_person_id:k==='exchange'?recipient.input.value:null,
-      expires_at:await instant(expires.input.value),reason:reason.input.value});await ctx.refresh();
+      expires_at:await instant(dateValue(expires.input)),reason:reason.input.value});await ctx.refresh();
     notify(k==='exchange'?'Offer sent. Your duty stays the same until the swap is completed.':'Offer shown to eligible colleagues. Your duty stays the same until the swap is completed.');};
 }
 
@@ -561,13 +561,13 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
     // D4: an end date by default (the server's default length from the start, until one is typed; left empty, the
     // server applies the same default); an open-ended permission is the explicit "No end date".
     let typed=false;until.input.addEventListener('input',()=>{typed=true;});
-    const defaultEnd=()=>{if(days&&!typed&&start.input.value)until.input.value=new Date(Date.parse(start.input.value+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);};
+    const defaultEnd=()=>{const s=dateValue(start.input);if(days&&!typed&&s)setDateValue(until.input,new Date(Date.parse(s+'T12:00:00Z')+days*86400000).toISOString().slice(0,10));};
     for(const t of ['input','change'])start.input.addEventListener(t,defaultEnd);defaultEnd();
     const noEnd=check('No end date',false);
     // F-A3: "No end date" empties the end (the dates then read open-ended); unticked, the end it had comes back.
     let kept='';until.input.placeholder='No end date';
-    const syncEnd=()=>{const open=noEnd.input.checked;if(open&&until.input.value){kept=until.input.value;until.input.value='';until.input.dispatchEvent(new Event('change'));}
-      else if(!open&&!until.input.value&&kept){until.input.value=kept;until.input.dispatchEvent(new Event('change'));}until.input.disabled=open;};
+    const syncEnd=()=>{const open=noEnd.input.checked,cur=dateValue(until.input);if(open&&cur){kept=cur;setDateValue(until.input,'');until.input.dispatchEvent(new Event('change'));}
+      else if(!open&&!cur&&kept){setDateValue(until.input,kept);until.input.dispatchEvent(new Event('change'));}until.input.disabled=open;};
     noEnd.input.addEventListener('change',syncEnd);syncEnd();
     // SW3-B-18: only the actions the chosen person or role can do as their own work are offered (a permission for work
     // they can never do would never be used); the server refuses the rest too.
@@ -582,7 +582,7 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
       const picked=boxes.filter(b=>b.box.input.checked).map(b=>b.key);
       if(!picked.length)throw new Error('Tick at least one action.');
       const open=noEnd.input.checked;
-      const value={actions:picked,starts_on:start.input.value,ends_on:open?null:until.input.value||null,...(open?{no_end_date:true}:{}),reason:reason.input.value,
+      const value={actions:picked,starts_on:dateValue(start.input),ends_on:open?null:dateValue(until.input)||null,...(open?{no_end_date:true}:{}),reason:reason.input.value,
         ...(kind.input.value==='person'?{identity_id:person.input.value}:{role:role.input.value})} as SelfApprovalInput;
       await command('self_approval.grant',value);notify('Permission added.');await ctx.refresh();
     };

@@ -14,7 +14,7 @@ import {collectionToolbar} from './table_view.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {RuleMapProposal} from './generated.js';
-import {dateInput,lastDayIncluded} from './date_picker.js';
+import {dateInput,dateValue,lastDayIncluded} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
@@ -1093,7 +1093,7 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;
     try{
       if(isWaive()){
-        await command('exception.create',{policy_id:r.id,person_id:person,starts_on:from.value,ends_on:to.value,reason:reason.value});
+        await command('exception.create',{policy_id:r.id,person_id:person,starts_on:dateValue(from),ends_on:dateValue(to),reason:reason.value});
         notify('Exception requested. It applies once an approver agrees.');
       }else{
         const def=structuredClone(policy.definition) as Row,scope=def.scope||{};
@@ -1107,7 +1107,7 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
         if(num&&r.number)def.rule[r.number.field]=Number(num.value);
         // A narrower maximum keeps the rule's target only while it still fits under the new number.
         if(def.rule.target_amount!=null&&def.rule.comparison==='maximum'&&def.rule.target_amount>def.rule.amount){delete def.rule.target_amount;delete def.rule.target_strength;}
-        await command('policy.create',{name:`${policy.name} · ${t.label}`.slice(0,160),owner:policy.owner,source:reason.value,starts_on:from.value,ends_on:to.value||null,definition:def});
+        await command('policy.create',{name:`${policy.name} · ${t.label}`.slice(0,160),owner:policy.owner,source:reason.value,starts_on:dateValue(from),ends_on:dateValue(to)||null,definition:def});
         notify(`Exception proposed for ${t.label}. It applies once an approver activates it.`);
       }
       // Sent: nothing here is unsaved any more (a proposal leaves the rule map, so the panel may not redraw).

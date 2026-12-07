@@ -46,7 +46,7 @@ const held=[];globalThis.fetch=path=>String(path).includes('/api/schedule/overla
 const f=await import(FORMS);
 const ask=async clear=>{
   await f.workspaceForm(ctx);await settle();
-  const dlg=[...document.querySelectorAll('dialog')].at(-1),dates=dlg.querySelectorAll('input').filter(i=>/^\d{4}-\d{2}-\d{2}$/.test(i.value));
+  const dlg=[...document.querySelectorAll('dialog')].at(-1),dates=dlg.querySelectorAll('input').filter(i=>i.classList.contains('date-text'));
   if(clear){dates[1].value='';dates[1].dispatchEvent(new Event('change'));await settle();}
   held.at(-1)(json({publications:[],drafts:[{name:'Other draft'}],suggested_name:'Rota from the answer'}));await settle();
   return {dates:dates.length,drawn:dlg.textContent.includes('Also being planned for these days: Other draft'),
@@ -107,7 +107,7 @@ const openForm=async()=>{
   await f.workspaceForm(ctx);await settle();
   const dlg=[...document.querySelectorAll('dialog')].at(-1);
   const name=dlg.querySelectorAll('input').find(i=>i.attrs.name==='Rota name');
-  const dates=dlg.querySelectorAll('input').filter(i=>/^\d{4}-\d{2}-\d{2}$/.test(i.value));
+  const dates=dlg.querySelectorAll('input').filter(i=>i.classList.contains('date-text'));
   const changeDates=async(a,b,suggested)=>{
     dates[0].value=a;dates[1].value=b;dates[0].dispatchEvent(new Event('change'));dates[1].dispatchEvent(new Event('change'));
     await settle();held.at(-1)(json({publications:[],drafts:[],suggested_name:suggested}));await settle();};

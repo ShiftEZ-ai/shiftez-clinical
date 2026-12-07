@@ -551,6 +551,7 @@ def test_password_only_production_invitation_acceptance_and_login_keep_identity_
         identity_id = result["record"]["id"]
         link_token = db.info["one_time_link"].rsplit("/", 1)[1]
         count = db.scalar(select(func.count()).select_from(m.Identity))
+    pin_login_clock(monkeypatch)  # Expired delay rows are pruned; a slow link acceptance must not outlive the delay.
     with client_for(pg, settings) as client:
         assert client.get("/auth/config").json()["institutional_login"] is False
         assert post_login(client, username, password).status_code == 401
@@ -559,6 +560,7 @@ def test_password_only_production_invitation_acceptance_and_login_keep_identity_
         with transaction(pg.app.state.engine) as db:
             deadline = aware(db.get(m.RateLimit, delay_key).expires_at)
         monkeypatch.setattr(auth, "now", lambda: deadline)
+        freeze_clock(monkeypatch, auth.now)
         assert post_login(client, username, password).status_code == 200
         me = client.get("/api/me").json()
         assert me["roles"] == ["staff"] and me["account"] == {"username": username}
