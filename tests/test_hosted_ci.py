@@ -319,8 +319,7 @@ def test_pr_unit_duration_target(monkeypatch, seconds, expected):
 
     assert len(duration_shards(list(seconds), seconds, 8, 8, workers=4)) == 1
     shards = duration_shards(list(seconds), seconds, 8, 8, workers=4, target_seconds=60)
-    assert len(shards) == expected
-    assert max(row["expected_seconds"] for row in shards) <= 240
+    assert [row["expected_seconds"] for row in shards] == [sum(seconds.values()) / expected] * expected
 
 
 def test_heavy_pr_unit_files_use_only_available_shards(monkeypatch):
