@@ -3251,8 +3251,11 @@ def _companion_errors(values):
                     return [(('when_conditions',), 'value_error', 'Choose a known role')]
     if trigger and values.get('when_person_ids'):
         return [(('when_conditions',), 'value_error', 'Choose either conditions or the existing named trigger')]
-    if values.get('companion_count') == 'supervisor' and (not trigger or values.get('aggregation', 'assignment') != 'assignment'):
-        return [(('companion_count',), 'value_error', 'Counting per supervisor needs trigger conditions and per-session aggregation')]
+    if values.get('companion_count') == 'supervisor':
+        if not trigger:
+            return [(('when_conditions',), 'value_error', 'Counting per supervisor needs trigger conditions in Who triggers cover')]
+        if values.get('aggregation', 'assignment') != 'assignment':
+            return [(('companion_count',), 'value_error', 'Counting per supervisor needs per-session aggregation. Choose Each session on its own')]
     return []
 
 
@@ -4081,13 +4084,15 @@ def safety_merge_policy(kind, field):
     return direction
 
 
-def safety_rule(definition):
+def safety_rule(definition, *, catalogue_slot=None):
     """One safety classification for admission, historical projections and every override evaluator."""
     rule = definition.get('rule') or {}
     if rule.get('kind') == 'catalogue':
         from .rule_catalogue import catalogue_entry, slot_for_number
         entry = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1)) or {}
         if rule.get('catalogue_version', 1) == 2 and entry.get('mixed_safety'):
+            if catalogue_slot is not None:
+                return catalogue_slot['kind'] in NEVER_OVERRIDDEN
             return any(slot_for_number(entry, key, rule, line, line.get('numbers') or {})['kind'] in NEVER_OVERRIDDEN
                        for line in rule.get('lines') or [] for key in line.get('numbers') or {})
         return bool(entry.get('safety'))

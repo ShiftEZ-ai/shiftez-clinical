@@ -346,7 +346,7 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
     if cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
@@ -1230,7 +1230,16 @@ def cover_trigger_ids(data, rule, shift, person_ids):
     end = start + timedelta(microseconds=1)
     data = safety_scope_inputs(data, rule)
     bindings = data.get('staffing_role_bindings')
-    return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
+    cache = data.get('_cover_trigger_cache')
+    # A run owns the cache. The policy tree and duty stay alive with their identity-keyed results.
+    matches = cache.setdefault((id(tree), id(shift), start), (tree, shift, {}))[2] if cache is not None else {}
+    triggers = set()
+    for pid in person_ids:
+        if pid not in matches:
+            matches[pid] = evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))
+        if matches[pid]:
+            triggers.add(pid)
+    return triggers
 
 
 def supervisor_condition(rule):

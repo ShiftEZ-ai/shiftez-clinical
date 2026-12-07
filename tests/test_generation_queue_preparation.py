@@ -104,7 +104,7 @@ def test_companion_roles_are_acquired_and_versioned_in_an_ordinary_draft(h):
     person = h.seed['people'][0]
     binding = {'identity_id': h.seed['identities']['staff'], 'role': 'credentialer',
                'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'reason': 'Synthetic dated role'}
-    h.command('admin', 'role.grant', binding)
+    first_grant = h.command('admin', 'role.grant', binding)['record']
     rule = {'kind': 'minimum_cover', 'minimum': 1, 'when_conditions': {
         'conditions': [{'field': 'roles', 'values': [binding['role']]}]}}
     h.policy(rule, workspace_id=workspace['id'])
@@ -119,8 +119,20 @@ def test_companion_roles_are_acquired_and_versioned_in_an_ordinary_draft(h):
     after = h.snapshot(workspace)
     assert cover_trigger_ids(after, rule, next_day, [person]) == {person}
     assert feasibility_token(before) != feasibility_token(after)
+    assert after['input_manifest']['dirty_hint']['input_revision'] > before['input_manifest']['dirty_hint']['input_revision']
     key = f"staffing_roles:{workspace['department_id']}"
     assert set(after['input_manifest']['sources'][key]['facts']) == {'digest'}
+    workspace = h.shift(workspace, people=h.seed['people'][1:2])['workspace']
+    issued = h.publish(workspace)
+    with transaction(h.app.state.engine) as db:
+        publication = db.get(m.Publication, issued['publication_id'])
+        assert publication.snapshot['staffing_role_bindings'] == after['staffing_role_bindings']
+    h.command('admin', 'role.revoke', {'reason': 'Synthetic role ended'}, first_grant['id'], first_grant['revision'])
+    frozen = h.snapshot(issued['workspace'])
+    assert frozen['staffing_role_bindings'] == after['staffing_role_bindings']
+    assert cover_trigger_ids(frozen, rule, first, [person]) == {person}
+    read = h.get('coordinator', f"/api/publications/{issued['publication_id']}")
+    assert 'staffing_role_bindings' not in read['snapshot']
 
 
 @pytest.mark.postgres

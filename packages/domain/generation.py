@@ -18,7 +18,7 @@ from . import leadership
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
+from .validation import coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
@@ -919,6 +919,7 @@ def pair_attached(data, shifts, added, removals, period):
     # An edit retaining the same ID names a lead on a fixed booking.
     mine = {id(r['participant']): r for r in added if r['participant']['id'] not in removed_ids}
     draft_safety = data.get('_draft_type_safety', {})
+    paired_cover = [p for p in data['policies'] if p['definition']['rule'].get('companion_count') == 'supervisor']
     for shift in shifts:
         if shift['locked']:
             continue
@@ -932,6 +933,9 @@ def pair_attached(data, shifts, added, removals, period):
             intervals = trainee_intervals(data, shift, p)
             if not intervals or not (id(p) in mine or not (assignment_fixed(shift, p) or protects_existing(data, shift, p))
                                                        and not period.get('base_publication_id')):
+                continue
+            if p.get('supervisor_person_id') and id(p) not in mine and keep_assignment(data, shift, p) and any(
+                    staffing_applies(data, rule, shift, lo, hi) for rule in paired_cover for lo, hi in intervals):
                 continue
             attached = attached_to(data, p['person_id'], shift, a, b)
             choices = sorted((q for q in attached if q in here and all(
@@ -1001,6 +1005,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # (trials and settings), not once per trial. The final check below runs without them.
     data['_scope_interval_cache'], data['_policy_applies_cache'], data['_allocation_match_cache'] = {}, {}, {}
     data['_staffing_selection_cache'] = {}
+    data['_cover_trigger_cache'] = {}
     data['_bucket_keys_cache'] = {}
     data['_workload_matches_cache'] = {}
     data['_allocation_strengths'] = allocation_strengths(data)
@@ -1708,7 +1713,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)
-    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache'):
+    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache', '_cover_trigger_cache'):
         data.pop(cache, None)
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache

@@ -8,6 +8,54 @@ from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
 
 
+def test_companion_trigger_and_population_share_duty_matches_without_changing_inputs(h, monkeypatch):
+    from packages.domain import conditions
+    from packages.domain.time import aware
+    from packages.domain.validation import companion_population, effective_type_definition, staffing_counts
+
+    trainee, supervisor, other = h.seed['people'][:3]
+    supervision = {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                   'trainees_per_supervisor': 2, 'require_pairing': False}
+    typ = h.configure('assignment_types', {'name': 'Companion pairing', 'starts_on': '2020-01-01',
+        'definition': {'supervision': supervision}})['record']
+    rota = h.workspace()
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    people = [{'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+              {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor'}]
+    data = h.snapshot(h.shift(rota, typ=typ['id'], people=people)['workspace'])
+    [duty] = data['shifts']
+    a, b = aware(start), aware(end)
+    tree = {'conditions': [{'field': 'tags', 'values': ['paired-cover']}]}
+    for pid in (supervisor, trainee):
+        data['people'][pid]['tags'] = ['paired-cover']
+    rule = {'kind': 'minimum_cover', 'minimum': 1, 'companion_count': 'supervisor', 'when_conditions': tree}
+    original = copy.deepcopy(data)
+    calls = []
+    real_evaluate = conditions.evaluate
+
+    def track(tree_to_check, *args, **kwargs):
+        if tree_to_check is tree:
+            calls.append(tree_to_check)
+        return real_evaluate(tree_to_check, *args, **kwargs)
+
+    monkeypatch.setattr(conditions, 'evaluate', track)
+    prepared = {**data, '_cover_trigger_cache': {}}
+    available = {p['person_id']: p for p in duty['participants']}
+    definition = effective_type_definition(prepared, duty)
+    assert conditions.cover_trigger_ids(prepared, rule, duty, [supervisor, other]) == {supervisor}
+    assert companion_population(prepared, rule, duty, a, b, available, definition['supervision']) == ({supervisor}, {trainee})
+    assert conditions.cover_trigger_ids(prepared, rule, duty, [other, trainee]) == {trainee}
+    assert len(calls) == 3
+    assert conditions.cover_trigger_ids(prepared, rule, {**duty, 'id': 'another-duty'}, [supervisor]) == {supervisor}
+    assert len(calls) == 4
+    assert data == original
+
+    without_supervision = {**duty, 'type_snapshot': {**duty['type_snapshot'], 'definition': {'requirements': []}}}
+    policy = {'definition': {'rule': rule, 'scope': {}}}
+    [count] = staffing_counts(data, policy, without_supervision, a, b, available=duty['participants'])
+    assert count == {'required': 1, 'available': 0, 'supervisor_shortfalls': {supervisor: 1}}
+
+
 def test_named_supervision_requires_present_qualified_person_and_survives_amendment(h):
     trainee, supervisor = h.seed['people'][:2]
     typ = h.configure('assignment_types', {'name': 'Paired training', 'starts_on': '2020-01-01',
