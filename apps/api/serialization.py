@@ -1,9 +1,12 @@
 from datetime import date, datetime
 from copy import deepcopy
+import logging
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.inspection import inspect
-from packages.contracts.schemas import AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, SCHEDULE_DETAIL_FIELDS, WishSettings
+from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATION_STOP_REASONS, ProposalReconciliation,
+                                        SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
 from packages.domain.rota_summary import normalized_check, normalized_score
 from packages.domain.serialization import PLAIN, json_default, json_value
@@ -287,6 +290,23 @@ def candidate_evidence_count(reference):
     return None
 
 
+def public_job_reconciliation(receipt):
+    if receipt is not None:
+        try:
+            ProposalReconciliation.model_validate(receipt)
+        except ValidationError:
+            # Validation errors include raw inputs, which can contain personal data.
+            logging.getLogger(__name__).warning('invalid_job_reconciliation')
+            return None
+    return receipt
+
+
+def result_with_public_reconciliation(result):
+    if result and 'reconciliation' in result and public_job_reconciliation(result['reconciliation']) is None:
+        return {key: value for key, value in result.items() if key != 'reconciliation'}
+    return result
+
+
 def public_generation_result(result, *, can_resume=None):
     if not unvalidated_checkpoint(result):
         if (result and (result.get('lookahead') == 'coupled' or result.get('proof_scope') == 'coupled_completion')
@@ -298,7 +318,7 @@ def public_generation_result(result, *, can_resume=None):
                      'continuation', 'generation_manifest', 'resume_available')
             return {**{key: result[key] for key in facts if key in result}, 'status': 'needs_more_time',
                     'solver_status': 'UNKNOWN', 'score_completed': False}
-        return result
+        return result_with_public_reconciliation(result)
     # Older receipts can carry stop and strict proof independently of their private edits.
     stop = result.get('search_stop') or {}
     reason = stop.get('reason')
@@ -478,7 +498,11 @@ def retain_job_reconciliation(job, receipt, *, result=None, interim=False, appli
         job.result_summary = refresh_job_result_projection(job)
     projected = {**(metadata.get('result') or {})}
     if receipt is not None:
-        projected['reconciliation'] = job_result_metadata({'reconciliation': receipt})['reconciliation']
+        receipt_metadata = job_result_metadata({'reconciliation': receipt}).get('reconciliation')
+        if receipt_metadata is None:
+            projected.pop('reconciliation', None)
+        else:
+            projected['reconciliation'] = receipt_metadata
     if applied_revision is not None:
         projected['applied_content_revision'] = applied_revision
     job.read_metadata = {**metadata, 'result': projected}
