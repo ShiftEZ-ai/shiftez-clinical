@@ -5909,6 +5909,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
 .fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
+.fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}
 .fix-gate .grow{flex:1;min-width:0}
@@ -5965,6 +5966,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-detail{margin-left:0}
   .fix-gate{flex-wrap:wrap}
   .fix-gate>.muted{flex-basis:100%;padding-left:26px;font-size:12px}
+  .fix-gate>.fix-check-status{flex-basis:100%;padding-left:26px}
   .fix-page .dt-toolbar .dt-saved{display:none}
   .fix-page .dt-toolbar .dt-glyph{order:0}  /* no saved view to share a row with: View settings stays last */
   .fix-page .dt-toolbar .dt-search-wrap{flex:1}
@@ -6025,6 +6027,9 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-since .down{color:var(--err-text)}
 .fix-checking{display:inline-flex;align-items:center;gap:6px}
 .fix-checking .spinner,.fix-pills .spinner{width:12px;height:12px}
+.fix-check-status{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px}
+.fix-check-warn{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--warn-text);font-weight:500;white-space:nowrap}
+.fix-check-warn .icon{width:14px;height:14px;flex:none;color:var(--warn)}
 .fix-outside{display:flex;align-items:center;gap:10px;padding:9px 4px;font-size:13px}
 .fix-outside .badge{font-family:var(--mono)}
 .fix-body{display:flex;flex-direction:column;gap:16px}
@@ -6054,6 +6059,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-detail{margin-left:0}
   .cause-bar{flex-wrap:wrap;gap:6px 8px}
   .cause-bar strong{flex-basis:calc(100% - 90px);white-space:normal}
+  .short-focus-bar strong{flex-basis:calc(100% - 36px)}
   .cause-bar>.button{order:9;flex:1;justify-content:center}
   .decide>li>div{flex-wrap:wrap}
   .decide .segmented{margin-left:30px}
@@ -6069,6 +6075,13 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 /* B6: Today on a phone — clinic, start time, then "1 open" or "N on duty" at the end of the row. */
 .home-today-list{margin-top:-7px}
 .home-today-list li{justify-content:space-between}
+.home-today-list li:has(>.home-today-row){padding:0}
+.home-today-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;padding:7px 2px;border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.home-today-row:hover{background:var(--sub)}
+.home-today-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.home-today-main{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;flex:1;min-width:0}
+.home-today-row .rp.open{height:auto;min-height:22px;padding:2px 8px;line-height:1.25;white-space:normal;overflow:visible;text-overflow:clip}
+.home-today-row>.icon{flex:none;color:var(--muted)}
 .home-today-list .home-clinic{flex:1;min-width:0}
 .home-today-list .mono{width:auto}
 .home-today-list .home-today-more{justify-content:flex-start}
@@ -6401,6 +6414,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Column width grip: the right 24 px of its own heading (COL_MIN 64 leaves the sort button >= 40 px); its 2 px line
    (::after, right:3px) stays at the column edge. Later than the 20 px coarse-pointer rule, so 24 px there too. */
 .dt-resize{width:var(--target-min)}
+/* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
+.wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
+.wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
 .rc-reach-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
 :is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
