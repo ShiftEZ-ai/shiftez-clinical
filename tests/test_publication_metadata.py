@@ -22,7 +22,7 @@ def test_publication_metadata_matches_issued_reports_without_loading_snapshots(b
     # The staff member is on the rota but has no commitment rows: their issued CSV is still available.
     policy = quota(h, scope={"person_id": h.seed["people"][1]}, comparison="target", amount=2, severity="advisory")
     issued = h.publish(h.shift(h.workspace("With commitments", "2026-10-11", "2026-10-18"),
-                               start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"])["publication_id"]
+                               start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"])["publication_id"]
     with transaction(h.app.state.engine) as db:
         original = {p.id: copy.deepcopy(p.snapshot) for p in db.scalars(select(m.Publication))}
 
@@ -57,7 +57,7 @@ def test_publication_metadata_matches_issued_reports_without_loading_snapshots(b
 
     h.command("approver", "policy.retire", {"reason": "Synthetic retirement after publication"}, policy["id"], policy["revision"])
     other = h.publish(h.shift(h.workspace("Other staff only", "2026-10-18", "2026-10-25"),
-                              start="2026-10-18T08:00:00+03:00", end="2026-10-18T12:00:00+03:00",
+                              start="2026-10-18T08:00:00+02:00", end="2026-10-18T12:00:00+02:00",
                               people=[h.seed["people"][1]])["workspace"])["publication_id"]
     assert {p["id"]: p["has_quota_report"] for p in h.get("staff", "/api/publications")["publications"]} == {
         legacy: False, issued: True}

@@ -257,8 +257,8 @@ def test_private_experiment_does_not_make_creator_a_shared_contributor(h):
 
 def test_group_projection_is_one_partition_and_coupling_blocks_both(h):
     a, b = h.seed['people'][:2]
-    workspace, shift, first = integrated(h, people=[a, {'person_id': b, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'supervisor_person_id': a}])
+    workspace, shift, first = integrated(h, people=[a, {'person_id': b, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'supervisor_person_id': a}])
     second = group(h, people=[b], owner='admin', name='Other configurable population')
     data = h.snapshot(workspace)
     check = evaluate(data); check['fix_list_context'] = fix_list_context(data)
@@ -398,10 +398,10 @@ def test_scoped_adjustment_merge_preserves_justification_and_rejection_returns_w
 
 def test_merge_person_move_is_one_bundle_and_safety_failure_cannot_offset_improvement():
     def row(sid, people):
-        return {'id': sid, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        return {'id': sid, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
             'participants': people, 'type_snapshot': {}, 'service_ids': []}
     pid, one, two = str(uuid4()), str(uuid4()), str(uuid4())
-    p = {'person_id': pid, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}
+    p = {'person_id': pid, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
     base = {'workspace': {}, 'shifts': [row(one,[p]), row(two,[])]}
     source = {'workspace': {}, 'shifts': [row(one,[]), row(two,[p])]}
     bundles = plan(str(uuid4()), base, base, source, base, {one:one,two:two},
@@ -473,7 +473,7 @@ def test_coupled_without_a_joint_candidate_stays_unapplicable_on_every_read(h, m
 @pytest.mark.parametrize('protected_first', [True, False])
 def test_atomic_merge_protection_survives_other_session_definition_conflicts(protection, protected_first):
     pid, dependent = str(uuid4()), str(uuid4())
-    person = {'person_id':pid, 'start':'2026-10-04T08:00:00+03:00', 'end':'2026-10-04T12:00:00+03:00'}
+    person = {'person_id':pid, 'start':'2026-10-04T08:00:00+02:00', 'end':'2026-10-04T12:00:00+02:00'}
     protected, other = ('a', 'b') if protected_first else ('b', 'a')
     base = {'workspace':{}, 'shifts':[
         {'id':sid, 'type_revision':1, 'participants':[dict(person)]} for sid in (protected, other)]}
@@ -558,11 +558,11 @@ def test_supervisor_partial_move_and_fixed_flag_require_current_authority(h):
     group(h, people=[own])
     settings(h)
     created = h.shift(h.workspace(), typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},created['workspace']['id'],created['workspace']['revision'])['workspace']
     shift = h.detail(workspace)['shifts'][0]
-    shorter = [{**p,'end':'2026-10-04T10:00:00+03:00'} if p['person_id']==own else p for p in shift['participants']]
+    shorter = [{**p,'end':'2026-10-04T10:00:00+02:00'} if p['person_id']==own else p for p in shift['participants']]
     assert edit(h,workspace,shift,shorter,status=422)['error']['code']=='FULL_ASSIGNMENT_REQUIRED'
     assert edit(h,workspace,shift,[p for p in shift['participants'] if p['person_id'] != own],
         status=409)['error']['code']=='GROUP_DEPENDENCY_PROTECTED'
@@ -690,7 +690,7 @@ def test_supervisor_partial_move_requires_group_authority_before_d65(h):
     group(h, people=[own], owner='admin')
     settings(h)
     created = h.shift(h.workspace(), typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},created['workspace']['id'],created['workspace']['revision'])['workspace']
     shift = h.detail(workspace)['shifts'][0]
@@ -710,7 +710,7 @@ def test_supervisor_swap_requires_group_authority_before_d65(h, preview):
     settings(h)
     draft = h.workspace()
     first = h.shift(draft, typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     second = h.shift(first['workspace'], typ=configured['id'], role='admin', people=[outsider])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},second['workspace']['id'],
@@ -806,7 +806,7 @@ def test_move_requires_group_authority_before_baseline_findings(h, monkeypatch, 
     group(h, people=[own], owner='admin')
     first = h.shift(h.workspace(), people=[own], role='admin')
     second = h.shift(first['workspace'], people=[], role='admin',
-        start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+        start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     workspace = h.command('admin', 'workspace.designate', {'reason': REASON}, second['workspace']['id'],
         second['workspace']['revision'])['workspace']
     original = h.detail(workspace)

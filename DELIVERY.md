@@ -89,7 +89,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   affected unit tests and run formatting, lint, typechecking, privacy and any required verdict. Demonstrate that
   the selector catches an affected failure. An unreadable diff, workflow or CI/test controls, shared fixtures or
   configuration, dependency locks, generated contracts, a removed or renamed test module, or unresolved test
-  ownership or inventory runs all Tier 1 checks. Require `review-verdict` after its App cutover (§ Review).
+  ownership or inventory runs all Tier 1 checks. Verified quarantine retirements use the scoped checks below.
+  Require `review-verdict` after its App cutover (§ Review).
 - **Tier 2, main fast guard.** Each push to `main` builds, typechecks and runs fast integration checks. A shared
   concurrency group cancels superseded guards. Target 2–4 min.
 - **Tier 3, full suite.** Run on `main` at least daily. This tier takes browser and end-to-end tests, compatibility
@@ -107,10 +108,16 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   protected smoke tests, affected hard-limit tests and unit tests selected from the verified diff. A `full-ci` label,
   changes to CI or test controls and tool configuration, dependency locks, generated inputs, shared fixtures or
   unresolved ownership select the full Unit inventory. The label applies when a new PR run starts.
+  A verified removal-only change to `tests/quarantine.json` selects the Unit files containing the removed nodes
+  and the quarantine and policy guard tests, alongside coverage for other changed files. The optional change to
+  `tests/quarantine-retired.json` may only append matching nodes. Invalid or unreadable changes to either list
+  select the full Unit inventory.
   Small Unit selections use one job. Larger affected selections and the full inventory use shards balanced by
   committed durations, up to the protected shard cap.
   The gate fails if the diff, selection or evidence cannot be verified. Static includes lint, typechecking, privacy,
-  generated contracts, the migration head and the protected pipeline tests.
+  generated contracts, the migration head and the protected pipeline tests. Static runs the affected pipeline
+  tests using the bounded `affected_unit_files` output. It runs all pipeline tests when the full Unit inventory
+  is selected or the output is too large.
 - Default-branch PRs on this route use one Unit replica and zero Browser shards. The affected-unit pilot remains
   available to qualifying default-branch PRs while the protected planner lacks the new route. Release pull requests
   retain their protected target plans.
@@ -134,6 +141,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   and once a minute during long steps. Two lookups one minute apart must agree that the ref is missing or points
   to the same different commit before work stops. An unavailable lookup leaves the normal evidence gate in charge.
 - `ci.yml` plans and checks each run, calls `ci-tests.yml` for unit and browser shards, and reports the verdict.
+  Each shard manages its disposable PostgreSQL container with bounded startup and teardown. A teardown failure
+  after evidence upload is reported as a warning, and the hosted runner discards the VM.
   `working-policy.yml` checks protected changes, `dependency-graph.yml` submits locked dependencies,
   `push-privacy.yml` screens each branch and tag push, and `image.yml` scans, attests and publishes deployable
   images and candidate handoffs. Limits live in the workflows. The [CI timing sample](.github/ci-timings.json)
@@ -246,6 +255,24 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   on failure and saves screenshots in a sibling directory with a `-screenshots` suffix. `PW_CPU_THROTTLE=4` and
   `PW_API_DELAY_MS=800` reproduce a loaded runner.
 - Tests use local services and mocks only: never a remote or paid service, never a real secret.
+
+### Verification
+
+Run verification in hosted CI or on a test seat. Developer PCs are excluded.
+
+```sh
+python scripts/verify.py --journey people-access --width 390 --theme dark --out .run/verification
+```
+
+Use any journey ID in the [JSON feature map](tests/verify_feature_map.json) or `all`, width `1440` or `390`,
+and theme `light` or `dark`. Use `--write-map` to regenerate the map. To use an existing synthetic department
+whose name ends in `(test)`, add `--base-url "$VERIFY_BASE_URL"`. Set `VERIFY_<ACCOUNT>_USERNAME` and
+`VERIFY_<ACCOUNT>_PASSWORD` for `ADMIN`, `COORDINATOR`, `APPROVER`, `STAFF` and `STAFF_PEER`.
+
+Standard output is one JSON document with `journey`, `width`, `theme` and `journeys`. Each journey has an
+`id` and `steps` with `name`, `status`, `ms`, `screenshot` and `error`. A failed step gives a nonzero exit code.
+For a bug fix, show the same reproduction failing before the fix and passing after it, then run it again on
+`main` after merge.
 
 ## Environments
 - **ci** runs on each change with synthetic data.

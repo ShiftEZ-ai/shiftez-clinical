@@ -70,7 +70,7 @@ def test_import_requires_review_skips_duplicates_and_preserves_other_leave(h):
 
     def line(person_id, leave_type_id, start, end):
         return {'person_id': person_id, 'leave_type_id': leave_type_id,
-                'start': start + 'T00:00:00+03:00', 'end': end + 'T00:00:00+03:00'}
+                'start': start + 'T00:00:00+02:00', 'end': end + 'T00:00:00+02:00'}
 
     def recorded(candidate):
         return {**candidate, 'kind': 'recorded_leave', 'private_reason': 'Synthetic planner note'}

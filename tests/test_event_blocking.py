@@ -96,12 +96,12 @@ def test_event_attendance_blocks_duties_in_other_departments_for_validator_and_s
 def test_event_rule_map_uses_each_exact_interval_without_blocking_the_whole_rota(h):
     from packages.domain.rule_map import rule_map
     person = h.seed['people'][0]
-    first = event_row(h, settings={'blocks_duties': True}, start='2026-10-04T08:30:00+03:00', end='2026-10-04T08:45:00+03:00')
-    second = event_row(h, settings={'blocks_duties': True}, start='2026-10-04T10:30:00+03:00', end='2026-10-04T10:45:00+03:00')
+    first = event_row(h, settings={'blocks_duties': True}, start='2026-10-04T08:30:00+02:00', end='2026-10-04T08:45:00+02:00')
+    second = event_row(h, settings={'blocks_duties': True}, start='2026-10-04T10:30:00+02:00', end='2026-10-04T10:45:00+02:00')
     w = h.workspace()
-    for start, end, restricted in (('2026-10-04T08:00:00+03:00', '2026-10-04T09:00:00+03:00', True),
-                                   ('2026-10-04T10:00:00+03:00', '2026-10-04T11:00:00+03:00', True),
-                                   ('2026-10-05T08:00:00+03:00', '2026-10-05T09:00:00+03:00', False)):
+    for start, end, restricted in (('2026-10-04T08:00:00+02:00', '2026-10-04T09:00:00+02:00', True),
+                                   ('2026-10-04T10:00:00+02:00', '2026-10-04T11:00:00+02:00', True),
+                                   ('2026-10-05T08:00:00+02:00', '2026-10-05T09:00:00+02:00', False)):
         w = h.shift(w, start, end, people=[person], seed_restricted=restricted)['workspace']
     mapped = rule_map(h.snapshot(w))
     for occurrence, expected_session in ((first, 0), (second, 1)):
@@ -112,22 +112,22 @@ def test_event_rule_map_uses_each_exact_interval_without_blocking_the_whole_rota
 
 
 @pytest.mark.parametrize('start,end,clash', [
-    ('2026-10-04T23:00:00+03:00', '2026-10-04T23:59:30+03:00', False),
-    ('2026-10-04T23:59:30+03:00', '2026-10-05T00:00:30+03:00', True),
-    ('2026-10-05T00:00:29+03:00', '2026-10-05T01:00:00+03:00', True),
-    ('2026-10-05T00:00:30+03:00', '2026-10-05T01:00:00+03:00', False),
+    ('2026-10-04T23:00:00+02:00', '2026-10-04T23:59:30+02:00', False),
+    ('2026-10-04T23:59:30+02:00', '2026-10-05T00:00:30+02:00', True),
+    ('2026-10-05T00:00:29+02:00', '2026-10-05T01:00:00+02:00', True),
+    ('2026-10-05T00:00:30+02:00', '2026-10-05T01:00:00+02:00', False),
 ])
 def test_event_protection_uses_exact_overnight_instants_and_exclusive_end(h, start, end, clash):
     row = event_row(h, settings={'blocks_duties': True, 'calendar': 'none'},
-        start='2026-10-04T23:59:30+03:00', end='2026-10-05T00:00:30+03:00')
+        start='2026-10-04T23:59:30+02:00', end='2026-10-05T00:00:30+02:00')
     w = h.shift(h.workspace(), start, end, seed_restricted=clash)['workspace']
     data = h.snapshot(w)
     findings = [f for f in evaluate(data)['findings'] if f['code'] == 'RESTRICTION']
     assert bool(findings) == clash
     if clash:
         assert all(f['rule_id'].startswith(f"event:{row['id']}:") for f in findings)
-        assert all(aware(f['start']) >= aware('2026-10-04T23:59:30+03:00')
-            and aware(f['end']) <= aware('2026-10-05T00:00:30+03:00') for f in findings)
+        assert all(aware(f['start']) >= aware('2026-10-04T23:59:30+02:00')
+            and aware(f['end']) <= aware('2026-10-05T00:00:30+02:00') for f in findings)
     with transaction(h.app.state.engine) as db:
         assert list(db.scalars(select(m.SchedulingFact))) == [], 'event protections are derived, never persisted'
 
@@ -172,7 +172,7 @@ def test_event_protection_queries_do_not_grow_with_attendees_occurrences_or_date
     def blocks(person_ids):
         with transaction(engine) as db:
             return protected_facts(db, [h.seed["department_id"]], person_ids,
-                aware("2026-10-04T00:00:00+03:00"), aware("2026-10-05T00:00:00+03:00"), "Asia/Riyadh")
+                aware("2026-10-04T00:00:00+02:00"), aware("2026-10-05T00:00:00+02:00"), "Etc/GMT-2")
 
     sql_event.listen(engine, "before_cursor_execute", statement)
     try:
@@ -183,13 +183,13 @@ def test_event_protection_queries_do_not_grow_with_attendees_occurrences_or_date
         assert len(queries) <= small + 1, "attendees must be loaded with set queries"
     finally:
         sql_event.remove(engine, "before_cursor_execute", statement)
-    event_row(h, settings={'blocks_duties': True}, start='2026-10-05T09:00:00+03:00', end='2026-10-05T10:00:00+03:00')
+    event_row(h, settings={'blocks_duties': True}, start='2026-10-05T09:00:00+02:00', end='2026-10-05T10:00:00+02:00')
     queries.clear()
     sql_event.listen(engine, 'before_cursor_execute', statement)
     try:
         with transaction(engine) as db:
             facts = protected_facts(db, [h.seed['department_id']], ids,
-                aware('2026-10-04T00:00:00+03:00'), aware('2026-10-06T00:00:00+03:00'), 'Asia/Riyadh')
+                aware('2026-10-04T00:00:00+02:00'), aware('2026-10-06T00:00:00+02:00'), 'Etc/GMT-2')
         assert len(facts) == 2
         assert len(queries) <= small + 1, 'event dates must reuse their loaded person facts'
     finally:

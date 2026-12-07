@@ -1,7 +1,7 @@
 """Proposed closures: sessions whose usual people are all away are listed for review and close only on apply."""
 import json
 from copy import deepcopy
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -10,8 +10,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain.recurrence import closure_proposal
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.validation import prepare_assignment_trials
+from tests.conftest import TEST_ZONE
 from tests.governance_support import identity, second_department
 from tests.test_event_calendar import event_row
 from tests.test_planning_groups_drafts import integrated, private
@@ -27,14 +28,15 @@ PRIVATE = 'Confidential synthetic leave note never shown in a proposal'
 def series(h, name, weekday, people, service, *, start='08:00', end='12:00', **flags):
     return reviewed(h, s.SeriesInput(name=name, starts_on='2026-10-01', ends_on='2026-11-01',
         assignment_type_id=h.seed['type'], location_id=h.seed['locations'][0], definition={
-            'anchor': '2026-10-04', 'days': [{'weekday': weekday, 'start_time': start, 'end_time': end}],
+            'timezone': TEST_ZONE, 'anchor': '2026-10-04',
+            'days': [{'weekday': weekday, 'start_time': start, 'end_time': end}],
             'service_ids': [h.seed['services'][service]], 'default_person_ids': people,
             'usual_assignees_fixed': True, **flags}).model_dump(mode='json'))
 
 
 def away_all_week(h, person):
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'leave_type': 'Annual leave', 'private_reason': PRIVATE})
 
 
@@ -119,7 +121,7 @@ def assert_pooled_closure(h, *, peer, minimum, gap):
     w = materialise(h, template, h.workspace())
     # A concurrent session of the same clinic keeps the pooled line in force after the close.
     if peer:
-        w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[three])['workspace']
+        w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[three])['workspace']
     [proposed] = h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']
     assert not proposed['selected']
     assert {(row['rule_id'], row['pooled']) for row in proposed['required_by'] if row['kind'] == 'cover'} == {
@@ -133,6 +135,31 @@ def assert_pooled_closure(h, *, peer, minimum, gap):
     assert bool(gaps) is gap
     assert all(f['severity'] == 'error' and f.get('shift_id') != proposed['shift_id'] for f in gaps)
     assert not any(f.get('rule_id') == individual['id'] for f in checked['findings'])
+
+
+def closed_and_submitted(h):
+    """A draft whose two proposed sessions are closed through the proposal, plus one staffed session, submitted."""
+    one, two, three = h.seed['people']
+    templates = [series(h, 'Synthetic Monday list', 0, [one], 0), series(h, 'Synthetic Tuesday list', 1, [two], 1)]
+    away_all_week(h, one)
+    away_all_week(h, two)
+    w = h.workspace()
+    for row in templates:
+        w = materialise(h, row, w)
+    w = h.shift(w, '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[three])['workspace']
+    ids = [row['shift_id'] for row in h.get('coordinator', f"/api/workspaces/{w['id']}/closure-proposal")['sessions']]
+    assert len(ids) == 2
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'action': 'cancel', 'reason': REASON,
+        'shift_ids': ids}, revision=w['revision'])['workspace']
+    return h.lifecycle(w, 'submit')['workspace'], ids
+
+
+def test_the_approver_reads_every_closed_session_with_its_reason(h):
+    w, ids = closed_and_submitted(h)
+    read = h.get('approver', '/api/workspaces/' + w['id'])
+    assert read['workspace']['status'] == 'submitted'
+    closed = {row['id']: row['cancellation_reason'] for row in read['shifts'] if row['cancelled']}
+    assert closed == dict.fromkeys(ids, REASON)
 
 
 def test_proposal_period_is_clamped_to_the_draft_and_must_end_after_it_starts(h):
@@ -156,8 +183,8 @@ def test_amendment_excludes_replaced_days_and_keeps_full_overnight_duties(h):
     result = h.get('coordinator', url)
     assert (result['starts_on'], result['ends_on']) == ('2026-10-04', '2026-10-08')
     assert [(aware(row['start']), aware(row['end'])) for row in result['sessions']] == [
-        (aware('2026-10-05T08:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
-        (aware('2026-10-07T22:00:00+03:00'), aware('2026-10-08T02:00:00+03:00'))]
+        (aware('2026-10-05T08:00:00+02:00'), aware('2026-10-05T12:00:00+02:00')),
+        (aware('2026-10-07T22:00:00+02:00'), aware('2026-10-08T02:00:00+02:00'))]
     assert h.get('coordinator', url + '?starts_on=2026-10-08', status=422)['error']['code'] == 'INVALID_PERIOD'
 
 
@@ -176,7 +203,7 @@ def test_proposal_uses_the_same_edit_permissions_and_excludes_locked_sessions(h)
     assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
 
     lifecycle = h.workspace('Synthetic lifecycle fixture', '2026-10-11', '2026-10-18')
-    lifecycle = h.shift(lifecycle, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+    lifecycle = h.shift(lifecycle, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     url = f"/api/workspaces/{lifecycle['id']}/closure-proposal"
     lifecycle = h.lifecycle(lifecycle, 'submit')['workspace']
     assert h.get('coordinator', url, status=409)['error']['code'] == 'WORKFLOW_STATE'
@@ -202,7 +229,7 @@ def test_proposal_only_returns_permitted_category_labels_even_for_the_reporter(h
     w = materialise(h, series(h, 'Synthetic privacy occurrence', 0, [person], 0))
     department = second_department(h) if source == 'other_department' else h.seed['department_id']
     note, free_type = 'Synthetic explanation', 'Synthetic uncatalogued text'
-    start, end = aware('2026-10-05T08:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')
+    start, end = aware('2026-10-05T08:00:00+02:00'), aware('2026-10-05T12:00:00+02:00')
     if source == 'catalogue':
         away_all_week(h, person)
     else:
@@ -239,7 +266,7 @@ def test_blocking_training_and_leave_cover_exactly_the_duty(h):
     person = h.seed['people'][0]
     w = materialise(h, series(h, 'Synthetic training occurrence', 0, [person], 0))
     url = f"/api/workspaces/{w['id']}/closure-proposal"
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     event_row(h, settings={'blocks_duties': False}, start=start, end=end)
     event_row(h, settings={'blocks_duties': True, 'attendance': 'optional', 'rsvp': True}, start=start, end=end)
     assert h.get('coordinator', url)['sessions'] == []
@@ -247,7 +274,7 @@ def test_blocking_training_and_leave_cover_exactly_the_duty(h):
     event = event_row(h, settings={'blocks_duties': True, 'attendance': 'expected'}, start=start, end=end)
     [proposed] = h.get('coordinator', url)['sessions']
     assert proposed['away'][0]['code'] == 'UNAVAILABLE' and 'leave' not in proposed['away'][0]
-    noon = '2026-10-05T10:00:00+03:00'
+    noon = '2026-10-05T10:00:00+02:00'
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.EventOccurrence, event['id']).cancelled = True
         leave = m.Availability(department_id=h.seed['department_id'], person_id=person, kind='recorded_leave',
@@ -299,16 +326,85 @@ def test_mandatory_obligations_follow_effective_scope_and_presence_without_mutat
     assert ready['selected'] and ready['required_by'] == []
 
 
+@pytest.mark.parametrize('count_each', [False, True], ids=['plain', 'count-each'])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_proposal_retains_mandatory_cover_after_a_location_is_reparented(h, count_each):
+    from tests.test_draft_catalogue_safety import catalogue, change_place, staffing
+
+    usual = h.seed['people'][0]
+    room = catalogue(h, 'locations', h.seed['locations'][0])
+    parent = h.configure('locations', {'name': 'Synthetic parent location', 'starts_on': '2020-01-01',
+                         'location_type_id': h.seed['location_type'], 'capacity': 2})['record']
+    staffing(h, 0, 2)
+    scope = {'location_id': parent['id']}
+    if count_each:
+        scope['conditions'] = {'match': 'all', 'conditions': [
+            {'field': 'location_ids', 'op': 'any', 'values': [room['id']], 'count': 'each'}]}
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope=scope)
+    w = materialise(h, series(h, 'Synthetic reparented occurrence', 0, [usual], 0))
+    away_all_week(h, usual)
+    url = f"/api/workspaces/{w['id']}/closure-proposal"
+    [before] = h.get('coordinator', url)['sessions']
+    assert before['selected'] and not before['required_by']
+
+    change_place(h, room, parent_id=parent['id'])
+    validation = h.lifecycle(w, 'validate')['workspace']['validation']
+    assert any(f['code'] == 'SCOPED_COVERAGE_GAP' and f['rule_id'] == cover['id']
+               and f['shift_id'] == before['shift_id'] for f in validation['findings'])
+    data = h.snapshot(w)
+    assert data['locations'][room['id']]['parent_id'] is None
+    [proposed] = h.get('coordinator', url)['sessions']
+    assert proposed['shift_id'] == before['shift_id'] and not proposed['selected']
+    assert proposed['required_by'] == [{'kind': 'cover', 'rule_id': cover['id'], 'name': cover['name'],
+                                       'line': None, 'minimum': 1, 'pooled': False}]
+
+    if count_each:
+        from packages.domain.cp_sat import generate
+
+        data['people'] = {usual: data['people'][usual]}
+        result = generate(data, 5, deterministic=True, diagnostic_proposal=True)
+        coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
+        assert coverage['value'] == 240 and coverage['proven_optimal']
+        assert not coverage.get('solver_inconsistency')
+
+
+def test_proposal_cites_shared_rule_once_and_uses_live_duty_skill_name(h):
+    from apps.api.workspace_baselines import _distinct_live_policy
+
+    usual = h.seed['people'][0]
+    skill = h.seed['supervisor_capability']
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope={'location_id': h.seed['locations'][0]})
+    w = materialise(h, series(h, 'Synthetic shared rule occurrence', 0, [usual], 0))
+    away_all_week(h, usual)
+    data = h.snapshot(w)
+    [shift] = data['shifts']
+    data.pop('_draft_type_safety', None)
+    shift['type_snapshot']['definition']['requirements'] = [s.RequirementSegment(minimum=0,
+        capabilities=[{'capability_id': skill, 'minimum': 1}]).model_dump(mode='json')]
+    original = next(policy for policy in data['policies'] if policy['id'] == cover['id'])
+    data['policies'].append(_distinct_live_policy({**original, '_current_safety_scope': True}))
+    data['_current_safety_scope_inputs'] = {'locations': data['locations']}
+    data['_duty_capabilities'] = {skill: {**data['capabilities'][skill], 'name': 'Renamed synthetic skill'}}
+    before = deepcopy(data)
+
+    [proposed] = closure_proposal(data, aware(shift['start']), aware(shift['end']))
+
+    assert not proposed['selected']
+    assert [(row['rule_id'], row['name'], row['minimum']) for row in proposed['required_by']] == [
+        (None, 'Renamed synthetic skill', 1), (cover['id'], cover['name'], 1)]
+    assert data == before
+
+
 def test_adjacent_or_overlapping_leave_has_a_label_only_if_the_category_is_shared(h):
     person = h.seed['people'][0]
     w = materialise(h, series(h, 'Synthetic combined leave occurrence', 0, [person], 0))
     url = f"/api/workspaces/{w['id']}/closure-proposal"
     leave_display(h, 'type')
     payload = {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave', 'private_reason': PRIVATE}
-    middle = '2026-10-05T10:00:00+03:00'
-    h.command('coordinator', 'availability.record', {**payload, 'start': '2026-10-05T08:00:00+03:00', 'end': middle})
+    middle = '2026-10-05T10:00:00+02:00'
+    h.command('coordinator', 'availability.record', {**payload, 'start': '2026-10-05T08:00:00+02:00', 'end': middle})
     second = h.command('coordinator', 'availability.record', {**payload, 'start': middle,
-        'end': '2026-10-05T12:00:00+03:00'})['record']
+        'end': '2026-10-05T12:00:00+02:00'})['record']
 
     def shown():
         [proposal] = h.get('coordinator', url)['sessions']
@@ -333,8 +429,11 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     person = h.seed['people'][0]
     away_all_week(h, person)
     w = materialise(h, series(h, 'Synthetic morning occurrence', 0, [person], 0))
+    [morning] = h.detail(w)['shifts']
+    morning_end = aware(morning['end'])
     w = materialise(h, series(h, 'Synthetic later occurrence', 2, [person], 0), w)
-    peer = h.shift(w, '2026-10-05T10:00:00+03:00', '2026-10-05T14:00:00+03:00', people=[])['shifts'][0]
+    peer = h.shift(w, (morning_end - timedelta(hours=2)).isoformat(),
+                   (morning_end + timedelta(hours=2)).isoformat(), people=[])['shifts'][0]
     captured = []
     acquire = snapshots.workspace_shifts
 
@@ -352,5 +451,34 @@ def test_narrow_read_keeps_concurrent_peers_without_loading_unrelated_duties_or_
     monkeypatch.setattr(input_manifest, 'manifest', unused)
     url = f"/api/workspaces/{w['id']}/closure-proposal?starts_on=2026-10-05&ends_on=2026-10-06"
     [proposed] = h.get('coordinator', url)['sessions']
-    assert captured == [((aware('2026-10-05T00:00:00+03:00'), aware('2026-10-05T12:00:00+03:00')),
+    assert captured == [((local_midnight(date(2026, 10, 5), TEST_ZONE), morning_end),
                          {proposed['shift_id'], peer['id']})]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_coverage_window_reads_database_sessions_and_ignores_whole_rota_edit_inputs(h):
+    from apps.api import snapshots
+
+    draft = h.workspace()
+    inside = h.shift(draft, people=[])
+    outside_service = h.configure('services', {'name': 'Outside coverage window',
+        'starts_on': draft['starts_on']})['record']['id']
+    outside = h.command('coordinator', 'shift.create', {
+        'workspace_id': draft['id'], 'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0], 'service_ids': [outside_service],
+        'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00',
+    }, revision=inside['workspace']['revision'])
+    window = (aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00'))
+    options = dict(include_objectives=False, include_fairness=False, include_manifest=False)
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, draft['id'])
+        edit_sources = {}
+        complete = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources, **options)
+        assert set(complete['focus_ids']) == {inside['shift_id'], outside['shift_id']}
+        assert outside_service in complete['services']
+        db.info['_prepared_shift_edit'] = (workspace.id, [
+            row for row in complete['shifts'] if row['id'] == outside['shift_id']])
+        bounded = snapshots.domain_snapshot(db, workspace, edit_sources=edit_sources,
+                                            coverage_window=window, **options)
+    assert bounded['focus_ids'] == [inside['shift_id']]
+    assert outside_service not in bounded['services']

@@ -9,8 +9,8 @@ from .governance_support import identity
 
 
 def absence(person):
-    return {"person_id": person, "kind": "recorded_leave", "start": "2026-10-04T08:00:00+03:00",
-            "end": "2026-10-04T12:00:00+03:00", "private_reason": "Personal appointment"}
+    return {"person_id": person, "kind": "recorded_leave", "start": "2026-10-04T08:00:00+02:00",
+            "end": "2026-10-04T12:00:00+02:00", "private_reason": "Personal appointment"}
 
 
 def pattern(person):
@@ -39,7 +39,7 @@ def test_credentialer_cannot_make_themselves_eligible_for_a_service(h):
 
 def test_admin_cannot_see_or_grant_identities_of_another_organisation(h):
     with transaction(h.app.state.engine, write=True) as db:
-        org = m.Organisation(name="Other hospital", timezone="Asia/Riyadh", week_start=6)
+        org = m.Organisation(name="Other hospital", timezone="Etc/GMT-2", week_start=6)
         db.add(org); db.flush()
         dept = m.Department(organisation_id=org.id, name="Elsewhere")
         db.add(dept); db.flush()

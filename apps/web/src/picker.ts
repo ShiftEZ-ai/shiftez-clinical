@@ -19,7 +19,7 @@
  * Every native <select> in the app opens through `enhanceSelects()` below, so the <select> stays the single
  * holder of the value (forms, tests and screen readers keep working) while people get the searchable list.
  */
-import {distinct, el, icon, phoneQuery, placeNear, type Choice} from './dom.js';
+import {distinct, el, icon, openerOf, phoneQuery, placeNear, returnFocus, type Choice} from './dom.js';
 
 export type PickerConfig = {
   label: string;
@@ -126,6 +126,7 @@ export function sheetHead(label: string, close: () => void): HTMLElement {
 /** Open the picker under `anchor`; the panel is placed inside `host` (a descendant of any open dialog). */
 export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerConfig): () => void {
   current?.close();
+  const trigger = openerOf(anchor);
   // Same-named choices told apart, in place: what the caller reads back (a pick's label) says the same.
   const told = distinct(cfg.choices);
   if (told !== cfg.choices) cfg.choices.splice(0, cfg.choices.length, ...told);
@@ -263,13 +264,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     // A short list keeps the groups its values have (Relative values, a rank) but no Chosen / Recent sections.
     // One section alone ("Others · 26" and nothing else) is no grouping: its header is left out (F-R8).
     const grouped = !words.length && drawn.some(it => it.c.group || firstChosen.has(it.c.value) || recent.has(it.c.value)) && new Set(drawn.map(sectionOf)).size > 1;
+    const mixedGroups = new Set(drawn.map(it => it.c.group).filter(Boolean)).size > 1;
     for (const it of drawn) {
       if (grouped) {
         const name = sectionOf(it);
         if (name !== group) { group = name; startGroup(name, shown.filter(s => sectionOf(s) === name)); }
       }
-      // SW3-D-11: a row names its group only when the list mixes groups (one group said under every row is noise).
-      const row = rowFor(it, words, groupNames.length > 1 && (!grouped || onRow(it))); rows.push(row); section.append(row);
+      // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
+      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups); rows.push(row); section.append(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {
@@ -348,7 +350,10 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     anchor.setAttribute('aria-expanded', 'false'); anchor.classList.remove('is-open'); placer?.dispose();
     try { (panel as HTMLElement & {hidePopover?: () => void}).hidePopover?.(); } catch { /* already hidden */ }
     panel.remove();
-    if (refocus) anchor.focus();
+    if (refocus) {
+      if (anchor.isConnected) anchor.focus();
+      else if (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected) returnFocus(trigger);
+    }
   }
   // A page redraw that took the panel away closes it (the engine follows scrolling itself).
   const reposition = () => { if (!panel.isConnected) close(false); };

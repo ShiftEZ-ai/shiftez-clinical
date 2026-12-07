@@ -39,7 +39,7 @@
     {"key": "workspace", "role": "coordinator", "kind": "workspace.create",
      "payload": {"name": "Existing draft with a late workload ceiling", "starts_on": "2027-04-04", "ends_on": "2027-04-11"}},
     {"key": "session", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-04-04T08:00:00+03:00", "end": "2027-04-04T12:00:00+03:00", "participants": []}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-04-04T08:00:00+02:00", "end": "2027-04-04T12:00:00+02:00", "participants": []}},
     {"key": "hours", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "Zero hours", "owner": "Golden scenario fixture", "source": "Synthetic reviewed expectation", "starts_on": "2027-04-04", "definition": {"rule": {"kind": "max_hours", "hours": 0, "window": "week"}, "scope": {"person_id": "$limited"}, "severity": "mandatory"}}},
     {"key": "hours_active", "role": "approver", "kind": "policy.activate", "target": "$hours", "revision": "$hours.revision",

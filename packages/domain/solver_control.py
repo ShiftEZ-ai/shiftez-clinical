@@ -53,7 +53,6 @@ class SolverControl:
         self.checkpoint_provisional = False
         self.full_model_witness = False
         self.search_budget = None
-        self.extend_search_slice = True
         self.search_spent = float((self.search_control() or {}).get('spent_seconds', 0))
         if not isfinite(self.search_spent) or self.search_spent < 0:
             raise ValueError('Persisted search duration must be finite and nonnegative')
@@ -79,6 +78,7 @@ class SolverControl:
         self._score_pending = False
         self.last_solve_deterministic_time = None
         self.last_search_budget = None  # Live total whose allowance the last search could use.
+        self.extend_search_slice = True
         self.target_gap_percent = None
         self.target_score = None
         self.stop_by = None
@@ -275,6 +275,9 @@ class SolverControl:
         if isinstance(tier, int):
             self.last_search_stop_reason = None
         self.last_solve_deterministic_time = 0.0
+        if tier == 'repair':
+            # A restricted probe needs no infeasibility proof and cannot take time from fallback.
+            return self._solve_once(solver, model, tier, extend_slice=False)
         parameters = getattr(solver, 'parameters', None)
         if tier == 'diagnostics' and self.diagnostic_deadline is not None:
             remaining = self.diagnostic_deadline - time.monotonic()
@@ -347,17 +350,19 @@ class SolverControl:
             return float('inf')
 
         searching = isinstance(tier, int)
-        managed = self.search_budget is not None and searching
+        repairing = tier == 'repair'
+        managed = self.search_budget is not None and (searching or repairing)
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
         if managed:
             if self.remaining() <= 0:
-                if self.search_open():
+                if searching and self.search_open():
                     self.mark_stop('time_limit')
                 return cp_model.UNKNOWN
             if extend_slice:
                 self.last_search_budget = self.search_budget
-            # The watcher enforces a live limit; a native fixed limit cannot be extended during solve().
-            solver.parameters.max_time_in_seconds = float('inf')
+                # Only an extendable regular slice relies on the watcher instead of a fixed native limit.
+                if not repairing:
+                    solver.parameters.max_time_in_seconds = float('inf')
         elif self.deadline is not None:
             remaining = self.remaining(self.reserve_seconds)
             if remaining <= 0:
@@ -460,7 +465,7 @@ class SolverControl:
                     solver.stop_search()
                 elif self.stopped and (tier is not None or grace_remaining <= 0):
                     solver.stop_search()
-                elif searching and control.clock_stop_due():
+                elif (searching or repairing) and control.clock_stop_due():
                     if not stopped_by:
                         stopped_by.append('stop_by')
                     solver.stop_search()
@@ -472,7 +477,7 @@ class SolverControl:
                     solver.stop_search()
                 elif managed and time.monotonic() - solve_started >= slice_seconds + (
                         max(0, self.search_budget - initial_budget) if extend_slice else 0):
-                    if not stopped_by:
+                    if not stopped_by and not repairing:
                         stopped_by.append('slice_limit')
                     solver.stop_search()
                 elif completion_seconds is not None and time.monotonic() - solve_started >= completion_seconds:
@@ -482,7 +487,7 @@ class SolverControl:
                     if not stopped_by:
                         stopped_by.append('plateau')
                     solver.stop_search()
-                if managed and time.monotonic() - last_progress >= 1:
+                if managed and searching and time.monotonic() - last_progress >= 1:
                     last_progress = time.monotonic()
                     self.progress({**self.context, 'stage': self._stage, 'tier': tier,
                         'elapsed_seconds': last_progress - self.started,
@@ -499,7 +504,7 @@ class SolverControl:
         watcher = threading.Thread(target=interrupt, daemon=True)
         watcher.start()
         try:
-            if searching and not self.search_open():
+            if (searching or repairing) and not self.search_open():
                 self._solve_started = None
                 return cp_model.UNKNOWN
             status = solver.solve(model, callback)
@@ -525,7 +530,7 @@ class SolverControl:
         except StopGraceExpired:
             if tier is None:
                 return cp_model.UNKNOWN
-            if searching and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+            if (searching or repairing) and not self.checkpoint_provisional and status in (cp_model.FEASIBLE, cp_model.OPTIMAL):
                 return status
             raise
         if completion_grace_remaining() <= 0:

@@ -342,8 +342,8 @@ def test_finished_model_and_incomplete_proposal_have_distinct_status_labels(clie
               'search_stop': {'reason': 'model_proven'},
               'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}}
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
-    assert 'Solver status: UNKNOWN' not in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'Stop reason: search finished, then the checks changed the proposal' in got and 'proven best' not in got
     assert "model ended OPTIMAL" in receipt_tip(client_modules, result)
 
@@ -364,7 +364,8 @@ def test_finished_model_and_incomplete_proposal_have_distinct_status_labels(clie
 ], ids=['candidate-with-gaps', 'validation-failed'])
 def test_solver_receipt_uses_unknown_final_outcome_for_diagnostic_candidates(client_modules, result):
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'diagnostic model:' not in got
     assert 'Stop reason' not in got
     assert 'proven best' not in got
@@ -380,7 +381,8 @@ def test_solver_receipt_reports_needs_more_time_as_unknown_with_diagnostic_model
                                'strict_status': None, 'optimality_proven': False},
     }
     got = receipt(client_modules, result)
-    assert 'Proposal status: UNKNOWN' in got
+    assert 'Solver status: UNKNOWN' in got
+    assert 'Proposal status:' not in got
     assert 'diagnostic model:' not in got
     assert 'search time used up' in got
     tip = receipt_tip(client_modules, result)
@@ -405,7 +407,7 @@ def stages(client_modules, result):
     return run(client_modules, "const r=m.solverReceipt(a),ol=r.querySelector('.stage-receipt');"
                "console.log(JSON.stringify({status:r.querySelector('.badge').className,text:r.textContent,"
                "rows:ol&&ol.children.map(li=>{const [n,name,b]=li.children;"
-               "return [n.textContent,n.getAttribute('aria-hidden'),name._t,name.children[0]?.textContent??'',b.className,b.textContent];})}));",
+               "return [n.textContent,n.getAttribute('aria-hidden'),name._t,name.children[0]?.textContent??'',b?.className??'',b?.textContent??''];})}));",
                {'kind': 'generation', 'result': result})
 
 
@@ -432,10 +434,34 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
         ['4', 'true', 'Requested work', STOP['time_limit'], *better],
         ['5', 'true', 'Schedule score, largest losses', '', *better],  # OPTIMAL in a shortlist is no proof: no clause
         ['6', 'true', 'Schedule score', STOP['operator_stop'], *better],  # the last stage searched takes the run's stop
-        ['7', 'true', 'later stage', '', *better],  # not run: nothing is guessed
+        ['7', 'true', 'later stage', '', '', ''],  # not run: no clause and no proof claimed (issue 2469)
     ]
     assert 'worker' not in got['text'].lower() and '8' not in got['text']
     assert got['text'].startswith('Solver status: FEASIBLE · Stop reason: ')
+
+
+@pytest.mark.parametrize(('status', 'proven', 'words'), [
+    ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
+    ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])
+def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, status, proven, words):
+    got = stages(client_modules, {'status': 'candidate_with_gaps', 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps'},
+                                  'objectives': [row('weighted', status, proven=proven)]})
+    assert got['rows'][0][4:] == words
+    assert ('A better one may exist' in got['text']) is (status == 'FEASIBLE')
+
+
+@pytest.mark.parametrize(('result', 'status'), [
+    ({'status': 'requirements_conflict', 'search_stop': {'reason': 'conflict'}}, 'INFEASIBLE'),
+    ({'status': 'needs_more_time', 'search_stop': {'reason': 'time_limit'}}, 'UNKNOWN')])
+def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_modules, result, status):
+    # Issue 2469: the stages after an unproven cover were not run and measured no schedule (value None).
+    got = stages(client_modules, {**result, 'solver_status': status, 'change_count': 0,
+                                  'generation_outcome': {'status': status, 'candidate': 'none', 'optimality_proven': False},
+                                  'objectives': [{**row('desired_coverage', 'NOT_RUN'), 'value': None},
+                                                 {**row('weighted', 'NOT_RUN'), 'value': None}]})
+    assert got['text'].startswith(f'Solver status: {status}') and 'no score: nothing placed' in got['text']
+    assert got['rows'] is None
+    assert 'Schedule score' not in got['text'] and 'better one may exist' not in got['text'].lower()
 
 
 @pytest.mark.parametrize(('status', 'tone'), [('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'), ('UNKNOWN', 'neutral')])
@@ -457,7 +483,8 @@ def test_solver_receipt_reports_valid_feasible_without_proven_best(client_module
                                'strict_status': None, 'optimality_proven': False},
     }}
     got = receipt(client_modules, job['result'])
-    assert 'Proposal status: FEASIBLE' in got
+    assert 'Solver status: FEASIBLE' in got
+    assert 'Proposal status:' not in got
     tip = receipt_tip(client_modules, job['result'])
     assert tip and 'OPTIMAL' in tip and 'not proven best' in tip
     assert 'diagnostic model:' not in got
@@ -498,6 +525,40 @@ def test_solver_receipt_falls_back_to_model_status_without_generation_outcome(cl
     })
     assert 'Solver status: OPTIMAL' in got
     assert 'Stop reason: proven best for these priorities' in got
+
+
+def test_unchanged_run_explains_when_kept_existing_assignments_blocked_improvement(client_modules):
+    got = run(client_modules, """
+const keptJob = {kind: 'generation', effective_options: {mode: 'fill_gaps'}, result: {status: 'candidate_feasible'}};
+const rebalanceJob = {kind: 'generation', effective_options: {mode: 'rebalance'}, result: {status: 'candidate_feasible'}};
+const groupKept = {kind: 'generation', generation_scope: {protection: 'keep_existing'}, result: {status: 'candidate_with_gaps'}};
+const groupRebalance = {kind: 'generation', generation_scope: {protection: 'rebalance_selected'}, result: {status: 'candidate_with_gaps'}};
+const facts = m.runFacts({
+  kind: 'generation',
+  result: {
+    status: 'candidate_feasible',
+    generation_outcome: {status: 'UNKNOWN', candidate: 'valid', optimality_proven: false},
+    fix_list_before: {summary: {must: 0, could: 3, places_open: 0}, causes: []},
+    fix_list_after: {summary: {must: 0, could: 3, places_open: 0}, causes: []},
+  },
+});
+const headKept = m.resultHead(facts, {changes: 0, scoreDelta: 0, kept: true});
+const headFree = m.resultHead(facts, {changes: 0, scoreDelta: 0, kept: false});
+console.log(JSON.stringify({
+  keptFlags: [m.keptExisting(keptJob), m.keptExisting(rebalanceJob), m.keptExisting(groupKept), m.keptExisting(groupRebalance)],
+  whyKept: m.nothingWhy(keptJob.result, m.keptExisting(keptJob)),
+  whyRebalance: m.nothingWhy(rebalanceJob.result, m.keptExisting(rebalanceJob)),
+  headKept: headKept.nodes[0].textContent,
+  headFree: headFree.nodes[0].textContent,
+}));
+""", None)
+    assert got['keptFlags'] == [True, False, True, False]
+    assert 'Existing assignments were kept' in got['whyKept']
+    assert 'Keep existing assignments' in got['whyKept']
+    assert got['whyRebalance'] == 'No change would improve this rota under the current rules and priorities.'
+    assert 'Existing assignments were kept' in got['headKept']
+    assert 'Keep existing assignments' in got['headKept']
+    assert 'Every place is filled' in got['headFree']
 
 
 def test_a_run_continued_past_a_conflict_counts_its_rules_broken(client_modules):

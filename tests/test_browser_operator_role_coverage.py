@@ -24,7 +24,7 @@ PAGES = {
     'home': 'Home', 'schedule': 'Schedule',
     'requests': 'Requests', 'people': 'People', 'programmes': 'Programmes', 'insights': 'Insights',
     'rules': 'Rules', 'configuration': 'Configuration', 'access': 'Access & approvals', 'system': 'System',
-    'inbox': 'Inbox',
+    'inbox': 'Inbox', 'feedback': 'My feedback',
 }
 # Pages each role may open (the route boundary). The sidebar shows the same pages except NAV_HIDDEN.
 ROLE_PAGES = {
@@ -39,9 +39,10 @@ ROLE_PAGES = {
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
+ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
-# guide and leaves the sidebar once setup is complete, so its sidebar entry depends on the department's data.
-NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')}
+# guide and leaves the sidebar once setup is complete. My feedback is on the account menu for every role.
+NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
     'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor']},
@@ -123,8 +124,8 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                     expect(sections).to_have_count(len(permitted))
                     assert set(sections.evaluate_all('ns => ns.map(n => n.dataset.section)')) == permitted
                     page.evaluate("location.hash='configuration/department'")
-                    expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'integrations')
-                    expect(page).to_have_url(re.compile(r'#configuration/integrations$'))
+                    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+                    expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
                     expect(page.locator('#main .config-pane[data-kind=department]')).to_have_count(0)
                 if key in ROLE_TABS.get(role, {}):
                     # A tab may carry a count beside its name (Access & approvals: People & roles · N).
@@ -310,7 +311,7 @@ def test_programme_lead_creates_programme_without_person_or_clinical_authority(b
 
 def test_approver_decides_request_without_automatic_cover_or_publication(browser, live_server, h):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Fictional role-coverage meeting'})['record']
     context, page = sign_in(browser, live_server, 'approver')
     try:

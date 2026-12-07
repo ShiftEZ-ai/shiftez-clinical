@@ -1,9 +1,9 @@
 import {working,skeleton} from './loading.js';
-import {sidePanel} from './side_panel.js';
+import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,notify,reportError,button,guard,labelOf,formatDate,formatTime,note,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,type Opener,type Legend,type Child,type MenuEntry,legendAt} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -119,7 +119,7 @@ let pinned:Pinned|null=null;
 let openRules=new Set<string>(),openFor='';  // openFor: whose session panel the open rows belong to
 /** What opened the pinned panel (focus goes back there on close). Held weakly, as the multiple-choice registry is (dom.ts):
  *  a redraw replaces it, and a pinned panel must not keep the replaced view alive through it. */
-let opener:WeakRef<HTMLElement>|null=null;
+let opener:Opener|null=null;
 /** Phones: the panel that stepped aside for a highlight, reopened from the highlight bar. */
 let lastPinned:Pinned|null=null;
 let lock:{workspace:string;rule:string}|null=null,preview='',previewRow:Element|null=null;
@@ -506,7 +506,7 @@ export function pin(t:Target,tab?:PanelTab,rule='',add=false){
   const from=document.activeElement instanceof HTMLElement&&!document.activeElement.closest('.rk-panel,.popover,.menu-list')?document.activeElement:null;
   unpin(()=>{
     if(!dataNow)return;
-    pinned={workspace:dataNow.workspace.id,target:t,q:'',tab:tab||(t.kind==='rota'?undefined:selectionKind([t])==='summary'?'rules':'details')};openRules=new Set(rule?[rule]:[]);opener=from?new WeakRef(from):null;
+    pinned={workspace:dataNow.workspace.id,target:t,q:'',tab:tab||(t.kind==='rota'?undefined:selectionKind([t])==='summary'?'rules':'details')};openRules=new Set(rule?[rule]:[]);opener=openerOf(from);
     hooksNow?.onOpen?.();drawPanel(true);
   });
 }
@@ -534,7 +534,7 @@ function drawPanel(focus=false){
   if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){old?.remove();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
-  const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener?.deref();(back?.isConnected?back:document.querySelector<HTMLElement>('.rules-pill'))?.focus({preventScroll:true});opener=null;};
+  const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close rules panel (Esc)','data-tip':'Close · Esc'},icon('close'));
   // Select (touch has no modifier keys): while on, a tap adds to or takes from the selection; off again on close.
   const pick=t.kind==='rota'?null:el('button',{type:'button',class:'button ghost small rk-select','aria-pressed':String(selecting),'data-tip':'Tap things on the schedule to add or remove them'},icon('check'),'Select');
@@ -544,7 +544,7 @@ function drawPanel(focus=false){
   const aside=keep||el('aside',{class:'rk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'rk-title'});
   aside.setAttribute('aria-busy','true');
   aside.replaceChildren(
-    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',x),body);
+    el('header',{class:'rk-head'},el('span',{class:'rk-head-icon','aria-hidden':'true'},icon('rules')),el('div',{},el('h2',{id:'rk-title',class:'truncate'},t.kind!=='rota'?t.label:state.tab==='people'?'Who’s available':'Rules in this rota'),sub),pick||'',el('div',{class:'side-head-actions'},panelResizeButton(),x)),body);
   sidePanel(aside,{key:'rules-in-context',width:380,dismiss:close});
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());

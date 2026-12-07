@@ -15,10 +15,10 @@ def test_batch_activation_checks_combined_impact_and_preserves_publications(h, m
         return Command(kind='policy.activate', target_id=p['id'], expected_revision=p['revision'],
                        payload={'reason': 'Independent test approval'})
     w = h.shift(h.workspace())['workspace']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00')['workspace']
     h.publish(w)
     # A draft in planning is what activation checks; the published rota keeps its rules.
-    h.shift(h.workspace(start='2026-10-11', end='2026-10-18'), start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')
+    h.shift(h.workspace(start='2026-10-11', end='2026-10-18'), start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')
     client = h.client('approver')
     calls = []
     original = policies.evaluate

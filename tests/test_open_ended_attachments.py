@@ -93,10 +93,10 @@ def test_open_ended_attachment_validation_and_rule_reach(h):
     data = h.snapshot(h.shift(h.workspace(), typ=typ, people=people(trainee, b, c, paired=b))['workspace'])
     shift = data['shifts'][0]
     assert attached_to(data, trainee, shift, aware(START), aware(END)) == {c: 'required'}
-    assert attached_to(data, trainee, shift, aware('2036-10-04T08:00:00+03:00'),
-                       aware('2036-10-04T12:00:00+03:00')) == {c: 'required'}
-    assert attached_to(data, trainee, shift, aware('2026-09-30T08:00:00+03:00'),
-                       aware('2026-09-30T12:00:00+03:00')) == {}
+    assert attached_to(data, trainee, shift, aware('2036-10-04T08:00:00+02:00'),
+                       aware('2036-10-04T12:00:00+02:00')) == {c: 'required'}
+    assert attached_to(data, trainee, shift, aware('2026-09-30T08:00:00+02:00'),
+                       aware('2026-09-30T12:00:00+02:00')) == {}
     assert 'ATTACHMENT_PAIRING' in {f['code'] for f in evaluate(data)['findings']}
     bounded = copy.deepcopy(data)
     bounded['mentorships'][0]['ends_on'] = '2026-11-01'

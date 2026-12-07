@@ -244,8 +244,11 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
+    session_header = "X-Session-Id"
+
     def actor_for(request, db, write=False):
-        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write, settings=settings)
+        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
+                             settings=settings, expected_session_id=request.headers.get(session_header))
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -647,12 +650,22 @@ def create_app(settings: Settings | None = None, engine=None):
             auth_configuration.prepare_test(db, actor_for(request, db, write=True), data, settings)
         return result
 
+    @app.head("/auth/session", status_code=204, response_class=Response)
+    def check_session(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)  # checks the current cookie pair without mutating the session
+            return Response(status_code=204, headers={session_header: actor.session_id})
+
     @app.post("/auth/refresh", response_model=s.LoginResponse)
     def refresh_auth(request: Request):
         request.state.database.write_intent = True
-        values = liveness_write(engine, lambda db: rotate_session(db, actor_for(request, db, write=True), settings),
-                                context={"route": "auth.refresh"})
-        response = JSONResponse(s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"]).model_dump(mode="json"))
+
+        def rotate(db):
+            actor = actor_for(request, db, write=True)
+            return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
+        values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
+        login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
+        response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
         install_cookies(response, values)
         return response
 
@@ -889,10 +902,11 @@ def create_app(settings: Settings | None = None, engine=None):
         return response
 
     @app.get("/api/me")
-    def me(request: Request):
+    def me(request: Request, response: Response):
         from .services import bulk_staged, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
+            response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
@@ -2076,6 +2090,12 @@ def create_app(settings: Settings | None = None, engine=None):
         return {'status': status, 'solver_status': solver_status,
                 'earlier_revision': value.earlier_revision, 'later_revision': value.later_revision}
 
+    @app.get('/api/planner/generation-sequences/{sequence_id}')
+    def generation_sequence_details(sequence_id: s.ID, request: Request):
+        from .services.generation_sequence import read
+        with transaction(engine) as db:
+            return read(db, actor_for(request, db), sequence_id)
+
     @app.post("/api/planner/issues/replace-preview")
     def issues_replace_preview(value: s.IssuePreviewInput, request: Request):
         from .services.issues import preview
@@ -2262,16 +2282,13 @@ def create_app(settings: Settings | None = None, engine=None):
             historical_ids = set(db.scalars(select(m.AuditEvent.target_id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id.in_([r.id for r in rows]),
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})))) if rows else set()
-            # Keep shared fingerprint rows alive across the list (the ORM identity map holds weak references).
-            # Submitted or approved, but inputs changed since: it must be checked and resubmitted before review or publishing.
+            # Only submitted and approved rotas need an authoritative answer on a cold read.
             from .snapshots import cheap_fingerprints
             from .services.workspace_reads import stored_checks
             checks = stored_checks(db, rows)
-            # A sidebar label is never permission to rebuild a full scheduling context.
             visible = [r for r in rows if r.ends_on > near_since and r.starts_on < near_until]
             current_inputs = cheap_fingerprints(db, visible, checks=checks)
-            outdated = lambda r: r.status in ("submitted", "approved") and (
-                r.id not in current_inputs or r.submitted_fingerprint != current_inputs[r.id])
+            _, outdated = reviews.read_input_status(db, rows, checks=checks)
             # Competing rotas for the same days, and published rotas overlapped without a decision (schedule.flags).
             overlap = schedule.flags(db, actor.department_id, rows)
             publications = {wid: pid for wid, pid in db.execute(select(m.Publication.workspace_id, m.Publication.id).where(
@@ -2306,7 +2323,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                                                       forks[r.id].source_revision)
                                                                                      - forks[r.id].source_revision)}}
                                        if r.id in forks else {}),
-                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": outdated(r),
+                                    "health": {**checks[r.id]['health'], 'fresh': bool(checks[r.id]['checked'] and checks[r.id]['fingerprint'] == current_inputs.get(r.id))}, "outdated": r.id in outdated,
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
@@ -2774,30 +2791,32 @@ def create_app(settings: Settings | None = None, engine=None):
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            if view == 'compact':
-                from .services.conditional_reads import conditional_json, conditional_response, revision_etag
-                from .services.workspace_reads import fast_etag
-                workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                    defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-                tag = revision_etag("workspace-compact", fast_etag(db, actor, workspace, include_job_state=True))
-                cached = conditional_response(request, tag)
-                if isinstance(cached, Response):
-                    return cached
-                response.headers.update(cached)
-                return conditional_json(request, s.WorkspaceCompactDetail.model_validate(workspace_detail.compact(db, actor, workspace)), actor,
-                                        tag=tag)
-            from .services.conditional_reads import conditional_response, revision_etag
+            from .services.conditional_reads import conditional_json, conditional_response, revision_etag
             from .services.workspace_reads import fast_etag
+            from .snapshots import fingerprints as read_fingerprints
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            fast_tag = fast_etag(db, actor, workspace, include_job_state=True)
-            tag = revision_etag("workspace-schedule", fast_tag) if view == "schedule" else fast_tag
+            tag = fast_etag(db, actor, workspace, include_job_state=True)
+            current_fingerprint = review_progress = None
+            if workspace.status == 'submitted':
+                # Delegation, escalation and dated grants can change authority without a workspace write.
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(
+                    db, [workspace], reload=False)[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+                tag = revision_etag("workspace-review", tag, review_progress)
+            if view != 'full':
+                tag = revision_etag("workspace-" + view, tag)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            # The validator above reads only scalar metadata. Hydrate the large JSON
-            # columns only for a 200 response that will actually project them.
-            db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
+            if view == 'compact':
+                detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
+                                                  review_progress=review_progress)
+                return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
+            # Hydrate the saved validation only for a response that will project it.
+            columns = ("validation", "review_snapshot") if review_progress is None else ("validation",)
+            db.refresh(workspace, attribute_names=columns)
             # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
             department = db.get(m.Department, actor.department_id)
             org = db.get(m.Organisation, actor.organisation_id)
@@ -2806,8 +2825,13 @@ def create_app(settings: Settings | None = None, engine=None):
             historical = db.scalar(select(m.AuditEvent.id).where(
                 m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
                 m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
-            from .snapshots import fingerprints as read_fingerprints
-            current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
+            if review_progress is None:
+                review_inputs, outdated = reviews.read_input_status(db, [workspace])
+                if current_fingerprint is None:
+                    current_fingerprint = review_inputs.get(workspace.id) or read_fingerprints(db, [workspace])[workspace.id]
+                review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+            elif current_fingerprint is None:
+                current_fingerprint = read_fingerprints(db, [workspace])[workspace.id]
             from .services.common import visible_rota_name
             from .services.planning_groups import unrestricted
             from .services.workspace_access import access_record
@@ -2822,7 +2846,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
                     "current_fingerprint": current_fingerprint,
-                    "review_progress": reviews.viewer_progress(db, actor, workspace, current_fingerprint=current_fingerprint),
+                    "review_progress": review_progress,
                     # The viewer is a contributor (any edit, swap party or alias): approving would be self-approval.
                     "reviewer_involved": reviews.contributed(db, workspace, actor.identity_id),
                     # SW3-A-10: on the period's integrated rota only its Rota Coordinator adds or removes a fixed assignment.
@@ -3147,13 +3171,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/calendar-feed")
     def calendar_feed_status(request: Request):
-        from .services.calendar_feeds import active_feed
+        from .services.calendar_feeds import feed_binding
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            feed = active_feed(db, actor)
+            feed, binding_revision = feed_binding(db, actor)
             return {"linked": bool(actor.person_id), "person_id": actor.person_id, "active": bool(feed), "feed_id": feed.id if feed else None,
+                    "binding_revision": binding_revision,
                     "created_at": feed.created_at.isoformat() if feed else None,
                     "revision": feed.revision if feed else None, "hidden_event_type_ids": feed.hidden_event_type_ids if feed else [],
+                    "detail": feed.detail if feed else None,
                     "last_used_at": feed.last_used_at.isoformat() if feed and feed.last_used_at else None}
 
     @app.get("/calendar/{token}.ics")
@@ -3713,7 +3739,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               m.Job.search_control, m.Job.read_metadata, m.Job.input_fingerprint, m.Job.error_code, m.Job.started_at,
                               m.Job.completed_at, m.Job.attempts, m.Job.heartbeat_at, m.Job.progress,
                               m.Job.id, m.Job.revision, m.Job.created_at, m.Job.department_id)
-            history_filters = [m.Job.department_id == actor.department_id,
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            history_filters = [m.Job.department_id == actor.department_id, m.Job.kind != SEQUENCE_KIND,
                 or_(m.Job.kind.not_in(['merge_preview', 'merge_apply']), m.Job.requested_by == actor.identity_id),
                 *([m.Job.kind.not_in(['catalogue_proof', 'swap_audience'])] if workspace_id else []),
                 *([m.Job.kind.in_(['feasibility', 'catalogue_proof'])] if not actor.permits("coordinator", "operator") else []),
@@ -3749,7 +3776,7 @@ def create_app(settings: Settings | None = None, engine=None):
             list_input_keys = {'generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                                'generation_scope', 'generation_scope_source', 'run_context', 'generation_manifest',
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
-                               'proof_scope', 'completion', 'continuation'}
+                               'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
             return {**({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -3820,6 +3847,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                .options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             require_role(actor, 'coordinator', *(['approver'] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor, options=(defer(m.Workspace.validation),))
             projection = status_metadata(db, job.id)
@@ -3876,6 +3905,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
             job = scoped(db, m.Job, job_id, actor, options=options)
+            from .services.generation_sequence import KIND as SEQUENCE_KIND
+            require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
@@ -3941,6 +3972,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .snapshots import feasibility_fingerprint
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
+                selector_currencies = {binding['safety_selector_currency'] for binding in snapshot.get('bindings', [])
+                                       if 'safety_selector_currency' in binding}
+                if not stale and selector_currencies:
+                    from .workspace_baselines import safety_selector_currency
+                    stale = selector_currencies != {safety_selector_currency(db, actor)}
                 for binding in snapshot.get('bindings', []):
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])

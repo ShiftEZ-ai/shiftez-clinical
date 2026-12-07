@@ -28,7 +28,7 @@ def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_r
     assert h.get('staff', '/api/me')['staff_swap_access'] is False
     errors, swap_reads = {'cold': [], 'authenticated': []}, []
     phase = 'cold'
-    context = browser.new_context(viewport=viewport, locale='en-GB', timezone_id='Asia/Riyadh')
+    context = browser.new_context(viewport=viewport, locale='en-GB', timezone_id='Etc/GMT-2')
     page = context.new_page()
     page.on('pageerror', lambda error: errors[phase].append(('pageerror', str(error))))
     page.on('console', lambda message: errors[phase].append(('console', message.text)) if message.type == 'error' else None)
@@ -138,9 +138,9 @@ def test_staff_consent_to_independent_publication_in_real_ui(browser, live_serve
     day = clock_now().date() + timedelta(days=14)
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     w = h.workspace("Browser staff consent source", start=day.isoformat(), end=(day+timedelta(days=7)).isoformat())
-    w = h.shift(w, day.isoformat()+"T08:00:00+03:00", day.isoformat()+"T12:00:00+03:00")["workspace"]
+    w = h.shift(w, day.isoformat()+"T08:00:00+02:00", day.isoformat()+"T12:00:00+02:00")["workspace"]
     next_day = (day+timedelta(days=1)).isoformat()
-    w = h.shift(w, next_day+"T08:00:00+03:00", next_day+"T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, next_day+"T08:00:00+02:00", next_day+"T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     original = h.publish(w)["publication_id"]
     contexts = []
     errors = []
@@ -211,15 +211,15 @@ def agreed_swap_pages(browser, live_server, h, contexts, errors, *, unrelated_ga
     day = clock_now().date() + timedelta(days=14)
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     w = h.workspace("Browser automatic swap source", start=day.isoformat(), end=(day+timedelta(days=7)).isoformat())
-    w = h.shift(w, day.isoformat()+"T08:00:00+03:00", day.isoformat()+"T12:00:00+03:00")["workspace"]
+    w = h.shift(w, day.isoformat()+"T08:00:00+02:00", day.isoformat()+"T12:00:00+02:00")["workspace"]
     next_day = (day+timedelta(days=1)).isoformat()
-    w = h.shift(w, next_day+"T08:00:00+03:00", next_day+"T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, next_day+"T08:00:00+02:00", next_day+"T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     if unrelated_gap:
         typ = h.configure("assignment_types", {"name": "Unrelated advisory duty", "starts_on": "2020-01-01",
                                               "definition": {}})["record"]
         h.cover_target(2, {"assignment_type_id": typ["id"]})
         third_day = (day+timedelta(days=2)).isoformat()
-        w = h.shift(w, third_day+"T08:00:00+03:00", third_day+"T12:00:00+03:00",
+        w = h.shift(w, third_day+"T08:00:00+02:00", third_day+"T12:00:00+02:00",
                     people=[h.seed["people"][2]], typ=typ["id"])["workspace"]
     original = h.publish(w)["publication_id"]
     options = h.get("staff", "/api/swaps/options")["assignments"]
@@ -629,11 +629,13 @@ def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live
     w = h.lifecycle(w, 'submit', role='submitter')['workspace']
     context, page = sign_in(browser, live_server, 'submitter')
     try:
-        navigate(page, 'planner/' + w['id'])
+        navigate(page, 'schedule?approve=' + w['id'])
         waiting = page.get_by_text('Waiting for another approver', exact=True)
         expect(waiting).to_be_visible()
         expect(waiting).to_have_attribute('data-tip', 'You were involved in this rota, so another approver must review it.')
         expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        expect(page.get_by_role('dialog', name='Approve rota', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='Reopen as draft', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -806,7 +808,7 @@ def test_no_internal_vocabulary(browser, live_server, h):
     """maintenance: Link rota names each rota by its dates and state in words (no ISO date, no raw status word), and the
     approval dialog speaks of the rota, never of a "candidate" or "input versions"."""
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'Fictional meeting'})['record']
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'Fictional meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Meeting reviewed'}, request['id'], request['revision'])
     h.shift(h.workspace())
     context, page = sign_in(browser, live_server, 'coordinator')

@@ -163,9 +163,9 @@ def seeded_outcomes(h):
     # The rota predates the October attachments; compare its full score and preserve stored evidence unchanged.
     h.policy({"kind": "max_duties", "maximum": 1, "window": "week"}, severity="advisory")
     workspace = h.shift(h.workspace(start="2026-09-06", end="2026-09-13"),
-                        start="2026-09-06T08:00:00+03:00", end="2026-09-06T12:00:00+03:00",
+                        start="2026-09-06T08:00:00+02:00", end="2026-09-06T12:00:00+02:00",
                         people=[h.seed["people"][0]])["workspace"]
-    workspace = h.shift(workspace, start="2026-09-07T08:00:00+03:00", end="2026-09-07T12:00:00+03:00",
+    workspace = h.shift(workspace, start="2026-09-07T08:00:00+02:00", end="2026-09-07T12:00:00+02:00",
                         people=[h.seed["people"][0]])["workspace"]
     engine = h.app.state.engine
     with transaction(engine, write=True) as db:

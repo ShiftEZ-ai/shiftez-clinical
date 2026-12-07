@@ -1839,6 +1839,7 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+    detail: 'PwaDetail | None' = None  # None keeps the link's current level
 
 
 class CalendarFeedChangeInput(Schema):
@@ -2112,7 +2113,7 @@ GENERATION_CONTROL_DEFAULTS = GenerationControls().model_dump()
 GENERATION_RUNTIME_ALIASES = {'fair_share_stop_without_improvement_seconds': 'fairness_plateau_seconds'}
 GENERATION_RUNTIME_OPTIONS = frozenset({'search_minutes', 'max_search_minutes', 'stop_without_improvement_seconds',
                                       'fairness_plateau_seconds', 'target_gap_percent', 'target_score', 'stop_by',
-                                      'on_conflict', 'generation_stop_grace_seconds'})
+                                      'on_conflict', 'generation_stop_grace_seconds', 'first_round_fill_time_share'})
 GENERATION_SEARCH_FINISHED_STAGES = ('validating', 'summarizing', 'ready', 'explaining')
 GENERATION_PROGRESS_STAGES = {'queued': 'Queued', 'checking': 'Checking rules', 'preparing': 'Preparing',
     'finding': 'Searching', 'improving': 'Improving', 'searching': 'Searching', 'scoring': 'Scoring',
@@ -2170,6 +2171,9 @@ class GenerationOptions(Schema):
     fill_tier_time_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False,
         title='Fill-priority time share (0–1)',
         description='Maximum share of time remaining after coverage and mandatory minima for fill-priority steps; the rest improves schedule quality. 0 skips fill-priority search.')
+    first_round_fill_time_share: float = Field(default=0, ge=0, le=0.5, allow_inf_nan=False,
+        title='First-round fill time share (0–0.5)',
+        description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
@@ -3301,6 +3305,8 @@ class AllocationPreference(Schema):
     session_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     first_trainee_places: bool = Field(default=False, strict=True)
+    trainee_place: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value is None)
+    count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
     overtime_priority: int = Field(default=0, ge=-100, le=MAX_SCORE_INPUT, strict=True)
     supervisor_relationship: Literal['any', 'mentor'] = 'any'
     supervisor_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3315,8 +3321,11 @@ class AllocationPreference(Schema):
 
     @model_validator(mode='after')
     def selected_supervisor_group(self):
-        if self.first_trainee_places and not self.session_priority:
-            raise ValueError('First trainee places require a session rank')
+        has_place = self.first_trainee_places or self.trainee_place is not None
+        if has_place and not self.session_priority:
+            raise ValueError('Trainee places require a session rank')
+        if self.count == 'distinct_trainees' and not has_place:
+            raise ValueError('Counting distinct trainees requires a trainee place')
         only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
         if self.supervisor_conditions is not None and self.supervisor_ids:
             raise ValueError('Choose either supervisor conditions or named supervisors')
@@ -3833,6 +3842,8 @@ def validate_catalogue_settings(entry, settings, prefix=()):
                     for name, value in slot['fixed'].items():
                         fixed.setdefault(name, []).append(value)
         allowed = set(entry['line_settings'][kind]) | set(fixed)
+        if (entry['id'], entry.get('catalogue_version'), kind) == ('allocation_order', 2, 'allocation_preference'):
+            allowed.add('first_trainee_places')  # Stored lines and older clients can still supply the legacy setting.
         if set(values) - allowed:
             raise ValueError(f"{entry['name']} has no line settings for {', '.join(sorted(set(values) - allowed))}")
         for name, value in values.items():
@@ -4290,9 +4301,9 @@ class PolicyDefinition(Schema):
             if self.severity == 'mandatory' and (self.rule.supervisor_ids or self.rule.supervisor_conditions is not None
                                                  or self.rule.supervisor_relationship == 'mentor'):
                 raise ValueError('A mandatory Allocation order line ranks sessions independently of the supervisor')
-        if (isinstance(self.rule, AllocationPreference) and self.rule.first_trainee_places
+        if (isinstance(self.rule, AllocationPreference) and (self.rule.first_trainee_places or self.rule.trainee_place is not None)
                 and not context.get('resolved_catalogue_line')):
-            raise ValueError('Set first trainee places on an Allocation order line')
+            raise ValueError('Set trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             if self.severity != 'advisory' or self.exception_allowed:
                 raise ValueError('A balance goal is advisory, with no exceptions')
@@ -5259,6 +5270,7 @@ class HomeRotaRow(Schema):
     starts_on: date
     ends_on: date
     base_publication_id: ID | None = None
+    outdated: bool
     health: dict[str, Any]
 
 
@@ -5331,6 +5343,7 @@ class WorkspaceBaselineScope(Schema):
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
     expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 
@@ -8740,6 +8753,7 @@ class BrandingImage(Schema):
 PWA_DETAIL_LEVELS = ('generic', 'event', 'event_date')
 PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator(
     lambda value: 'event_date' if value == 'event_and_date' else value)]
+CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},

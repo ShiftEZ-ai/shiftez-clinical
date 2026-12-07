@@ -1646,9 +1646,20 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(shownView?.empty){const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));
       body.replaceChildren(empty(shownView.empty[0],shownView.empty[1],every?button(`Show ${every.label.toLowerCase()}`,()=>applyBuiltin(every),'secondary small'):null,'check'));
       pager.replaceChildren();drawn=null;return;}
-    if(!rows.length){const none=total||(filtered&&!!(spec.onFilter||spec.onSearch)),clearable=searching||Object.keys(v.filters).length>0||!!v.conditions;
+    if(!rows.length){
+      const hasFilters=Object.keys(v.filters).length>0||!!v.conditions||!!v.as_of;
+      // Server-side narrowing hides rows beyond `total` only for the mechanisms this table delegates to the server:
+      // a list with `onSearch` alone (like Feedback or Inbox) still holds every unfiltered row in `spec.rows` when not searching.
+      const none=total||(searching&&!!spec.onSearch)||((hasFilters||!!spec.narrowed?.())&&!!spec.onFilter);
+      const clearable=searching||hasFilters;
       const [title,line]=none?['No matching '+spec.noun[1],clearable?optionWords():'Nothing matches this view.']:spec.empty||['Nothing here yet',''];
-      body.replaceChildren(empty(title,line,null,'search'));pager.replaceChildren();drawn=null;return;}
+      const clear=none&&hasFilters?button('Clear filters',()=>{
+        v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.page=0;
+        if(v.as_of)setAsOf('');
+        if(bar.search)bar.search.value='';
+        draw();
+      },'secondary small'):null;
+      body.replaceChildren(empty(title,line,clear,'search'));pager.replaceChildren();drawn=null;return;}
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
     const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key)]);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;

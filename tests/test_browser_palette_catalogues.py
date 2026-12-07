@@ -63,15 +63,14 @@ def test_record_results_obey_page_and_edit_roles(browser, live_server, h, role):
             expect(panel).to_be_visible()
             panel.get_by_role("button", name="Cancel" if title and not is_tag else "Close panel", exact=True).click()
             expect(panel).to_have_count(0)
-        # A manually pasted source ID does not grant the configuration page or its editor.
-        can_open_configuration = role in {"coordinator", "operator", INSTALLATION_ADMIN_ROLE}
+        # A manually pasted source ID does not grant a restricted configuration section or its editor (S-32).
         if role != "admin":
             page.goto(live_server + "/#configuration/services?open=" + clinic["id"])
-            expect(page.locator("#main")).to_contain_text("This record is not available" if can_open_configuration else "Restricted page")
+            expect(page.locator("#main")).to_contain_text("Restricted page")
             expect(page.get_by_role("dialog", name="Edit service", exact=True)).to_have_count(0)
         if role not in {"admin", "coordinator"}:
             page.goto(live_server + "/#configuration/tags?open=" + tag["id"])
-            expect(page.locator("#main")).to_contain_text("This record is not available" if can_open_configuration else "Restricted page")
+            expect(page.locator("#main")).to_contain_text("Restricted page")
             expect(page.get_by_role("region", name="#" + tag["name"], exact=True)).to_have_count(0)
         assert writes == []
     finally:
@@ -88,9 +87,9 @@ def test_all_named_configuration_sources_use_their_canonical_form_and_exact_id(b
                ("assignment_types", duty_type, "duty type")]
     for kind, title, extra in (
         ("recurring_series", "recurring session", {"assignment_type_id": duty_type["id"], "location_id": location["id"],
-            "ends_on": "2027-01-01", "definition": {"anchor": "2026-01-04", "service_ids": [h.seed["services"][0]],
+            "ends_on": "2027-01-01", "definition": {"timezone": "Etc/GMT-2", "anchor": "2026-01-04", "service_ids": [h.seed["services"][0]],
             "days": [{"weekday": 0, "start_time": "08:00", "end_time": "12:00"}]}}),
-        ("operating_calendars", "opening hours", {"definition": {"timezone": "Asia/Riyadh"}}),
+        ("operating_calendars", "opening hours", {"definition": {"timezone": "Etc/GMT-2"}}),
         ("resource_pools", "resource pool", {"capacity": 2}),
         ("categories", "rank", {}),
         ("capabilities", "skill", {}),

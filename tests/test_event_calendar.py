@@ -16,7 +16,7 @@ def event_row(h, *, settings=None, **changes):
     """Canonical occurrence fixture; event editing itself is covered by the event API suites."""
     typ = s.EventTypeInput(name="Synthetic event type", starts_on="2020-01-01", **(settings or {}))
     value = s.EventInput.model_validate({"event_type_id": "00000000-0000-0000-0000-000000000001", "heading": "Clinical discussion", "place": "Teaching room",
-        "start": "2026-10-04T09:00:00+03:00", "end": "2026-10-04T10:00:00+03:00",
+        "start": "2026-10-04T09:00:00+02:00", "end": "2026-10-04T10:00:00+02:00",
         "audience": {"everyone": True}, **changes})
     with transaction(h.app.state.engine, write=True) as db:
         event_type = m.EventType(department_id=h.seed["department_id"], **typ.model_dump())
@@ -145,9 +145,32 @@ def test_calendar_settings_are_revisioned_scoped_and_survive_link_rotation(h):
     assert shown["hidden_event_type_ids"] == rotated["hidden_event_type_ids"] and shown["revision"] == rotated["revision"]
     assert h.client("staff").get(first["path"]).status_code == 404
     assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
+
+    def set_detail(link, detail, status=200):
+        return h.command("staff", "calendar_feed.settings", {"detail": detail}, link["feed_id"], link["revision"], status)
+
+    detailed = set_detail(shown, "event_date")
+    assert detailed["feed_id"] == shown["feed_id"] != saved["feed_id"] and detailed["revision"] == saved["revision"]
+    assert h.get("staff", "/api/calendar-feed")["hidden_event_type_ids"] == [row["event_type_id"]]
+    assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
+    assert set_detail(saved, "event", 409)["error"]["code"] == "STALE_REVISION"
+    private = set_detail(detailed, "generic")
+    assert set_detail(detailed, "event_date", 409)["error"]["code"] == "STALE_REVISION"
+    current = h.get("staff", "/api/calendar-feed")
+    assert (current["feed_id"], current["revision"], current["detail"]) == (private["feed_id"], private["revision"], "generic")
+    assert current["hidden_event_type_ids"] == [row["event_type_id"]]
+    assert h.client("staff").get(rotated["path"]).text.count("BEGIN:VEVENT") == 0
+    cleared = h.command("staff", "calendar_feed.settings", {"hidden_event_type_ids": []}, current["feed_id"], current["revision"])
+    assert cleared["hidden_event_type_ids"] == [] and cleared["detail"] == "generic"
+    assert f"UID:event-{row['id']}@rota.invalid" in h.client("staff").get(rotated["path"]).text
     h.command("staff", "calendar_feed.revoke")
     with transaction(h.app.state.engine) as db:
         assert not db.get(m.CalendarFeed, foreign_feed_id).revoked
+
+
+@pytest.mark.postgres
+def test_calendar_settings_are_revisioned_scoped_and_survive_link_rotation_postgres(pg):
+    test_calendar_settings_are_revisioned_scoped_and_survive_link_rotation(pg)
 
 
 def test_feed_normalizes_offsets_and_keeps_uid_through_occurrence_edit_and_cancel(h):
@@ -252,7 +275,7 @@ def test_feed_event_window_uses_local_days_half_open_overlap_and_configured_hori
         "organisation_name": org["name"], "timezone": org["timezone"], "week_start": org["week_start"],
         "event_horizon_days": 7, "reason": "Configure calendar event horizon"}
     saved = h.command("admin", "department.settings", settings, dept["id"], org["revision"])
-    today = aware("2026-10-04T00:00:00+03:00")
+    today = aware("2026-10-04T00:00:00+02:00")
     lower, upper = today - timedelta(days=60), today + timedelta(days=7)
     typ = event_type(h, notify_inbox=False)
     for heading, start, end in (

@@ -20,8 +20,8 @@ def database(request):
 
 def request_leave(h, partial):
     return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'start': '2026-10-05T08:00:00+03:00' if partial else '2026-10-05T00:00:00+03:00',
-        'end': '2026-10-05T10:00:00+03:00' if partial else '2026-10-06T00:00:00+03:00',
+        'start': '2026-10-05T08:00:00+02:00' if partial else '2026-10-05T00:00:00+02:00',
+        'end': '2026-10-05T10:00:00+02:00' if partial else '2026-10-06T00:00:00+02:00',
         'private_reason': 'Confidential synthetic request'})['record']
 
 
@@ -89,7 +89,7 @@ def test_closed_published_occurrences_are_never_swap_choices_or_default_duties(d
     workspace = h.command('coordinator', 'shift.action', {'workspace_id': workspace['id'], 'shift_ids': [session['id']],
         'action': 'cancel', 'reason': 'Explicitly close the required session'}, revision=workspace['revision'])['workspace']
     if open_alternative:
-        workspace = h.shift(workspace, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     publication = h.publish(workspace)
     path = '/api/publications/' + publication['publication_id']
     before = h.get('coordinator', path)['snapshot']

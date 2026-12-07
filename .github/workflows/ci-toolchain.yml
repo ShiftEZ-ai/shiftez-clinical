@@ -11,18 +11,30 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-    - name: Require GitHub-hosted execution
+    - &require-hosted
+      name: Require GitHub-hosted execution
       env:
         HOSTED_KIND: ${{ runner.environment }}
       working-directory: .
       run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - &checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
         submodules: false
         lfs: false
     - name: Build, exercise and scan the locked tools
       run: bash .github/scripts/ci_toolchain.sh
+  validate-core:
+    name: Build and verify the core CI toolchain
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+    - *require-hosted
+    - *checkout
+    - name: Build, exercise and scan the locked core tools
+      run: bash .github/scripts/ci_toolchain.sh core
   publish:
     name: Publish the locked CI toolchain digest
     if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -34,20 +46,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
-    - name: Require GitHub-hosted execution
-      env:
-        HOSTED_KIND: ${{ runner.environment }}
-      working-directory: .
-      run: test "$HOSTED_KIND" = "github-hosted" || { echo "GitHub-hosted runner required"; exit 1; }
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-        submodules: false
-        lfs: false
+    - *require-hosted
+    - *checkout
     - name: Build, exercise and scan the locked tools
       id: build
       run: bash .github/scripts/ci_toolchain.sh
-    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+    - &registry-login
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
@@ -70,12 +75,49 @@ jobs:
         test "$config" = "$IMAGE_ID"
         printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
         printf 'CI toolchain `%s@%s` with lock digest `%s`\n' "$image" "$pushed" "$LOCK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
-    - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+    - &attest-provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
       with:
         subject-name: ${{ steps.publish.outputs.image }}
         subject-digest: ${{ steps.publish.outputs.digest }}
         push-to-registry: true
         create-storage-record: false
+  publish-core:
+    name: Publish the locked core CI toolchain digest
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+    - *require-hosted
+    - *checkout
+    - name: Build, exercise and scan the locked core tools
+      id: build
+      run: bash .github/scripts/ci_toolchain.sh core
+    - *registry-login
+    - name: Push and verify the core CI toolchain
+      id: publish
+      env:
+        LOCK_DIGEST: ${{ steps.build.outputs.lock_digest }}
+        IMAGE_ID: ${{ steps.build.outputs.image_id }}
+      run: |
+        set -euo pipefail
+        [[ "$LOCK_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+        [[ "$IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
+        image="ghcr.io/${GITHUB_REPOSITORY,,}-public"
+        tag="ci-core-${LOCK_DIGEST:0:16}-${GITHUB_SHA:0:12}"
+        docker tag "$IMAGE_ID" "$image:$tag"
+        pushed=$(docker push "$image:$tag" | awk -v tag="$tag:" '$1 == tag && $2 == "digest:" { print $3 }')
+        [[ "$pushed" =~ ^sha256:[a-f0-9]{64}$ ]]
+        config=$(docker buildx imagetools inspect --raw "$image@$pushed" | jq -er '.config.digest')
+        test "$config" = "$IMAGE_ID"
+        printf 'image=%s\ndigest=%s\n' "$image" "$pushed" >> "$GITHUB_OUTPUT"
+        printf 'Core CI toolchain `%s@%s` with lock digest `%s`\n' "$image" "$pushed" "$LOCK_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+    - *attest-provenance
 'on':
   pull_request:
     paths: &toolchain-inputs

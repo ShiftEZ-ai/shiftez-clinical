@@ -1,4 +1,6 @@
 """The shared hover/focus help stays readable at edges and gives way to the user's actual action."""
+import re
+
 import pytest
 from playwright.sync_api import Error as PlaywrightError, expect
 
@@ -136,6 +138,9 @@ def test_shared_tooltips_fit_edges_and_preserve_hover_focus_and_actions(browser,
         page.keyboard.press('Escape')
         expect(popup).to_have_count(0)
         expect(menu).to_be_focused()
+        # Focus handed back by a closing popover never reopens the opener's hover help.
+        page.clock.fast_forward(500)
+        expect(tip).to_have_count(0)
 
         # A top-layer tooltip inside a modal is readable. Help shown by keyboard focus alone never costs an extra
         # Escape: one press hides it and closes the modal.
@@ -279,7 +284,7 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
     finally:
         authenticated.close()
     context = browser.new_context(storage_state=state, has_touch=True, viewport={'width': 390, 'height': 900},
-                                  locale='en-GB', timezone_id='Asia/Riyadh')
+                                  locale='en-GB', timezone_id='Etc/GMT-2')
     try:
         page = context.new_page()
         # Register capture listeners before the app so nested focus events follow their cause in the log.
@@ -344,11 +349,11 @@ def test_explanation_only_help_opens_by_touch_enter_and_space(browser, live_serv
             navigate(page, 'insights/workload')
             page.evaluate("""async () => {
               const {quotaPanel}=await window.importBundle('quotas.js');
-              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Asia/Riyadh',
+              document.querySelector('#main').replaceChildren(quotaPanel({metric_version:'fixture',timezone:'Etc/GMT-2',
                 basis:'Synthetic quota calculation basis.',complete:false,rows:[]}));
             }""")
             trigger = page.get_by_role('button', name='How this is calculated', exact=True)
-            text = 'Synthetic quota calculation basis. Times in Asia/Riyadh.'
+            text = 'Synthetic quota calculation basis. Times in Etc/GMT-2.'
         tip = page.get_by_role('tooltip')
         page.evaluate('window.startTooltipRecording()')
         try:
@@ -436,6 +441,57 @@ def test_visible_help_hit_tests_once_a_frame_while_the_page_changes(browser, liv
           for(const [k,v] of Object.entries({position:'fixed',inset:'0','z-index':'5000',background:'transparent'}))cover.style.setProperty(k,v);
           document.body.append(cover);}""")
         expect(tip).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_panel_grip_and_review_tooltips_stay_unclipped_and_clear_of_rail(browser, live_server, h):
+    """A full-height side-panel resize grip places its tooltip beside the grip (never clipped or overlapping the panel
+    header), and a workspace-edge help icon such as About this review stays clear of the left navigation rail."""
+    w = h.lifecycle(h.shift(h.workspace('Tooltip rail check', '2026-10-04', '2026-10-11'))['workspace'], 'submit')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'people')
+        page.locator('#main [data-row]').first.get_by_role('button', name=re.compile(r'^Open ')).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        grip = panel.locator(':scope > .panel-grip')
+        keyboard_focus(grip)
+        tip = page.get_by_role('tooltip')
+        expect(tip).to_have_text('Drag to resize · double-click to reset')
+        geom = page.evaluate("""() => {
+          const tip = document.querySelector('[role=tooltip]'),
+                grip = document.querySelector('.dock-panel > .panel-grip'),
+                head = document.querySelector('.dock-panel .side-head');
+          const tr = tip.getBoundingClientRect(), gr = grip.getBoundingClientRect(), hr = head.getBoundingClientRect();
+          const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+          return {
+            inView: tr.left >= 7.5 && tr.right <= innerWidth - 7.5 && tr.top >= 7.5 && tr.bottom <= innerHeight - 7.5,
+            unclipped: tip.scrollHeight <= tip.clientHeight + 1 && tip.scrollWidth <= tip.clientWidth + 1,
+            overlapsHead: overlaps(tr, hr),
+            overlapsGrip: overlaps(tr, gr),
+          };
+        }""")
+        assert geom == {'inView': True, 'unclipped': True, 'overlapsHead': False, 'overlapsGrip': False}, geom
+        page.keyboard.press('Escape')
+
+        navigate(page, f'schedule/week/2026-10-04?edit={w["id"]}')
+        review_help = page.locator('.review-strip .review-head').get_by_role('button', name='About this review', exact=True)
+        expect(review_help).to_be_visible()
+        review_help.click()
+        expect(tip).to_be_visible()
+        review_geom = page.evaluate("""() => {
+          const tip = document.querySelector('[role=tooltip]'),
+                rail = document.querySelector('.sidebar'),
+                btn = document.querySelector('.review-strip .review-head button[aria-label="About this review"]');
+          const tr = tip.getBoundingClientRect(), rr = rail.getBoundingClientRect(), br = btn.getBoundingClientRect();
+          return {
+            clearOfRail: tr.left >= rr.right - 0.5,
+            nearTrigger: tr.left <= br.right + 24 && tr.right >= br.left - 24,
+            unclipped: tip.scrollHeight <= tip.clientHeight + 1 && tip.scrollWidth <= tip.clientWidth + 1,
+          };
+        }""")
+        assert review_geom == {'clearOfRail': True, 'nearTrigger': True, 'unclipped': True}, review_geom
     finally:
         context.close()
 
