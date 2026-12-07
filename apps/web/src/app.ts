@@ -75,6 +75,7 @@ import {applyEditDelta,applyDecision,applyCheckDelta,withoutOwnCheck,remoteEdit}
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
+import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
 import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
@@ -5479,13 +5480,6 @@ async function setupGuide(t:HTMLElement){if(permits(CAPABILITY.COORDINATOR,CAPAB
   setupGuidePage(t,setupSteps(ctx(),open,work),dataHealth(ctx(),open,rankCodeClashes),allowed('system')&&tabsFor('system').some(x=>x.key==='imports')?()=>navigate('system/imports'):undefined);}
 /** A settings page's Discard: its values are drawn again from the server's (the unsaved guard is not asked). */
 const discardSettings=()=>{leaveCheck=null;return renderPage();};
-/** A settings save refused because someone else saved since its form was drawn (STALE_REVISION on the form's drawn base,
- *  settings_base.ts): said in `slot` with Reload, as Notifications and Sign-in settings say theirs. False: another error. */
-function settingsMoved(e:unknown,slot:HTMLElement,what:string,reload:()=>void){
-  if(!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
-  const n=note(`Someone else changed the ${what}. Reload to see them; your changes here are not saved.`,'warning');
-  n.append(' ',button('Reload',reload,'secondary small'));
-  slot.replaceChildren(n);slot.scrollIntoView({block:'nearest'});return true;}
 /** A settings save patches the session from the command's reply (the department and organisation it returns) and draws
  *  the page again; nothing else is read (the lists, inbox and roles cannot have changed). */
 let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
@@ -5510,7 +5504,7 @@ async function departmentSettingsPage(target:HTMLElement){
   await ensureCatalogues();  // opening hours, for the working-days choice
   // /api/access only feeds the Sign-in sessions panel: unread, that panel says so with Retry and the form still opens (C-22).
   let accessUnread='';
-  const org=me!.organisation,access:Row=keptAccess||await get<Row>('/api/access').catch(e=>{if(sessionChanged(e))throw e;accessUnread=(e as Error).message;return {} as Row;});let dept=me!.department;keptAccess=null;
+  const org=me!.organisation,orgBase=drawnBase(org),access:Row=keptAccess||await get<Row>('/api/access').catch(e=>{if(sessionChanged(e))throw e;accessUnread=(e as Error).message;return {} as Row;});let dept=me!.department,deptBase=drawnBase(dept);keptAccess=null;
   // Every route page: the configured swap route must stay choosable even when it is not on the first page.
   const allRoutes:Row[]=[];let routesLoaded=true;
   try{for(let offset=0;;offset+=100){const page=await get<{routes:Row[];has_more:boolean}>(`/api/review-routes?limit=100&offset=${offset}`);allRoutes.push(...page.routes);if(!page.has_more)break;}}
@@ -5600,31 +5594,40 @@ async function departmentSettingsPage(target:HTMLElement){
   const invalid=(p:HTMLElement)=>p.querySelector<HTMLInputElement>(':is(input,select,textarea):invalid');
   const valid=()=>{const at=panels.find(([,,p])=>invalid(p));if(!at)return true;
     sections.querySelector<HTMLElement>(`[role=tab][id$="-${at[0]}-tab"]`)?.click();return invalid(at[2])!.reportValidity();};
+  const conflict=el('div',{});
+  let whereabouts:HTMLElement|null=null;
+  const whereaboutsEditing=()=>!!whereabouts&&(whereabouts.dataset.dirty==='true'||whereabouts.contains(document.activeElement));
   const save=button('Save settings',()=>{if(!valid())return;confirmAction('Save department settings','Drafts are checked again. Published rotas keep their dates and timezone; opening hours keep their own timezone.',async reason=>{
-    await settingsSaved(await command('department.settings',{department_name:departmentName.input.value,department_revision:dept.revision,organisation_name:organisationName.input.value,timezone:timezone.input.value,week_start:Number(weekStart.input.value),weekend_days:weekend.values().map(Number),leave_reason_display:leave.input.value,...(workCalendar.input.value!==calendarNow?{operating_calendar_id:workCalendar.input.value||null}:{}),...(swapRoute.input.value!==current?{swap_review_route_id:swapRoute.input.value||null}:{}),swap_auto_prepare:autoPrepare.input.checked,swap_auto_publish:autoPublish.input.checked,swap_kinds_allowed:swapKinds.values(),swap_open_offers:openOffers.input.checked,
+    try{await settingsSaved(await command('department.settings',{department_name:departmentName.input.value,department_revision:deptBase.revision,organisation_name:organisationName.input.value,timezone:timezone.input.value,week_start:Number(weekStart.input.value),weekend_days:weekend.values().map(Number),leave_reason_display:leave.input.value,...(workCalendar.input.value!==calendarNow?{operating_calendar_id:workCalendar.input.value||null}:{}),...(swapRoute.input.value!==current?{swap_review_route_id:swapRoute.input.value||null}:{}),swap_auto_prepare:autoPrepare.input.checked,swap_auto_publish:autoPublish.input.checked,swap_kinds_allowed:swapKinds.values(),swap_open_offers:openOffers.input.checked,
       swap_offer_window_days:Number(swapWindow.input.value),swap_open_offer_cap:Number(swapCap.input.value),
       announcement_send_time:sendTime.input.value,announcement_auto_reminder_days:reminderDays.input.value?Number(reminderDays.input.value):null,announcement_reminder_interval_hours:Number(reminderGap.input.value),
       score_check_enabled:scoreCheck.input.checked,event_horizon_days:Number(eventHorizon.input.value),event_receipt_window_days:Number(receiptWindow.input.value),
       policy_retire_approvals_required:Number(retireApprovals.input.value),
       // Sent only when changed: saving another setting keeps the deployment's limits rather than copying them here.
-      ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},dept.id,org.revision),accessUnread?null:access);},'Save settings');},'primary',{disabled:true,why:TERMS.nothingChanged});
+      ...(!bulkUnread&&Object.keys(bulkNow).length&&bulkInputs.some(([k,x])=>Number(x.input.value)!==bulkNow[k])?{bulk_settings:bulkValue()}:{}),reason},deptBase.id,orgBase.revision),accessUnread?null:access);}
+    catch(e){if(!stale.refused(e))throw e;}},'Save settings');},'primary',{disabled:true,why:TERMS.nothingChanged});
+  const stale=watchChangedWhileEditing({slot:conflict,what:'department settings',scopes:['settings'],
+    reload:()=>{leaveCheck=null;return refresh();},
+    check:async()=>{if(save.disabled&&whereaboutsEditing())return false;
+      const latest=await background<Me>('/api/me');
+      return latest.department.revision!==deptBase.revision||latest.organisation.revision!==orgBase.revision;}});
   form.addEventListener('input',()=>{save.disabled=false;});form.addEventListener('change',()=>{save.disabled=false;});
   form.addEventListener('submit',e=>{e.preventDefault();save.click();});leaveCheck=()=>!save.disabled;
 
   // Independent saves (and their Undo) update their own panels, keeping the unsaved department form and its guard.
-  const independentSaved=async(result:Row)=>{if(result.department)me!.department=dept=result.department;
+  const independentSaved=async(result:Row)=>{if(result.department){me!.department=dept=result.department;deptBase=drawnBase(dept);}
     if(result.sessions)access.sessions=result.sessions;applyDisplay();
     const nextSessions=access.sessions?sessionsPanel(dept,access.sessions,independentSaved):unreadSessions(),nextRules=ruleCataloguePanel(independentSaved);
     sessions.replaceWith(nextSessions);sessions=nextSessions;rules.replaceWith(nextRules);rules=nextRules;
-    const nextWhere=whereaboutsPanel(independentSaved);whereabouts.replaceWith(nextWhere);whereabouts=nextWhere;};
+    const nextWhere=whereaboutsPanel(independentSaved);whereabouts!.replaceWith(nextWhere);whereabouts=nextWhere;};
   const unreadSessions=():HTMLElement=>{const retry=()=>void get<Row>('/api/access').then(next=>{access.sessions=next.sessions;accessUnread='';
       const panel=sessionsPanel(dept,access.sessions,independentSaved);sessions.replaceWith(panel);sessions=panel;},
       e=>{if(sessionChanged(e))return;accessUnread=(e as Error).message;const panel=unreadSessions();sessions.replaceWith(panel);sessions=panel;});
     return el('section',{class:'panel'},sectionHead('Sign-in sessions',''),readFailed('the sign-in session settings',new Error(accessUnread),retry));};
-  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),whereabouts=whereaboutsPanel(independentSaved),branding=brandingPanel();
+  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),branding=brandingPanel();whereabouts=whereaboutsPanel(independentSaved);
   undoInPlace(async done=>{if(!form.isConnected||done.some(d=>!['department.sessions','department.display','department.display.restore','branding.undo'].includes(d.kind)))return false;
     for(const d of done){if(d.kind==='branding.undo'){const next=brandingPanel();branding.replaceWith(next);branding=next;}else await independentSaved(d.result);}return true;});
-  target.append(sectionHead(kindLabel('department'),''),el('section',{class:'panel'},form),branding,sessions,rules,whereabouts,saveBar(save,discardSettings));
+  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form),branding,sessions,rules,whereabouts,saveBar(save,discardSettings));
 
 }
 /** The Rules page as the rule catalogue (off until it is proven on this department's rules): saved on its own. */
@@ -5650,8 +5653,16 @@ function whereaboutsPanel(saved:(result:Row)=>Promise<void>){
     confirmAction('Save Where is everyone',`Each month or week names the areas with at least ${want.area_share}% of its duties, at most ${want.max_areas}.`,async reason=>{
       // Unsaved department settings on the same page are asked about before the page is read again.
       try{const result=await command('department.display',{whereabouts:want,reason},base.id,base.revision);notify('Where is everyone settings saved.');await saved(result);}
-      catch(e){if(!settingsMoved(e,conflict,'Where is everyone settings',()=>{leaving(()=>void refresh(),'the latest settings');}))throw e;}},'Save');},'secondary small');
-  return el('section',{class:'panel'},el('h3',{},'Where is everyone'),conflict,el('div',{class:'vs-fields'},share.wrap,most.wrap),el('div',{class:'actions'},save));
+      catch(e){if(!stale.refused(e))throw e;}},'Save');},'secondary small');
+  const panel=el('section',{class:'panel'},el('h3',{},'Where is everyone'),conflict,el('div',{class:'vs-fields'},share.wrap,most.wrap),el('div',{class:'actions'},save));
+  const markDirty=()=>{panel.dataset.dirty=String(Number(share.input.value)!==now.area_share||Number(most.input.value)!==now.max_areas);};
+  share.input.addEventListener('input',markDirty);most.input.addEventListener('input',markDirty);
+  const stale=watchChangedWhileEditing({slot:conflict,what:'Where is everyone settings',scopes:['settings'],
+    reload:()=>{if(!leaving(()=>void refresh(),'the latest settings'))return false;return refresh();},
+    check:async()=>{const latest=await background<Me>('/api/me');if(latest.department.revision===base.revision)return false;
+      const next={...WHEREABOUTS_DEFAULTS,...((latest.department as Row).display_settings?.whereabouts||{})};
+      return next.area_share!==now.area_share||next.max_areas!==now.max_areas||panel.dataset.dirty==='true'||panel.contains(document.activeElement);}});
+  return panel;
 }
 /** Configuration › Auto-schedule & scoring: the department defaults every run starts from (runs can override them). */
 /** The draft's Score review, for "Why this score" (who may open it: a coordinator or an admin). */
@@ -5674,8 +5685,11 @@ const scoreSettingsWords=(d:Row)=>`${Object.keys(SCORE_WEIGHT_LABELS).map(k=>d.w
 async function autoScheduleSettingsPage(target:HTMLElement){
   // A coordinator's section is the Score review (their rule proposals); department settings are an admin's.
   if(!permits(CAPABILITY.ADMIN)){target.append(sectionHead(kindLabel('auto_schedule'),''),el('section',{class:'panel'},scoreReviewTab()));return;}
-  const factory=(await get('/api/policies/capabilities')).generation_defaults as GenerationOptions,org=me!.organisation,dept=me!.department;
+  const factory=(await get('/api/policies/capabilities')).generation_defaults as GenerationOptions,org=me!.organisation,dept=me!.department,orgBase=drawnBase(org),deptBase=drawnBase(dept),conflict=el('div',{});
   let value:GenerationOptions|null=null,kindsChanged=false,motion:AnimationSettings|null=null,controlsChanged=false;
+  const stale=watchChangedWhileEditing({slot:conflict,what:'auto-schedule defaults',scopes:['settings'],
+    reload:()=>{leaveCheck=null;return refresh();},
+    check:async()=>{const latest=await background<Me>('/api/me');return latest.department.revision!==deptBase.revision||latest.organisation.revision!==orgBase.revision;}});
   // The kinds of wish staff may ask for sit with the wish points (Staff preferences); sent only when changed.
   const wishes=wishTypeSettingsFields((dept as Row).wish_settings?.types);
   // Existing rotas are scored again only when the score weights change: say so only then.
@@ -5692,9 +5706,10 @@ async function autoScheduleSettingsPage(target:HTMLElement){
     confirmAction('Save auto-schedule defaults',[value?'New auto-schedule runs start from these.':'',kindsChanged?'New wishes follow the kinds of wish set here.':'',motion?'Auto-schedule shows its changes this way from the next run.':'',
       controlsChanged?`Add time suggests ${duration(step.value()*60)}.`:'',
       weightsChanged()?'Scores of existing rotas are recalculated with the new weights.':''].filter(Boolean).join(' '),async reason=>{
-    await settingsSaved(await command('department.settings',{department_name:dept.name,department_revision:dept.revision,organisation_name:org.name,timezone:org.timezone,week_start:org.week_start,
+    try{await settingsSaved(await command('department.settings',{department_name:dept.name,department_revision:deptBase.revision,organisation_name:org.name,timezone:org.timezone,week_start:org.week_start,
       ...(value?{generation_defaults:value}:{}),...(kindsChanged?{wish_settings:wishes.value()}:{}),...(motion?{autoschedule_animation:motion}:{}),
-      ...(controlsChanged?{generation_controls:{extension_minutes:step.value()}}:{}),reason},dept.id,org.revision));},'Save defaults');},'primary',{disabled:true,why:TERMS.nothingChanged});
+      ...(controlsChanged?{generation_controls:{extension_minutes:step.value()}}:{}),reason},deptBase.id,orgBase.revision));}
+    catch(e){if(!stale.refused(e))throw e;}},'Save defaults');},'primary',{disabled:true,why:TERMS.nothingChanged});
   const animation=animationFields(animationSettings(dept),v=>{motion=v;save.disabled=false;});
   for(const type of ['input','change'])wishes.panel.addEventListener(type,()=>{kindsChanged=true;save.disabled=false;});
   const options=generationOptionsFields({...factory,...dept.generation_defaults},v=>{value=v;save.disabled=false;},factory);leaveCheck=()=>!save.disabled;
@@ -5710,7 +5725,7 @@ async function autoScheduleSettingsPage(target:HTMLElement){
     'Each saved change of the score’s part weights and tier values.');},'ghost small');
   const tabbed=options.tabbed([wishes.panel],[['animation','Animation',()=>animation.root]],[['score','Score review',scoreReviewTab]],routeQuery.get('tab')||undefined);
   tabbed.querySelector('.auto-options-head')?.append(scoreHistory);
-  target.append(sectionHead(kindLabel('auto_schedule'),''),el('section',{class:'panel'},tabbed),saveBar(save,discardSettings));
+  target.append(sectionHead(kindLabel('auto_schedule'),''),conflict,el('section',{class:'panel'},tabbed),saveBar(save,discardSettings));
 }
 /** Names, short codes and tags: how people appear on dense views. Codes are automatic and editable per person. */
 function namesPage(target:HTMLElement){
@@ -5730,10 +5745,13 @@ function namesPage(target:HTMLElement){
     const r=el('input',{type:'radio',name:'name-mode',value}) as HTMLInputElement;r.checked=(isAdmin?dept.names_default||'full':nameMode())===value;r.addEventListener('change',()=>{if(isAdmin){draft.names_default=value;touch();}else{setNameMode(value);notify('Names will show as '+label.toLowerCase()+' on the schedule.');}});
     return el('label',{class:'name-mode'},r,el('span',{},el('strong',{},label),el('small',{},eg)));}));
   const canEdit=permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
+  const stale=isAdmin?watchChangedWhileEditing({slot:conflict,what:'display defaults',scopes:['settings'],
+    reload:()=>{leaveCheck=null;return refresh();},
+    check:async()=>(await background<Me>('/api/me')).department.revision!==base.revision}):null;
   // Department defaults (admin): saved from the unsaved-changes bar, like every settings page.
   const saveDefaults=isAdmin?button('Save defaults',()=>confirmAction('Save display defaults','Applies to everyone who has not picked their own view. Codes that were set by hand stay as they are.',async reason=>{
     try{const result=await command('department.display',{...draft,...(designed?labelDraft:{}),reason},base.id,base.revision);notify('Department display defaults saved.');await settingsSaved(result);}
-    catch(e){if(!settingsMoved(e,conflict,'display defaults',()=>{leaveCheck=null;void refresh();}))throw e;}},'Save defaults',undefined,true),'primary',{disabled:true,why:TERMS.nothingChanged}):undefined;
+    catch(e){if(!stale?.refused(e))throw e;}},'Save defaults',undefined,true),'primary',{disabled:true,why:TERMS.nothingChanged}):undefined;
   function touch(){if(saveDefaults)saveDefaults.disabled=false;}
   if(saveDefaults)leaveCheck=()=>!saveDefaults.disabled;
   // The shared Person label editor (view_settings.ts labelBody), for the department's default.
@@ -5871,7 +5889,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[]){
   if(setup){await setupGuide(target);return;}
   if(catalogueKind==='names'){namesPage(target);return;}
   if(catalogueKind==='times_of_day'){timesOfDayPage(target,{department:me!.department,saved:result=>settingsSaved(result),discard:discardSettings,setLeave:dirty=>{leaveCheck=dirty;},
-    moved:(e,slot)=>settingsMoved(e,slot,'times of day',()=>{leaveCheck=null;void refresh();})});return;}
+    reload:()=>{leaveCheck=null;return refresh();}});return;}
   if(catalogueKind==='board'){await rotationBoard(target,{ctx:ctx(),zone:zone(),mine:false});return;}
   if(catalogueKind==='tags'){tagsPage(target,ctx(),permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR));return;}
   if(catalogueKind==='department'){await departmentSettingsPage(target);return;}
@@ -10099,7 +10117,8 @@ async function onPulse(given?:Row){
   if(!me)return;polling=true;const drop=drops;
   const reconnecting=reconnectQueued&&connectionInterrupted;reconnectQueued=false;
   if(reconnecting)connectionInterrupted=false;
-  if(given&&given===deferredPulse)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
+  const replayed=!!given&&given===deferredPulse;
+  if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await background<Row>('/api/pulse');if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
     // An older refresh may have marked the connection healthy again. The reconnect still owes a fresh draw.
     if(reconnecting)redrawOwed=true;
@@ -10167,9 +10186,9 @@ async function onPulse(given?:Row){
     else if(stale&&(!needed||needed.length)){
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
-      if(readerBusy())hold(pulse);
+      if(readerBusy()){hold(pulse);if(!replayed)notifyChangedWhileEditing(needed??null);}
       else{deferredPulse=null;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed);
-        if(refreshSkipped&&sessionKey()===account)deferPulse(pulse);}}
+        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){

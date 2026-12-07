@@ -4,7 +4,8 @@
  *  overwritten); one step can be undone; the server audits every change. The client secret is write-only. */
 import {el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,type Child} from './dom.js';
 import {TERMS} from './terms.js';
-import {get,request,ApiError,sessionChanged} from './api.js';
+import {get,background,request,sessionChanged} from './api.js';
+import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import type {AuthConfigStatus,AuthConnectionResult,AuthInstitutionalBinding} from './generated.js';
 
@@ -24,7 +25,10 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
 
   function draw(){
     setLeave(null);
-    const conflict=el('div',{});
+    const conflict=el('div',{}),revision=s.revision;
+    const stale=watchChangedWhileEditing({slot:conflict,what:'sign-in settings',scopes:['settings','access'],
+      reload:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config');if(host.isConnected)draw();},
+      check:async()=>(await background<AuthConfigStatus>('/api/admin/auth-config')).revision!==revision});
     const enabled=check('Institutional sign-in',!!s.institutional_enabled);
     const mode=select('Sign-in method',MODES,s.mode||'password_only');
     const issuer=field('Issuer','url',s.issuer||'',{spellcheck:false,autocomplete:'off'});
@@ -65,7 +69,7 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     const test=button('Test connection',async()=>{result.replaceChildren();
       try{const {ok,message}=await request<AuthConnectionResult>('/api/admin/auth-config/test-connection',{method:'POST',body:JSON.stringify({expected_revision:s.revision})});
         result.replaceChildren(note(message,ok?'success':'error'));}
-      catch(e){if(sessionChanged(e)||stale(e))return;result.replaceChildren(note((e as Error).message,'error',e));}},'secondary',
+      catch(e){if(sessionChanged(e)||stale.refused(e))return;result.replaceChildren(note((e as Error).message,'error',e));}},'secondary',
       {disabled:!s.issuer||!s.client_id,why:'Save an issuer and client ID first.'});
     const institutional=el('section',{class:'panel','aria-labelledby':'sign-in-institutional'},
       el('h3',{id:'sign-in-institutional'},'Institutional provider'),
@@ -80,10 +84,10 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     const save=button('Save',()=>{if(!form.reportValidity())return;
       confirmAction('Save sign-in settings','Takes effect for the next sign-in.',async reason=>{
         try{apply(await put('/api/admin/auth-config',{expected_revision:s.revision,confirmed:true,reason,...values()}),'Sign-in settings saved.');}
-        catch(e){if(!stale(e))throw e;}},'Save',undefined,false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
+        catch(e){if(!stale.refused(e))throw e;}},'Save',undefined,false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
     const undo=s.can_undo?button('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
       try{apply(await put('/api/admin/auth-config/undo',{expected_revision:s.revision,confirmed:true,reason},'POST'),'Last sign-in change undone.');}
-      catch(e){if(!stale(e))throw e;}},'Undo',undefined,false,true),'secondary'):null;
+      catch(e){if(!stale.refused(e))throw e;}},'Undo',undefined,false,true),'secondary'):null;
 
     function values(){
       const on=enabled.input.checked;
@@ -105,13 +109,6 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     form.addEventListener('submit',e=>{e.preventDefault();save.click();});
     setLeave(()=>!save.disabled);sync();
     host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo),conflict,form,saveBar(save,()=>draw()));
-
-    /** A change saved elsewhere since this page was read: say so, with Reload (which drops what was typed here). */
-    function stale(e:unknown){
-      if(!(e instanceof ApiError&&e.code==='STALE_REVISION'))return false;
-      const n=note('Someone else changed the sign-in settings. Reload to see them; what you typed here is not saved.','warning');
-      n.append(' ',button('Reload',async()=>{s=await get<AuthConfigStatus>('/api/admin/auth-config');draw();},'secondary small'));
-      conflict.replaceChildren(n);conflict.scrollIntoView({block:'nearest'});return true;}
   }
   function apply(next:AuthConfigStatus,message:string){s=next;if(host.isConnected)draw();notify(message);}
   draw();
