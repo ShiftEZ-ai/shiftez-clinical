@@ -50,6 +50,35 @@ def test_preview_uses_proposed_capacity_but_rolls_back_everything(h):
     assert not h.lifecycle(w,'validate')['validation']['valid']
 
 
+def test_calendar_preview_compares_current_openings_without_advancing_the_draft(h):
+    opening = calendar(h)
+    attach(h, opening)
+    saved = h.shift(h.workspace())
+    draft = saved['workspace']
+    original = h.detail(draft)
+    definition = opening['definition']
+    command = {'kind': 'catalogue.update', 'target_id': opening['id'], 'expected_revision': opening['revision'],
+               'payload': {'catalogue': 'operating_calendars', 'reason': 'Review synthetic opening hours',
+                           'value': {'name': opening['name'], 'starts_on': opening['starts_on'],
+                                     'definition': {**definition, 'week': []}}}}
+    before = state(h)
+    result = preview(h, command)
+    impact, = result['impacts']
+    closed, = impact['introduced']
+    assert (closed['code'], closed['shift_id']) == ('CALENDAR_CLOSED', saved['shift_id'])
+    assert impact['resolved'] == [] and impact['saved_draft_validation']['valid']
+    assert state(h) == before and h.detail(draft) == original
+
+    committed = apply(h, command, result['source_fingerprint'])['record']
+    reopen = {**command, 'expected_revision': committed['revision'],
+              'payload': {**command['payload'], 'value': {**command['payload']['value'], 'definition': definition}}}
+    before = state(h)
+    impact, = preview(h, reopen)['impacts']
+    assert impact['resolved'] == [closed] and impact['introduced'] == []
+    assert impact['saved_draft_validation']['valid'] and state(h) == before
+    assert h.detail(draft)['workspace']['baseline'] == original['workspace']['baseline']
+
+
 def rank_cover_fixture(h):
     person, unaffected = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:

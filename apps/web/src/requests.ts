@@ -16,7 +16,7 @@ import {runBulk,openChange} from './bulk_change.js';
 import {availabilityFields,availabilityEditForm,calendarProtectionPanel,peopleChoices,catalogueEntryOf,REQUEST_FORM_KINDS,type Context} from './forms.js';
 import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWords} from './rule_catalogue.js';
 import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wishWhenParts} from './wishes.js';
-import {swapActions,swapNext,swapOptions,offerFields} from './governance.js';
+import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
 import {addDays} from './planner_logic.js';
 import {personLink,personName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,TERMS,UNLINKED_STAFF,unlinkedStaff,type RequestStage,type RequestType} from './terms.js';
@@ -42,19 +42,38 @@ const ORDER:RequestStage[]=['waiting','reply','accepted','open','approved','decl
 const FOR_ME='for_me',FOR_ME_LABEL='Waiting for you';
 const STAGES:Record<string,string>={waiting:statusLabel('submitted'),...REQUEST_STAGES};
 const stageWord=(s:string)=>STAGES[s]||s;
-/** A swap's status word: whose turn it is, "Your turn" for the reader (the line under it names the step). */
-export function requestStageWord(r:Row,ctx?:Context){
+// Session-scoped cache of colleague decliners discovered when opening a swap's detail history (cleared at sign-out).
+const swapDecliners=new Map<string,string|null>();
+function declinedSwapBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
+  if(r.source!=='swap')return null;
+  const direct=swapDeclinedBy(r,history);
+  if(direct)return direct;
+  if((r.effective_status||r.status)==='withdrawn'){const known=swapDecliners.get(String(r.id));if(known)return known;}
+  return null;
+}
+/** A swap declined by the colleague uses the declined tone and word instead of bare Withdrawn. */
+export function requestStage(r:Row,history?:readonly SwapHistoryEvent[]):string{
+  return r.source==='swap'&&declinedSwapBy(r,history)?'declined':r.stage;
+}
+/** A swap's status word: whose turn it is, "Waiting for your reply" for the reader (the line under it names the step). */
+export function requestStageWord(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
   // SX-08 (maintenance absence_progress): waiting for approval until it is approved, then finding cover; the same word for everyone.
   if(isAbsenceReport(r)&&r.absence_progress)return ABSENCE_PROGRESS[String(r.absence_progress)]||stageWord(r.stage);
+  if(r.source==='swap'&&declinedSwapBy(r,history))return 'Declined';
   if(r.stage!=='reply')return stageWord(r.stage);
-  if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
+  if(r.effective_status==='offered'&&!r.recipient_person_id&&(r.open_offer||!r.recipient_name)){
     if(r.audience_failed)return 'Could not find colleagues';
     // SW-03: nobody could be told, so it never "waits for a colleague".
     if(r.no_eligible_recipients)return 'Nobody can take it';
     return r.audience_pending?'Finding colleagues…':'Waiting for a colleague';
   }
-  const offered=r.effective_status==='offered',ids=offered?[r.recipient_person_id]:[r.proposer_person_id,r.proposer_id];
-  return ctx&&ids.some(id=>id&&(id===ctx.me.person_id||id===ctx.me.identity_id))?'Your turn':`Waiting for ${offered?r.recipient_name:r.proposer_name}`;
+  const offered=r.effective_status==='offered';
+  const ids=offered?[r.recipient_person_id]:[r.proposer_person_id,r.person_id,r.proposer_id];
+  // Home's my_requests summary (home.py) omits recipient_person_id while keeping person_id (proposer) and recipient_name:
+  // on a personal summary row where the signed-in viewer is not the proposer, the named recipient is the viewer.
+  const waitingOnViewer=!!ctx&&(ids.some(id=>id&&(id===ctx.me.person_id||id===ctx.me.identity_id))
+    ||(offered&&!('recipient_person_id' in r)&&!!r.recipient_name&&!!r.person_id&&!!ctx.me.person_id&&r.person_id!==ctx.me.person_id));
+  return waitingOnViewer?'Waiting for your reply':`Waiting for ${offered?r.recipient_name:r.proposer_name}`;
 }
 const typeWord=(t:string)=>REQUEST_TYPES[t as RequestType]||t;
 // A scheduling fact is listed under Other requests but named for what it is: a person's, or the calendar's (no person).
@@ -286,7 +305,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
         ...ORDER.filter(s=>n[s]||s==='waiting'||(tableFilters(key).status||[]).includes(stageWord(s))).map(s=>({label:stageWord(s),filters:{status:[stageWord(s)]},count:n[s]||0,
           warn:s==='waiting'&&decide&&!decides?`${decide} waiting for you`:undefined}))];
       return decides?[{label:FOR_ME_LABEL,filters:forMe,count:page.counts.to_decide,warn:decide&&!mine?`${decide} waiting for you`:undefined,empty:['Nothing waiting for you','']},...stages]:stages;},
-    onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position),
+    onOpen:(r,position)=>showPanel(ctx,r,hooks,setQuery,r.id,position,()=>table.refresh(false)),
     columns:[
       {key:'type',label:'Type',server:{field:'type',value:l=>keyOf(REQUEST_TYPES,l)||l},sort:r=>typeWord(r.type),text:r=>`${title(r)} ${typeWord(r.type)} ${calendarOnly(r)}`,facet:r=>typeWord(r.type),options:Object.values(REQUEST_TYPES),
         cell:r=>el('span',{class:'request-type'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
@@ -308,7 +327,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
           return el('span',{class:'request-impact'+(affects(r)&&!own?' has-impact':'')},icon(own?'calendar':affects(r)?'alert':'check'),impactWords(r,ownRequest(ctx,r)));}},
       {key:'status',label:'Status',server:{field:'stage',value:l=>keyOf(STAGES,l)||l},facet:r=>stageWord(r.stage),options:ORDER.map(stageWord),ordered:ORDER.map(stageWord),
         // A swap says who it waits on in the row (it moves between two people); other kinds keep the reason in the tip.
-        cell:r=>{const word=requestStageWord(r,ctx),b=statusBadge(r.stage,word),why=stageDetail(r,ctx);
+        cell:r=>{const word=requestStageWord(r,ctx),b=statusBadge(requestStage(r),word),why=stageDetail(r,ctx);
           // A decision the person made on their own request under a self-approval permission says so (as the audit does).
           if(r.self_approved)return el('span',{class:'request-stage'},b,selfApprovedBadge());
           // One line: a long name ends in an ellipsis and the whole status is the tooltip.
@@ -327,7 +346,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   list.append(readStatus,table.root,more);
   // #requests?open=<id> (notification links) opens one request; #requests?new=1[&type=…] opens New request (Home links to it).
   const id=query.get('open');
-  if(id)showPanel(ctx,page.items.find(r=>r.id===id)||null,hooks,setQuery,id);
+  if(id)showPanel(ctx,page.items.find(r=>r.id===id)||null,hooks,setQuery,id,undefined,()=>table.refresh(false));
   // #requests?new=1&type=swap&duty=<assignment>: Home's Offer swap opens the offer on that duty.
   // A link to an overtime offer waits for that answer, so the kind is there to be chosen.
   const want=person?null:wantedNow();
@@ -346,7 +365,7 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
     const open=el('button',{type:'button',class:'pr-request-open'},el('span',{class:'request-icon','aria-hidden':'true'},icon(TYPE_ICON[r.type as RequestType]||'inbox')),
       el('span',{class:'ph-what'},el('strong',{},title(r)),el('small',{class:'muted'},when(r,zone)),impactWords(r,ownRequest(ctx,r))?el('small',{class:'muted'},impactWords(r,ownRequest(ctx,r))):''));
     open.addEventListener('click',()=>showPanel(ctx,r,hooks,()=>{},r.id));
-    const status=statusBadge(r.stage,requestStageWord(r,ctx));
+    const status=statusBadge(requestStage(r),requestStageWord(r,ctx));
     return el('li',{class:'pr-request','data-row':r.id},open,r.self_approved?el('span',{class:'request-stage'},status,selfApprovedBadge()):status);};
   return el('section',{class:'ph-section'},el('div',{class:'ph-head'},el('h3',{},'Requests'),all),
     items.length?el('ul',{class:'ph-rows pr-requests'},...items.map(row)):emptyLine('No requests.'),
@@ -466,7 +485,7 @@ let eligibility:{key:number;value:Promise<Eligibility|null>}|null=null;
  *  shortcut: covers what their lines allow now; an offer naming one no longer allowed shows without it. Upgrade: the
  *  requests API returns each offer's clinic and duty type names. */
 const choiceNames=new Map<string,string>();
-onSessionReset(()=>choiceNames.clear());
+onSessionReset(()=>{choiceNames.clear();swapDecliners.clear();});
 function overtimeEligibility(ctx:Context,fresh=false){
   if(!ctx.me.person_id||!ctx.permits(CAPABILITY.STAFF))return Promise.resolve(null);
   if(!fresh&&eligibility?.key===sessionKey())return eligibility.value;
@@ -628,8 +647,8 @@ function scheduleWords(s:Row){
 }
 const publishedCover=(r:Row)=>r.source==='request'&&r.impact_count?'Approving records the absence. The coordinator arranges cover for its published duties.':'';
 /** Why a request is where it is (the status tip and the side panel). */
-function stageDetail(r:Row,ctx?:Context){
-  if(r.source==='swap')return swapNext(r,ctx);
+function stageDetail(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[]){
+  if(r.source==='swap'){const declined=declinedSwapBy(r,history);return swapNext(declined?{...r,declined_by_name:declined}:r,ctx,history);}
   if(r.source==='wish')return r.stage==='open'?(r.locked?'The rota for these days has been submitted; the outcome comes with publication.':'Auto-schedule tries to grant it; the outcome comes with publication.')
     :r.outcome==='partly'?'Partly granted':r.stage==='approved'?'Granted':r.stage==='declined'?'Not granted; later wishes count for more':'';
   if(r.source==='availability')return r.stage==='withdrawn'?'Retracted; it no longer counts'
@@ -789,8 +808,8 @@ function wishControls(ctx:Context,w:WishPoints){
   const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
     wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
-  // An icon tool like View settings (name and tooltip "Wish calendar"); the open calendar shows the points.
-  const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'));
+  // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.
+  const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'),el('span',{class:'dt-tool-label'},'Wish calendar'));
   calendar.addEventListener('click',()=>{calendarOpen=!calendarOpen;show();});
   show();
   return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box};
@@ -820,27 +839,31 @@ const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.c
   'request.undo':'Decision undone','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */
 const FACT_EVENTS:Record<string,string>={propose:'Proposed',activate:'Approved',decline:'Declined',undo:'Undone',retire:'Retired'};
-export function eventWord(r:Row,action:string,undone=false){
+export function eventWord(r:Row,action:string,undone=false,event?:SwapHistoryEvent,history?:readonly SwapHistoryEvent[]){
   const fact=/^(?:person\.workload|person\.overtime|calendar\.protection)\.(\w+)$/.exec(action);if(fact)return FACT_EVENTS[fact[1]]||'Changed';
   if(action==='created'&&r.source==='scheduling_fact')return 'Proposed';
   if(action==='created')return r.source==='availability'?'Recorded':r.source==='wish'?'Added':r.source==='pattern'?'Proposed':'Submitted';
   if(action.endsWith('.decide')&&(undone||r.stage==='waiting'))return 'Decided';
   if(action==='request.decide')return stageWord(r.stage);
   if(action==='availability_pattern.decide')return r.stage==='declined'?'Declined':'Approved';
+  if(r.source==='swap'&&(action==='swap.withdraw'||action==='swap.withdrawn')&&event?.actor){
+    const proposer=history?.find(x=>x.action==='swap.offered')?.actor||r.proposer_name;
+    if(proposer&&event.actor!==proposer)return 'Declined';
+  }
   // maintenance: a verb this list does not know reads as a plain change, never the raw command name.
   return EVENTS[action]||'Changed';
 }
 /** One request in full: status, facts, schedule impact, actions and history. Its address is #requests?open=<id>. */
-function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,id=row?.id||'',position?:PanelPosition){
+function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,id=row?.id||'',position?:PanelPosition,onResolved?:()=>void){
   dockPanel({key:'request',className:'request-panel',title:row?title(row):'Request',sub:row?panelSub(row,ownRequest(ctx,row)):'',position,mark:rowMark(id),
     // Closed here (not by leaving the page): the address no longer opens it.
     onClose:leaving=>{if(panel?.id===id){panel=null;if(!leaving)setQuery(q=>q.delete('open'));}},
-    build:d=>fillPanel(ctx,id,hooks,setQuery,d,row)});
+    build:d=>fillPanel(ctx,id,hooks,setQuery,d,row,onResolved)});
 }
 /** `row`: the request as the list just read it (the same item the detail read returns). The panel draws from it at once
  *  (after a save, the list read after it), and its history follows from the detail read: never a blank wait for a
  *  second read of what is already on the page. */
-function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null){
+function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null,onResolved?:()=>void){
   const zone=ctx.me.organisation.timezone;
   if(!row)d.body.append(skeleton('lines'));
   const self={id,close:d.close};panel=self;
@@ -854,7 +877,13 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       // Drawn from the row: only its history failed to load.
       const history=d.body.querySelector('.request-history-wait');if(history)history.replaceWith(failed);else d.body.replaceChildren(failed);return;}
     if(panel!==self)return;
-    draw(data.item,data.history);
+    const item:Row=data.item;
+    if(item.source==='swap'&&(item.effective_status||item.status)==='withdrawn'){
+      const decliner=swapDeclinedBy(item,data.history),prev=swapDecliners.get(String(item.id));
+      swapDecliners.set(String(item.id),decliner);
+      if(decliner&&prev!==decliner)onResolved?.();
+    }
+    draw(item,data.history);
   };
   const draw=(r:Row,history?:RequestListDetail['history'])=>{
     const {buttons,menu}=actions(ctx,r,hooks),own=ownRequest(ctx,r);
@@ -864,7 +893,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
-    const why=decidable(r)&&r.source!=='scheduling_fact'?'':stageDetail(r,ctx);
+    const why=decidable(r)&&r.source!=='scheduling_fact'?'':stageDetail(r,ctx,history);
     // schedule_impact (published and draft duties) when the server sends it; otherwise the publication-only impact.
     const s:Row|undefined=r.schedule_impact,duties:Row[]=s?s.duties:r.impact||[],impact:number|undefined=s?s.count:r.impact_count;
     const waiting=r.stage==='waiting';
@@ -873,7 +902,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const balance=balances?.node;
     const cover=decidable(r)?publishedCover(r):'';
     d.body.replaceChildren(
-      el('div',{class:'request-status'},statusBadge(r.stage,requestStageWord(r,ctx)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
+      el('div',{class:'request-status'},statusBadge(requestStage(r,history),requestStageWord(r,ctx,history)),r.self_approved?selfApprovedBadge():null,why?el('span',{class:'muted'},why):null),
       el('dl',{class:'request-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',/^(Details|Reason|Decision)/.test(k)?{'data-private':''}:{},v)])),
       ...(balance?[balance]:[]),
       ...(impact!==undefined?[el('section',{class:'request-section'},el('h3',{},'Schedule'),el('p',{},own&&ownDuty(r)?ownDuty(r):s?scheduleWords(s):impactWords(r,own)),
@@ -883,7 +912,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
         impact>duties.length?el('p',{class:'muted'},`and ${impact-duties.length} more`):null,
         cover?el('p',{},cover):null)]:[]),
       el('section',{class:'request-section'},el('h3',{},'History'),!history?el('div',{class:'request-history-wait'},skeleton('lines','Loading the history…')):el('ol',{class:'request-history'},...history.filter(e=>!(e.action==='created'&&history.some(x=>x!==e&&eventWord(r,x.action)===eventWord(r,'created')))).map(e=>el('li',{},
-        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')))),e.actor?` · ${e.actor}`:'',e.self_approved?selfApprovedBadge():'',
+        el('span',{class:'request-history-what'},el('strong',{},eventWord(r,e.action,history.some(x=>x.action.endsWith('.undo')),e,history)),e.actor?` · ${e.actor}`:'',e.self_approved?selfApprovedBadge():'',
           e.leave_balance_overdrawn?badge('Approved below zero','warn'):null),
         // An undo's reason is the generic "Undo": "Decision undone" says it all.
         el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),e.reason&&!(e.action.endsWith('.undo')&&/^Undo\b/.test(e.reason))?el('p',{class:'request-history-why'},e.reason):null)))),

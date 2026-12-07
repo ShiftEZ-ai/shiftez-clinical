@@ -47,6 +47,48 @@ class WorkflowPrivacyTests(unittest.TestCase):
             with self.subTest(workflow=path.name):
                 workflow_privacy.check(path.read_text(encoding="utf-8"))
 
+    def test_pr_web_build_moves_off_checks_only_when_browser_inputs_are_unused(self):
+        root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
+        jobs = workflow_privacy.load((root / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = {step.get("name") or step.get("id"): step for step in jobs["checks"]["steps"]}
+        default_pr = ("github.event_name == 'pull_request' "
+                      "&& github.event.pull_request.base.ref == github.event.repository.default_branch")
+        ordinary_plan = "steps.affected-scope.outputs.scope == ''"
+        prepare = steps["dependency-cache"]["if"]
+        self.assertEqual(prepare, f"{ordinary_plan} && !({default_pr}"
+                         " && steps.plan.outputs.browser_count == '0' && steps.plan.outputs.unit_count != '0')")
+        for name in ("Install the committed runtime pins", "Prepare the hash-locked wheel downloads",
+                     "Install hash-locked dependencies"):
+            with self.subTest(step=name):
+                self.assertEqual(steps[name]["if"], prepare)
+
+        privacy = steps["Reject environment and status destination URLs"]
+        self.assertEqual(privacy["if"], ordinary_plan)
+        self.assertEqual(privacy["env"]["POLICY_PYTHON"], "${{ steps.policy-python.outputs.python }}")
+
+        checks_build = steps["Build web assets and compiled client modules"]
+        setup_id = steps["Install hash-locked dependencies"]["id"]
+        self.assertEqual(checks_build["env"]["DEPENDENCY_SETUP"], f"${{{{ steps.{setup_id}.outcome }}}}")
+        self.assertEqual(checks_build["env"]["UNIT_COUNT"], "${{ steps.plan.outputs.unit_count }}")
+        script = 'python() { printf "%s\\n" "$*"; }\n' + checks_build["run"]
+        for setup, browsers, units, status, commands in (
+            ("skipped", "0", "1", 0, []),
+            ("skipped", "0", "0", 1, []),
+            ("skipped", "0", "", 1, []),
+            ("skipped", "1", "1", 1, []),
+            ("success", "0", "0", 0, ["scripts/build_web.py", "scripts/compiled_client.py stamp"]),
+        ):
+            with self.subTest(setup=setup, browser_count=browsers, unit_count=units):
+                env = {**os.environ, "DEPENDENCY_SETUP": setup, "BROWSER_COUNT": browsers,
+                       "UNIT_COUNT": units, "GITHUB_EVENT_NAME": "pull_request"}
+                result = subprocess.run([SHELL, "-ec", script], env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), commands)
+
+        for step in jobs["static"]["steps"]:
+            self.assertNotIn("scripts/build_web.py", step.get("run", ""))
+            self.assertNotIn("scripts/compiled_client.py stamp", step.get("run", ""))
+
     def test_only_reviewed_trigger_names_are_accepted_in_each_form(self):
         names = ["push", "pull_request", "merge_group", "schedule", "workflow_dispatch", "workflow_call"]
         for name in names:
@@ -167,7 +209,7 @@ class DefaultBranchTests(unittest.TestCase):
                 if "refs/heads/dev" in line or "branch=dev" in line or "queue/dev/" in line or line.strip() == "- dev":
                     offenders.append(where)
         self.assertEqual(offenders, [])
-        for name, branches in (("ci.yml", ["main", "release/*"]),
+        for name, branches in (("ci.yml", ["release/*"]), ("main-guard.yml", ["main"]),
                                ("dependency-graph.yml", ["main"]), ("image.yml", ["main"])):
             doc = yaml.load((self.REPO / ".github/workflows" / name).read_text(), Loader=yaml.BaseLoader)
             self.assertEqual(doc["on"]["push"]["branches"], branches)
@@ -266,7 +308,7 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(handoff["if"], (
             "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
         ))
-        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read"})
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read", "security-events": "read"})
         self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
         self.assertEqual(handoff["steps"][1]["env"], {
             "GH_TOKEN": "${{ github.token }}",
@@ -334,6 +376,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             if tool == "api":
                 prefix = f"repos/{repository}/"
                 assert endpoint.startswith(prefix)
+                analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
                 return json.dumps({
                     f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                     f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
@@ -341,6 +384,12 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
                         {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                     "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
+                        analysis, {**analysis, "commit_sha": annotated},
+                    ],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100": [[]],
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Fmain&per_page=100&page=1": [analysis],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100": [[]],
                 }[endpoint.removeprefix(prefix)])
             if endpoint == "download":
                 assert previous is not None
@@ -413,7 +462,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
         "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
         "attestation": {"signer_workflow": signer, "signer_ref": ref},
-        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
+        "gate": {
+            "job_id": 61, "run_id": 51, "run_attempt": 3,
+            "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
+        },
     }
 
     assert run_handoff(draft=True) == (0, [
@@ -421,7 +473,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ], 1)
 
-    previous = {**record, "run_attempt": 1}
+    previous = {**record, "run_attempt": 1, "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3}}
     assert run_handoff(previous=previous) == (0, [], 1)
     assert run_handoff(previous=previous, draft=True) == (0, [
         ("release", "upload", tag, str(asset), "--clobber"),

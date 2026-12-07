@@ -2141,10 +2141,12 @@ def _impact_sources(db, actor, value, items, *, cover=None):
                 'The complete batch impact exceeds the session limit; split the batch', 409)
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
     shared = snapshot_inputs(db, org) if targets else None
+    # Session-only edits use the draft's captured openings. Configuration changes compare department openings.
+    current_openings = not _session_writes(value, items, _SESSION_EDITS)
     live_memberships = cover is not None and not _impactful(value, items)
-    before = {w.id: domain_snapshot(db, w, operational=True, shared_inputs=shared, live_memberships=live_memberships)
-              for w in targets}
-    return targets, before, draft_edits
+    before = {w.id: domain_snapshot(db, w, operational=True, current_openings=current_openings,
+                                   shared_inputs=shared, live_memberships=live_memberships) for w in targets}
+    return targets, before, draft_edits, current_openings
 
 
 def _admit_session_edits(db, rows, draft_edits):
@@ -2183,9 +2185,9 @@ _SESSION_EDITS = {kind for kind in s.BULK_ITEM_KINDS if kind.startswith('shift.'
 def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None, *, cover=None):
     from . import catalogue_preview
     from apps.api.snapshots import domain_snapshot, snapshot_inputs
-    targets, before, draft_edits = sources
+    targets, before, draft_edits, current_openings = sources
     _admit_session_edits(db, rows, draft_edits)
-    if _session_writes(value, items, _SESSION_EDITS):
+    if not current_openings:
         admitted = {(reply.get('workspace') or {}).get('id') for row in rows for reply in row.get('results', [])}
         targets = [workspace for workspace in targets if workspace.id in admitted]
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
@@ -2194,7 +2196,8 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     publications = catalogue_preview.publication_ids(db, [w.id for w in targets]) if cover is not None else {}
     captured = [{"workspace_id": w.id, "name": w.name, "status": w.status, "before": before[w.id],
                  "publication_id": publications.get(w.id),
-                 "after": domain_snapshot(db, w, operational=True, shared_inputs=shared, live_memberships=cover_only),
+                 "after": domain_snapshot(db, w, operational=True, current_openings=current_openings,
+                                          shared_inputs=shared, live_memberships=cover_only),
                  "saved": None} for w in targets]
     comparison = catalogue_preview.evaluate_preview({
         "response": {}, "workspaces": captured, "cover_only": cover_only,

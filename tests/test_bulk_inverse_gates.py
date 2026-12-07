@@ -251,9 +251,10 @@ def test_policy_undo_reads_earlier_active_states_queued_in_same_batch(request, d
 
 @pytest.mark.parametrize("mode", ["stored", "normal_skip", "tampered_skip"])
 def test_mixed_session_and_pool_undo_preserves_gate_and_atomicity_when_skipped(h, mode):
-    resource = pool(h)
+    resource = pool(h, capacity=2)
     duty = typ(h, resource, resources=[{"resource_pool_id": resource["id"], "units": 2}])
     workspace = h.workspace()
+    resource = update(h, "resource_pools", resource, capacity=1)
     start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
     created = h.command("admin", "bulk.apply", {"items": [
         bulk_item("catalogue.update", resource, {"catalogue": "resource_pools", "value": {

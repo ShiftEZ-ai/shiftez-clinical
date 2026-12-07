@@ -2,6 +2,7 @@
 from .recurrence import inactive
 from collections import defaultdict
 from fractions import Fraction
+from functools import cache
 from itertools import groupby
 from math import lcm
 
@@ -13,7 +14,8 @@ from .generation import (allocation_policy_matches, allocation_overtime_allowed,
                          least_used_lead_groups)
 from .generation_scope import protects_existing
 from .time import aware
-from .validation import attached_to, named_people, policy_applies, session_matches, supervision_commitments
+from .validation import (attached_to, coverage_boundary_inputs, named_people, policy_applies, session_matches,
+                         supervision_commitments)
 
 from .score_normalization import SCORE_SCALE as SCALE
 
@@ -52,6 +54,8 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     data = dict(data)
     if '_leadership_cache' not in data:
         leadership.prepare(data)
+    ordered_leads = any(p['definition']['rule'].get('selection_order') for p in data['_leadership_policies'])
+    boundary_inputs = coverage_boundary_inputs(data) if ordered_leads else None
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if s['id'] in focus and not inactive(s)}
     if leads is None:
@@ -70,6 +74,11 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     bound = len(shifts) + max((int(row.get('value', 0)) for _, history in goals for row in history.values()), default=0)
     totals = defaultdict(int)
     ordered = sorted(shifts.values(), key=lambda s: (aware(s['start']), s['id']))
+
+    @cache
+    def higher_group_present(sid, higher):
+        return q.any(choices[sid, pid] for pid in sorted(higher))
+
     for _, simultaneous in groupby(ordered, key=lambda s: aware(s['start'])):
         pending = defaultdict(list)
         for shift in simultaneous:
@@ -91,6 +100,19 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
                     continue
                 if leadership.fills_lead_place(data, shift, p):
                     candidates[pid] = p
+            eligible_presence = {pid: choices[sid, pid] for pid in candidates}
+            if ordered_leads and candidates:
+                duty = {**shift, 'participants': [participants[sid, pid] for pid, _ in by_duty[sid]]}
+                blockers = leadership.lead_candidate_blockers(data, duty, candidates, boundary_inputs=boundary_inputs)
+                eligible_presence = {}
+                for pid, higher in blockers.items():
+                    choice = choices[sid, pid]
+                    if higher:
+                        # Solving can leave every higher-group attendee off the duty.
+                        choice = q.minimum([choice, 1 - higher_group_present(sid, higher)], 1)
+                    if not isinstance(choice, int) or choice:
+                        eligible_presence[pid] = choice
+                candidates = {pid: candidates[pid] for pid in eligible_presence}
             priorities, groups = least_used_lead_groups(
                 data, shift, candidates, goals, rules, strengths, lambda policy, pid: totals[id(policy), pid])
             optimize = objectives is not None and sid in objectives[2]
@@ -98,7 +120,7 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
             if groups and len(set(priorities.values())) > 1:
                 credits = {pid: int(priority * strengths['medium']) for pid, priority in priorities.items()}
                 maximum = max(credits.values())
-                best = q.maximum([credit * choices[sid, pid] for pid, credit in credits.items()], maximum)
+                best = q.maximum([credit * eligible_presence[pid] for pid, credit in credits.items()], maximum)
                 for pid, credit in credits.items():
                     flag = leads[sid, pid]
                     if isinstance(flag, int) and not flag:
@@ -111,9 +133,9 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
                 if len(counts) < 2:
                     continue
                 # Absent candidates receive a sentinel above every possible present count.
-                minimum = q.minimum([q.var(count + (bound + 1) * (1 - choices[sid, pid]))
+                minimum = q.minimum([q.var(count + (bound + 1) * (1 - eligible_presence[pid]))
                                      for pid, count in counts.items()], 2 * bound + 1)
-                comparable = q.positive(sum(choices[sid, pid] for pid in counts) - 1)
+                comparable = q.positive(sum(eligible_presence[pid] for pid in counts) - 1)
                 for pid, count in counts.items():
                     flag = leads[sid, pid]
                     if isinstance(flag, int) and not flag:
