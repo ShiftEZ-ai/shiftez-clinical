@@ -18,12 +18,12 @@ import hosted_ci as hosted
 import node_census
 import hardening
 from impact_coverage import merge_observations
-from trusted_ci import (PR_UNIT_ONLY, affected_files, census_files, default_branch_pr, duration_shards, pr_changed_files,
-                        pr_required_files, pr_scope, pr_unit_files,
+from trusted_ci import (BUCKET_COLLECTION_SUFFIX, PR_UNIT_ONLY, affected_files, census_files, default_branch_pr,
+                        partition_nodes, pr_changed_files, pr_required_files, pr_scope, pr_unit_files, pr_unit_shards,
                         quarantine_policy, quarantine_revision,
                         require_plan_allowance_date, settings, verify_nightly_selection)
 from quarantine_registry import QUARANTINE, QUARANTINE_RETIRED, expired_issue_summary, utc_today
-from latest_reports import earlier_reports, validate_selected_reports
+from latest_reports import artifact_shard, earlier_reports, validate_selected_reports
 import stale_evidence
 
 RENAME_CONTEXT_PATHS = (
@@ -80,7 +80,9 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
             count_ok = not shards
         elif not pr_unit_only and partial and not shards:
             count_ok = exact_base
-        if not count_ok or not files_ok or len(actual) != len(set(actual)) or not all(row["files"] for row in shards):
+        whole_files_only = len(actual) == len(set(actual)) and all("node_bucket" not in row for row in shards)
+        if (not count_ok or not files_ok or not all(row["files"] for row in shards)
+                or (not (pr_unit_only and suite == "unit") and not whole_files_only)):
             raise ValueError("Candidate plan omits, duplicates or misclassifies committed test files")
         selected_files.update(actual)
     if pr_unit_only:
@@ -95,10 +97,10 @@ def assert_inventory(plan, raw_inventory, counts, scope=None, *, exact_base=Fals
             raise ValueError("Unit-only plan uses different duration weights")
         seconds = hosted.load_durations(durations)["suites"]["unit"]["files"]
         config = settings()
-        shards = duration_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
-                                 workers=config["unit_workers"])
-        if len(plan["suites"]["unit"]["shards"]) != len(shards):
-            raise ValueError("Unit-only plan differs from the verified balanced shard count")
+        shards = pr_unit_shards(sorted(selected_files), seconds, counts["unit"], config["unit_shards"],
+                               workers=config["unit_workers"])
+        if hosted.digest(plan["suites"]["unit"]["shards"]) != hosted.digest(shards):
+            raise ValueError("Unit-only plan differs from the verified balanced shards")
     elif partial:
         if scope is None:
             raise ValueError("Partial selection requires an ordinary pull request targeting a working branch")
@@ -132,6 +134,38 @@ def verify_canaries(reports, *, allow_product_errors, **options):
         raise ValueError("Invalid earlier shard artifact directory")
     if any(archive.rglob("shard-receipt.json")):
         canary_evidence.verify_directory(archive, allow_product_errors=True, **options)
+
+
+def verify_bucket_reports(plan, reports, first_receipts):
+    buckets = [(index, row["node_bucket"]) for index, row in enumerate(plan["suites"]["unit"]["shards"], 1)
+               if "node_bucket" in row]
+    if not buckets:
+        return
+    # collect_reports has already bound these receipt paths and the selection sidecars to the run and shard.
+    latest = {artifact_shard(reports / path.relative_to(reports).parts[0])[1]: path
+              for path in reports.rglob("shard-receipt.json")}
+    collections = {}
+    for index, bucket in buckets:
+        identity = ("unit", index, 1)
+        file = bucket["file"]
+        for path in sorted({first_receipts[identity], latest[identity]}):
+            receipt = policy.decode(path.read_bytes())["reports"][0]
+            report = path.with_name("junit.xml")
+            census = report.with_suffix(BUCKET_COLLECTION_SUFFIX)
+            if (census.is_symlink() or not census.is_file()
+                    or canary_evidence.sha(census) != receipt["sha256"].get(census.name)):
+                raise ValueError("Missing or changed bucket collection for " + file)
+            nodes = policy.decode(census.read_bytes())
+            if not isinstance(nodes, list) or any(not isinstance(node, str) or node.partition("::")[0] != file
+                                                  or not node.partition("::")[2] for node in nodes):
+                raise ValueError("Invalid bucket collection for " + file)
+            if sorted(nodes) != collections.setdefault(file, sorted(nodes)):
+                raise ValueError("Bucket collections disagree for " + file)
+            partitions = partition_nodes(nodes, bucket["buckets"])
+            selected = policy.decode(report.with_suffix(".selection.json").read_bytes())
+            actual = sorted(node for node in selected if node.partition("::")[0] == file)
+            if actual != sorted(partitions[bucket["bucket"]]):
+                raise ValueError(f"Reported nodes differ from bucket {bucket['bucket']} for {file}")
 
 
 def pr_stale_evidence(nodes, *, repository, branch, base, candidate, scope):
@@ -346,6 +380,8 @@ def main():
             runs = maker.collect_reports(plan, reports, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
                                          output, listed=failure_nodes | quarantine.keys(),
                                          evidence=evidence, quarantine_nodes=quarantine_registry.keys())
+            if pr_unit_only:
+                verify_bucket_reports(plan, reports, evidence.first_receipts)
             if any(nightly_nodes.intersection(run) for run in runs):
                 raise ValueError("Reported tests include nodes deferred to nightly")
             if flags['node_census']:

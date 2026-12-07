@@ -1088,7 +1088,6 @@ jobs:
   - cron: '0 2 * * *'
   push:
     branches:
-    - main
     - release/*
 defaults:
   run:

@@ -1,7 +1,8 @@
 import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
-import {byLabel} from './dom.js';  // the one name order of every list of people
+import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
+import {closePicker} from './picker.js';
 import {working} from './loading.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
@@ -311,16 +312,21 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const kind=select('Kind of offer',kinds,kinds[0].value);
   const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a)})),
     options.assignments.some(a=>a.assignment_id===chosen)?chosen:'');
-  const recipient=select('Swap with',options.recipients.map(r=>({value:r.id,label:r.display_name||r.id})).sort(byLabel));
+  // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
+  const recipient=select('Swap with',[]);
+  recipient.input.dataset.picker='';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
+  const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
+    const choices=distinct(rows.map(x=>({value:x.id,label:x.display_name||x.id})).sort(byLabel));
+    recipient.input.replaceChildren(...choices.map(c=>el('option',{value:c.value},c.label)));blank();};
   blank();
   // F11 (maintenance): only colleagues who can take the chosen duty are offered; nobody, said plainly.
   // SW-03/SW-25: the same for a give-away or an open offer (it goes to every eligible colleague): when nobody can take the
   // duty, Send is off and says why, so an offer is never sent to nobody.
   // SW3-C-06: the check has its own states, said apart: checking, could not check (Retry), nobody, or (hidden) some.
   // #1360: the server says why, from the same check that found nobody (`no_eligible_recipients_reason`).
-  let why='';
+  let why='',wanted='';
   const nobody=()=>`Nobody eligible can take this duty.${why?' '+why:''} Ask your coordinator instead, or choose another duty.`;
   const whoCan=el('div',{id:'swap-check','aria-live':'polite'});whoCan.hidden=true;
   let eligible:number|null=null,checking=false;
@@ -330,24 +336,28 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const paintSend=(again=true)=>{const b=sendButton();if(!b){if(again)setTimeout(()=>paintSend(false));return;}  // fields built before the sheet attaches them
    const off=checking||eligible===0;b.disabled=off;b.toggleAttribute('data-held',off);
     if(off)b.setAttribute('aria-describedby','swap-check');else b.removeAttribute('aria-describedby');};
+  const syncRecipient=()=>{const off=kind.input.value!=='exchange'||!duty.input.value||checking||!eligible;
+    recipient.input.disabled=off;if(off)closePicker(recipient.input);};
   const show=(...nodes:Node[])=>{whoCan.hidden=!nodes.length;whoCan.replaceChildren(...nodes);};
+  recipient.input.addEventListener('change',()=>{wanted='';});
   // Who can take it depends on the kind: an exchange (named or open) needs a duty in return, a give-away does not.
   const offerKind=()=>kind.input.value==='give'?'give':'exchange';
-  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();eligible=null;checking=!!id;
-    show(...(id?[working('Checking who can take this duty…')]:[]));recipient.input.disabled=checking||kind.input.value!=='exchange';paintSend();if(!id)return;
+  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();wanted=recipient.input.value||wanted;eligible=null;checking=!!id;setRecipients([]);
+    show(...(id?[working('Checking who can take this duty…')]:[]));syncRecipient();paintSend();if(!id){wanted='';return;}
     let r:SwapOptions;
     try{r=await swapChoices({assignment_id:id,kind:k});}
     catch(e){if(sessionChanged(e)||duty.input.value!==id||offerKind()!==k)return;checking=false;
-      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));recipient.input.disabled=kind.input.value!=='exchange';paintSend();return;}
+      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));syncRecipient();paintSend();return;}
     if(duty.input.value!==id||offerKind()!==k)return;  // a later choice is being checked
-    const ok=r.recipients.filter(x=>x.eligible!==false),chosen=recipient.input.value;
-    recipient.input.replaceChildren(...ok.map(x=>el('option',{value:x.id},x.display_name||x.id)));blank();
-    // A colleague chosen while the list was read stays chosen when they can take the duty.
-    if(ok.some(x=>x.id===chosen))recipient.input.value=chosen;
-    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));recipient.input.disabled=!ok.length||kind.input.value!=='exchange';paintSend();};
+    const ok=r.recipients.filter(x=>x.eligible!==false);
+    setRecipients(ok);
+    // A colleague chosen earlier stays chosen only when they can take this duty too.
+    if(wanted&&ok.some(x=>x.id===wanted))recipient.input.value=wanted;
+    wanted='';
+    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));syncRecipient();paintSend();};
   duty.wrap.classList.add('span-2');  // the duty's full label (time and clinic) has the form's width
   // A colleague is named only for an exchange; an open offer or a give-away goes to every eligible colleague.
-  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;recipient.input.disabled=!named||checking||eligible===0;
+  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;syncRecipient();
     // Only the label's words change: its (optional) cue stays.
     const words=[...reason.wrap.querySelector('label')?.childNodes||[]].find(n=>n.nodeType===Node.TEXT_NODE);if(words)words.textContent=named?'Message to them':'Message to colleagues';
     const tip=reason.wrap.querySelector('.hint');if(tip)tip.textContent=`${named?'Your colleague':'Colleagues'} and the reviewers see it: leave out private medical or personal details.`;

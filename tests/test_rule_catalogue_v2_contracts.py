@@ -35,7 +35,7 @@ def test_embedded_selector_metadata_distinguishes_trees_lists_and_enum_settings(
 
 
 def test_registry_retains_all_historical_ids_and_exposes_counts_from_the_registry():
-    assert len(CATALOGUE_BY_ID) == len(CATALOGUE_MAPPING) == 28
+    assert len(CATALOGUE_BY_ID) == len(CATALOGUE_MAPPING) == 30
     assert len(RULE_CATALOGUE_V2) == len(V2_CATALOGUE_BY_ID) == catalogue_counts()['authorable']
     assert catalogue_counts() == {'historical': len(CATALOGUE_BY_ID), 'v2': len(RULE_CATALOGUE_V2), 'authorable': len(RULE_CATALOGUE_V2)}
     assert V2_CATALOGUE_BY_ID['preferences']['name'] == 'Preferred people'
