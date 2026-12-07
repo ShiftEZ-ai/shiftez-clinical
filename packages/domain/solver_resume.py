@@ -2,6 +2,8 @@
 import hashlib
 import json
 import base64
+import contextlib
+import gc
 import gzip
 import io
 
@@ -11,7 +13,7 @@ from ortools.sat.python import cp_model
 from .solver_rules import COMPILER_VERSION
 
 
-PREPARATION_FORMAT = 19
+PREPARATION_FORMAT = 20
 JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
@@ -36,6 +38,19 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
+@contextlib.contextmanager
+def _paused_cycle_collection():
+    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        # Another thread or caller that paused collection first keeps it paused.
+        if enabled:
+            gc.enable()
+
+
 def compress_state(state):
     """Encode the immutable preparation as JSON inside the existing gzip envelope."""
     buffer = io.BytesIO()
@@ -47,6 +62,7 @@ def compress_state(state):
             'key': state.get('key')}
 
 
+@_paused_cycle_collection()
 def decompress_state(state, *, check=None):
     """Read compressed preparation and legacy raw JSON checkpoints."""
     if check is not None:
@@ -150,6 +166,36 @@ def pack(value):
     raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')
 
 
+class _NotPlain(Exception):
+    pass
+
+
+def _plain(value):
+    """Copy a subtree that is already JSON, minus transient keys, without pack()'s per-node wrappers."""
+    kind = type(value)
+    if kind is dict:
+        if not all(type(key) is str for key in value):
+            raise _NotPlain
+        return {key: item if type(item) in JSON_SCALAR_TYPES else _plain(item) for key, item in value.items()
+                if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
+    if kind is list:
+        return [item if type(item) in JSON_SCALAR_TYPES else _plain(item) for item in value]
+    if kind in JSON_SCALAR_TYPES:
+        return value
+    # Solver objects, tuples, sets and subclasses keep pack()'s typed encoding.
+    raise _NotPlain
+
+
+def pack_field(value):
+    """Encode one top-level preparation field; a JSON-only field is one string that restore parses afresh."""
+    if type(value) in JSON_SCALAR_TYPES:
+        return value
+    try:
+        return {'json': json.dumps(_plain(value), ensure_ascii=False, separators=(',', ':'))}
+    except _NotPlain:
+        return pack(value)
+
+
 def unpack(value, model, *, check=None):
     # One wrapper per referenced variable, scoped to this restore (never shared between models).
     return _unpack(value, model, {}, check, {})
@@ -178,6 +224,11 @@ def _unpack(value, model, variables, check, strings):
         indices, coefficients, offset = value['expression']
         return cp_model.LinearExpr.weighted_sum(
             [_variable(index, model, variables, check) for index in indices], coefficients) + offset
+    if 'json' in value:
+        # A string never aliases the caller's checkpoint, so restored data may be changed.
+        if type(value['json']) is not str:
+            raise ValueError('Invalid prepared-model data')
+        return json.loads(value['json'])
     if 'mapping' in value:
         mapping = value['mapping']
         if isinstance(mapping, dict):
@@ -192,13 +243,19 @@ def _unpack(value, model, variables, check, strings):
     raise ValueError('Invalid prepared-model data')
 
 
+@_paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
-    return {'key': key, 'model': str(model.proto),
-            'prepared': pack({name: value for name, value in prepared.items() if name != 'model'}),
-            'hint': [], 'has_solution': False}
+    fields = {name: value for name, value in prepared.items() if name != 'model'}
+    if all(isinstance(name, str) for name in fields):
+        packed = {'mapping': {name: pack_field(value) for name, value in fields.items()
+                              if not name.startswith('_') or name in SEMANTIC_PREPARATION_KEYS}}
+    else:
+        packed = pack(fields)
+    return {'key': key, 'model': str(model.proto), 'prepared': packed, 'hint': [], 'has_solution': False}
 
 
+@_paused_cycle_collection()
 def restore(state, key, *, check=None):
     if check is not None:
         check()
