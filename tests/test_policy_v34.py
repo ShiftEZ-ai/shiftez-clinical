@@ -127,8 +127,10 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertEqual(permissions["contents"], "read")
                     self.assertNotIn("write", permissions.values())
                 if name == "ci.yml":
-                    self.assertEqual(set(doc["on"]), {"pull_request", "push", "schedule", "workflow_dispatch"})
+                    self.assertEqual(set(doc["on"]),
+                                     {"pull_request", "push", "schedule", "workflow_dispatch", "workflow_call"})
                     self.assertEqual(doc["on"]["push"]["branches"], ["release/*"])
+                    self.assertEqual(doc["on"]["workflow_call"], {})
                     self.assertEqual(doc["jobs"]["ci-gate"]["if"], "always()")
 
     def layout(self,corrupt=None):
@@ -619,6 +621,62 @@ class ImporterV34Tests(unittest.TestCase):
                     self.assertFalse(output.exists())
                     if override == {'checks': {'result': 'success'}}:
                         self.assertIn('Single-unit producer ran outside its protected PR plan', result.stderr)
+
+    def test_main_browser_sweep_gate_requires_a_browser_only_default_branch_push(self):
+        workflow = yaml.load((HELPERS.parent / 'workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow['jobs']['checks']['outputs']['browser_sweep'],
+                         '${{ steps.select.outputs.browser_sweep }}')
+        step = next(s for s in workflow['jobs']['ci-gate']['steps'] if s.get('id') == 'producers')
+        plan = {'browser_sweep': 'true', 'pr_unit_only': 'false', 'unit_count': '0', 'browser_count': '36'}
+        valid = {
+            'nightly-budget': {'result': 'skipped'},
+            'checks': {'result': 'success', 'outputs': plan},
+            'static': {'result': 'success'},
+            'unit': {'result': 'skipped'},
+            'pr-unit': {'result': 'skipped'},
+            'browser': {'result': 'success'},
+        }
+        full = {'checks': {'result': 'success', 'outputs': plan | {'browser_sweep': 'false', 'unit_count': '34'}}}
+        sweep_error = 'Main browser sweep plan differs from a default-branch push'
+        cases = (
+            ('push', 'refs/heads/main', {}, None),
+            ('push', 'refs/heads/main', full | {'unit': {'result': 'success'}}, None),
+            ('push', 'refs/heads/main', full, 'Every selected CI producer must succeed'),
+            ('push', 'refs/heads/release/v0.1.1', {}, sweep_error),
+            ('pull_request', 'refs/pull/1/merge', {}, sweep_error),
+            ('schedule', 'refs/heads/main', {}, sweep_error),
+            ('workflow_dispatch', 'refs/heads/main', {}, sweep_error),
+            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'unit_count': '1'}}},
+             sweep_error),
+            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': '0'}}},
+             sweep_error),
+            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'browser_count': 'x'}}},
+             sweep_error),
+            ('push', 'refs/heads/main', {'checks': {'result': 'success', 'outputs': plan | {'pr_unit_only': 'true'}}},
+             'Unit producer results or plan counts differ from the default-branch PR'),
+            ('push', 'refs/heads/main', {'unit': {'result': 'success'}}, 'Every selected CI producer must succeed'),
+            ('push', 'refs/heads/main', {'browser': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('push', 'refs/heads/main', {'browser': {'result': 'failure'}}, 'Every selected CI producer must succeed'),
+            ('push', 'refs/heads/main', {'static': {'result': 'skipped'}}, 'Every selected CI producer must succeed'),
+            ('push', 'refs/heads/main', {'pr-unit': {'result': 'success'}}, 'Single-unit producer ran outside'),
+        )
+        for event, ref, override, error in cases:
+            with self.subTest(event=event, ref=ref, override=override), \
+                 tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as directory:
+                environment, output = (Path(directory) / name for name in ('env', 'output'))
+                result = subprocess.run(
+                    [sys.executable, '-I', '-c', step['run']],
+                    env={**os.environ, 'GITHUB_EVENT_NAME': event, 'GITHUB_REF': ref, 'PR_TARGET': '',
+                         'DEFAULT_BRANCH': 'main', 'NEEDS_JSON': json.dumps(valid | override),
+                         'GITHUB_ENV': str(environment), 'GITHUB_OUTPUT': str(output)},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, error is None, result.stderr)
+                if error is None:
+                    self.assertEqual(output.read_text().splitlines(), ['run_verdict=true'])
+                else:
+                    self.assertIn(error, result.stderr)
+                    self.assertFalse(output.exists())
 
     def test_checks_allowance_date_reaches_the_plan_shards_and_verdict(self):
         workflows = HELPERS.parent / 'workflows'

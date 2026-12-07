@@ -82,6 +82,7 @@ jobs:
       allowance_date: ${{ steps.allowances.outputs.date }}
       quota_scope: ${{ steps.affected-scope.outputs.scope }}
       pr_unit_only: ${{ steps.select.outputs.pr_unit_only }}
+      browser_sweep: ${{ steps.select.outputs.browser_sweep }}
       artifact_attempt: ${{ github.run_attempt }}
       plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
       shard_plan: ${{ steps.shard-plan.outputs.encoded }}
@@ -678,6 +679,12 @@ jobs:
                 needs["unit"] = pr_unit
         elif pr_unit["result"] != "skipped":
             raise SystemExit("Single-unit producer ran outside its protected PR plan")
+        sweep = checks.get("browser_sweep") == "true"
+        if sweep and (os.environ["GITHUB_EVENT_NAME"] != "push"
+                      or os.environ["GITHUB_REF"] != "refs/heads/" + os.environ["DEFAULT_BRANCH"]
+                      or pr_unit_only or scope or checks.get("unit_count") != "0"
+                      or not checks.get("browser_count", "").isdecimal() or checks.get("browser_count") == "0"):
+            raise SystemExit("Main browser sweep plan differs from a default-branch push")
         results = {job: row["result"] for job, row in needs.items()}
 
         if os.environ["GITHUB_EVENT_NAME"] == "schedule":
@@ -709,7 +716,7 @@ jobs:
             raise SystemExit(0)
 
         expected = dict.fromkeys(results, "success")
-        if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+        if os.environ["GITHUB_EVENT_NAME"] == "pull_request" or sweep:
             for suite in ("unit", "browser"):
                 if checks.get(f"{suite}_count") == "0":
                     expected[suite] = "skipped"
@@ -1085,6 +1092,8 @@ jobs:
     - reopened
     - edited
   workflow_dispatch: {}
+  # Workflow privacy lets only main-browser-sweep.yml call CI.
+  workflow_call: {}
   schedule:
   - cron: '0 2 * * *'
   push:

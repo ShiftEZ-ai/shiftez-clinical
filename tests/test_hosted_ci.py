@@ -274,6 +274,103 @@ def test_default_branch_pr_plan_and_verdict_bind_unit_selection(monkeypatch, tmp
         trusted_ci.plan(base, False, pr_unit_only=True)
 
 
+def test_main_browser_sweep_plan_is_browser_only_and_bound_to_main_push(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(hosted_ci.__file__).parent))
+    import trusted_ci
+    import trusted_verdict
+
+    base, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    unit = ["tests/test_domain.py", "tests/test_owned_api.py"]
+    browser = [f"tests/test_browser_{index:02d}.py" for index in range(40)]
+    files = sorted(unit + browser)
+    seconds = {path: 30 + index for index, path in enumerate(browser)}
+    event = {"repository": {"default_branch": "main", "full_name": "ShiftEZ-ai/shiftez-clinical"}}
+    caller = "ShiftEZ-ai/shiftez-clinical/.github/workflows/main-browser-sweep.yml@refs/heads/main"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", caller)
+    monkeypatch.delenv("TRUSTED_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("CI_ALLOWANCE_DATE", raising=False)
+    monkeypatch.delenv("CI_PR_UNIT_ONLY", raising=False)
+    monkeypatch.setattr(trusted_ci.hosted, "git", lambda *args: {"HEAD": candidate, "HEAD^{tree}": tree}[args[-1]])
+    monkeypatch.setattr(trusted_ci.policy, "event", lambda: event)
+    monkeypatch.setattr(trusted_ci.maker, "context", lambda revision: {"bootstrap": False, "replicas": [1]})
+    monkeypatch.setattr(trusted_ci, "test_inventory", lambda: files)
+    monkeypatch.setattr(trusted_ci.hosted, "load_durations", lambda path: {
+        "suites": {"unit": {"files": dict.fromkeys(unit, 100)}, "browser": {"files": seconds}},
+    })
+
+    plan = trusted_ci.plan(base, False)
+    assert plan["selection"] == trusted_ci.MAIN_BROWSER_SWEEP
+    assert plan["replicas"] == [1]
+    assert plan["suites"]["unit"]["shards"] == []
+    shards = plan["suites"]["browser"]["shards"]
+    assert len(shards) == trusted_ci.MAIN_BROWSER_SWEEP_SHARDS == 36
+    assert shards == hosted_ci.balance(browser, seconds, 36)
+    assert trusted_ci.census_files(plan, files) == set(browser)
+
+    output = tmp_path / "output"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(sys, "argv", ["trusted_ci.py", "plan", "--base-sha", base])
+    trusted_ci.main()
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert (values["unit_count"], values["browser_count"], values["unit_matrix"]) == ("0", "36", "[]")
+    assert json.loads(values["browser_matrix"]) == list(range(1, 37))
+
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setattr(trusted_ci.subprocess, "check_output", lambda *args, **kwargs: base)
+    monkeypatch.setenv("GITHUB_SHA", candidate)
+    for environment, expected in (({}, "true"), ({"GITHUB_REF": "refs/heads/release/v0.1.1"}, "false"),
+                                  ({"GITHUB_WORKFLOW_REF": caller.replace("main-browser-sweep", "ci")}, "false")):
+        output.unlink()
+        with monkeypatch.context() as context:
+            for name, value in environment.items():
+                context.setenv(name, value)
+            trusted_ci.select()
+        selected = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert (selected["browser_sweep"], selected["pr_unit_only"]) == (expected, "false")
+
+    # Any other default-branch push caller keeps the full plan.
+    narrow = trusted_ci.settings() | {"unit_shards": 2, "browser_shards": 40}
+    with monkeypatch.context() as context:
+        context.setenv("GITHUB_WORKFLOW_REF", caller.replace("main-browser-sweep", "ci"))
+        context.setattr(trusted_ci, "settings", lambda **kwargs: narrow)
+        full = trusted_ci.plan(base, False)
+    assert "selection" not in full
+    assert [len(full["suites"][suite]["shards"]) for suite in ("unit", "browser")] == [2, 40]
+    for kind in ("schedule", "workflow_dispatch", "pull_request", "merge_group"):
+        assert not trusted_ci.main_browser_sweep(event, kind)
+
+    inventory = b"".join(f"100644 blob {tree}\t{path}\0".encode() for path in files)
+    counts = {"unit": 34, "browser": 52}
+
+    def verify(candidate_plan, **options):
+        return trusted_verdict.assert_inventory(candidate_plan, inventory, counts, **({"sweep": True} | options))
+
+    assert verify(plan) == set(browser)
+    # Off the sweep route, the empty unit suite is refused.
+    with pytest.raises(ValueError, match="misclassifies"):
+        verify(plan, sweep=False)
+    swept = "Main browser sweep must run exactly the full browser inventory"
+    for refused in (dict(plan, replicas=[1, 2]), dict(plan, duration_sha256="0" * 64),
+                    dict(plan, selection={"reason": "affected"})):
+        with pytest.raises(ValueError, match=swept):
+            verify(refused)
+    rebalanced = {**plan["suites"], "browser": {**plan["suites"]["browser"],
+                                                "shards": hosted_ci.balance(browser, seconds, 35)}}
+    dropped = {**plan["suites"], "browser": {**plan["suites"]["browser"],
+                                             "shards": [{"files": row["files"][:1]} for row in shards]}}
+    for suites in (rebalanced, dropped):
+        with pytest.raises(ValueError, match=swept):
+            verify(dict(plan, suites=suites))
+    with_unit = {**plan["suites"], "unit": {**plan["suites"]["unit"], "shards": [{"files": unit}]}}
+    with pytest.raises(ValueError, match="misclassifies"):
+        verify(dict(plan, suites=with_unit))
+
+
 @pytest.mark.parametrize(("seconds", "cap", "smaller_count", "expected"), [
     ({"a": 100, "b": 100, "c": 100}, 2, 2, 2),
     ({"a": 360, "b": 10, "c": 10}, 4, 2, 2),
