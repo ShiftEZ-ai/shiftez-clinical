@@ -1,5 +1,5 @@
 import {el,badge,field,select,multiPick,button,note,table,type Choice} from './dom.js';
-import {working} from './loading.js';import {dateRange,lastDayIncluded} from './date_picker.js';
+import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
 import {RULE_CATALOGUE_V2} from './generated.js';
@@ -106,7 +106,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     return {kind:'balance_goal',metric:m,assignment_type_ids:types.values(),service_ids:services.values(),
       ...(m==='pair_exposure'?{partners:partners.read(),pairing:pairing.input.value}:{}),
       ...(m==='weekends'?{weekend_start:Number(weekendStart.input.value),weekend_days:Number(weekendDays.input.value)}:{}),
-      period:p,...(p==='rolling'?{period_days:Number(days.input.value)}:{}),...(p==='custom'?{starts_on:from.input.value,ends_on:until.input.value}:{}),
+      period:p,...(p==='rolling'?{period_days:Number(days.input.value)}:{}),...(p==='custom'?{starts_on:dateValue(from.input),ends_on:dateValue(until.input)}:{}),
       aim:a,...(['target','min_per_pair'].includes(a)?{amount:Number(amount.input.value),person_amounts:Object.fromEntries(own.read().map(r=>[r.person_id,r.amount]))}:{}),
       share_by:share.input.value};
   };
