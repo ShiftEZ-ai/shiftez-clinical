@@ -27,7 +27,7 @@ def child_action(h, name):
         if name == "grant":
             payload["evidence"] = "Synthetic verified evidence"
     else:
-        payload = {"kind": "recorded_leave", "start": "2027-01-01T08:00:00+03:00", "end": "2027-01-01T12:00:00+03:00",
+        payload = {"kind": "recorded_leave", "start": "2027-01-01T08:00:00+02:00", "end": "2027-01-01T12:00:00+02:00",
                    "private_reason": "Synthetic recorded reason"}
     return payload, model, role
 

@@ -120,8 +120,15 @@ def test_cached_preparation_keeps_uncached_deterministic_assignments(monkeypatch
     assert cached['validation'] == reference['validation']
 
 
-@pytest.mark.parametrize('captured, live', [(1, 2), (2, 1)])
-def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch, captured, live):
+def test_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch):
+    _assert_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch, captured=1, live=2)
+
+
+def test_restored_preparation_keeps_conflict_outside_selection_after_lead_count_decrease(monkeypatch):
+    _assert_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch, captured=2, live=1)
+
+
+def _assert_restored_preparation_keeps_lead_count_conflict_outside_selection(monkeypatch, *, captured, live):
     from uuid import uuid4
     from apps.api.workspace_baselines import _strictest_policy
     from packages.domain import leadership, solver_resume

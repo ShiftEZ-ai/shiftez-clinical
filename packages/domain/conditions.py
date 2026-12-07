@@ -18,6 +18,10 @@ from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, SESSION_SCOPE_FIE
 from .time import aware, local_midnight
 
 
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
+
+
 @dataclass
 class EvaluationContext:
     """One request's calendar and already-authorized viewer facts; no database reads in the evaluator."""
@@ -268,6 +272,85 @@ SCOPE_CONTEXT_BUDGET = 65536
 TAG_FIELDS = {'person_ids': 'people', 'usual_assignee_ids': 'people', 'service_ids': 'services', 'eligible_service_ids': 'services',
               'location_ids': 'locations', 'assignment_type_ids': 'assignment_types', 'programme_ids': 'programmes'}
 
+SAFETY_SCOPE_DEFINITIONS = {
+    'category_ids': 'categories', 'capability_ids': 'capabilities', 'programme_ids': 'programmes',
+    'rotation_type_ids': 'rotation_types', 'cohort_ids': 'cohorts', 'date_set_ids': 'date_sets',
+    'location_ids': 'locations',
+}
+FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
+            'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
+_LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
+    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids'}
+
+
+def safety_scope_uses_changes(definition, changes, *, tag_views=()):
+    """Whether a named scope or embedded selector can observe a changed definition."""
+    def changed(field, values):
+        family = SAFETY_SCOPE_DEFINITIONS.get(field)
+        if family in changes:
+            affected = changes[family]
+            if (not values or affected.intersection(values)
+                    or field in TAG_FIELDS and any(affected.intersection(_named(tags, field, values)) for tags in tag_views)):
+                return True
+        if field in {'rotation_type_ids', 'cohort_ids'} and (
+                'programmes' in changes or field == 'rotation_type_ids' and 'cohorts' in changes):
+            return True
+        tags = changes.get('tags', ())
+        if field == 'tags':
+            return bool(tags) and (not values or any(value.lower() in tags for value in values))
+        return field in TAG_FIELDS and bool(values) and any(value in tags for value in values)
+
+    def visit(node):
+        if isinstance(node, list):
+            return any(visit(item) for item in node)
+        if not isinstance(node, dict):
+            return False
+        if 'field' in node:
+            return changed(node['field'], absolute_values(node)) or (
+                node['field'] == COUNT_BUCKET and any(visit(_bucket_descriptor(value)[0])
+                                                     for value in absolute_values(node) or ()))
+        for key, value in node.items():
+            field = _LEGACY_SAFETY_SCOPE_FIELDS.get(key, key)
+            if (value and field in SAFETY_SCOPE_DEFINITIONS.keys() | TAG_FIELDS.keys() | {'tags'}
+                    and changed(field, value if isinstance(value, list) else [value])):
+                return True
+            if visit(value):
+                return True
+        return False
+    return visit(definition)
+
+
+def reported_rule_id(policy):
+    """Use the original rule citation for a live copy with its own evaluation identity."""
+    if policy.get('_live_zero') or policy.get('_live_mandatory_recheck') or policy.get('_current_safety_scope'):
+        return policy.get('_source_policy_id', policy['id'])
+    return policy['id']
+
+
+def policy_rule_ids(policy):
+    """Both identities can occur in findings and prepared evidence."""
+    ident = policy['id']
+    source = policy.get('_source_policy_id')
+    return (ident, source) if source is not None and source != ident else (ident,)
+
+
+def safety_scope_inputs(data, selector):
+    """Resolve one safety copy with its department definitions and its own lookup caches."""
+    current = data.get('_current_safety_scope_inputs')
+    if not current or not selector.get('_current_safety_scope'):
+        return data
+    cache = data.get('_person_dates_cache')
+    if cache is not None:
+        held = cache.get('_current_safety_scope_view')
+        if held is not None and held[0] is data:
+            return held[1]
+    view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
+            **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache')}}
+    if cache is not None:
+        cache['_current_safety_scope_view'] = data, view
+    return view
+
 
 def with_tags(data):
     """Tags read as their members at this moment (data['tags']: {id: {name, members: {kind: [ids]}}}), in place: each
@@ -279,8 +362,11 @@ def with_tags(data):
         data['policies'] = bound_policies(data.get('policies') or [], data, read_quality=read_quality_for(data))
         data['_catalogue_v2_materialized'] = True
     tags = data.get('tags') or {}
-    if not tags:
+    live = data.get('_current_safety_scope_inputs') or {}
+    if not tags and not live.get('tags'):
         return data
+    if '_safety_person_tags' in live:
+        with_tags({'tags': live['tags'], 'people': live['_safety_person_tags']})
     for t in tags.values():
         for pid in t['members'].get('people', []):
             person = data.get('people', {}).get(pid)
@@ -288,19 +374,21 @@ def with_tags(data):
                 person['tags'] = (person.get('tags') or []) + [t['name']]
 
     def policy(p):
+        binding = live if p.get('_current_safety_scope') and 'tags' in live else data
+        tags = binding.get('tags') or {}
         d = p['definition']
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
             return {**p, 'definition': {**d, 'rule': {**d['rule'],
-                'settings': {kind: _tagged_rule(data, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
-                'lines': [_tagged_line(data, line) for line in d['rule'].get('lines') or []]}}}
+                'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
+                'lines': [_tagged_line(binding, line) for line in d['rule'].get('lines') or []]}}}
         rows = [{k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in r.items()}
                 for r in d.get('per_person') or []]
-        return {**p, **({'_v2_source_lines': {n: _tagged_line(data, line) for n, line in p['_v2_source_lines'].items()}}
+        return {**p, **({'_v2_source_lines': {n: _tagged_line(binding, line) for n, line in p['_v2_source_lines'].items()}}
                       if '_v2_source_lines' in p else {}),
-                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(data, variant['line'])}
+                **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'])}
                                          for variant in p['_v2_base_variants']]}
                    if '_v2_base_variants' in p else {}),
-                'definition': {**d, **({'rule': _tagged_rule(data, d['rule'])} if 'rule' in d else {}), 'scope': tag_scope(data, d['scope']),
+                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': tag_scope(binding, d['scope']),
                                **({'per_person': rows} if 'per_person' in d else {})}}
     data['policies'] = [policy(p) for p in data.get('policies') or []]
     return data
@@ -309,7 +397,7 @@ def with_tags(data):
 def _tagged_line(data, line):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
     group (`who_group`), not a person: a person's own line is more specific than it."""
-    tags = data['tags']
+    tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
         if line.get(side):
@@ -673,7 +761,6 @@ def counting_views(data, policies):
     out = []
     def unknown(field, values=()):
         return None
-    unknown.locations = data.get('locations', {})
     for policy in policies:
         data.get('_check_budget', lambda: None)()
         scope = policy['definition']['scope']
@@ -684,7 +771,9 @@ def counting_views(data, policies):
         # Flat programme/rotation scopes select overlaps, rather than membership throughout a duty.
         flat = {k: v for k, v in scope.items() if k not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}
         tree = {**tree, 'conditions': tree['conditions'] + _requirements(flat)}
-        tree = tag_scope(data, {'conditions': tree})['conditions']
+        scope_data = safety_scope_inputs(data, scope)
+        tree = tag_scope(scope_data, {'conditions': tree})['conditions']
+        unknown.locations = scope_data.get('locations', {})
         line = policy.get('template_line', {}).get('id') or policy.get('name') or policy['id']
         for key in bucket_keys(tree, unknown, f'Line {line}'):
             selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([tree, key], sort_keys=True)]}
@@ -849,12 +938,13 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             return {o['id'] for o in selector_policies(data, values) if valid_dates(o, a, b, zone)
                     and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
         if field == 'tags':
-            return {t.lower() for t in data['people'].get(person_id, {}).get('tags') or []}
+            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
+            return {t.lower() for t in person.get('tags') or []}
         if field == 'category_ids':
             return categories_for(data, person_id, a, b)
         if field == 'capability_ids':
             if shift is not None and not shift.get('_date_projection'):
-                return capabilities_for(data, person_id, shift, a, b)
+                return capabilities_for(data, person_id, shift, a, b, for_scope=True)
             return {g['capability_id'] for g in person_rows(data, 'grants', person_id) if not g.get('revoked')
                     and valid_dates(g, a, b, zone) and valid_dates(data['capabilities'].get(g['capability_id'], {'active': False}), a, b, zone)}
         if field == 'programme_ids':
@@ -1033,6 +1123,19 @@ def selector_sources(policies, tree, cache=None):
     return sources
 
 
+def selector_scopes(policies, scopes, cache=None):
+    """Include the scopes that supply applicability or strength through internal selectors."""
+    scopes = list(scopes)
+    seen = {id(scope) for scope in scopes}
+    for scope in scopes:
+        for source in selector_sources(policies, scope.get('conditions'), cache):
+            referred = source['definition']['scope']
+            if id(referred) not in seen:
+                seen.add(id(referred))
+                scopes.append(referred)
+    return scopes
+
+
 def _inherited_level(data, value, person, a, b, *, shift=None):
     from datetime import date
     from zoneinfo import ZoneInfo
@@ -1125,6 +1228,7 @@ def cover_trigger_ids(data, rule, shift, person_ids):
         return set(named).intersection(person_ids) if named else set()
     start = aware(shift['start'])
     end = start + timedelta(microseconds=1)
+    data = safety_scope_inputs(data, rule)
     bindings = data.get('staffing_role_bindings')
     return {pid for pid in person_ids if evaluate(tree, rule_holds(data, pid, shift, start, end, role_bindings=bindings))}
 
@@ -1245,6 +1349,7 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, ext
     """
     from .validation import (categories_for, category_scope_ids, every_day_all_day, person_scope_ids,
                              scope_intervals, session_matches)
+    data = safety_scope_inputs(data, scope)
     tree = {'match': 'all', 'conditions': _requirements(scope)} if rotation_at is not None else scope_tree(scope)
     if a is not None and b is not None and a >= b:
         yield a, b, False
@@ -1400,14 +1505,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
     from .validation import ancestor_ids, person_rows, within_dates
-    scopes = list(scopes)
-    seen = {id(scope) for scope in scopes}
-    for scope in scopes:
-        for source in selector_sources(data.get('policies', []), scope.get('conditions'), data.get('_line_index_cache')):
-            referred = source['definition']['scope']
-            if id(referred) not in seen:
-                seen.add(id(referred))
-                scopes.append(referred)
+    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'))
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
     date_selections, date_conditions, skill_presence = set(), [], False
 
@@ -1593,7 +1691,20 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    return out
+    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') for p in live):
+        return out
+    resolved = []
+    for policy in out:
+        definition = policy['definition']
+        safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
+        if safety and policy.get('_skip_safety_scope'):
+            continue
+        if safety and policy.get('_current_safety_scope'):
+            policy = {**policy, 'definition': {**definition,
+                'scope': {**definition['scope'], '_current_safety_scope': True},
+                'rule': {**definition['rule'], '_current_safety_scope': True}}}
+        resolved.append(policy)
+    return resolved
 
 
 def _is_range(rule):
@@ -1690,9 +1801,9 @@ def _requirements(scope):
         return flat_scope_values(scope, many, single)
     lines = [{'field': f, 'op': 'any', 'values': v} for f, v in (
         ('person_ids', one('person_ids', 'person_id')), ('category_ids', one('category_ids', 'category_id')),
-        ('service_ids', one('service_ids', 'service_id')), ('programme_ids', one('', 'programme_id')),
-        ('rotation_type_ids', one('', 'rotation_type_id')), ('assignment_type_ids', one('', 'assignment_type_id')),
-        ('location_ids', one('', 'location_id')), ('tags', scope.get('tags') or []),
+        ('service_ids', one('service_ids', 'service_id')),
+        *((field, one('', single)) for field, single in FLAT_ONE.items()),
+        ('tags', scope.get('tags') or []),
         ('capability_ids', scope.get('capability_ids') or [])) if v]
     tree = scope.get('conditions')
     if tree:

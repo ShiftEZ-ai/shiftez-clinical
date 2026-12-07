@@ -36,7 +36,7 @@ def test_every_acquired_table_is_revision_tracked_or_workspace_owned(backend, re
     # Insertion ordinals are immutable trigger output for these revision-tracked source rows.
     tracked.update(node.name for cls in listeners if issubclass(cls, m.InsertionOrdered)
                    for node in visitors.iterate(cls.seq.__clause_element__()) if isinstance(node, Table))
-    assert {cls for _, cls, *_ in snapshots.snapshot_input_specs()} == set(listeners)
+    assert {spec.model for spec in snapshots.snapshot_input_specs()} == set(listeners)
     assert set(listeners.values()) == {"general", "availability"}
     owned = {m.Workspace.__table__}
     while linked := {table for table in m.Base.metadata.tables.values() if table not in owned

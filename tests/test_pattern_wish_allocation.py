@@ -63,8 +63,8 @@ def test_adjacent_publications_reserve_each_pattern_period_once_and_report_unfun
         ('Issued second half', '2026-10-15', '2026-11-01', '2026-10-19'),
     ]:
         workspace = h.workspace(name, first, last)
-        workspace = h.shift(workspace, start=duty + 'T08:00:00+03:00',
-                            end=duty + 'T12:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start=duty + 'T08:00:00+02:00',
+                            end=duty + 'T12:00:00+02:00', people=[person])['workspace']
         publication_id = h.publish(workspace)['publication_id']
         snapshot = h.get('staff', '/api/publications/' + publication_id)['snapshot']
         assert [row['id'] for row in snapshot['wishes']].count(pattern['id']) == 1
@@ -89,8 +89,8 @@ def test_new_pattern_cannot_spend_reserved_standing_points(h):
     person = h.seed['people'][0]
     standing(h, points=3, number=2)
     workspace = h.workspace('Issued first half', '2026-10-01', '2026-10-15')
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     h.publish(workspace)
     rejected = wish(h, '2026-10-15', last='2026-10-31', kind='whole_weekends', points=5, status=409)
     assert rejected['error']['code'] == 'WISH_BUDGET'

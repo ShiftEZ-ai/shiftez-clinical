@@ -25,16 +25,16 @@ def test_target_stop_conditions_use_the_shared_generation_options(options, objec
 
 
 def test_clock_stop_uses_department_timezone_and_supports_midnight(monkeypatch):
-    now = {'value': datetime(2026, 11, 7, 4, 1, tzinfo=timezone.utc)}
+    now = {'value': datetime(2026, 11, 7, 5, 1, tzinfo=timezone.utc)}
     monkeypatch.setattr(solver_control, 'utc_now', lambda: now['value'])
     control = SolverControl()
-    control.configure_stop_conditions(GenerationOptions(stop_by='07:00'), 'Asia/Riyadh')
+    control.configure_stop_conditions(GenerationOptions(stop_by='07:00'), 'Etc/GMT-2')
     assert control.clock_stop_due()  # 07:01 local
 
-    now['value'] = datetime(2026, 11, 7, 20, 59, tzinfo=timezone.utc)
-    control.configure_stop_conditions(GenerationOptions(stop_by='24:00'), 'Asia/Riyadh')
-    assert not control.clock_stop_due()  # 00:59 local, before the next midnight
-    now['value'] = datetime(2026, 11, 7, 21, 0, tzinfo=timezone.utc)
+    now['value'] = datetime(2026, 11, 7, 21, 59, tzinfo=timezone.utc)
+    control.configure_stop_conditions(GenerationOptions(stop_by='24:00'), 'Etc/GMT-2')
+    assert not control.clock_stop_due()  # 23:59 local, before the next midnight
+    now['value'] = datetime(2026, 11, 7, 22, 0, tzinfo=timezone.utc)
     assert control.clock_stop_due()  # midnight local is the following local date
 
 

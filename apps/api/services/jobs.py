@@ -189,30 +189,35 @@ def _job_request(db, actor, command):
     return value, workspace
 
 
+def resolve_generation_options(defaults, requested_options):
+    override = requested_options.model_dump(exclude_unset=True) if requested_options else {}
+    requested = override.get('scoring') or {}
+    governed = defaults.scoring.model_dump()
+    # Older full payloads remain valid when they agree with current department policy.
+    changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
+                      'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
+                      if key in requested and requested[key] != governed[key]]
+    changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
+                       if amount != governed['weights'][key]]
+    if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
+        changed_fields.append('max_search_minutes')
+    require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
+            'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
+            [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
+             for field in changed_fields])
+    # Resolve run preferences before loading their canonical wish weights and fairness history.
+    options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
+    preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
+    if preset_weights is not None:
+        options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+    return options
+
+
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
-        override = value.generation_options.model_dump(exclude_unset=True) if value.generation_options else {}
-        requested = override.get('scoring') or {}
-        governed = defaults.scoring.model_dump()
-        # Older full payloads remain valid when they agree with current department policy.
-        changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
-                          'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
-                          if key in requested and requested[key] != governed[key]]
-        changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
-                           if amount != governed['weights'][key]]
-        if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
-            changed_fields.append('max_search_minutes')
-        require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
-                'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
-                [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
-                 for field in changed_fields])
-        # Resolve run preferences before loading their canonical wish weights and fairness history.
-        options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
-        preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
-        if preset_weights is not None:
-            options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+        options = resolve_generation_options(defaults, value.generation_options)
         require(not value.automatic, 'INVALID_OPTIONS', 'Only rota checks may run automatically')
         identity = None
         if value.generation_scope is not None:
@@ -287,6 +292,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     from .policies import check_policy
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
+    safety_ids = set()
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -297,6 +303,8 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields})
         overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(policy.id)
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -307,9 +315,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active scheduling fact')
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
-        checked = check_policy(db, actor, fact_policy(candidate)['definition'], preview=False)
+        definition = fact_policy(candidate)['definition']
+        checked = check_policy(db, actor, definition, preview=False)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(fact.id)
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -319,6 +330,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        for binding in bindings:
+            if binding['policy_id'] in safety_ids:
+                binding['safety_selector_currency'] = selector_currency
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
@@ -593,6 +610,9 @@ def continue_generation(db, actor, command, settings):
     require_latest_run(db, previous)
     from .planning_groups import guard_generation, guard_job_control
     guard_job_control(db, actor, previous)
+    from .generation_sequence import BINDING
+    require(not previous.input_snapshot.get(BINDING), 'SEQUENCE_ONLY',
+            'A linked scheduling step cannot be continued on its own', 409)
     checkpoint_candidate = has_generation_checkpoint(previous)
     resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}
@@ -695,6 +715,8 @@ def cancel_job(db, actor, command):
     require_role(actor, *s.PERMISSIONS["job.cancel"])
     value = s.JobCancelInput.model_validate(command.payload)
     job = scoped(db, m.Job, command.target_id, actor)
+    from .generation_sequence import KIND as SEQUENCE_KIND
+    require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
     if value.only_if_queued:
@@ -747,6 +769,9 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    from .generation_sequence import BINDING
+    require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
+            'SEQUENCE_ONLY', 'This proposal can only be applied by its scheduling sequence', 409)
     require(not unvalidated_checkpoint(job.result), 'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)

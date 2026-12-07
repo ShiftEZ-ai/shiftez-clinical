@@ -239,7 +239,7 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
 
 def preview_fingerprint(db, actor, workspace, command):
     from apps.api.snapshots import precondition_snapshot
-    current = precondition_snapshot(db, workspace)['fingerprint']
+    current = precondition_snapshot(db, workspace, for_series_expansion=command.kind == 'series.expand')['fingerprint']
     if command.kind == 'series.reconcile':
         # Materialised duties keep their issued template; reconciliation also consumes the live template.
         value = s.SeriesReconcile.model_validate(command.payload)

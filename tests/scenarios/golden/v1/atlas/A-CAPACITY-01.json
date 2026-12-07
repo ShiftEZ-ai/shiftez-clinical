@@ -83,9 +83,9 @@
     {"key": "preference_active", "role": "approver", "kind": "policy.activate", "target": "$preference", "revision": "$preference.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "first", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": [{"person_id": "$p0", "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "fixed": true}]}},
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$first_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": [{"person_id": "$p0", "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "fixed": true}]}},
     {"key": "peer", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$peer_type", "location_id": "$peer_room", "service_ids": ["$service"], "start": "2027-01-04T10:00:00+03:00", "end": "2027-01-04T14:00:00+03:00", "participants": []}}
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$peer_type", "location_id": "$peer_room", "service_ids": ["$service"], "start": "2027-01-04T10:00:00+02:00", "end": "2027-01-04T14:00:00+02:00", "participants": []}}
   ],
   "expect": {
     "binding_rules": [
@@ -107,8 +107,8 @@
       "finding": {
         "code": "SCOPED_PARTICIPANT_LIMIT",
         "shift_id": "$peer",
-        "start": "2027-01-04T10:00:00+03:00",
-        "end": "2027-01-04T12:00:00+03:00",
+        "start": "2027-01-04T10:00:00+02:00",
+        "end": "2027-01-04T12:00:00+02:00",
         "detail": {
           "service_id": "$service",
           "maximum": 1,
@@ -121,8 +121,8 @@
     "counterfactual": {
       "code": "SCOPED_PARTICIPANT_LIMIT",
       "shift_id": "$peer",
-      "start": "2027-01-04T10:00:00+03:00",
-      "end": "2027-01-04T12:00:00+03:00",
+      "start": "2027-01-04T10:00:00+02:00",
+      "end": "2027-01-04T12:00:00+02:00",
       "detail": {
         "service_id": "$service",
         "maximum": 1
@@ -158,8 +158,8 @@
           "finding": {
             "code": "SCOPED_PARTICIPANT_LIMIT",
             "shift_id": "$peer",
-            "start": "2027-01-04T10:00:00+03:00",
-            "end": "2027-01-04T12:00:00+03:00",
+            "start": "2027-01-04T10:00:00+02:00",
+            "end": "2027-01-04T12:00:00+02:00",
             "detail": {
               "service_id": "$service",
               "maximum": 1,

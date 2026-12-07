@@ -226,11 +226,11 @@ def test_other_department_fact_is_never_read_or_decided(h):
     assert own["active"] == own["proposed"] == own["history"] == []
 
 
-def activate_checked(h, row, job_id=None):
+def activate_checked(h, row, job_id=None, *, kind='person.workload.activate'):
     client = h.client("approver")
     with transaction(h.app.state.engine, write=True) as db:
         actor = authenticate(db, client.cookies["rota_session"], client.cookies["rota_csrf"], write=True)
-        return scheduling_facts.command(db, actor, s.Command(kind="person.workload.activate", target_id=row["id"],
+        return scheduling_facts.command(db, actor, s.Command(kind=kind, target_id=row["id"],
             expected_revision=row["revision"], payload={"reason": "Independent contextual personal review",
                 "check_job_ids": [job_id] if job_id else []}), require_checks=True)
 
@@ -271,6 +271,43 @@ def test_native_fact_checked_activation_api_accepts_non_orm_policy_adapter(h):
     assert activated["fact"]["status"] == "active"
 
 
+@pytest.mark.parametrize('changed_before_check', [False, True])
+def test_proposed_protection_checks_current_scope_and_binds_selector_currency(h, changed_before_check):
+    from packages.domain.validation import evaluate, finding_observations
+    from .test_resources_calendars import update
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Synthetic future teaching rank',
+        'starts_on': '2026-10-06'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+    w = h.shift(h.workspace('Check teaching protection'), people=[person])['workspace']
+    row = h.command('coordinator', 'calendar.protection.propose', {
+        'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': person,
+        'line': {'id': str(uuid.uuid4()), 'who': {'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+                 'numbers': {'apply': {'value': None, 'level': 'mandatory'}}},
+        'reason': 'Independent calendar protection fixture',
+    })['fact']
+    if changed_before_check:
+        update(h, 'categories', rank, starts_on='2026-10-04')
+    job = h.command('approver', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
+        'fact_changes': [{'fact_id': row['id'], 'expected_revision': row['revision']}]}, revision=w['revision'])['job']
+    with transaction(h.app.state.engine) as db:
+        snapshot = db.get(m.Job, job['id']).input_snapshot
+        assert any(f['code'] == 'RESTRICTION' and f['rule_id'] == row['id']
+                   for f in finding_observations(evaluate(snapshot['proposed']))) is changed_before_check
+        [binding] = snapshot['bindings']
+        assert binding['fact_id'] == row['id'] and binding['safety_selector_currency']
+    if not changed_before_check:
+        assert process_one(h.app.state.engine)
+        checked = h.get('approver', '/api/jobs/' + job['id'])['job']
+        assert checked['result']['full_feasibility_established']
+        update(h, 'categories', rank, starts_on='2026-10-05')
+        with pytest.raises(Problem) as error:
+            activate_checked(h, row, job['id'], kind='calendar.protection.activate')
+        assert error.value.code == 'RULE_CHECK_REQUIRED'
+
+
 def test_fact_replacement_preview_retires_predecessor_and_stale_receipt_blocks(h):
     w = h.shift(h.workspace())["workspace"]
     original = decide(h, h.command("coordinator", "person.workload.propose", workload(h, 1))["fact"])["fact"]
@@ -282,7 +319,7 @@ def test_fact_replacement_preview_retires_predecessor_and_stale_receipt_blocks(h
         assert {r["id"]: r["status"] for r in proposed["scheduling_facts"]} == {
             original["id"]: "retired", replacement["id"]: "active"}
     assert process_one(h.app.state.engine)
-    h.shift(w, start="2026-10-05T08:00:00+03:00", end="2026-10-05T12:00:00+03:00")
+    h.shift(w, start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00")
     with pytest.raises(Problem) as error:
         activate_checked(h, replacement, job["id"])
     assert error.value.code == "RULE_CHECK_REQUIRED"
@@ -350,6 +387,91 @@ def test_staff_reads_only_their_own_shared_goal_amount_and_no_source_evidence(h)
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize("choice,paused", [("keep_draft", False), ("use_department", False), ("use_department", True)])
+def test_old_draft_reviews_a_restored_goal_with_a_new_personal_amount(h, choice, paused):
+    from apps.api.workspace_baselines import latest, verify
+    from packages.domain.rule_lines import bound_policies
+    from .test_workspace_baselines import apply_preview, refresh_state
+
+    rule = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10}, severity="advisory")
+    draft = h.shift(h.workspace("Goal before retirement"))["workspace"]
+    if paused:
+        draft = h.command("coordinator", "workspace.rule_adjust", {"policy_id": rule["id"], "mode": "off",
+            "reason": "Pause this advisory goal"}, draft["id"], draft["revision"])["workspace"]
+    retired = h.command("approver", "policy.retire", {"reason": "Retire the advisory goal"},
+                        rule["id"], rule["revision"])["record"]
+    restored = h.command("approver", "policy.restore", {"reason": "Restore the approved goal"},
+                         rule["id"], retired["revision"])["record"]
+    path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+    earlier = h.get("coordinator", path)
+    person = h.seed["people"][0]
+    target = decide(h, h.command("coordinator", "person.workload.propose", {
+        "kind": "target", "person_id": person, "catalogue_id": "fair_share",
+        "goal_ref": {"policy_id": rule["id"], "revision": restored["revision"]},
+        "line": {"id": str(uuid.uuid4()), "numbers": {"target": {"value": 7, "level": "medium"}},
+                 "settings": {"balance_goal": {"metric": "hours", "aim": "target"}}},
+        "reason": "Set the personal amount on the restored goal"})["fact"])["fact"]
+
+    preview = h.get("coordinator", path)
+    cmd = h.command("coordinator", "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
+    assert earlier["comparison_hash"] != preview["comparison_hash"] == cmd["comparison_hash"]
+    [change] = [item for group in preview["changes"] for item in group.get("rule_changes", ()) if item["id"] == rule["id"]]
+    [saved], [department] = change["baseline"], change["department"]
+    assert "aim for 10 hours" in saved and ": aim for 7 hours" not in saved
+    assert "aim for 10 hours" in department and ": aim for 7 hours" in department
+    assert change["draft"] == (None if paused else [saved])
+    state = refresh_state(h, draft)
+    assert apply_preview(h, draft, earlier, status=409, decisions={"rules": choice})["error"]["code"] == "STALE_BASELINE"
+    assert refresh_state(h, draft) == state
+
+    result = apply_preview(h, draft, preview, decisions={"rules": choice})
+    revision = restored["revision"] if choice == "use_department" else rule["revision"]
+    with transaction(h.app.state.engine) as db:
+        frozen = verify(latest(db, draft["id"]))
+        [stored] = [row for row in frozen["policies"] if row["id"] == rule["id"]]
+        [fact] = [row for row in frozen["scheduling_facts"] if row["id"] == target["id"]]
+        assert stored["revision"] == revision and fact["data"]["goal_ref"]["revision"] == restored["revision"]
+        assert fact["data"]["line"]["numbers"]["target"]["value"] == 7
+        with pytest.raises(ValueError, match="source revision is stale"):
+            bound_policies([rule], {"scheduling_facts": [fact]})
+    effective = [row for row in h.snapshot(result["workspace"])["policies"] if row["id"] == rule["id"]]
+    if paused:
+        assert not effective
+    else:
+        [goal] = effective
+        expected = {person: 7} if choice == "use_department" else {}
+        assert goal["revision"] == revision and (goal["definition"]["rule"].get("person_amounts") or {}) == expected
+    workspace, rows, events = refresh_state(h, draft)
+    assert workspace["rule_adjustments"] == state[0]["rule_adjustments"] and rows[:-1] == state[1]
+    assert rows[-1][1] == result["snapshot_hash"]
+    assert events[-1].detail["baseline_refresh"]["comparison_hash"] == preview["comparison_hash"]
+    assert h.get("coordinator", path)["baseline"]["id"] == result["baseline"]["id"]
+    if choice == "keep_draft":
+        kept = result["workspace"]
+        proposal = h.command("coordinator", "policy.create", {
+            "name": "Synthetic unrelated restriction", "owner": "Rule reviewer", "source": "Synthetic feasibility fixture",
+            "starts_on": "2020-01-01", "definition": {"rule": {"kind": "restriction"}, "severity": "mandatory",
+                "scope": {"person_ids": [h.seed["people"][1]]}},
+        })["record"]
+        job_request = {"workspace_id": draft["id"], "kind": "feasibility"}
+        job = h.command("approver", "job.create", {**job_request,
+            "rule_changes": [{"policy_id": proposal["id"], "expected_revision": proposal["revision"]}]},
+            revision=kept["revision"])["job"]
+        with transaction(h.app.state.engine) as db:
+            proposed = db.get(m.Job, job["id"]).input_snapshot["proposed"]
+            assert proposal["id"] in {row["id"] for row in proposed["policies"]}
+            [goal] = [row for row in proposed["policies"] if row["id"] == rule["id"]]
+            assert goal["revision"] == rule["revision"] and not goal["definition"]["rule"].get("person_amounts")
+        assert process_one(h.app.state.engine)
+        receipt = h.get("approver", "/api/jobs/" + job["id"])["job"]
+        assert receipt["status"] == "succeeded" and receipt["result"]["bindings"][0]["policy_id"] == proposal["id"]
+        refused = h.command("approver", "job.create", {**job_request,
+            "fact_changes": [{"fact_id": target["id"], "expected_revision": target["revision"]}]},
+            revision=kept["revision"], status=422)["error"]
+        assert refused["code"] == "VALUE_INVALID" and "source revision is stale" in refused["message"]
+
+
+@pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 def test_native_personal_target_protects_converted_goal_destination_chain(h):
     from tests.test_rule_catalogue_v2_api import proposed
 
@@ -380,6 +502,7 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
     assert h.command("approver", "policy.activate", {"reason": "A linked target still pins this source"},
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     decide(h, target, "retire")
+    older = h.workspace("Converted goal before replacement")
     changed = h.command("approver", "policy.activate", {"reason": "The personal amount ended before the source change"},
         changed["id"], changed["revision"])["record"]
     assert h.command("coordinator", "person.workload.propose", payload, status=409)["error"]["code"] == "STALE_GOAL"
@@ -387,6 +510,12 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
     current_source = next(p for p in h.snapshot(w)["policies"] if p["id"] == goal["id"])
     payload["goal_ref"]["revision"] = current_source["revision"]
     target = decide(h, h.command("coordinator", "person.workload.propose", payload)["fact"])["fact"]
+    preview = h.get("coordinator", f"/api/workspaces/{older['id']}/baseline/refresh-preview")
+    [change] = [item for row in preview["changes"] for item in row.get("rule_changes", ()) if item["id"] == goal["id"]]
+    assert ": aim for 7 hours" in " ".join(change["department"])
+    assert all(": aim for 7 hours" not in " ".join(change[side]) for side in ("baseline", "draft"))
+    [captured] = [p for p in h.snapshot(older)["policies"] if p["id"] == goal["id"]]
+    assert captured["revision"] < current_source["revision"] and not captured["definition"]["rule"].get("person_amounts")
     for role in ("staff", "coordinator"):
         own = h.get(role, f"/api/people/{target['person_id']}/scheduling-facts")
         resolved = next(p for p in own["effective"] if p["policy_id"] == goal["id"])
@@ -400,6 +529,25 @@ def test_native_personal_target_protects_converted_goal_destination_chain(h):
         changed["id"], changed["revision"], status=409)["error"]["code"] == "GOAL_HAS_PERSONAL_TARGETS"
     assert next(p for p in h.snapshot(w)["policies"] if p["id"] == goal["id"])["definition"]["rule"]["person_amounts"] == {
         target["person_id"]: 7}
+
+
+def test_captured_goals_apply_personal_amounts_only_to_their_exact_source_line():
+    from packages.domain.rule_lines import _native_facts
+
+    policy_id, source_line, destination_line, person = (str(uuid.uuid4()) for _ in range(4))
+    line = {"id": destination_line, "_source_identity": source_line, "numbers": {"target": {"level": "medium"}}}
+    policy = {"id": policy_id, "revision": 2, "definition": {"rule": {"kind": "catalogue", "lines": [line]}}}
+    fact = {"kind": "target", "person_id": person, "data": {
+        "catalogue_id": "fair_share", "goal_ref": {"policy_id": policy_id, "revision": 2, "line_id": destination_line},
+        "line": {"numbers": {"target": {"value": 7, "level": "medium"}}}}}
+    assert _native_facts([policy], [fact], match_goal_sources=True) == [policy]
+    with pytest.raises(ValueError, match="one exact source line"):
+        _native_facts([policy], [fact], match_goal_sources=False)
+    fact["data"]["goal_ref"]["line_id"] = source_line
+    [bound] = _native_facts([policy], [fact], match_goal_sources=True)
+    [resolved] = bound["definition"]["rule"]["lines"]
+    assert resolved["settings"]["balance_goal"]["person_amounts"] == {person: 7}
+    assert "settings" not in line
 
 
 def test_one_personal_amount_per_exact_goal_can_be_replaced_or_ended(h):

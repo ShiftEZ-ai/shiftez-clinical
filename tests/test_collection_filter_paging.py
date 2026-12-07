@@ -156,7 +156,7 @@ def test_participant_conditions_keep_row_facets_in_the_same_tree(h, collection):
     else:
         row = h.configure('recurring_series', {'name': 'Synthetic participants', 'starts_on': '2020-01-01',
             'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
-            'definition': {'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
+            'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'days': [{'weekday': 0, 'start_time': '08:00', 'end_time': '12:00'}],
                            'service_ids': [h.seed['services'][0]], 'default_person_ids': [person]}})['record']
     selection = {'collection': collection, 'where': {'as_of': '2026-10-04', 'filters': {'id': [row['id']]},
         'conditions': {'conditions': [{'field': 'person_ids', 'values': [person]},

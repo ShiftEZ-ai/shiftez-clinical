@@ -336,7 +336,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   const count=el('span',{class:'muted'});
   const openRow=(r:FeedbackRow,position?:PanelPosition)=>reportPanel(r,{triage:o.triage,github:o.github,mine:o.mine,position,update,redraw});
   function redraw(){
-    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,
+    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
       searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows=next.rows;redraw();}},e=>{reportError(e);return false;});},
       defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
       views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,

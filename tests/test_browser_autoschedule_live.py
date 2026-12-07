@@ -57,7 +57,7 @@ def rota(h, sessions, name='Live auto-schedule'):
     type and the seed's service index)."""
     w = h.workspace(name)
     for day, hour, people, *extra in sessions:
-        w = h.shift(w, f'2026-10-{day:02d}T{hour:02d}:00:00+03:00', f'2026-10-{day:02d}T{hour + 4:02d}:00:00+03:00', people=people,
+        w = h.shift(w, f'2026-10-{day:02d}T{hour:02d}:00:00+02:00', f'2026-10-{day:02d}T{hour + 4:02d}:00:00+02:00', people=people,
                     typ=extra[0] if extra else None, service=extra[1] if len(extra) > 1 else 0)['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Routine rota check'}, w['id'], w['revision'])['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])

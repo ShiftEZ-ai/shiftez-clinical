@@ -308,7 +308,9 @@ _COMMAND_KIND = re.compile(r"[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,3}")
 
 
 def _dispatcher_registry():
-    source = textwrap.dedent(inspect.getsource(commands.dispatch))
+    # Preview commands may return from the read transaction before write dispatch.
+    source = "\n".join(textwrap.dedent(inspect.getsource(entry))
+                       for entry in (commands.dispatch, commands.execute))
     tree = ast.parse(source)
     literals = {
         node.value for node in ast.walk(tree)
@@ -526,6 +528,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'programme_membership.restore': s.PERMISSIONS['catalogue.programmes'],
              'rotation.restore': s.PERMISSIONS['rotation.remove'],
              'workspace.context': ('coordinator',),
+             'generation.sequence.start': ('coordinator',),
              'identity.link_person': ('admin',),
              'agent_grant.revoke': tuple(s.ROLE_NAMES)}
     expected = HEAD_ROLES | added

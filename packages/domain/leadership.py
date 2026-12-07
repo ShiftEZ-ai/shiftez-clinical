@@ -2,7 +2,7 @@
 from datetime import date
 import json
 
-from .conditions import active_rules, change_points, scope_matches_throughout, scope_segments
+from .conditions import active_rules, change_points, safety_scope_inputs, scope_matches_throughout, scope_segments
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -390,11 +390,12 @@ def _candidate_groups(data, shift, requirement, candidates, a, b):
         definition = effective_type_definition(data, shift)
         candidates = [pid for pid in candidates if all(
             coverage_eligible(data, shift, definition, pid, lo, hi) for lo, hi in windows)]
+    scope_data = safety_scope_inputs(data, requirement)
     scopes = [{'conditions': conditions} for conditions in order]
     groups = [set() for _ in scopes]
     for pid in candidates:
         index = first_tier(scopes, lambda scope: all(
-            scope_matches_throughout(data, scope, pid, shift, lo, hi) for lo, hi in windows))
+            scope_matches_throughout(scope_data, scope, pid, shift, lo, hi) for lo, hi in windows))
         if index >= 0:
             groups[index].add(pid)
     return groups
@@ -453,6 +454,27 @@ def outside_selected_group(data, shift, *, boundary_inputs):
     """Eligible people whose lead flag would violate an ordered line on at least one interval."""
     return {pid for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs)
             for pid in pool - first_eligible_group(groups)}
+
+
+def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
+    """Map each possible lead to the higher-group attendees who must be absent.
+
+    The duty includes every potential attendee, including people whose lead flag
+    cannot be edited. A candidate outside an ordered line's groups is omitted.
+    """
+    blockers = dict.fromkeys(candidates, frozenset())
+    if not blockers:
+        return blockers
+    for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs):
+        higher = frozenset()
+        for group in groups:
+            if higher:
+                for pid in group.intersection(blockers):
+                    blockers[pid] |= higher
+            higher |= group
+        for pid in pool - higher:
+            blockers.pop(pid, None)
+    return blockers
 
 
 def proposed_order_failures(data, shift, *, boundary_inputs=None):
