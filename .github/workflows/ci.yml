@@ -498,8 +498,8 @@ jobs:
       && needs.checks.outputs.unit_count != '0'
     strategy:
       fail-fast: false
-      # Keep the Unit matrix to twelve concurrent jobs per pull request.
-      max-parallel: ${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}
+      # Limit Unit fan-out on pull requests and allow wider full-suite runs.
+      max-parallel: ${{ github.event_name == 'pull_request' && 12 || 36 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.unit_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}
@@ -564,7 +564,8 @@ jobs:
       && needs.checks.outputs.browser_count != '0'
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}
+      # Limit Browser fan-out on pull requests and allow wider full-suite runs.
+      max-parallel: ${{ github.event_name == 'pull_request' && 3 || 56 }}
       matrix:
         shard: ${{ fromJSON(needs.checks.outputs.browser_matrix) }}
         replica: ${{ fromJSON(needs.checks.outputs.replicas) }}

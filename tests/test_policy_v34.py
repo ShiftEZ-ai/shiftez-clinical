@@ -183,9 +183,14 @@ class ImporterV34Tests(unittest.TestCase):
             self.assertFalse(policy.removal_only(json.dumps(old).encode(),json.dumps(changed).encode()))
 
     def test_nightly_requires_19_free_jobs(self):
-        for running, admitted in ((0, True), (461, True), (462, False), (480, False)):
+        for running, admitted in ((0, True), (93, True), (94, False), (180, False)):
             with self.subTest(running=running):
                 self.assertEqual(nightly_budget.can_start(running), admitted)
+
+    def test_nightly_reserve_matches_the_single_wave_tier3_fan_out(self):
+        settings = json.loads((Path(__file__).resolve().parents[1] / 'ci/bootstrap-settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(nightly_budget.JOB_LIMIT, 180)
+        self.assertEqual(nightly_budget.NIGHTLY_JOBS, 1 + settings['unit_shards'] + settings['browser_shards'])
 
     def test_nightly_reads_running_jobs_concurrently_against_one_deadline(self):
         parallel = Barrier(2, timeout=5)
@@ -233,7 +238,7 @@ class ImporterV34Tests(unittest.TestCase):
 
     def test_nightly_admission_records_a_reason_for_capacity_and_read_failures(self):
         for options, reason in (
-            ({"return_value": 462}, "Nightly skipped: 462 running jobs, 19 free slots required."),
+            ({"return_value": 94}, "Nightly skipped: 94 running jobs, 87 free slots required."),
             ({"side_effect": OSError}, "Nightly capacity check failed: could not read the current job budget."),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.folder) as directory:
@@ -536,7 +541,7 @@ class ImporterV34Tests(unittest.TestCase):
                 if declared_scope:
                     needs['checks'].setdefault('outputs', {}).update(
                         quota_scope=declared_scope, trusted_sha=trusted[0] if trusted else pr_base)
-                budget_reason = 'Nightly skipped: 462 running jobs, 19 free slots required. Census read took 4.0 seconds.'
+                budget_reason = 'Nightly skipped: 94 running jobs, 87 free slots required. Census read took 4.0 seconds.'
                 budget_outputs = {} if admitted is None else {'admitted': admitted, 'reason': budget_reason}
                 all_needs = dict(needs, **{
                     'nightly-budget': {'result': budget, 'outputs': budget_outputs}, 'pr-unit': {'result': 'skipped'},
@@ -669,8 +674,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertIn('["head"] == os.environ["CANDIDATE_SHA"]', match['run'])
                 runner_jobs.remove('browser-coverage')
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard]['strategy'].get('max-parallel'), limit)
@@ -716,8 +721,11 @@ class ImporterV34Tests(unittest.TestCase):
         self.assertCountEqual(source_runs, [47639235922, 47639237584])
 
         config = durations.with_name('bootstrap-settings.json')
-        groups = json.loads(config.read_text(encoding='utf-8'))['merge_group_shards']
-        self.assertEqual(groups, {'unit_shards': 25, 'browser_shards': 28})
+        settings = json.loads(config.read_text(encoding='utf-8'))
+        shards = {'unit_shards': 34, 'browser_shards': 52}
+        self.assertEqual(settings['merge_group_shards'], shards)
+        self.assertEqual({key: settings[key] for key in shards}, shards)
+        self.assertEqual((settings['unit_workers'], settings['browser_workers']), (4, 3))
 
         # Only the external packet copy has these sibling YAMLs; public layout resolves workflows from root.
         root=HELPERS if (HELPERS/'ci.yml').is_file() else HELPERS.parent/'workflows'
@@ -772,8 +780,8 @@ class ImporterV34Tests(unittest.TestCase):
                 self.assertEqual(jobs['unit']['with']['pr_unit_only'],
                                  "${{ needs.checks.outputs.pr_unit_only == 'true' }}")
                 limits = {
-                    'unit': "${{ github.event_name == 'pull_request' && 12 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 8 || 10 }}",
-                    'browser': "${{ github.event_name == 'pull_request' && 3 || github.event_name == 'merge_group' && 32 || github.event_name == 'schedule' && 10 || 8 }}",
+                    'unit': "${{ github.event_name == 'pull_request' && 12 || 36 }}",
+                    'browser': "${{ github.event_name == 'pull_request' && 3 || 56 }}",
                 }
                 for shard, limit in limits.items():
                     self.assertEqual(jobs[shard].get('uses'), './.github/workflows/ci-tests.yml')
