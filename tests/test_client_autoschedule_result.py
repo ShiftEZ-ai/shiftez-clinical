@@ -407,7 +407,7 @@ def stages(client_modules, result):
     return run(client_modules, "const r=m.solverReceipt(a),ol=r.querySelector('.stage-receipt');"
                "console.log(JSON.stringify({status:r.querySelector('.badge').className,text:r.textContent,"
                "rows:ol&&ol.children.map(li=>{const [n,name,b]=li.children;"
-               "return [n.textContent,n.getAttribute('aria-hidden'),name._t,name.children[0]?.textContent??'',b.className,b.textContent];})}));",
+               "return [n.textContent,n.getAttribute('aria-hidden'),name._t,name.children[0]?.textContent??'',b?.className??'',b?.textContent??''];})}));",
                {'kind': 'generation', 'result': result})
 
 
@@ -434,7 +434,7 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
         ['4', 'true', 'Requested work', STOP['time_limit'], *better],
         ['5', 'true', 'Schedule score, largest losses', '', *better],  # OPTIMAL in a shortlist is no proof: no clause
         ['6', 'true', 'Schedule score', STOP['operator_stop'], *better],  # the last stage searched takes the run's stop
-        ['7', 'true', 'later stage', '', *better],  # not run: nothing is guessed
+        ['7', 'true', 'later stage', '', '', ''],  # not run: no clause and no proof claimed (issue 2469)
     ]
     assert 'worker' not in got['text'].lower() and '8' not in got['text']
     assert got['text'].startswith('Solver status: FEASIBLE · Stop reason: ')
@@ -457,6 +457,30 @@ def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeou
     assert got['rows'][0][3] == stage_words
     assert run(client_modules, 'console.log(JSON.stringify(m.fairShareStopWords(a.fair_share_search.stop_reason)));',
                result) == fair_words
+
+
+@pytest.mark.parametrize(('status', 'proven', 'words'), [
+    ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
+    ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])
+def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, status, proven, words):
+    got = stages(client_modules, {'status': 'candidate_with_gaps', 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps'},
+                                  'objectives': [row('weighted', status, proven=proven)]})
+    assert got['rows'][0][4:] == words
+    assert ('A better one may exist' in got['text']) is (status == 'FEASIBLE')
+
+
+@pytest.mark.parametrize(('result', 'status'), [
+    ({'status': 'requirements_conflict', 'search_stop': {'reason': 'conflict'}}, 'INFEASIBLE'),
+    ({'status': 'needs_more_time', 'search_stop': {'reason': 'time_limit'}}, 'UNKNOWN')])
+def test_a_run_that_placed_nothing_lists_no_stage_and_no_score_row(client_modules, result, status):
+    # Issue 2469: the stages after an unproven cover were not run and measured no schedule (value None).
+    got = stages(client_modules, {**result, 'solver_status': status, 'change_count': 0,
+                                  'generation_outcome': {'status': status, 'candidate': 'none', 'optimality_proven': False},
+                                  'objectives': [{**row('desired_coverage', 'NOT_RUN'), 'value': None},
+                                                 {**row('weighted', 'NOT_RUN'), 'value': None}]})
+    assert got['text'].startswith(f'Solver status: {status}') and 'no score: nothing placed' in got['text']
+    assert got['rows'] is None
+    assert 'Schedule score' not in got['text'] and 'better one may exist' not in got['text'].lower()
 
 
 @pytest.mark.parametrize(('status', 'tone'), [('OPTIMAL', 'ok'), ('FEASIBLE', 'warn'), ('INFEASIBLE', 'err'), ('UNKNOWN', 'neutral')])

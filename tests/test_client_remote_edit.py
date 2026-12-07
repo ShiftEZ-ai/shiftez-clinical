@@ -18,13 +18,13 @@ def run(client_modules, held, change):
 
 def held(revision=4, partial=False):
     return {'workspace': {'id': 'w', 'revision': revision, 'validation': {'findings': [], 'coverage': []}},
-            'shifts': [{'id': 's1', 'start': '2026-10-04T08:00:00+03:00', 'participants': [{'id': 'a1', 'person_id': 'p1'}]}],
+            'shifts': [{'id': 's1', 'start': '2026-10-04T08:00:00+02:00', 'participants': [{'id': 'a1', 'person_id': 'p1'}]}],
             **({'partial': True} if partial else {})}
 
 
 def change(base=4, findings=True, coverage=True):
     delta = {'base_revision': base, 'revision': 5, 'current_fingerprint': 'f',
-             'shifts': [{'id': 's1', 'start': '2026-10-04T08:00:00+03:00',
+             'shifts': [{'id': 's1', 'start': '2026-10-04T08:00:00+02:00',
                          'participants': [{'id': 'a1', 'person_id': 'p1'}, {'id': 'a2', 'person_id': 'p2'}]}],
              **({'findings': {'shift_ids': ['s1'], 'items': []}} if findings else {}),
              **({'coverage': {'shift_ids': ['s1'], 'items': []}} if coverage else {})}

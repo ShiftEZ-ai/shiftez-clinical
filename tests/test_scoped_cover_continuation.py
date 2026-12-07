@@ -15,8 +15,8 @@ def scoped_cover(h, *, minimum=1, ceiling='duty'):
     if ceiling == 'policy':
         h.policy({'kind': 'maximum_participants', 'maximum': 1})
     workspace = h.shift(h.workspace(), typ=typ, people=[])['workspace']
-    workspace = h.shift(workspace, typ=typ, people=[], start='2026-10-10T08:00:00+03:00',
-                        end='2026-10-10T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, typ=typ, people=[], start='2026-10-10T08:00:00+02:00',
+                        end='2026-10-10T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     data['people'] = {pid: data['people'][pid] for pid in h.seed['people'][:2]}
     kept, selected = sorted(data['shifts'], key=lambda shift: shift['start'])

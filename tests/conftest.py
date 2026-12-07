@@ -17,10 +17,10 @@ os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe);
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).
 from packages.domain.time import pin_clock
-TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T06:00:00+00:00")
+TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T07:00:00+00:00")
 pin_clock(TEST_NOW)
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from apps.api.services.planning import MANUAL_PLACEMENT_BLOCKERS
@@ -76,6 +76,19 @@ def client_modules(tmp_path_factory):
     return prepare(tmp_path_factory.mktemp('compiled-client'), root)
 
 
+TEST_ZONE = "Etc/GMT-2"
+
+
+def seed_demo(db, passwords):
+    # Apply the fixture zone before the demo seed derives calendars from it.
+    def pin_organisation_zone(session, _context, _instances):
+        organisation, = (row for row in session.new if isinstance(row, m.Organisation))
+        organisation.timezone = TEST_ZONE
+
+    event.listen(db, "before_flush", pin_organisation_zone, once=True)
+    return demo_data(db, passwords)
+
+
 @pytest.fixture(scope="session")
 def database_template(tmp_path_factory):
     path = tmp_path_factory.mktemp("template") / "base.db"
@@ -83,7 +96,7 @@ def database_template(tmp_path_factory):
     migrate(url)
     engine = make_engine(url)
     with transaction(engine, write=True) as db:
-        seed = demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
     engine.dispose()
     return path, seed
 
@@ -192,7 +205,7 @@ class Harness:
     def detail(self, workspace):
         return self.get("coordinator", "/api/workspaces/" + (workspace if isinstance(workspace,str) else workspace["id"]))
 
-    def shift(self, w, start="2026-10-04T08:00:00+03:00", end="2026-10-04T12:00:00+03:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
+    def shift(self, w, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00+02:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
         """Strict shift.create unless seed_restricted opts into retaining a person a manual reason cannot place:
         restriction, non-admissible unavailability or away rotation.
 
@@ -230,9 +243,10 @@ class Harness:
         preview = self.command(role, "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
         applied = self.command(role, "workspace.baseline.refresh.apply", {
             "expected_baseline_hash": preview["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": preview["comparison_hash"],
             "decisions": {source: "use_department" for source in preview["conflicts"]},
             "reason": "Refresh the draft baseline for reviewed fixture inputs",
-        }, draft["id"], draft["revision"])
+        }, draft["id"], preview["revision"])
         return applied["workspace"]
 
     def publish(self, w):
@@ -405,10 +419,12 @@ def golden_case(tmp_path_factory, database_template):
                 **department_settings(harness), 'generation_defaults': compiled['generation_options']},
                 me['department']['id'], me['organisation']['revision'])
             draft = harness.detail(compiled['workspace'])['workspace']
+            if 'captured_opening' in spec['expect']:
+                spec = {**spec, '_before_refresh': harness.snapshot(draft)}
             if spec['inputs'].get('refresh_baseline', True):
                 draft = harness.refresh_draft_baseline(draft)
             data = harness.snapshot(draft)
-            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
+            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication', 'proposal_review'}:
                 # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
             return check(data, compiled['ids'], spec)
@@ -650,7 +666,7 @@ def postgres_template(postgres_worker_url):
         migrate(scoped_url)
         engine=make_engine(scoped_url)
         try:
-            with transaction(engine,write=True) as db:seed=demo_data(db,{role:TEST_PASSWORD for role in ROLES})
+            with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
         finally:
             engine.dispose()
         yield scoped_url,seed

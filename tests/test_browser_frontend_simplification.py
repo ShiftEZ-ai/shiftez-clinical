@@ -29,7 +29,7 @@ pytestmark = pytest.mark.browser
 @pytest.mark.parametrize('view,scheme', FOUR)
 def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(browser, live_server, h, view, scheme):
     w = paired(h, two_duties(h, 'Configured clocks'))
-    w = h.shift(w, '2026-10-04T06:13:00+03:00', '2026-10-04T07:42:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-04T06:13:00+02:00', '2026-10-04T07:42:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view, color_scheme=scheme)
     bar = page.locator('.planner-toolbar')
     try:

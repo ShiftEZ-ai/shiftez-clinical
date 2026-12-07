@@ -19,7 +19,7 @@ ADDED_DAY = {'weekday': 0, 'start_time': '09:00', 'end_time': '14:00'}
 
 
 def local(day, time):
-    return f'{day}T{time}:00+03:00'
+    return f'{day}T{time}:00+02:00'
 
 
 def rota(h, day, start, end, people):

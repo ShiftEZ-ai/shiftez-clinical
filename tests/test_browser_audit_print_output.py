@@ -220,7 +220,7 @@ def test_staff_paired_publication_does_not_offer_another_person_export_or_print_
     typ = h.configure('assignment_types', {'name': 'Paired export scope', 'starts_on': '2020-01-01', 'definition': {'supervision': {
         'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
         'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     publication = h.publish(h.shift(h.workspace(), typ=typ['id'], people=[
         {'person_id': mine, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end, 'participation': 'supervisor', 'team_lead': True}])['workspace'])['publication_id']
@@ -273,7 +273,7 @@ def test_selected_published_print_sheet_retains_long_labels_and_hides_controls(b
     # One included duty; independently excluded by person, clinic and the selected week.
     w = h.workspace('Selected print acceptance', start='2026-10-04', end='2026-10-14')
     for day, who, service in [(4, person, 0), (5, other_person, 0), (6, person, 1), (12, person, 0)]:
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
                     people=[who], service=service)['workspace']
     publication = h.publish(w)['publication_id']
     issued = h.get('coordinator', '/api/publications/' + publication)
@@ -300,7 +300,7 @@ def test_selected_published_print_sheet_retains_long_labels_and_hides_controls(b
                          'person_id': [person], 'service_ids': [h.seed['services'][0]]}
         expect(printed.get_by_role('heading', name=labels['person'], exact=True)).to_be_visible()
         expect(printed.locator('body')).to_contain_text('4 Oct 2026 – 10 Oct 2026')
-        expect(printed.locator('body')).to_contain_text('times in Asia/Riyadh')
+        expect(printed.locator('body')).to_contain_text('times in Etc/GMT-2')
         expect(printed.locator('tbody tr')).to_have_count(1)
         row = printed.locator('tbody tr')
         expect(row.get_by_role('cell', name=labels['duty'], exact=True)).to_be_visible()

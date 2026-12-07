@@ -69,7 +69,7 @@ def test_reconcile_previews_only_later_occurrences_and_keeps_duty_ids(browser, l
     rota = h.workspace("Recurring duty draft")
     name = "Two-day recurring duty"
     definition = {
-        "anchor": rota["starts_on"],
+        "timezone": "Etc/GMT-2", "anchor": rota["starts_on"],
         "days": [{"weekday": day, "start_time": "08:00", "end_time": "12:00"} for day in (0, 1)],
         "service_ids": [h.seed["services"][0]],
     }
@@ -130,13 +130,13 @@ def test_reconcile_previews_only_later_occurrences_and_keeps_duty_ids(browser, l
 def test_segmented_presence_survives_preview_and_explicit_draft_save(browser, live_server, h):
     rota = h.workspace("Segmented duty draft")
     staff = h.seed["people"][0]
-    start = "2026-10-04T08:00:00+03:00"
-    end = "2026-10-04T12:00:00+03:00"
+    start = "2026-10-04T08:00:00+02:00"
+    end = "2026-10-04T12:00:00+02:00"
     participant = {
         "person_id": staff, "start": start, "end": end,
         "segments": [
-            {"start": start, "end": "2026-10-04T09:30:00+03:00"},
-            {"start": "2026-10-04T10:15:00+03:00", "end": end},
+            {"start": start, "end": "2026-10-04T09:30:00+02:00"},
+            {"start": "2026-10-04T10:15:00+02:00", "end": end},
         ],
     }
     rota = h.shift(rota, people=[participant], start=start, end=end)["workspace"]
@@ -340,7 +340,7 @@ def test_decide_staff_request_and_read_persisted_decision(browser, live_server, 
 def test_find_unassigned_duty_while_staffed_duty_is_filtered_out(browser, live_server, h):
     rota = h.shift(h.workspace("Open duty draft"), people=[])["workspace"]
     vacant, = h.detail(rota)["shifts"]
-    rota = h.shift(rota, start="2026-10-04T13:00:00+03:00", end="2026-10-04T17:00:00+03:00")["workspace"]
+    rota = h.shift(rota, start="2026-10-04T13:00:00+02:00", end="2026-10-04T17:00:00+02:00")["workspace"]
     staffed = next(duty for duty in h.detail(rota)["shifts"] if duty["participants"])
 
     context, page = sign_in(browser, live_server, "coordinator")

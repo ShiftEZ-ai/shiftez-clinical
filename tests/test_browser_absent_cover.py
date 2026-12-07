@@ -21,7 +21,7 @@ def test_the_only_assignee_on_leave_leaves_the_day_short(browser, live_server, h
                if r['shift_id'] == shift['id'])
     assert need >= 1  # the session needs its one assignee: before the leave its day reads filled
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

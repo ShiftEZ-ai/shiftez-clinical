@@ -1,5 +1,5 @@
 """Schedule shows every assignee on a staff member's own duty. Publication and calendar retain their pair scope."""
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def paired_rota(h):
