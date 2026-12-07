@@ -3,6 +3,7 @@ snapshot and asks the one evaluator (active_rules and the validator's scope test
 Work is shared: sessions are grouped by what a scope can see of them, and each person-side scope is read once per person."""
 
 import json
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -983,6 +984,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     scope_people, session_cache, path_cache, count_cache, goal_cache, out = {}, {}, {}, {}, {}, {}
     clinic_grants = {department_id: _clinic_grants(view, department_id) for department_id in {copy['department_id'] for copy in counted}}
     comparison_groups, area_cache = None, {}
+
+    def copy_span(copy):
+        first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
+        last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
+        return first, last
+    segment_cuts, segment_people = {}, {}
+    if not loaded:
+        for copy in counted:
+            if within_dates(copy, a, b, zone):
+                segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
+                                        set()).update(copy_span(copy))
+        segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
     for copy in counted:
         if not within_dates(copy, a, b, zone):
             continue
@@ -1002,31 +1015,48 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         if key not in scope_people:
             listed = _listed(scope)
             clinic_people, _ = _skill_context(view, scope, copies, clinic_grants[copy['department_id']])
-            found = {}
-            first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-            last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
-            for pid in candidates:
-                if workspace_members is not None and pid not in workspace_members:
-                    continue
-                end = min(last, active_ends[pid])
-                if first >= end:
-                    continue
-                if pid not in dates:
-                    dates[pid] = change_points(view, pid, a, active_ends[pid])
-                paths = set()
-                cuts = [first, *(point for point in dates[pid] if first < point < end), end]
-                for lo, hi in zip(cuts, cuts[1:]):
-                    if any(within_dates(member, lo, hi, zone) for member in present[pid]):
-                        contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
-                                    if pid in clinic_people else [(lo, hi, None)])
-                        for start, end, duty in contexts:
-                            if scope_matches_throughout(view, scope, pid, duty, start, end):
-                                if display_tree:
-                                    paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
-                                found.setdefault(pid, set()).update(paths)
-            scope_people[key] = found
+
+            def people_between(first, last):
+                found = {}
+                for pid in candidates:
+                    if workspace_members is not None and pid not in workspace_members:
+                        continue
+                    end = min(last, active_ends[pid])
+                    if first >= end:
+                        continue
+                    if pid not in dates:
+                        dates[pid] = change_points(view, pid, a, active_ends[pid])
+                    paths = set()
+                    cuts = [first, *(point for point in dates[pid] if first < point < end), end]
+                    for lo, hi in zip(cuts, cuts[1:]):
+                        if any(within_dates(member, lo, hi, zone) for member in present[pid]):
+                            contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
+                                        if pid in clinic_people else [(lo, hi, None)])
+                            for start, end, duty in contexts:
+                                if scope_matches_throughout(view, scope, pid, duty, start, end):
+                                    if display_tree:
+                                        paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
+                                    found.setdefault(pid, set()).update(paths)
+                return found
+            first, last = copy_span(copy)
+            if loaded:
+                scope_people[key] = people_between(first, last)
+            else:
+                # Rule editor preview: copies sharing a who on overlapping dates share each span between their date
+                # boundaries. People's own dated facts still split every span at their change points.
+                group = (key[0], copy['department_id'])
+                bounds = segment_cuts[group]
+                memo_key = (group, display_key, json.dumps(display_bucket, sort_keys=True, default=str))
+                found = {}
+                for n in range(bisect_left(bounds, first), bisect_left(bounds, last)):
+                    piece = (memo_key, bounds[n], bounds[n + 1])
+                    if piece not in segment_people:
+                        segment_people[piece] = people_between(bounds[n], bounds[n + 1])
+                    for pid, paths in segment_people[piece].items():
+                        found.setdefault(pid, set()).update(paths)
+                scope_people[key] = found
         row = {'line_id': line.get('id'), 'line': line.get('line'), 'slot': line.get('slot'), 'kind': rule['kind'],
                'bucket': [list(atom) for atom in bucket], 'number': rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
         if source:
