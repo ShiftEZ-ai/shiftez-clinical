@@ -3262,9 +3262,17 @@
           "code": {
             "enum": [
               "LEAD_NOT_QUALIFIED",
-              "LEAD_NOT_ENABLED"
+              "LEAD_NOT_ENABLED",
+              "NOT_ELIGIBLE",
+              "EXTERNAL_ROTATION",
+              "UNAVAILABLE",
+              "RESTRICTION"
             ],
             "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
             "type": "string"
           },
           "sources": {
@@ -3279,6 +3287,7 @@
           "start",
           "end",
           "code",
+          "message",
           "sources"
         ],
         "title": "LeadContextFailure",
@@ -11261,7 +11270,8 @@
               "stop_by",
               "slice_limit",
               "operator_stop",
-              "conflict"
+              "conflict",
+              "failed"
             ],
             "type": "string"
           },

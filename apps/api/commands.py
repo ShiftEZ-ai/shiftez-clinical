@@ -1287,7 +1287,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.
         if not automatic_check and not conditional_cancel_missed and command.kind != "agent_grant.revoke":
-            if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'rule.propose'}
+            if (command.kind in {'account.invite', 'identity.bind', 'role.grant', 'policy.create', 'rule.propose'}
                     or command.kind == 'availability.record' and result['record'].get('self_approved')):
                 target_id = result['record']['id']
             elif command.kind == 'date_set.copy_next_year' or command.kind.startswith(('planning_group.', 'planning.settings')):

@@ -7973,7 +7973,8 @@ class LeadContextSegment(InstantInterval):
 
 
 class LeadContextFailure(InstantInterval):
-    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED']
+    code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
+    message: str
     sources: list[LeadSource]
 
 
@@ -8299,7 +8300,7 @@ class JobResult(BaseModel):
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',
-                         'slice_limit', 'operator_stop', 'conflict'] | None = Field(default=None,
+                         'slice_limit', 'operator_stop', 'conflict', 'failed'] | None = Field(default=None,
                          exclude_if=lambda value: value is None)
     search_stop: GenerationSearchStop | None = Field(default=None, exclude_if=lambda value: value is None)
     breaks: list[SolverConflictBreak] = Field(default_factory=list, max_length=10000)

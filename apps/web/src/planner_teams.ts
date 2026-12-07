@@ -1,5 +1,5 @@
 import {request} from './api.js';
-import type {LeadContext,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
+import type {LeadContext,LeadContextFailure,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 
 /** A named association from the checked plan or the recorded assignment; never inferred from rank or leadership. */
 export const supervisedBy=(row:{supervision?:StaffingSupervisionPlan|null;supervisor_person_id?:string|null;[key:string]:unknown},name:(id:string)=>string=()=>'')=>{
@@ -89,6 +89,7 @@ export function leadContext(workspaceId:string,revision:number,input:LeadContext
 export type LeadState={state:'pending'}|{state:'failed';error:Error}|{state:'stale'}|{state:'ready';context:LeadContext};
 /** Whether an answer still describes the draft: one for an older rota revision is stale and enables nothing. */
 export const leadState=(context:LeadContext,revision:number):LeadState=>context.workspace_revision===revision?{state:'ready',context}:{state:'stale'};
+export const leadFailureText=(failures:LeadContextFailure[]):string=>[...new Set(failures.map(f=>f.message))].join(' · ');
 /** A person's lead permission in a ready context: null when they were not asked about. */
 export function canLead(s:LeadState,personId:string):boolean|null{
   if(s.state!=='ready')return null;
