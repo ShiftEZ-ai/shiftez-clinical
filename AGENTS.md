@@ -15,7 +15,7 @@ Each feature supports many deployments/orgs, isolates tenant records, stores rul
 Now: ~150-person department, fast on desktop/phone. Admins manage people, access, requests, rules, announcements and manual/auto rotas. On phones, staff view schedules, duties and colleagues (permitted contacts), send requests/swaps, read announcements and sync calendars.
 
 ## Hard limits
-1. Safety kinds (restriction, minimum rest, next-day combination, supervision, minimum cover, maximum people) are mandatory, never relaxed. Why: unsafe rotas. Instead: reject advisory authoring; one effective-severity function makes stored advisory safety rules mandatory. Only cover targets may be advisory; show weaker status. Report CP-SAT status verbatim (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN); feasible is not optimal and never weakens constraints. `tests/test_mandatory_safety_rules.py`, `tests/test_cp_sat_generation.py`, `tests/test_golden_scenarios.py`, `tests/scenarios/golden/v1/known-gaps.json`.
+1. Safety kinds in `ALWAYS_MANDATORY_KINDS`, including duty-run rest and consecutive duty caps, are mandatory, never relaxed. Why: unsafe rotas. Instead: reject advisory authoring; one effective-severity function makes stored advisory safety rules mandatory. Only cover targets may be advisory; show weaker status. Report CP-SAT status verbatim (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN); feasible is not optimal and never weakens constraints. `tests/test_mandatory_safety_rules.py`, `tests/test_mandatory_duty_runs.py`, `tests/test_cp_sat_generation.py`, `tests/test_golden_scenarios.py`, `tests/scenarios/golden/v1/known-gaps.json`.
 2. Isolate organisation records. Why: privacy. Instead: follow `packages/contracts/tenancy.py`. `tests/test_organisation_isolation.py`.
 3. Never edit, rename or delete landed migrations or erase production data on release. Why: durability. Instead: a new migration. Real-data deletes/rewrites need separate explicit owner approval. `migrations/safety.py`, `.github/scripts/working_policy.py`, `tests/test_data_safety.py`.
 4. No private facts or derivatives (digests, prefixes, re-encodings) in public repo/GitHub: personal names, institutions, departments, hosts, addresses, ports, providers, host-shaped names, internal paths, private repo names, secrets, real data. No README, product descriptions, screenshots, roadmaps, user guides, marketing or deployment details. Only synthetic test-failure captures in CI for ≤7 days, never scheduled or route captures. Why: public writes are permanent. Instead: people by role (samples: role labels, names already in tests), synthetic data only, private facts in private brief. `scripts/privacy_check.py`, `tests/test_readme_empty.py`.
@@ -31,7 +31,7 @@ Now: ~150-person department, fast on desktop/phone. Admins manage people, access
 - `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`; never duplicate kinds, fields, limits or `ROLE_NAMES` in frontend. Brand strings only in `BRANDING_DEFAULTS`.
 
 ## Must-follow rules
-- Lanes watch PRs, act on red within 1 h, clear before new PRs, close on Done issues.
+- Use budgeted PR watches only for actionable results (fix, revert, critical verdict); use App readback and armed auto-merge otherwise. Act on red within 1 h, clear before new PRs, close on Done issues.
 - PRs, commits, tests, findings: DELIVERY.md § Branching and merging, § Test policy. UI: DESIGN.md (CSP: no inline styles).
 - Block on stopped core jobs, lost/exposed data or broken safety rules only. Record the rest. Parallelise independent work with file owners.
 - Follow checkout rules; ask only on scope conflicts; cite official docs; challenge rules for user, developer and agent experience.
@@ -50,12 +50,8 @@ Now: ~150-person department, fast on desktop/phone. Admins manage people, access
 - Master Lead: safety, approvals, exceptions, this file. Design Lead: DESIGN.md principles/mockups. Delivery Lead: release/data safety.
 
 ## Critical changes (hard limit 5)
-- Data loss: `migrations/`, delete/rewrite commands, retention, audit/history tables (`packages/contracts/audit.py`, `apps/api/services/audit_log.py`), backups, restore.
-- Exposure: `apps/api/` sign-in, permissions, encryption, personal-data reads/filters, calendar feeds, notifications; API shapes/queries changing personal-data visibility; personal-data exports/prints/messages; new dependencies/install scripts; publishing; network/access control.
-- Approval separation: `apps/api/services/independence.py`, `apps/api/services/reviews.py`.
-- Clinical safety: `packages/domain/`, `packages/contracts/rule_catalogue.py`, `packages/contracts/schemas.py` (`SAFETY_*`, `safety_rule()`, `PERMISSIONS`).
-- Merge gates: `.github/`, `.githooks/`, `ci/`, `scripts/privacy_check.py`, `tests/quarantine.json`, test and build config, `package.json` scripts, deleting, skipping or weakening a test.
-- Production: `infra/`, `apps/api/settings.py`, production deploys.
+- Path patterns for all six classes (data loss, exposure, approval separation, clinical safety, merge gates, production) live in `ci/review_required_paths.txt`.
+- Non-path semantic triggers also require review: changes to `PERMISSIONS`, `SAFETY_*`, or `safety_rule()`; API shapes/queries changing personal-data visibility; new dependencies or install scripts; deleting, skipping or weakening a test; and production deploys.
 
 ## Data safety
 - DELIVERY.md § Data retention (evidence, personal data, leavers, cleanup) and § Environments.

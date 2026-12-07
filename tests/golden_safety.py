@@ -6,8 +6,8 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain.rule_catalogue_migration import lines_of
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
-from tests.golden_checks import disabled, feasible, place, register_check, shift, solve
-from tests.scheduler_departments import _id
+from tests.golden_checks import disabled, feasible, place, register_check, retime, shift, solve
+from tests.scheduler_departments import _id, apply
 
 
 def resolve(value, ids):
@@ -28,6 +28,8 @@ def witness(data, ids, case):
     trial = deepcopy(data)
     for key, participants in case.get('assignments', {}).items():
         place(trial, ids[key], resolve(participants, ids))
+    for key, start in case.get('starts', {}).items():
+        retime(trial, ids[key], start)
     return trial
 
 
@@ -93,6 +95,52 @@ def check_safety(data, ids, spec):
     matching_errors({**broken, 'policies': historical['policies']}, rid, error)
     matching_errors({**broken, 'policies': with_lines['policies']}, rid,
                     {**error, 'detail': {**error.get('detail', {}), 'line': 0}})
+
+    if prior := safety.get('prior_commitments'):
+        history = {ids[key] for key in prior}
+        data = {**data, 'focus_ids': [sid for sid in data['focus_ids'] if sid not in history]}
+        broken = {**broken, 'focus_ids': data['focus_ids']}
+        matching_errors(broken, rid, error)
+    if continuation := safety.get('boundary_continuation'):
+        trial = witness(data, ids, continuation)
+        sid, pid = ids[continuation['session']], ids[continuation['person']]
+        duty, previous = shift(trial, sid), shift(trial, ids[prior[-1]])
+        for field in ('assignment_type_id', 'type_snapshot', 'type_revision'):
+            duty[field] = previous[field]
+        trial['workspace']['starts_on'] = continuation['starts_on']
+        trial['availability'].append({**continuation['external_work'], 'person_id': pid,
+            'id': _id('golden-external-work', sid, pid), 'kind': 'external_commitment'})
+        policy(trial, ids['bait'])['definition']['scope']['person_ids'] = [ids[continuation['other_person']]]
+        assert evaluate(trial)['valid'], evaluate(trial)
+        candidate = feasible(trial, solve(trial, 11))
+        assert [p['person_id'] for p in shift(candidate, sid)['participants']] == [pid]
+        off = disabled(trial, rid)
+        alternative = feasible(off, solve(off, 11))
+        assert [p['person_id'] for p in shift(alternative, sid)['participants']] == [ids[continuation['other_person']]]
+        historical_error = {'code': error['code'], 'shift_id': None, 'person_id': pid}
+        matching_errors({**alternative, 'policies': trial['policies']}, rid, historical_error)
+
+        preexisting = deepcopy(trial)
+        place(preexisting, sid, [ids[continuation['other_person']]])
+        cap = deepcopy(policy(preexisting, rid))
+        cap['id'] = _id('golden-continuation-cap', rid)
+        cap['definition']['rule'] = {'kind': 'max_consecutive_duty_days', 'maximum': 2,
+                                     'assignment_type_ids': [duty['assignment_type_id']]}
+        preexisting['policies'].append(cap)
+        result = solve(preexisting, 11)
+        assert result['status'] in {'candidate_feasible', 'candidate_with_gaps'}, result
+        candidate = apply(preexisting, result)
+        assert [p['person_id'] for p in shift(candidate, sid)['participants']] == [ids[continuation['other_person']]]
+        matching_errors(candidate, rid, historical_error)
+        assert not safety_errors(candidate, cap['id'])
+    if safety.get('greedy'):
+        from packages.domain.generation import generate
+        result = generate(data, 5, deterministic=True)
+        candidate = apply(data, result)
+        assert evaluate(candidate)['valid'], (result, evaluate(candidate))
+        for session_key, people in safety['required_in_candidate'].items():
+            assert set(resolve(people, ids)) <= {
+                p['person_id'] for p in shift(candidate, ids[session_key])['participants']}
 
     bound = set()
     for seed in expected['seed_robustness']['seeds']:

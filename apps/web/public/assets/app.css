@@ -323,6 +323,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 /* maintenance: a popover taller than its room scrolls between its head and foot, which stay in view (Reset, Save as view). */
 .popover>:is(.popover-head,.vs-name,.vs-back){position:sticky;top:0;z-index:2;background:var(--surface)}
 .popover>:is(.popover-foot,.vs-foot,.dt-pop-foot){position:sticky;bottom:0;z-index:2;background:var(--surface)}
+/* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky popover heads and footers. */
+.popover:has(>:is(.popover-head,.vs-name,.vs-back)){scroll-padding-top:76px}
+.popover:has(>:is(.popover-foot,.vs-foot,.dt-pop-foot,.rc-settings-actions)){scroll-padding-bottom:72px}
 .popover>.vs-foot{box-shadow:0 -1px 0 var(--line)}  /* its line over the scrolled body; the others have a border-top */
 .popover-head strong{font-size:13.5px}
 .popover-head>div{display:flex;flex-direction:column;min-width:0}
@@ -546,7 +549,7 @@ button[aria-busy=true]:disabled{cursor:progress}
 .gap-count{color:var(--warn-text);font-weight:600;font-size:13px}
 
 /* ---------- Tables ---------- */
-.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);scroll-padding-block:56px 8px}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
 .panel .table-scroll{border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}
 th{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--subtle);position:sticky;top:0;z-index:1}
@@ -565,6 +568,12 @@ td small{font-size:12px;color:var(--muted)}
 .field input:disabled,.field select:disabled,.field textarea:disabled{background:var(--sub);color:var(--muted)}
 .field input[readonly]{background:var(--sub);color:var(--muted)}
 .field>label{text-wrap:balance}
+.field-head{display:flex;align-items:center;gap:4px;min-width:0}
+.field-head>:is(label,.field-label,.pick-label){min-width:0;text-wrap:balance}
+.field-head>.icon-button[data-help],.form-section-head>.field-help{width:24px;height:24px;flex:none}
+.field-head>.icon-button[data-help]{margin-block:-4px}
+.help-tail{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.help-tail>.icon-button[data-help]{width:24px;height:24px;margin-left:0;flex:none}
 .field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.multi-field:has([aria-invalid=true]){border-color:var(--err)}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:30px;
@@ -887,7 +896,7 @@ button.health-pill:hover{filter:brightness(.97)}
 
 
 /* ---------- Configuration layout ---------- */
-.config-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:24px;align-items:start}
+.config-layout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:start}
 .config-nav{position:sticky;top:calc(var(--top-h) + var(--pt,24px));flex-direction:column;flex-wrap:nowrap;gap:1px;border:0;margin:0 -2px;padding:2px;max-height:calc(100dvh - var(--top-h) - var(--pt,24px) - var(--pb,40px) - var(--status-footer-height,0px));overflow-y:auto;overscroll-behavior:contain}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
@@ -896,6 +905,7 @@ button.health-pill:hover{filter:brightness(.97)}
 .config-nav .button.active{background:var(--surface);color:var(--accent-text);font-weight:600;box-shadow:var(--sh-sm),0 0 0 1px var(--line);border:0}
 .nav-count-muted{margin-left:auto;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .config-pane{min-width:0}
+@media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}}
 /* Configuration › Scheduling groups: the planning settings sit under the groups list (P2-FE). */
 .planning-settings{margin-top:16px}
 @media(max-width:900px){.config-layout{grid-template-columns:1fr}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:8px}}
@@ -941,10 +951,11 @@ button.health-pill:hover{filter:brightness(.97)}
 .cov-cell{display:grid;place-items:center;width:100%;min-width:64px;height:36px;border:1px solid transparent;border-radius:var(--r-sm);font-family:var(--mono);font-size:12px;font-weight:600}
 .cov-cell.full{background:var(--ok-soft);color:var(--ok-text);border-color:var(--ok-line)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn-line)}
+.cov-cell.over{background:var(--info-soft);color:var(--info-text);border-color:var(--info-line)}
 .cov-cell.none{background:var(--subtle);color:var(--muted)}
 button.cov-cell:hover{filter:brightness(.97)}
 .cov-key{width:14px;height:10px;border-radius:3px;border:1px solid var(--line)}
-.cov-key.full{background:var(--ok-soft);border-color:var(--ok-line)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn-line)}.cov-key.none{background:var(--subtle)}
+.cov-key.full{background:var(--ok-soft);border-color:var(--ok-line)}.cov-key.short{background:var(--warn-soft);border-color:var(--warn-line)}.cov-key.over{background:var(--info-soft);border-color:var(--info-line)}.cov-key.none{background:var(--subtle)}
 /* A must fix in a cell (a broken rule or a double booking): red outline and the shared issue mark (D78), named in the cell's label */
 .cov-cell.issue{border-color:var(--err);box-shadow:inset 0 0 0 1px var(--err);position:relative}
 .cov-cell>.iss-mark{position:absolute;top:2px;right:3px}
@@ -1234,9 +1245,11 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-head>.wk-day{container-type:inline-size}
 @container (width < 132px){.sd-ctx .wk-cov{display:none}}
 .wk-day.short .wk-cov{color:var(--warn-text);font-weight:600}
+.wk-day.over .wk-cov{color:var(--info-text);font-weight:600}
 .wk-bar{display:block;height:3px;border-radius:var(--r-full);background:var(--sub);overflow:hidden}
 .wk-bar>span{display:block;height:3px;background:var(--ok);border-radius:var(--r-full)}
 .wk-bar.short>span{background:var(--warn)}
+.wk-bar.over>span{background:var(--info)}
 .wk-status{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:9px 14px;font-size:13px;font-weight:600;border-bottom:1px solid var(--line)}
 .wk-status .icon{width:16px;height:16px}
 .wk-status.ok{background:var(--ok-soft);color:var(--ok-text)}
@@ -1260,7 +1273,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-count{margin-left:auto;font-size:11px;color:var(--muted);font-family:var(--mono)}
 .wk-sum{display:flex;align-items:center;padding:5px 10px;font-size:11.5px;color:var(--muted)}
 .wk-sum b{font-family:var(--mono);font-weight:600}
-.wk-sum .ok b{color:var(--ok-text)}.wk-sum .short b,.wk-sum .short{color:var(--warn-text)}
+.wk-sum .ok b{color:var(--ok-text)}.wk-sum .short b,.wk-sum .short{color:var(--warn-text)}.wk-sum .over b,.wk-sum .over{color:var(--info-text)}
 .wk-none{color:var(--muted)}
 .wk-rowhead{display:flex;flex-flow:row wrap;align-items:flex-start;justify-content:flex-start;gap:1px 6px;padding:6px 10px 6px 30px;position:sticky;left:0;z-index:2;background:var(--surface);cursor:help;min-width:0}
 .wk-rowhead>span,.wk-rowhead-in>span{font-size:12.5px;font-weight:600;color:var(--duty-ink)}
@@ -1271,14 +1284,17 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-check-hit{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;z-index:1}
 /* Only a cell's first line clears the selection box (and a session marker beside it); the lines below take the cell's
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
-.wk-cell{--wk-clear:0px}
+.wk-cell{--wk-clear:0px;--wk-pending-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
+.wk-cell:has(>.wk-cell-mark>.iss-mark + .wk-pending){--wk-pending-clear:var(--pill-h)}
+.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:calc(var(--wk-clear) + var(--wk-pending-clear))}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
-.wk-cell-mark{position:absolute;top:0;right:0;z-index:1}
+.wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
+.wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending>.icon{width:12px;height:12px}
 .wk-open-row{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
 .wk-open-row>.pchip{flex:1 1 auto;min-width:0}
 .wk-cell:hover .wk-check,.wk-check:focus-visible,.wk-check:checked{opacity:1}
@@ -2211,7 +2227,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .cov-name{display:flex;align-items:center;gap:6px;font-weight:600}
 .cov-sub{display:block;font-family:var(--mono);font-size:11px;color:var(--muted);font-weight:400;margin-top:2px}
 .cov-total{text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink-2)}
-.cov-total .short{color:var(--warn-text)}.cov-total .ok{color:var(--ok)}
+.cov-total .short{color:var(--warn-text)}.cov-total .over{color:var(--info-text)}.cov-total .ok{color:var(--ok)}
 .cov-sum th,.cov-sum td{border-top:2px solid var(--line);background:var(--subtle)}
 .pg-cell .pg-chip{height:auto;min-height:22px;padding:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;width:100%}
 .pg-chip b{font-size:11px}.pg-chip-time{font-family:var(--mono);font-size:10px;font-weight:500}
@@ -2642,6 +2658,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .subscription{display:flex;flex-direction:column;gap:10px}
 /* In a window (Schedule tools, search) the window is the panel and names it. */
 .dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
+.subscription .panel-row>div:first-child{flex:1 1 260px;min-width:0}
+.subscription .panel-row>.grow{display:none}
 .subscription .subscription-apps,.subscription .subscription-link,.subscription .subscription-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
@@ -3135,8 +3153,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-grid .weight-share{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .score-grid .weights-total{grid-column:1/-1;margin:0}
 .score-grid .score-order{grid-column:1/-1;margin:0}  /* SW3-D-13: the order reads on one line, not in the first column */
-.score-grid :is(legend,label) .score-help{width:24px;height:24px;min-width:24px;min-height:24px;vertical-align:middle;margin-left:4px}
-.score-grid label .score-help{margin-block:-4px}  /* a 24 px target that leaves the label row as tall as its neighbours */
+.score-grid :is(legend,label,.field-head) .score-help{width:24px;height:24px;vertical-align:middle;margin-left:4px}
+.score-grid :is(label,.field-head) .score-help{margin-block:-4px}  /* a 24 px target that leaves the label row as tall as its neighbours */
+.score-grid .field-head .score-help,.score-grid .help-tail .score-help{margin-left:0}
 .auto-options .score-grid{grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr));gap:10px 14px;margin:0;padding:12px 0 4px;border-top:1px solid var(--line)}
 .auto-options .score-grid legend{float:left;width:100%;font-size:13px;color:var(--ink);margin:0 0 2px}
 .auto-options .group-help{grid-column:1/-1;margin:0;font-size:12px}
@@ -3766,7 +3785,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:24px;margin-bottom:10px;min-width:0}  /* every card head one height: cards with links line up with cards without */
 .home-head h2{margin:0;font-size:14px;font-weight:600}
 .home-aside{margin-left:auto;font-size:12px;color:var(--muted);white-space:nowrap}
-.home-links{display:inline-flex;gap:14px}.home-links .link-button{min-width:24px;min-height:24px;text-align:center}  /* "All" is a 24 px target (WCAG 2.5.8) */
+.home-links{display:inline-flex;align-items:center;gap:14px}.home-links .link-button{min-width:24px;min-height:24px;text-align:center}  /* "All" is a 24 px target (WCAG 2.5.8) */
 .home-none{margin:0;font-size:13px}
 .home-clear{margin:0;font-size:13px;color:var(--ok-text)}
 .home-needs-list,.home-duty-list,.home-away-list,.home-notice-list,.home-request-list{list-style:none;margin:0;padding:0}
@@ -4217,7 +4236,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
    Its counts are .sg-count (a group head's count is groupToggle's .gt-count). */
 .tl-grid .pg-cell{align-items:stretch;justify-content:center}
 .sg-count{align-items:center!important;font:500 11px var(--mono);color:var(--ink-2);font-variant-numeric:tabular-nums}
-.sg-count.short,.tl-short{color:var(--err-text)}
+.sg-count.short,.tl-short,.pg-hours.short{color:var(--err-text)}
+.sg-count.over,.tl-over,.pg-hours.over{color:var(--info-text)}
 .sg-grid .pg-cell.weekend{background:var(--wkend)}
 .sg-grid .pg-cell.today{background-color:color-mix(in srgb,var(--accent) 5%,transparent)}  /* today: the Week grid's tint, not edge lines */
 .sg-grid.sg-cat{--pg-col:var(--sched-cell,104px)}
@@ -4225,7 +4245,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .sg-cat-head span{font-size:12px;color:var(--ink-2)}
 .sg-grid .sg-sub .wk-toggle{padding-left:22px}
 .sg-grid .sg-sub>*{background:var(--surface)}
-.tl-short{font:500 11px var(--mono)}
+.tl-short,.tl-over{font:500 11px var(--mono)}
 .tl-more{font:600 10px var(--mono);padding:0;text-align:center;min-height:0}
 b.tl-more{color:var(--accent-text)}
 .tl-day{list-style:none;margin:0;padding:8px 14px 12px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;min-width:240px}
@@ -4283,7 +4303,7 @@ b.tl-more{color:var(--accent-text)}
 .rc-number-edit-row{display:flex;align-items:center;gap:6px}
 .rc-number-edit-row input{flex:1;min-width:0}
 .dt-card-compact .dt-card-line{font-size:12.5px;padding:2px 0 0 0}
-.rc-crumb{display:flex;align-items:baseline;gap:12px;margin:0 0 8px}.rc-crumb h2{margin:0;font-size:17px}
+.rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 8px}.rc-crumb h2{margin:0;font-size:17px}
 .rc-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
 .rc-facts .rule-facts{display:flex;flex-wrap:wrap;gap:4px 24px;padding-block:0;margin:-4px 0 12px}
 .rc-facts .rule-facts>div{display:flex;gap:6px;align-items:baseline}
@@ -4467,6 +4487,9 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel .side-head h2:focus{outline:none}
 .dock-panel .side-head h2:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
 .dock-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+/* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky dock tabs, steppers and footers. */
+.dock-body:has(.sheet-tabs,.stepper-head,.step-rail-wrap),.person-panel .dock-body:has(.page-tabs){scroll-padding-top:68px}
+.dock-body:has(.form-footer,.request-actions.request-foot,.bulk-foot,.merge-foot){scroll-padding-bottom:88px}
 .dock-panel .form-grid{grid-template-columns:minmax(0,1fr)}
 .dock-panel .form-footer{position:sticky;bottom:0;background:var(--surface);padding-top:10px;margin-top:4px;border-top:1px solid var(--line);z-index:2}
 @media(min-width:901px) and (max-width:1180px){.shell>.dock-panel{width:var(--panel-w,560px)}.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
@@ -4765,8 +4788,8 @@ span.rc-strength{cursor:default}
 .rc-lp-ok{display:inline-grid;place-items:center;margin-left:6px;vertical-align:-2px;color:var(--ok)}
 .rc-lp-ok .icon{width:16px;height:16px;stroke-width:2.6}
 .rc-lp-kind{display:flex;align-items:center;gap:6px;padding-top:12px}
-.rc-info{display:inline-grid;place-items:center;width:24px;height:24px;padding:0;border:1px solid var(--line-2);border-radius:50%;background:transparent;color:var(--muted);font:600 11px/1 var(--font,inherit);cursor:help}
-.rc-info:hover{color:var(--ink);border-color:var(--muted)}
+.rc-info{width:24px;height:24px;color:var(--muted);cursor:help}
+.rc-info .icon{width:16px;height:16px}
 .rc-says{margin-top:8px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--accent) 8%,transparent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);font-size:13.5px;line-height:1.45}
 .rc-says-label{display:block;margin-bottom:2px;font-size:11.5px;font-weight:650;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
 .rc-says-text{margin:0;overflow-wrap:anywhere}
@@ -5903,7 +5926,10 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-detail .fix-more-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
 .fix-gate{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--subtle);font-size:13px;color:var(--ink-2)}
 .fix-gate>.icon{width:16px;height:16px;flex:none}
+.fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
+.fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
+.fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
 .fix-gate strong{color:var(--ink)}
 .fix-gate .grow{flex:1;min-width:0}
@@ -5960,6 +5986,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-detail{margin-left:0}
   .fix-gate{flex-wrap:wrap}
   .fix-gate>.muted{flex-basis:100%;padding-left:26px;font-size:12px}
+  .fix-gate>.fix-check-status{flex-basis:100%;padding-left:26px}
   .fix-page .dt-toolbar .dt-saved{display:none}
   .fix-page .dt-toolbar .dt-glyph{order:0}  /* no saved view to share a row with: View settings stays last */
   .fix-page .dt-toolbar .dt-search-wrap{flex:1}
@@ -5977,7 +6004,11 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .auto-still h3,.auto-clash h3{margin:16px 0 6px;font-size:13px;font-weight:600}
 .auto-still .fix-row{padding:8px 0}
 .auto-review>.auto-stats{margin:12px 0 4px}
-.auto-review>.changed-list+.auto-outcome,.auto-review>.muted+.auto-outcome{margin-top:12px}
+.auto-review>.changed-list+.auto-outcome,.auto-review>.muted+.auto-outcome,.auto-review>.hint+.auto-outcome{margin-top:12px}
+.auto-drift-changes{margin:0}
+.reconciliation-panel .dock-body{display:flex;flex-direction:column;gap:12px}
+.reconciliation-content{min-width:0}
+.reconciliation-detail{display:block;font-size:12px;color:var(--muted);margin-top:2px}
 /* R4: "Relax the cap for this rota" inline in the clash's choices */
 .decisions li.relax{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px}
 .relax-head{display:flex;flex-direction:column;font-size:13px}
@@ -6020,6 +6051,9 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-since .down{color:var(--err-text)}
 .fix-checking{display:inline-flex;align-items:center;gap:6px}
 .fix-checking .spinner,.fix-pills .spinner{width:12px;height:12px}
+.fix-check-status{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px}
+.fix-check-warn{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:var(--r-sm);background:var(--warn-soft);color:var(--warn-text);font-weight:500;white-space:nowrap}
+.fix-check-warn .icon{width:14px;height:14px;flex:none;color:var(--warn)}
 .fix-outside{display:flex;align-items:center;gap:10px;padding:9px 4px;font-size:13px}
 .fix-outside .badge{font-family:var(--mono)}
 .fix-body{display:flex;flex-direction:column;gap:16px}
@@ -6049,6 +6083,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
   .fix-detail{margin-left:0}
   .cause-bar{flex-wrap:wrap;gap:6px 8px}
   .cause-bar strong{flex-basis:calc(100% - 90px);white-space:normal}
+  .short-focus-bar strong{flex-basis:calc(100% - 36px)}
   .cause-bar>.button{order:9;flex:1;justify-content:center}
   .decide>li>div{flex-wrap:wrap}
   .decide .segmented{margin-left:30px}
@@ -6064,6 +6099,13 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 /* B6: Today on a phone — clinic, start time, then "1 open" or "N on duty" at the end of the row. */
 .home-today-list{margin-top:-7px}
 .home-today-list li{justify-content:space-between}
+.home-today-list li:has(>.home-today-row){padding:0}
+.home-today-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:44px;padding:7px 2px;border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.home-today-row:hover{background:var(--sub)}
+.home-today-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.home-today-main{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;flex:1;min-width:0}
+.home-today-row .rp.open{height:auto;min-height:22px;padding:2px 8px;line-height:1.25;white-space:normal;overflow:visible;text-overflow:clip}
+.home-today-row>.icon{flex:none;color:var(--muted)}
 .home-today-list .home-clinic{flex:1;min-width:0}
 .home-today-list .mono{width:auto}
 .home-today-list .home-today-more{justify-content:flex-start}
@@ -6198,7 +6240,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .fix-fill .wk-cand-top{flex-wrap:wrap}.fix-fill .wk-cand-top strong{flex:1 1 calc(100% - 40px)}.fix-fill .wk-cand-top>.button{margin-left:37px}}
 /* SW-27: a field's label, input and hint share their row with the neighbours (subgrid), so a wrapped label never lowers its input. */
 .score-grid.score-aligned>.field{grid-row:span 3;display:grid;grid-template-rows:subgrid;row-gap:4px;align-content:start}
-.score-grid.score-aligned>.field>label{align-self:end}
+.score-grid.score-aligned>.field>:is(label,.field-head){align-self:end}
 /* Installable app and alerts (mockups P1–P5). The emblem sits on white (the app icon's own background, D33/D36). */
 .offer-slot:empty{display:none}
 .app-offer{display:flex;align-items:center;gap:12px;padding:12px 14px}
@@ -6242,11 +6284,29 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .dn-switch .badge{white-space:normal}  /* the readiness reason wraps on a phone instead of widening the page */
 .dn-switch-label{font-weight:600;font-size:13.5px}
 .dn-switch .grow{flex:1}
+.dn-panel{container:dn-panel/inline-size}
 .dn-table td,.dn-table th{vertical-align:middle}
-.dn-table select{width:150px}
+.dn-table select{width:min(150px,100%);min-width:108px}
 .dn-table .who{color:var(--ink-2);font-size:13px}
 .dn-panel>.np-head{justify-content:space-between;margin:0 0 12px}
 .dn-panel h3{margin:0}
+@container dn-panel (max-width:620px){
+  .dn-panel>.table-scroll{border:0;border-radius:0;background:transparent;overflow:visible;max-height:none}
+  .dn-table,.dn-table tbody{display:block;width:100%;min-width:0}
+  .dn-table thead{display:block;position:absolute;top:0;left:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .dn-table tbody tr{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 0;border-top:1px solid var(--line-soft);min-width:0}
+  .dn-table tbody tr:first-child{border-top:0;padding-top:4px}
+  .dn-table tbody tr:hover td{background:transparent}
+  .dn-table td{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;padding:0;border:0;min-width:0}
+  .dn-table td[data-label]::before{content:attr(data-label);font-size:12px;font-weight:600;color:var(--muted)}
+  .dn-table td[data-col=event]{display:block;font-weight:600;color:var(--ink)}
+  .dn-table td[data-col=who]{display:block}
+  .dn-table td:is([data-col=event],[data-col=who])::before{display:none}
+  .dn-table td[data-col=alert]{flex-direction:column;align-items:stretch;gap:4px}
+  .dn-table .dn-alert{width:100%}
+  .dn-table select{width:100%;max-width:100%;min-width:0}
+  .dn-table input.switch{margin-inline-end:6px}
+}
 .lvl-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .lvl-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);cursor:pointer}
 .lvl-card.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
@@ -6278,7 +6338,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Each preview is drawn in its own theme's tokens (the token blocks above include it). */
 .splash-mini.light,.splash-mini.dark{background:var(--bg);color:var(--ink)}
 .splash-mini .ic{width:44px;height:44px;border-radius:11px}
-.dn-alert{display:flex;align-items:center;gap:8px}
+.dn-alert{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.dn-alert .np-lock{white-space:nowrap}
 .brand-icon-bg{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:13px;font-weight:500}
 .icon-swatch{width:30px;height:30px;padding:0;border-radius:var(--r);background:var(--swatch);border:1px solid var(--line-2);cursor:pointer}
 .icon-swatch[aria-checked=true]{outline:2px solid var(--accent);outline-offset:2px}
@@ -6396,6 +6457,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Column width grip: the right 24 px of its own heading (COL_MIN 64 leaves the sort button >= 40 px); its 2 px line
    (::after, right:3px) stays at the column edge. Later than the 20 px coarse-pointer rule, so 24 px there too. */
 .dt-resize{width:var(--target-min)}
+/* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
+.wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
+.wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
 .rc-reach-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
 :is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}

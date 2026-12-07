@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import auto_setup, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, open_rule, planner_tool  # noqa: F401
+from .test_browser import auto_setup, wait_run_created, browser, holding, live_server, sign_in, navigate, open_scheduling, open_rota, open_rule, planner_tool  # noqa: F401
 from .test_browser_qa_planner_a2 import settled
 from .test_series_reconciliation import template
 from packages.domain.time import now as clock_now
@@ -96,13 +96,42 @@ def test_failed_refresh_keeps_the_page_with_one_stale_banner_and_retry(browser, 
         context.close()
 
 
+def test_retry_clears_the_stale_banner_on_the_names_page(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        navigate(page, 'configuration/names')
+        expect(page.get_by_label('Find people', exact=True)).to_be_visible()
+        catalogues = re.compile(r'/api/catalogues\?(?!counts_only=)')
+        page.route(catalogues, lambda route: route.fulfill(status=500, json={
+            'error': {'code': 'INTERNAL_ERROR', 'message': 'Synthetic catalogue outage'},
+        }))
+        name = 'Fictional Jordan Reed'
+        h.configure('people', {'display_name': name})
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        main = page.locator('#main')
+        banner = main.locator(':scope > .stale-banner')
+        person = main.get_by_label('people table', exact=True).get_by_text(name, exact=True)
+        expect(banner).to_contain_text('Synthetic catalogue outage')
+        expect(person).to_have_count(0)
+        page.unroute(catalogues)
+        # Keep badge responses out of the redraw so only the refresh's own reads can clear the banner.
+        with holding(page) as held:
+            held.hold(re.compile(r'/api/(?:workspaces|home|requests/all|notifications)(?:\?|$)|/api/catalogues\?counts_only='))
+            banner.get_by_role('button', name='Retry', exact=True).click()
+            expect(person).to_be_visible()
+            expect(banner).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_a_failed_page_read_keeps_the_banner_and_its_time_through_a_healthy_pulse(browser, live_server, h):
     """G-01: the session and lists refresh fine but the page's own read fails: the page keeps its data under the banner,
     and a later healthy connection check neither clears it nor moves "saved data from" to now."""
     context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'insights/workload')
-        page.route(re.compile(r'/api/publications$'), lambda route: route.fulfill(status=500, content_type='application/json',
+        publications = re.compile(r'/api/publications$')
+        page.route(publications, lambda route: route.fulfill(status=500, content_type='application/json',
                                                                                 body='{"error":{"code":"INTERNAL_ERROR","message":"Synthetic page outage"}}'))
         # A refresh (/api/me and catalogues succeed): someone else's change moves the department's activity, and coming
         # back online asks for the pulse at once (app.ts onPulse; an unmoved pulse reads nothing, 60315a5de).
@@ -117,6 +146,13 @@ def test_a_failed_page_read_keeps_the_banner_and_its_time_through_a_healthy_puls
         expect(page.locator('#connection')).to_have_accessible_name('Connected')
         expect(banner).to_have_count(1)
         assert banner.inner_text() == said
+        page.unroute(publications)
+        page.route(publications, lambda route: route.fulfill(status=422, json={
+            'error': {'code': 'VALIDATION_ERROR', 'message': 'Synthetic read failure'},
+        }))
+        banner.get_by_role('button', name='Retry', exact=True).click()
+        expect(page.locator('#main .read-failed')).to_contain_text('Couldn’t load Workload. Synthetic read failure')
+        expect(banner).to_have_count(0)
     finally:
         context.close()
 

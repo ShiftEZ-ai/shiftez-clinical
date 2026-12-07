@@ -15,7 +15,7 @@ from apps.api import models as m
 from apps.api.db import retry_write, transaction
 from apps.api.serialization import JOB_RESULT_VISIBILITY
 from apps.worker.main import (checkpoint_job, claim_job, finish_job, heartbeat_job, needs_more_time,
-                              prepare_deferred_generation, process_one)
+                              prepare_deferred_generation, prepare_generation_finish, process_one)
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
@@ -81,7 +81,8 @@ def _stopped(h, w, reason):
         assert row.result is None and row.resume_checkpoint['result']['checkpointed']
         terminal = {**needs_more_time(row), 'stop_reason': reason, 'search_elapsed_seconds': 42,
                     'search_stop': {'reason': reason, 'search_seconds': 42, 'detail': ''}}
-    assert retry_write(engine, lambda db: finish_job(db, claim, terminal, None))
+    prepared = prepare_generation_finish(engine, claim, terminal, None, progress=None, error_detail=None)
+    assert retry_write(engine, lambda db: finish_job(db, {**claim, '_generation_finish': prepared}, terminal, None))
     job = h.get('coordinator', '/api/jobs/' + claim['id'])['job']
     assert job['result']['resume_available'] and job['result']['validation']['valid']
     assert job['result']['additions'] and not job['result']['score_completed']

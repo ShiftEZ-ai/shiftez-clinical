@@ -1,4 +1,4 @@
-import {phoneQuery,el,icon,iconButton,button,popover,notify,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,missingProblem,type Field} from './dom.js';
+import {phoneQuery,el,icon,iconButton,button,popover,notify,announce,weekOrder,departmentToday,formatDay,WEEKDAYS,WEEKEND_DAYS,pinName,missingProblem,type Field} from './dom.js';
 import {sheetHead} from './picker.js';
 
 /** The one date picker, used by every date field through field(label,'date') and dateRange().
@@ -257,7 +257,7 @@ function openCalendar(anchor:HTMLElement,inputs:HTMLInputElement[],options:DateO
   const grid=el('div',{class:'dp-months'});
   const use=el('button',{type:'button',class:'button primary small'},'Use') as HTMLButtonElement;
   const presetButtons=presets.map(([name,p,q])=>{const btn=el('button',{type:'button',class:'button ghost small dp-preset',disabled:!ok(p)||!ok(q)},name);
-    btn.addEventListener('click',()=>{from=p;to=q;focus=p;show(p);});return btn;});
+    btn.addEventListener('click',()=>{from=p;to=q;focus=p;show(p,true);});return btn;});
   const custom=el('button',{type:'button',class:'button ghost small dp-preset'},'Custom');custom.addEventListener('click',()=>day(focus)?.focus());
   const day=(d:string)=>grid.querySelector<HTMLButtonElement>(`[data-day="${d}"]`);
   const month=(first:string)=>{
@@ -284,11 +284,38 @@ function openCalendar(anchor:HTMLElement,inputs:HTMLInputElement[],options:DateO
     let matched=false;presetButtons.forEach((btn,i)=>{const on=from===presets[i][1]&&to===presets[i][2];matched||=on;btn.setAttribute('aria-pressed',String(on));});
     custom.setAttribute('aria-pressed',String(!matched));
   };
+  const visibleRange=():[string,string]=>[view,monthEnd(shiftMonth(view,count-1))];
+  const firstValid=(start:string,end:string)=>{for(let d=start;d<=end;d=shiftDay(d,1))if(ok(d))return d;return '';};
+  const focusInView=(candidate:string)=>{
+    const [start,end]=visibleRange();
+    let d=candidate;
+    if(d<start||d>end){
+      const m=d<start?start:shiftMonth(view,count-1);
+      d=m.slice(0,8)+String(Math.min(parts(d).day,parts(monthEnd(m)).day)).padStart(2,'0');
+    }
+    if(ok(d))return d;
+    const clamped=fit(d);
+    if(clamped>=start&&clamped<=end&&ok(clamped))return clamped;
+    return firstValid(monthStart(d),monthEnd(d))||firstValid(start,end)||d;
+  };
+  const shownMonths=()=>{
+    const p=parts(view);
+    if(count===1)return `${p.month} ${p.year}`;
+    const q=parts(shiftMonth(view,count-1));
+    return p.year===q.year?`${p.month} and ${q.month} ${p.year}`:`${p.month} ${p.year} and ${q.month} ${q.year}`;
+  };
+  const render=(say=false)=>{
+    const [start,end]=visibleRange();
+    if(focus<start||focus>end)focus=focusInView(focus);
+    grid.replaceChildren(...Array.from({length:count},(_,i)=>month(shiftMonth(view,i))));paint();
+    if(say)announce(shownMonths(),true);
+  };
   /** Shows the months holding `d` (keeping the view when it already does). */
-  const show=(d:string)=>{const lastShown=monthEnd(shiftMonth(view,count-1));
+  const show=(d:string,say=false)=>{const prev=view,lastShown=monthEnd(shiftMonth(view,count-1));
     if(d<view)view=monthStart(d);else if(d>lastShown)view=shiftMonth(monthStart(d),1-count);
-    grid.replaceChildren(...Array.from({length:count},(_,i)=>month(shiftMonth(view,i))));paint();};
-  const move=(d:string)=>{focus=d;show(d);day(d)?.focus();};
+    render(say&&view!==prev);};
+  const stepMonth=(delta:number)=>{view=shiftMonth(view,delta);focus=focusInView(shiftMonth(focus,delta));render(true);};
+  const move=(d:string)=>{focus=d;show(d,true);day(d)?.focus();};
   let close=()=>{};
   const apply=(values:string[])=>{inputs.forEach((input,i)=>{setDayOf(input,values[i]||'');input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));});close();a.focus();};
   grid.addEventListener('keydown',e=>{
@@ -318,7 +345,7 @@ function openCalendar(anchor:HTMLElement,inputs:HTMLInputElement[],options:DateO
     node.append(el('div',{class:'dp'+(range?' range':'')},
       range?el('div',{class:'dp-presets',role:'group','aria-label':'Quick ranges'},...presetButtons,custom):null,
       el('div',{class:'dp-main'},
-        el('div',{class:'dp-nav'},iconButton('Show previous month','chevronLeft',()=>{view=shiftMonth(view,-1);show(view);}),el('span',{class:'grow'}),iconButton('Show next month','chevronRight',()=>{view=shiftMonth(view,1);show(view);})),
+        el('div',{class:'dp-nav'},iconButton('Show previous month','chevronLeft',()=>stepMonth(-1)),el('span',{class:'grow'}),iconButton('Show next month','chevronRight',()=>stepMonth(1))),
         grid,
         el('div',{class:'dp-foot'},multi?el('span',{class:'hint'},'Shift+click adds every day since the last one'):null,el('span',{class:'grow'}),clear,range||multi?use:null))));
     show(focus);

@@ -111,7 +111,6 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     const node=el('div',{class:'sr-days-edit'},el('div',{class:'sr-day-boxes',role:'group','aria-label':'Days'},...boxes.map((b,i)=>el('label',{class:'sr-day-box'+(WEEKEND_DAYS.includes(dayOrder[i])?' weekend':'')},b,el('span',{},DAY[dayOrder[i]])))),
       g.series.length>1?el('p',{class:'hint'},'A new day starts with no usual assignee; a day taken off switches its session off.'):null);
     node.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();finish(true);}});
-    setTimeout(()=>boxes[0]?.focus(),0);
     return {node,read:()=>boxes.filter(b=>b.checked).map(b=>Number(b.dataset.day)).sort()};
   },g=>[...g.days.keys()].sort(),(g,want:number[])=>{
     if(!want.length)throw new Error('Keep at least one day. To stop it, switch it off in Status.');
@@ -130,11 +129,12 @@ export function recurringSessions(target:HTMLElement,deps:SeriesDeps){
     return steps;});
   const timesEdit=custom((g,finish)=>{
     const [a,b]=(g.times.split(', ')[0]||'').split('–');
-    const start=field('Start','text',a||'08:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5}),end=field('End','text',b||'16:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
+    const initialStart=a||'08:00';
+    const start=field('Start','text',initialStart,{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',inputmode:'numeric',maxlength:5}),end=field('End','text',b||'16:00',{required:true,pattern:'([01][0-9]|2[0-3]):[0-5][0-9]|24:00',inputmode:'numeric',maxlength:5});
     const node=el('div',{class:'sr-times-edit'},el('div',{class:'mini-grid'},start.wrap,end.wrap),g.times.includes(',')?el('p',{class:'hint'},'Its days have different times now; every day gets these.'):null,
       el('p',{class:'hint'},'24-hour time; an end before the start continues into the next day, 24:00 is midnight.'));
     node.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(start.input.reportValidity()&&end.input.reportValidity())finish(true);}});
-    setTimeout(()=>start.input.select(),0);
+    setTimeout(()=>{if(start.input.isConnected&&document.activeElement===start.input&&start.input.value===initialStart)start.input.select();},0);
     return {node,read:()=>probeValidity(start.input)&&probeValidity(end.input)?`${start.input.value}–${end.input.value}`:g.times};
   },g=>g.times,(g,value:string)=>{const [start,end]=value.split('–');
     return g.series.map(s=>update(s,{definition:{...s.definition,days:((s.definition.days||[]) as Row[]).map(d=>({...d,start_time:start,end_time:end}))}}));});
