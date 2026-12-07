@@ -869,6 +869,7 @@ def test_a_list_row_keeps_one_exception_mark_across_sweeps(browser, live_server,
         pick_view(page, 'List')
         row = page.locator(f'tr[data-rk][data-session="{shift_ids[0]}"]')
         expect(row.locator('.rk-mark-slot > .rk-mark')).to_have_count(1)
+        expect(page.locator('.planner-main .view-legend li[data-lg-k="exception"]')).to_have_count(1)
         # Each node added to the view wakes one more sweep over every tagged place, the unchanged row included.
         page.evaluate("""() => {window.rkSweeps=0;const measure=performance.measure.bind(performance);
           performance.measure=(name,o)=>{if(name==='rk-decorate')window.rkSweeps++;return measure(name,o);};}""")
@@ -876,6 +877,7 @@ def test_a_list_row_keeps_one_exception_mark_across_sweeps(browser, live_server,
             page.evaluate("() => document.querySelector('.planner-main').append(document.createElement('span'))")
             page.wait_for_function(f"() => window.rkSweeps >= {sweeps}")
         expect(row.locator('.rk-mark')).to_have_count(1)
+        expect(page.locator('.planner-main .view-legend li[data-lg-k="exception"]')).to_have_count(1)
     finally:
         context.close()
 

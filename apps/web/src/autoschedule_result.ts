@@ -2,7 +2,7 @@ import {el,button,icon,badge,plural,formatDay,formatTime,departmentTimeZone,form
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
-import {command,applyWrote} from './api.js';
+import {command,applyWrote,get} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
 import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type GenerationOutcome as Outcome} from './generated.js';
 import {shownScore,scoreDelta} from './score.js';
@@ -21,10 +21,11 @@ import type {Row} from './types.js';
  *  - maintenance: `result.conflict` (SolverConflictExplanation: strict_status, explanation_status, proven, message, causes[]
  *    {requirements, evidence {required_places, maximum_possible, complete, message}, decisions[] {kind:
  *    open_rule|propose_cap_change|review_eligibility, rule_id, line, person_ids, session_ids, starts_on, ends_on}}).
- *  - maintenance: `job.currency` (current | revalidation_required | unknown) and `job.reconciliation` (status ready | partial |
+ *  - maintenance: `job.currency` (current | revalidation_required | unknown), `job.reconciliation` (status ready | partial |
  *    content_conflict | unresolved | applied | revalidation_required | allocation_quality_held, addition_indexes, removal_indexes,
- *    conflicting_placements, changed_facts, current_fingerprint). NOT YET AVAILABLE: a receipt before Apply (maintenance WIP
- *    stores it when Apply runs), a fact's time and wording field, and the count of unrelated changes. */
+ *    conflicting_placements, conflicting_placement_count, changed_facts, changed_fact_count, current_fingerprint), paged receipt reads
+ *    (`GET /api/jobs/{id}/reconciliation?section=changed_facts|conflicting_placements`), and pre-Apply input changes
+ *    (`GET /api/jobs/{id}/input-changes`). */
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
  *  the strict phase's history; `strict_status` is kept as evidence only. */
 export type GenerationOutcome={status:'OPTIMAL'|'FEASIBLE'|'INFEASIBLE'|'UNKNOWN';candidate:'valid'|'with_gaps'|'none';strict_status:'INFEASIBLE'|null;optimality_proven:boolean};
@@ -184,6 +185,9 @@ export const rechecked=(job:Row)=>job.currency!=='superseded'&&(job.currency==='
 export const drifted=(job:Row)=>job.currency==='revalidation_required'&&!['ready','partial'].includes(String((job.reconciliation??job.result?.reconciliation)?.status));
 export const driftNote=(job:Row)=>drifted(job)
   ?el('p',{class:'auto-stale',role:'status'},icon('alert'),'The rota changed since this run · Apply checks it against the current rota first'):null;
+/** Pre-Apply input changes action shown beside driftNote (kept outside `.auto-stale` so its status line stays exact). */
+export const driftChangesAction=(job:Row,open?:()=>void):HTMLElement|string=>drifted(job)&&job.id&&open
+  ?el('p',{class:'hint auto-drift-changes'},button('See what changed',open,'link-button')):'';
 
 /** Strictly current: the server says the run fits the rota as read now (planning_context currency ''), with no re-check
  *  pending. app.ts currentGeneration also lets a re-checked run be reviewed and applied (A4); only a strictly current run
@@ -300,7 +304,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
     :!o.changes&&!a.must?keptBlocked
       ?['neutral','Nothing to change',`${open?`${plural(open,'open place')} left. `:''}Existing assignments were kept, so no change could improve this rota. Turn off Keep existing assignments to let auto-schedule move existing duties.`]
       :['ok','Nothing to change',open?`${plural(open,'open place')} left; nothing must be fixed.`:'Every place is filled and every mandatory rule is met.']
-    :!a.must?[o.optimality?'ok':'neutral',b?.must?`Better: all ${plural(b.must,'must-fix cause')} cleared`:'Nothing must be fixed',o.optimality?'Ready to submit once applied.':'']
+    :!a.must?[o.optimality?'ok':'neutral',b?.must?`Better: ${b.must===1?'':'all '}${plural(b.must,'must-fix cause')} cleared`:'Nothing must be fixed',o.optimality?'Ready to submit once applied.':'']
     :cleared?['ok',`Better: ${cleared} of ${plural(b!.must,'must-fix cause')} cleared`,a.must===1&&first?`Still to fix: ${first.replace(/\.$/,'')}.`:`${a.must} still need${a.must===1?'s':''} you.`]
     :['neutral','No must-fix cause cleared',`${plural(a.must,'cause')} still need${a.must===1?'s':''} you.${!o.changes&&o.kept?' Existing assignments were kept — turn off Keep existing assignments to let auto-schedule move existing duties.':''}`];
   // The rota changed since the run (driftNote says so above): the outcome is the run's, never "ready once applied".
@@ -328,11 +332,14 @@ export function stillToFix(f:RunFacts,h:FixHooks,more?:()=>void,issue?:Issue):HT
 }
 /** The changes grouped by the cause each works on (maintenance changes_by_cause: {cause_id, changes}). SW-04: each row is named
  *  by its cause from the before Fix list (sentence and meta, one source); changes on sessions no cause named are "Other
- *  changes", last. The count is the number of changes, said in words. */
+ *  changes", last. The count is the number of changes, said in words. If a legacy stored breakdown contradicts `total`,
+ *  omit it so the caller falls back to the deduplicated change list instead of showing mismatched numbers. */
 export function changesByCause(f:RunFacts,total:number):HTMLElement|string{
   if(!f.changesByCause.length)return '';
   const causes=new Map(f.beforeCauses.map(c=>[c.id,c])),known=(x:Row)=>x.sentence||x.label||causes.get(String(x.cause_id))?.sentence;
   const rows=[...f.changesByCause].sort((a,b)=>Number(!known(a))-Number(!known(b)));
+  const sum=rows.reduce((n,x)=>n+Number(x.changes??0),0);
+  if(!sum||sum!==total)return '';
   return el('section',{class:'auto-still','aria-label':'Changes'},el('h3',{},plural(total,'change')),el('ul',{class:'fix-list'},...rows.map(x=>{
     const c=causes.get(String(x.cause_id)),n=Number(x.changes??0),meta=x.meta||c?.meta;
     return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),[plural(n,'change'),meta].filter(Boolean).join(' · '))));})));
@@ -466,28 +473,126 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
     others.length?el('h3',{},`${plural(others.length,'more cause')}`):'',others.length?el('ul',{class:'decisions clash-causes'},...others):'');
 }
 
+export type ReconciliationSection='changed_facts'|'conflicting_placements';
+export interface ReconciliationPage{receipt_id?:string|null;rows:Row[];total:number;offset:number;limit:number;has_more:boolean;attribution_complete?:boolean;current_fingerprint?:string}
+export const RECONCILIATION_PAGE_SIZE=25;
+const FACTS_PREVIEW_LIMIT=8,CONFLICTS_PREVIEW_LIMIT=3;
+
+/** Read a page of pre-Apply input changes for a generation job (`GET /api/jobs/{id}/input-changes`). */
+export async function readInputChanges(jobId:string,offset=0,limit=RECONCILIATION_PAGE_SIZE,reader:(path:string)=>Promise<Row>=get):Promise<ReconciliationPage>{
+  const query=new URLSearchParams({offset:String(Math.max(0,offset)),limit:String(Math.max(1,Math.min(100,limit)))});
+  const reply=await reader(`/api/jobs/${encodeURIComponent(jobId)}/input-changes?${query}`);
+  const rows=Array.isArray(reply?.changes)?(reply.changes as Row[]):[];
+  const total=Number(reply?.total??rows.length),at=Number(reply?.offset??offset),size=Number(reply?.limit??limit);
+  return {rows,total,offset:at,limit:size,has_more:Boolean(reply?.has_more??at+rows.length<total),
+    attribution_complete:reply?.attribution_complete as boolean|undefined,current_fingerprint:reply?.current_fingerprint as string|undefined};
+}
+
+/** Read a page of a stored reconciliation receipt section (`GET /api/jobs/{id}/reconciliation`). */
+export async function readReconciliationPage(jobId:string,section:ReconciliationSection,offset=0,limit=RECONCILIATION_PAGE_SIZE,reader:(path:string)=>Promise<Row>=get):Promise<ReconciliationPage>{
+  const query=new URLSearchParams({section,offset:String(Math.max(0,offset)),limit:String(Math.max(1,Math.min(100,limit)))});
+  const reply=await reader(`/api/jobs/${encodeURIComponent(jobId)}/reconciliation?${query}`);
+  const rows=Array.isArray(reply?.[section])?(reply[section] as Row[]):[];
+  const total=Number(reply?.total??rows.length),at=Number(reply?.offset??offset),size=Number(reply?.limit??limit);
+  return {receipt_id:(reply?.receipt_id as string|null|undefined)??null,rows,total,offset:at,limit:size,
+    has_more:Boolean(reply?.has_more??at+rows.length<total)};
+}
+
+const FACT_KIND_LABELS:Record<string,string>={
+  wish:'Wish',wishes:'Wish',wish_overrides:'Wish override',
+  availability:'Absence or leave',availability_patterns:'Weekly availability',
+  shifts:'Session',shift:'Session',assignments:'Assignment',
+  policies:'Rule',policy:'Rule',exceptions:'Rule exception',live_safety:'Safety rule',
+  people:'Person',memberships:'Rank',eligibilities:'Eligibility',grants:'Capability',
+  rotations:'Rotation',programme_memberships:'Programme',mentorships:'Supervision',
+  scheduling_facts:'Person fact',event_occurrences:'Event',tag_members:'Tag',
+  publications:'Published rota',generation_options:'Auto-schedule options',
+  department:'Department setting',organisation:'Organisation setting',
+};
+const CONFLICT_CODE_LABELS:Record<string,string>={
+  CONTENT_CONFLICT:'Session changed since run',
+  SESSION_NOT_EDITABLE:'Session is locked or closed',
+  RECURRING_POOL_CHANGED:'Recurring pool changed',
+  MANDATORY_CONFLICT:'Would break a mandatory rule',
+  RECONCILIATION_UNRESOLVED:'Could not be verified safely',
+};
+
+export function factKindLabel(x:Row):string{
+  const raw=String(x.source_kind||x.kind||'record');
+  if(FACT_KIND_LABELS[raw])return FACT_KIND_LABELS[raw];
+  return raw.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+}
+export function factActionLabel(x:Row):'Added'|'Removed'|'Changed'{
+  return x.change==='added'?'Added':x.change==='removed'?'Removed':'Changed';
+}
+export function factWhen(x:Row,zone=departmentTimeZone()):{text:string;mono:boolean}{
+  const at=x.at||x.changed_at;
+  if(at)return {text:formatTime(at,zone),mono:true};
+  const range=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
+  if(range)return {text:range,mono:false};
+  if(x.start)return {text:formatDay(String(x.start),zone,true),mono:false};
+  return {text:'',mono:false};
+}
+/** Plain sentence for one changed input fact (inline preview and docked paged list). */
+export function factText(x:Row,person:(id:string)=>string):string{
+  const rawKind=String(x.kind||'record');
+  const what=String(x.description||x.summary||(rawKind==='wish'&&x.wish_kind?`${String(x.wish_kind).replaceAll('_',' ')} wish`:(rawKind==='shift'||rawKind==='shifts'?'session':rawKind.replaceAll('_',' '))));
+  const who=String(x.person_name||(x.person_id?person(x.person_id):'')),by=x.actor?.display_name?String(x.actor.display_name):'';
+  const verb=x.change==='added'?'added':x.change==='removed'?'removed':'changed',when=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
+  return by?`${by} ${verb} ${/^[aeiou]/i.test(what)?'an':'a'} ${what}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
+    :`${what.replace(/^./,c=>c.toUpperCase())} ${verb}${[who,when].filter(Boolean).length?': '+[who,when].filter(Boolean).join(', '):''}`;
+}
+/** People named by a conflicting/omitted placement bundle. */
+export function placementPeople(c:Row,r:Row,person:(id:string)=>string):string[]{
+  const ids=new Set<string>();
+  for(const id of (c.person_ids||[]) as string[])if(id)ids.add(String(id));
+  for(const i of (c.addition_indexes||[]) as number[]){const id=r.additions?.[i]?.participant?.person_id;if(id)ids.add(String(id));}
+  for(const k of (c.removal_indexes||[]) as number[]){const id=r.removals?.[k]?.person_id;if(id)ids.add(String(id));}
+  return [...ids].map(id=>person(id)).filter(Boolean);
+}
+export function placementSummary(c:Row,r:Row,h:{person:(id:string)=>string;session:(id:string)=>string}):string{
+  const people=placementPeople(c,r,h.person);
+  return [people.join(', '),c.shift_id?h.session(c.shift_id):''].filter(Boolean).join(' on ');
+}
+export function placementChangeLabel(c:Row):string{
+  const adds=((c.addition_indexes||[]) as number[]).length,rems=((c.removal_indexes||[]) as number[]).length;
+  if(adds&&rems)return 'Replace';
+  if(rems)return 'Remove';
+  if(adds)return 'Add';
+  return 'Change';
+}
+export function conflictReasonLabel(c:Row):string{
+  const code=String(c.code||'');
+  if(CONFLICT_CODE_LABELS[code])return CONFLICT_CODE_LABELS[code];
+  return code?code.replaceAll('_',' ').toLowerCase().replace(/^./,ch=>ch.toUpperCase()):'Left out';
+}
+export function conflictDetail(c:Row):string{
+  const rows=(c.findings||[]) as Row[];
+  return rows.map(f=>String(f.message||f.detail?.display||'')).filter(Boolean).slice(0,2).join('; ');
+}
+
 /** A proposal the rota changed under (A4, maintenance): what changed, then how much of it still fits after the server checked it
  *  against the latest rota. Null when there is no receipt to show. */
-export function inputsChanged(job:Row,f:RunFacts,h:{person:(id:string)=>string;session:(id:string)=>string}):{nodes:HTMLElement[];kept:number;additions:number[];removals:number[]}|null{
+export function inputsChanged(job:Row,f:RunFacts,h:{person:(id:string)=>string;session:(id:string)=>string;openChangedFacts?:()=>void;openConflictingPlacements?:()=>void}):{nodes:HTMLElement[];kept:number;additions:number[];removals:number[]}|null{
   const rec=f.reconciliation;if(!rec||!['ready','partial'].includes(rec.status))return null;
   const r:Row=job.result||{},total=(r.additions||[]).length+(r.removals||[]).length;
   const additions=(rec.addition_indexes||[]) as number[],removals=(rec.removal_indexes||[]) as number[],kept=additions.length+removals.length;
   const facts=(rec.changed_facts||[]) as Row[],zone=departmentTimeZone();
-  // "Felix Parker added a wish: Tue 6 Oct", or without a known author "Leave added: Dr Olivia Parker, 20–22 Dec".
-  const factText=(x:Row)=>{const what=String(x.description||x.summary||(x.kind==='wish'&&x.wish_kind?`${String(x.wish_kind).replaceAll('_',' ')} wish`:String(x.kind||'record').replaceAll('_',' ')));
-    const who=String(x.person_name||(x.person_id?h.person(x.person_id):'')),by=x.actor?.display_name?String(x.actor.display_name):'';
-    const verb=x.change==='added'?'added':x.change==='removed'?'removed':'changed',when=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
-    return by?`${by} ${verb} ${/^[aeiou]/i.test(what)?'an':'a'} ${what}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
-      :`${what.replace(/^./,c=>c.toUpperCase())} ${verb}${[who,when].filter(Boolean).length?': '+[who,when].filter(Boolean).join(', '):''}`;};
   const at=(x:Row)=>x.at||x.changed_at;
-  const list=facts.length?el('ul',{class:'changed-list','aria-label':'What changed'},...facts.slice(0,8).map(x=>el('li',{},at(x)?el('span',{class:'mono'},formatTime(at(x),zone)):'',
-    el('span',{},factText(x))))):'';
-  const more=facts.length>8||Number(rec.changed_fact_count)>facts.length?el('p',{class:'muted'},`${plural(Math.max(Number(rec.changed_fact_count)||0,facts.length)-Math.min(8,facts.length),'more change')}.`):'';
+  const list=facts.length?el('ul',{class:'changed-list','aria-label':'What changed'},...facts.slice(0,FACTS_PREVIEW_LIMIT).map(x=>el('li',{},at(x)?el('span',{class:'mono'},formatTime(at(x),zone)):'',
+    el('span',{},factText(x,h.person))))):'';
+  const factTotal=Math.max(Number(rec.changed_fact_count)||0,facts.length),factShown=Math.min(FACTS_PREVIEW_LIMIT,facts.length),factRest=Math.max(0,factTotal-factShown);
+  const more=factRest>0?(h.openChangedFacts
+    ?el('p',{class:'hint'},button(factShown?`Show ${plural(factRest,'more change')}`:`Show all ${factTotal} changes`,()=>h.openChangedFacts!(),'link-button'))
+    :el('p',{class:'muted'},`${plural(factRest,'more change')}.`)):'';
   const out=((rec.conflicting_placements||[]) as Row[]),left=Math.max(0,total-kept);
-  const named=out.slice(0,3).map(c=>{const i=(c.addition_indexes||[])[0],p=i!=null?r.additions?.[i]?.participant?.person_id:(c.removal_indexes||[]).map((k:number)=>r.removals?.[k]?.person_id)[0];
-    return [p?h.person(p):'',c.shift_id?h.session(c.shift_id):''].filter(Boolean).join(' on ');}).filter(Boolean);
+  const named=out.slice(0,CONFLICTS_PREVIEW_LIMIT).map(c=>placementSummary(c,r,h)).filter(Boolean);
+  const conflictTotal=Math.max(Number(rec.conflicting_placement_count)||0,out.length),conflictShown=Math.min(CONFLICTS_PREVIEW_LIMIT,named.length),conflictRest=Math.max(0,conflictTotal-conflictShown);
+  const conflictMore=conflictRest>0&&h.openConflictingPlacements
+    ?button(conflictShown?`Show ${plural(conflictRest,'more omitted placement')}`:`Show all ${conflictTotal} omitted placements`,()=>h.openConflictingPlacements!(),'link-button'):'';
   return {kept,additions,removals,nodes:[outcome('warn','The rota changed during the run','The proposal was checked again against the latest rota.'),
     ...(list?[list]:[]),...(more?[more]:[]),
     outcome(left?'warn':'ok',`${kept} of ${plural(total,'change')} still fit`,left?`${left} ${left===1?'is':'are'} left out${named.length?': '+named.join(', '):''}.`:'',
+      conflictMore,
       left&&rec.reconciliation_allowance_exhausted?`The check ran out of time, so ${left===1?'it was':'they were'} not applied and may still fit.`:'')]};
 }

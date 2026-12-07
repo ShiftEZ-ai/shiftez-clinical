@@ -54,6 +54,12 @@ def test_static_startup_fallbacks_name_the_generated_default_app():
     startup = (ROOT / 'apps/web/src/startup.ts').read_text(encoding='utf-8')
     assert f"'{s.BRANDING_DEFAULTS['short_name']} can’t be reached'" in startup
     assert "fetch('/api/branding'" in startup and '`${short} can’t be reached`' in startup
+    # Reset/invite links and Integrations use the configured app_name from BRANDING_DEFAULTS, not hardcoded names.
+    accounts = (ROOT / 'apps/web/src/accounts.ts').read_text(encoding='utf-8')
+    assert 'documentTitle(' in accounts
+    integrations = (ROOT / 'apps/web/src/integrations.ts').read_text(encoding='utf-8')
+    assert '${brand().app_name} warns two weeks before.' in integrations
+    assert '${brand().app_name} no longer holds the token' in integrations
     for kind in ('emblem', 'wordmark'):
         path = s.BRANDING_DEFAULTS[kind + '_url']
         if path:
@@ -70,8 +76,8 @@ const m=await import(process.argv[1]);
 const tick=()=>new Promise(r=>setImmediate(r));
 const out={};const b=(rev,tag)=>({...m.brand(),short_name:'S '+tag,app_name:'App '+tag,emblem_url:'/e/'+tag,wordmark_url:'/w/'+tag,emblem_alt:tag,revision:rev});
 // A logo that never loads: the name shows at once, the shown logo stays, and nothing waits for it.
-let settled=false;m.applyBranding(b(2,'slow')).then(()=>{settled=true;});m.documentTitle('Sign in');
-await tick();out.slow={name:m.brand().app_name,painted:painted.name,short:painted.short,title:document.title,emblem:m.brand().emblem_url,settled};
+let settled=false;m.applyBranding(b(2,'slow')).then(()=>{settled=true;});const bootTitle=document.title;m.documentTitle('Sign in');
+await tick();out.slow={name:m.brand().app_name,painted:painted.name,short:painted.short,bootTitle,title:document.title,emblem:m.brand().emblem_url,settled};
 // Newer branding asked for while the older one's logos load: the older late logo never overwrites it.
 m.applyBranding(b(3,'new'));pending['/e/new'].ok();await tick();pending['/e/slow'].ok();await tick();
 out.race={name:m.brand().app_name,emblem:m.brand().emblem_url,alt:m.brand().emblem_alt};
@@ -92,7 +98,7 @@ def test_branding_never_waits_for_a_logo_and_a_late_answer_never_overwrites_newe
     out = json.loads(subprocess.run(['node', '--input-type=module', '-e', APPLY, (client_modules/'brand.js').as_uri()],
                                     capture_output=True, text=True, check=True, timeout=15).stdout)
     default = asset(client_modules, s.BRANDING_DEFAULTS['emblem_url'])
-    assert out['slow'] == {'name': 'App slow', 'painted': 'App slow', 'short': 'S slow', 'title': 'Sign in · App slow', 'emblem': default,
+    assert out['slow'] == {'name': 'App slow', 'painted': 'App slow', 'short': 'S slow', 'bootTitle': 'App slow', 'title': 'Sign in · App slow', 'emblem': default,
                            'settled': False}
     assert out['race'] == {'name': 'App new', 'emblem': '/e/new', 'alt': 'new'}
     assert out['older'] == 'App new'

@@ -1116,7 +1116,7 @@ let explained:Element[]=[];
 export const panelHighlight={
   /** `scroll`: bring the first one into view (a side panel's ↑ ↓ moving through a list). Rows and cards are outlined. */
   highlight(elements:Iterable<Element>,scroll=false){panelHighlight.clear();explained=[...elements];for(const n of explained)n.classList.add('is-explained');
-    if(scroll)scrollPlannerTo(explained[0],{block:'nearest'});},
+    if(scroll)scrollPlannerTo(explained[0],{block:'nearest',inline:'nearest'});},
   clear(){for(const n of explained)n.classList.remove('is-explained');explained=[];},
 };
 /** Anchored popover. Closes on Escape, outside click or when another opens; focus returns to the anchor.
@@ -1328,30 +1328,34 @@ export function refocusItem(box:HTMLElement,at:string|null){
  *  `[data-row="…"] .dt-more`). When a redraw replaces the button, the menu stays open on the one now matching, with
  *  the items its host gives for the record as it is now (menuSource) and the focus on the same item; it closes when
  *  nothing matches or the record has no actions left. */
+let menuSeq=0;
 export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|(()=>MenuEntry[]),o:{placement?:Placement;key?:string;head?:Child;keep?:string}={}):()=>void{
   opens(anchor,o.head?'dialog':'menu');
   const atEnd=openAtEnd;openAtEnd=false;
+  const armPrefix=o.keep?`menu:${++menuSeq}\0`:'';
   let box:HTMLElement|null=null,shut=()=>{};
   const keep=o.keep?()=>{
     const next=document.querySelector<HTMLElement>(o.keep!)||pageBuilding?.querySelector<HTMLElement>(o.keep!)||null;let source:((anchor:HTMLElement)=>MenuEntry[])|undefined;
     for(let n:Element|null=next;n&&!source;n=n.parentElement)source=menuSources.get(n);
-    const entries=next&&source?source(next):[];if(!box||!entries.length)return null;
-    const at=box.contains(document.activeElement)?document.activeElement!.textContent:null,was=box.querySelector<HTMLElement>('.armed')?.dataset.armedFrom;
-    items=entries;box.replaceChildren(...list(shut));refocusItem(box,at);
-    // An armed confirm stays armed in the redrawn menu: its second press still confirms (not a fresh first press).
-    const again=was?[...box.querySelectorAll<HTMLElement>('[role^=menuitem]')].find(b=>(b.getAttribute('aria-label')||b.textContent||'').trim()===was):undefined;
-    if(again){again.click();again.focus();}
+    const entries=next&&source?source(next):[];if(!box||!entries.length){if(armPrefix)disarmKey(armPrefix);return null;}
+    const active=document.activeElement instanceof HTMLElement&&box.contains(document.activeElement)?document.activeElement:null;
+    const at=active?.textContent??null,wasArmed=!!active?.classList.contains('armed');
+    // Detach old items before building replacements so armed() sees the armed item gone and draws its replacement armed.
+    items=entries;box.replaceChildren();box.append(...list(shut));
+    disarmKey(armPrefix,box);
+    const armedItem=wasArmed?box.querySelector<HTMLElement>('[role^=menuitem].armed'):null;
+    if(armedItem)armedItem.focus();else refocusItem(box,at);
     return next;
   }:undefined;
-  const item=(x:MenuItem,close:()=>void)=>{
+  const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
       if(keep&&handOver(m))return;
       close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
-    return x.armed?armed(m):m;};
+    return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items():items).map(x=>
     x==='separator'?el('hr',{class:'menu-sep'}):x instanceof HTMLElement?x
-    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close)))
+    :'group' in x?el('div',{role:'group','aria-label':x.group,class:'menu-group'},el('div',{class:'menu-heading','aria-hidden':'true'},x.group),...x.items.map(i=>item(i,close,x.group)))
     :item(x,close));
   const last=(box:HTMLElement)=>{const all=[...box.querySelectorAll<HTMLElement>('[role^=menuitem]:not(:disabled)')];all[all.length-1]?.focus();};
   if(childMenu?.anchor===anchor){childMenu.close(true);return ()=>undefined;}
@@ -1519,6 +1523,11 @@ export function showHoverOn(target:HTMLElement){const c=hoverContent(target);if(
 /** Where a mouse rests: a redraw under it (a live refresh, a save, a check landing) brings back the card it dropped (SI-49),
  *  only on the replacement for the same thing (its rule target or name); something else now under the pointer stays bare. */
 let pointer:{x:number;y:number}|null=null;
+/** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
+ *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
+let suppressHoverAt:{x:number;y:number}|null=null;
+const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
+export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
 const hoverKey=(n:HTMLElement)=>n.dataset.rk||n.getAttribute('aria-label')||'';
 /** Called before a redraw replaces the hovered element; the function it returns runs once the new one is drawn. */
 export function keepHover(){
@@ -1526,7 +1535,7 @@ export function keepHover(){
   // A card already on an element of the page as drawn now (e.g. reopened on its chip drawn whole) is kept, never moved.
   return ()=>{if(!key||!pointer||hoverNode||hoverTarget?.isConnected)return;
     const at=document.elementFromPoint(pointer.x,pointer.y),now=hoverContent(at);
-    if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key)at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));};
+    if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
 export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
@@ -1619,7 +1628,11 @@ let returningFocus=false;
 /** One hover/focus lifecycle for labels, compact controls and lazy cards, including elements added by later pages. */
 export function enhanceTooltips(){
   if(tooltipsInstalled)return;tooltipsInstalled=true;
-  document.addEventListener('pointermove',e=>{pointer=e.pointerType==='mouse'?{x:e.clientX,y:e.clientY}:null;},{passive:true});
+  document.addEventListener('pointermove',e=>{
+    if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
+    pointer={x:e.clientX,y:e.clientY};
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+  },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
   const focusHolds=()=>{const a=document.activeElement;return !!hoverTarget&&!!a&&hoverTarget.contains(a)&&(a.matches(':focus-visible')||hoverTarget.matches('button[data-help]'));};
@@ -1629,6 +1642,7 @@ export function enhanceTooltips(){
     // A touch is a tap, not a hover: no card on top of what the tap opens (S-11). Help buttons still answer the tap.
     if(e.pointerType==='touch')return;
     if(hoverNode?.contains(e.target as Node)){window.clearTimeout(hoverLeaveTimer);return;}
+    if(suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY))return;
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
@@ -1649,18 +1663,23 @@ export function enhanceTooltips(){
   const dismiss=()=>{dismissedHover=hoverTarget||dismissedHover;dropHoverCard();};
   // Explanation-only buttons activate help on touch and keyboard; ordinary commands still dismiss it.
   const helpOnly=(from:EventTarget|null)=>{const content=hoverContent(from);return content?.target.matches('button[data-help]')?content:null;};
-  document.addEventListener('pointerdown',e=>{if(!hoverNode?.contains(e.target as Node)&&!helpOnly(e.target))dismiss();},true);
+  document.addEventListener('pointerdown',e=>{if(!hoverNode?.contains(e.target as Node)&&!helpOnly(e.target)){
+    if(e.pointerType==='mouse'){pointer={x:e.clientX,y:e.clientY};suppressHoverAt={...pointer};}
+    dismiss();}},true);
   document.addEventListener('click',e=>{
-    const help=helpOnly(e.target);if(help){dismissedHover=null;helpFromFocus=false;help.target.focus({preventScroll:true});if(hoverTarget!==help.target||!hoverNode){dropHoverCard();showHover({...help,delay:0});}return;}
-    if(!hoverNode?.contains(e.target as Node))dismiss();
+    const help=helpOnly(e.target);if(help){dismissedHover=null;suppressHoverAt=null;helpFromFocus=false;help.target.focus({preventScroll:true});if(hoverTarget!==help.target||!hoverNode){dropHoverCard();showHover({...help,delay:0});}return;}
+    if(!hoverNode?.contains(e.target as Node)){if(pointer)suppressHoverAt={...pointer};dismiss();}
   },true);
-  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&hoverNode){
-    const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-    // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
-    // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
-    const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
-      ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
-    if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}dismiss();
+  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
+    if(hoverNode){
+      const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
+      // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
+      // guard. Nor may help on a control outside that layer (behind a modal/popover, or on the page beside a focused panel).
+      const layerEscape=!!layer&&(!hoverTarget||!layer.contains(hoverTarget)
+        ||hoverNode.classList.contains('help-tooltip')&&!hoverTarget.matches('button[data-help]'));
+      if(!helpFromFocus&&!layerEscape){e.preventDefault();e.stopImmediatePropagation();}
+    }
+    dismiss();
   }},true);
   window.addEventListener('resize',dismiss);
   window.addEventListener('scroll',e=>{
@@ -2084,7 +2103,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   const disarm = () => {
     if (!saved) return;
     if (armedNow?.b === b) armedNow = null;
-    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width'); delete b.dataset.armedFrom;
+    document.removeEventListener('pointerdown', elsewhere, true); b.replaceChildren(...saved); saved = null; b.classList.remove('armed'); b.style.removeProperty('min-width');
     if (name === null) b.removeAttribute('aria-label'); else b.setAttribute('aria-label', name);
     if (tip !== undefined) b.dataset.tip = tip;
   };
@@ -2098,6 +2117,7 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
   }, {capture: true});
   function arm(width: string) {
+    if (key && armedNow && armedNow.b !== b) armedNow.disarm();
     name = b.getAttribute('aria-label'); tip = b.dataset.tip;
     const plain = (name || b.textContent || '').trim();
     b.style.setProperty('min-width', width);
@@ -2105,10 +2125,10 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     b.replaceChildren(icon('alert'), el('span', {class: 'armed-label'}, confirmLabel));
     // "Confirm retract?" already names the action: its name is not "Confirm retract? Retract".
     const said = confirmLabel.toLowerCase().includes(plain.toLowerCase()) ? confirmLabel : `${confirmLabel} ${plain}`;
-    b.classList.add('armed'); b.setAttribute('aria-label', said); b.dataset.armedFrom = plain;
+    b.classList.add('armed'); b.setAttribute('aria-label', said);
     if (tip !== undefined) b.dataset.tip = said;
     document.addEventListener('pointerdown', elsewhere, true);
-    if (key) armedNow = {key, b, width, at: () => at};
+    if (key) armedNow = {key, b, width, at: () => at, disarm};
     return plain;
   }
   // Leaving means changing one's mind. Touch has no hover: a finger lifting is not the pointer leaving. A leave at the
@@ -2122,12 +2142,16 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
   b.addEventListener('focusout', e => { if (!b.contains(e.relatedTarget as Node | null)) queueMicrotask(() => { if (b.isConnected) disarm(); }); });
   b.addEventListener('keydown', e => { if (e.key === 'Escape' && saved) { e.preventDefault(); e.stopPropagation(); disarm(); } });
   // Drawn after a redraw removed the armed button with this key: armed too, at its width and pointer position.
-  const was = key && armedNow?.key === key && !armedNow.b.isConnected ? armedNow : null;
-  if (was) { const pointer = was.at(); arm(was.width); at = pointer; }
+  const was = key && armedNow?.key === key && !armedNow.b.isConnected && (!when || when()) ? armedNow : null;
+  if (was) { const pointer = was.at(), width = was.width; was.disarm(); arm(width); at = pointer; }
   return b;
 }
 /** The armed confirm that has a key (one at a time: a press anywhere else disarms it). */
-let armedNow: {key: string; b: HTMLElement; width: string; at: () => string} | null = null;
+let armedNow: {key: string; b: HTMLElement; width: string; at: () => string; disarm: () => void} | null = null;
+/** Disarms the keyed armed confirm when it carries `prefix` (except one now inside `keep`, if given). */
+export function disarmKey(prefix: string, keep?: Node | null) {
+  if (armedNow && armedNow.key.startsWith(prefix) && (!keep || !keep.contains(armedNow.b))) armedNow.disarm();
+}
 /** The field's own minlength (one number, the input's), counted without outer spaces; the words are problemWords'. */
 export const reasonProblem=(value:string,min:number)=>value&&value.trim().length<min?`At least ${min} characters`:'';
 /** RUL-E04: one person's reason to be assigned against a rule, then the same-button armed confirm: the fill panel's
@@ -2369,14 +2393,23 @@ export function field(label: string, type = 'text', value: string | number = '',
   return {wrap,input};
 }
 /** A value the app suggests for a field (a rota name from its dates, a title from a rule's settings) until the person
- *  edits it: their typing owns the field (clearing it hands it back), and a late suggestion never mixes with it. One
+ *  enters their own: any non-empty value differing from the last suggestion owns the field (whether typed, pasted,
+ *  autofilled or set via input/change; clearing it hands it back), and a late suggestion never mixes with it. One
  *  landing while the whole text is selected keeps it selected, so the typing that follows replaces it rather than
  *  joining it. Returns the setter: true when the suggestion was put in. */
 export function suggested(input: HTMLInputElement, owned = !!input.value.trim()) {
-  input.addEventListener('input', e => { if (e.isTrusted) owned = !!input.value.trim(); });
+  let lastSuggested = owned ? '' : input.value;
+  const sync = () => {
+    if (!input.value.trim()) { owned = false; lastSuggested = ''; }
+    else if (input.value !== lastSuggested) owned = true;
+  };
+  input.addEventListener('input', sync);
+  input.addEventListener('change', sync);
   return (value?: string) => {
+    if (input.value.trim() && input.value !== lastSuggested) owned = true;
     if (owned || !value || input.value === value) return false;
     const all = document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    lastSuggested = value;
     input.value = value; if (all) input.select();
     // A Save pressed before the suggestion landed left "Add a name" on the field: the suggestion answers it, as typing would.
     recheckProblem(input);
@@ -2480,19 +2513,33 @@ export type Choice={value:string;label:string;group?:string;hint?:string;keyword
   /** Multiple choice: this value stands alone (a relative "Me"): choosing it clears the others and another clears it. */exclusive?:boolean};
 /** Choices that read alike told apart (two people with the same name), for every field and picker: each repeated
  *  label gains what differs between them (their hint, such as a short code, else their group, such as a rank, else
- *  their place in the order by value), and the repeats take that one stable order by value. Unique labels are unchanged
- *  (the same list comes back), so applying it again changes nothing. */
+ *  both together, falling back to their place in the order by value only for entries still tied), and the repeats take
+ *  that one stable order by value. Unique labels are unchanged (the same list comes back), so applying it again
+ *  changes nothing. */
 export function distinct(choices:Choice[]):Choice[]{
   const same=new Map<string,Choice[]>();
   for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase();same.set(k,[...(same.get(k)||[]),c]);}
   const repeats=[...same.values()].filter(xs=>xs.length>1);if(!repeats.length)return choices;
   const next=new Map<Choice,Choice>();
+  const both=(c:Choice)=>[c.group,c.hint].filter(Boolean).join(' · ');
   for(const xs of repeats){
     const ordered=[...xs].sort((a,b)=>a.value<b.value?-1:a.value>b.value?1:0);
     const tells=(f:(c:Choice)=>string|undefined)=>xs.every(c=>f(c))&&new Set(xs.map(f)).size===xs.length;
-    const by=tells(c=>c.hint)?'hint':tells(c=>c.group)?'group':'';
-    // A hint moved into the label is not said twice beside it.
-    xs.forEach((c,i)=>{const o=ordered[i];next.set(c,{...o,label:`${o.label} · ${by==='hint'?o.hint:by==='group'?o.group:i+1}`,...(by==='hint'?{hint:undefined}:{})});});
+    const by=tells(c=>c.hint)?'hint':tells(c=>c.group)?'group':tells(both)?'both':'';
+    if(by){
+      // A hint moved into the label is not said twice beside it.
+      xs.forEach((c,i)=>{const o=ordered[i],extra=by==='hint'?o.hint:by==='group'?o.group:both(o);
+        next.set(c,{...o,label:`${o.label} · ${extra}`,...(by==='hint'||by==='both'?{hint:undefined}:{})});});
+      continue;
+    }
+    const keys=ordered.map(both),partial=ordered.every((_,i)=>keys[i])&&new Set(keys).size>1;
+    const bucket=new Map<string,Choice[]>();
+    if(partial)ordered.forEach((o,i)=>bucket.set(keys[i],[...(bucket.get(keys[i])||[]),o]));
+    xs.forEach((c,i)=>{const o=ordered[i];
+      if(!partial){next.set(c,{...o,label:`${o.label} · ${i+1}`});return;}
+      const k=keys[i],tied=bucket.get(k)!;
+      const extra=tied.length>1?`${k} · ${tied.indexOf(o)+1}`:k;
+      next.set(c,{...o,label:`${o.label} · ${extra}`,hint:undefined});});
   }
   return choices.map(c=>next.get(c)||c);
 }
@@ -2706,7 +2753,7 @@ export function openerOf(previous:HTMLElement|null):Opener|null{
  *  row. Never another record's equally named control: without a record row, only a name nothing else shares. */
 /** Focus given back to an opener. One in an always-shown bar (top bar, status footer, sidebar) is never scrolled to:
  *  html's scroll-padding counts those bars as covering, so the browser would scroll the page under them. */
-function focusBack(n:HTMLElement){returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
+function focusBack(n:HTMLElement){dismissedHover=n;returningFocus=true;try{n.focus({preventScroll:!!n.closest('.app-footer,.topbar,.sidebar')||n.id==='main'});}finally{returningFocus=false;}}
 /** On the page, laid out, enabled and not inert: somewhere focus may rest. */
 const restable=(n:Element)=>n.isConnected&&!(n as HTMLButtonElement).disabled&&n.getClientRects().length>0&&!n.closest('[inert],[hidden]');
 /** No focus, focus on the page itself, or on something no longer shown (maintenance: a closed panel's select). */

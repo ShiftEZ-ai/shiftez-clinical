@@ -255,3 +255,25 @@ def test_csv_keeps_formula_text_as_text_and_rows_intact(run):
     assert not any(c.startswith(FORMULA) for c in parsed[0] if c not in numbers)
     # Plain numbers (negative too) stay numbers; a field with any locale's separator is quoted.
     assert run('return ["-5","a;b","a\\tb","x"].map(x.csvCell);') == ['-5', '"a;b"', '"a\tb"', 'x']
+
+
+def test_export_notes_never_advises_fit_width_when_fit_mode_is_active(run):
+    out = run('return input.map(([s,c,t])=>x.exportNotes(s,c,t));', [
+        [{'scale': 'fit_width', 'orientation': 'landscape'}, False, 0],
+        [{'scale': 'fit_width', 'orientation': 'landscape'}, True, 0],
+        [{'scale': 'fit_width', 'orientation': 'portrait'}, True, 0],
+        [{'scale': 'fit_page', 'orientation': 'landscape'}, True, 1],
+        [{'scale': 'fit_page', 'orientation': 'portrait'}, True, 2],
+        [{'scale': 'actual', 'orientation': 'portrait'}, True, 0],
+        [{'scale': 'custom', 'orientation': 'landscape'}, True, 0],
+    ])
+    assert out == [
+        '',
+        ' · wider than the page: choose wider paper',
+        ' · wider than the page: choose Landscape or wider paper',
+        ' · wider than the page: choose wider paper · 1 row is taller than a page and continue on the next',
+        ' · wider than the page: choose Landscape or wider paper · 2 rows are taller than a page and continue on the next',
+        ' · wider than the page: choose Fit width',
+        ' · wider than the page: choose Fit width',
+    ]
+    assert all('choose Fit width' not in note for note in out[:5])

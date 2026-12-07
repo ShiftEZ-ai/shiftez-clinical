@@ -178,8 +178,8 @@ export interface TableSpec<T>{
    *  (from its data), shown in View settings as the legend. `sub` is what the list's shown properties say for a row. */
   timeline?:{draw:(groups:{key:string;name:string;rows:T[]}[],t:TimelineDraw<T>)=>HTMLElement;layers:(settings:Required<TimelineViewSettings>)=>Omit<Layer,'on'>[]};
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
-   *  default: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
-  presets?:{label:string;definition:Partial<Definition>}[];
+   *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
+  presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void}[];
   /** Show only this preset (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
    *  device's choices stay), and there is no Saved view menu or other layout. */
   pinned?:string;
@@ -1049,6 +1049,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const v=load(stateId,spec.defaults as TableSpec<unknown>['defaults']);
   const columns=pendingColumns.get(stateId);if(columns){pendingColumns.delete(stateId);Object.assign(v,columns);save(stateId,v);}
   if(pin&&v.preset!==pin.label)Object.assign(v,{...pin.definition,filters:{...pin.definition.filters},preset:pin.label});
+  if(!pin&&v.preset&&!spec.presets?.some(x=>x.label===v.preset))v.preset='';
   /** A saved filter's earlier values read as today's (spec.filterAliases), without rewriting what is stored. */
   function aliased(f:Record<string,string[]>){const a=spec.filterAliases;
     return a?Object.fromEntries(Object.entries(f).map(([k,xs])=>[k,a[k]?[...new Set(xs.map(x=>a[k][x]??x))]:xs])):f;}
@@ -1056,7 +1057,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
-  if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=null;v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';}
+  if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=null;v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
   // A list paged on the server draws every row it has loaded: one pager, the page's own (no Previous / Next here).
   const size=()=>spec.serverPaged?Math.max(1,spec.rows.length):spec.pageSize||50,facetCols=spec.columns.filter(c=>c.facet),typedCols=spec.columns.filter(c=>c.filter),sortableCols=spec.columns.filter(c=>c.sort!==false&&(c.sort||c.text)),drawable=spec.columns.filter(c=>!c.hidden);
   // The first column (the row's name) stays first; the others follow the view's order (Move left / right).
@@ -1137,17 +1138,20 @@ export function dataTable<T>(spec:TableSpec<T>){
   const base=()=>spec.rows.filter(r=>!spec.where||spec.where(r));
   const builtins=()=>spec.views?.()||[];
   type Builtin=ReturnType<typeof builtins>[number];
+  const presetOn=()=>!v.viewId&&v.preset?spec.presets?.find(x=>x.label===v.preset):undefined;
   const dims=()=>[...new Set(builtins().filter(b=>!b.open).flatMap(b=>Object.keys(b.filters)))];
   const sameSet=(a:string[]=[],b:string[]=[])=>[...a].sort().join('\n')===[...b].sort().join('\n');
-  const builtinOn=()=>{if(v.viewId)return undefined;const keys=dims();return builtins().find(b=>!b.open&&keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
-  const withView=(b:Builtin)=>{const f={...v.filters};for(const k of dims()){if(b.filters[k]?.length)f[k]=[...b.filters[k]];else delete f[k];}return f;};
+  const builtinOn=()=>{if(v.viewId||presetOn())return undefined;const keys=dims();return builtins().find(b=>!b.open&&keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
+  const withView=(b:Builtin,baseFilters=v.filters)=>{const f={...baseFilters};for(const k of dims()){if(b.filters[k]?.length)f[k]=[...b.filters[k]];else delete f[k];}return f;};
   // A view's own count: its rows, whatever is typed in the search (R-35: "All requests 4", not "0" while searching).
   const countOf=(b:Builtin)=>b.count??matches(withView(b),'',null).length;
-  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}v.filters=withView(b);v.viewId='';v.page=0;draw();};
-  /** The filter the list shows by itself: the saved view's, else its defaults with the built-in view shown (Status =
-   *  Active on People, a status view on Feedback). Filter counts only what differs from it (X-01, A-33). */
+  const applyBuiltin=(b:Builtin)=>{if(b.open){b.open();return;}if(v.preset){apply({...defaultDefinition(),filters:withView(b,defaultDefinition().filters)},'');return;}v.filters=withView(b);v.viewId='';v.preset=pin?.label||'';v.page=0;draw();};
+  /** The filter the list shows by itself: the saved view's, else the active preset's, else its defaults with the built-in
+   *  view shown (Status = Active on People, a status view on Feedback). Filter counts only what differs from it (X-01, A-33). */
   const ownFilter=():FilterState=>{const named=saved.find(x=>x.id===v.viewId);
     if(named)return {filters:named.definition.filters||{},conditions:named.definition.conditions||null};
+    const p=presetOn();
+    if(p)return {filters:p.definition.filters?aliased(p.definition.filters):{...spec.defaults?.filters},conditions:p.definition.conditions||null};
     const f:Record<string,string[]>={...spec.defaults?.filters},b=builtinOn();
     if(b)for(const k of dims()){if(b.filters[k]?.length)f[k]=b.filters[k];else delete f[k];}
     return {filters:f,conditions:null};};
@@ -1239,12 +1243,16 @@ export function dataTable<T>(spec:TableSpec<T>){
               labels:{value:s.bar_label==='name'?'name':'short',set:l=>put({bar_label:l})}}:undefined});}
         else panel.append(wrapAllColumns(allWrapped(),on=>{setWrapAll(on);changed();}));if(drawable.length<=2)return;
         panel.append(...shownProperties(()=>orderedCols().slice(1).filter(c=>!c.whenAny||spec.rows.some(c.whenAny)),{hidden:()=>v.hidden,setHidden:h=>{v.hidden=h;draw();changed();},setOrder:keys=>{v.order=keys;draw();changed();}}));}},
-    saved:pin?undefined:{name:()=>{const b=builtinOn();return saved.find(x=>x.id===v.viewId)?.name||(b&&b.label!==builtins()[0].label?b.label:'');},
-      defaultName:()=>builtins().length?builtinOn()?.label||'Custom view':v.preset||'',warn:()=>builtins().find(b=>b.warn)?.warn||'',dirty:()=>{const a=saved.find(x=>x.id===v.viewId);return !!a&&!same(definitionOf(v,spec.id),a.definition);},
+    saved:pin?undefined:{name:()=>{const b=builtinOn(),p=presetOn();return saved.find(x=>x.id===v.viewId)?.name||(b&&b.label!==builtins()[0].label?b.label:'')||p?.label||'';},
+      defaultName:()=>builtins().length?builtinOn()?.label||presetOn()?.label||'Custom view':presetOn()?.label||'',warn:()=>builtins().find(b=>b.warn)?.warn||'',dirty:()=>{const a=saved.find(x=>x.id===v.viewId);return !!a&&!same(definitionOf(v,spec.id),a.definition);},
       items:close=>savedViewItems<Definition>({key:spec.id,noun:spec.noun[1],saved,scope:scope(),activeId:v.viewId,current:()=>definitionOf(v,spec.id),dirty:d=>!same(definitionOf(v,spec.id),d),
-        builtins:builtins().length||!spec.presets?.length?builtins().map(b=>({label:b.label,count:countOf(b),warn:b.warn,on:b.label===builtinOn()?.label,apply:()=>applyBuiltin(b)}))
-          :[{label:'Default view',on:!v.preset,apply:()=>apply(defaultDefinition(),'')},...spec.presets.map(x=>({label:x.label,on:v.preset===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))],
-        apply:x=>apply(x?x.definition:defaultDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;draw();},close,reset:()=>apply(defaultDefinition(),v.viewId,true)})},
+        builtins:builtins().length
+          ?[...builtins().map(b=>({label:b.label,count:countOf(b),warn:b.warn,on:b.label===builtinOn()?.label,apply:()=>applyBuiltin(b)})),
+            ...(spec.presets||[]).map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
+          :spec.presets?.length
+            ?[{label:'Default view',on:!presetOn(),apply:()=>apply(defaultDefinition(),'')},...spec.presets.map(x=>({label:x.label,on:presetOn()?.label===x.label,apply:()=>apply({...defaultDefinition(),...x.definition},'',false,x.label)}))]
+            :undefined,
+        apply:x=>apply(x?x.definition:defaultDefinition(),x?.id||''),done:(next,id)=>{saved=next;v.viewId=id;if(id)v.preset='';draw();},close,reset:()=>apply(defaultDefinition(),v.viewId,true)})},
   };
   const bar=collectionToolbar({label:spec.noun[1][0].toUpperCase()+spec.noun[1].slice(1),scope:[period,...(spec.controls||[])],actions:spec.actions,...parts});
   // The count and, after a bulk change, Undo last change + History: lifted together into the page footer (dom.ts).
@@ -1270,7 +1278,8 @@ export function dataTable<T>(spec:TableSpec<T>){
     const m=!spec.onSearch&&o?recordMatcher(q0,o):null,cols=spec.columns.filter(c=>c.text),terms=(c:Column<T>,r:T)=>c.terms?list(c.terms(r) as string|string[]):c.ids&&c.facet?list(c.facet(r)):[c.text!(r)];
     const ownCols=cols.filter(c=>!linked(c)),relCols=cols.filter(linked),refCols=spec.columns.flatMap(c=>refsOf(c)||[]);
     const record=(r:T)=>({own:()=>ownCols.flatMap(c=>terms(c,r)),related:()=>relCols.flatMap(c=>terms(c,r)),id:spec.rowId(r),refs:()=>refCols.flatMap(x=>list(x.ids(r) as string|string[]))});
-    let rows=base().filter(r=>(m?m(record(r)):!plain||cols.some(c=>{const text=c.text!(r)||'';return text.toLowerCase().includes(plain)||!!key&&!!spec.searchKey?.(text).includes(key);}))&&
+    const pWhere=mine?presetOn()?.where:undefined;
+    let rows=base().filter(r=>(!pWhere||pWhere(r))&&(m?m(record(r)):!plain||cols.some(c=>{const text=c.text!(r)||'';return text.toLowerCase().includes(plain)||!!key&&!!spec.searchKey?.(text).includes(key);}))&&
       // A filter the server applies (a paged list's Status) has already chosen these rows: not applied again here.
       Object.entries(filters).every(([k,want])=>{const c=spec.columns.find(x=>x.key===k);return spec.serverFilters?.includes(k)||!c?.facet||!want.length||list(c.facet(r)).some(x=>want.includes(x));})&&
       (!onlyChanged||!!recentlyChanged(spec.id)?.has(spec.rowId(r)))&&(!v.conditions||!!spec.onFilter&&!!tableServerConditions(spec.id)||holds(v.conditions,have(r),k=>typedOf(k)?.kind as ValueKind|undefined,scope(),idsOf(r))));
@@ -1601,7 +1610,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const {layout,groupKey}=layoutNow();
     const rows=matches(),per=size(),pages=Math.max(1,Math.ceil(rows.length/per));v.page=Math.min(v.page,pages-1);
     // A changed result set starts at the top. Selection, expansion, wrapping and data refresh keep the reader's place.
-    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then]),keepTop=!resetScroll&&scope===v.scroll?.scope;
+    const scope=JSON.stringify([spec.resultScope?.()??location.hash,q,f,v.as_of,v.sort,v.then_sort,v.page,layout,groupKey,v.then,v.preset||'']),keepTop=!resetScroll&&scope===v.scroll?.scope;
     v.scroll={scope,left,top:keepTop?top:0};
     // shortcut: a calendar shows every matching row (no pages), so a group is never split across pages; page it when
     // one list's calendar outgrows a few hundred rows.
@@ -1617,7 +1626,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const held=spec.serverTotal?.(),counted=held!==undefined&&held>offered&&rows.length===offered?held:offered;
     count.textContent=(rows.length===offered?spec.countWords&&counted===offered?spec.countWords(rows):`${counted} ${counted===1?spec.noun[0]:spec.noun[1]}`:`${rows.length} of ${plural(offered,spec.noun[0],spec.noun[1])}`)+(note?' · '+note:'');
     resultChanged?.();
-    const filtered=Object.keys(v.filters).length>0||!!v.conditions||!!v.q.trim()||!!normalSearch(v.search_options)?.reference||!!spec.narrowed?.();
+    const filtered=Object.keys(v.filters).length>0||!!v.conditions||!!v.q.trim()||!!normalSearch(v.search_options)?.reference||!!spec.narrowed?.()||!!presetOn()?.where;
     // The search's options say how it matched ("Exact match in own details only"), so a short list is not read as complete.
     const searching=!!v.q.trim()||!!normalSearch(v.search_options)?.reference;
     const optionWords=()=>searching?searchWords(v.search_options):'';
@@ -1649,21 +1658,21 @@ export function dataTable<T>(spec:TableSpec<T>){
       body.replaceChildren(empty(shownView.empty[0],shownView.empty[1],every?button(`Show ${every.label.toLowerCase()}`,()=>applyBuiltin(every),'secondary small'):null,'check'));
       pager.replaceChildren();drawn=null;return;}
     if(!rows.length){
-      const hasFilters=Object.keys(v.filters).length>0||!!v.conditions||!!v.as_of;
+      const hasFilters=Object.keys(v.filters).length>0||!!v.conditions||!!v.as_of||!!presetOn()?.where;
       // Server-side narrowing hides rows beyond `total` only for the mechanisms this table delegates to the server:
       // a list with `onSearch` alone (like Feedback or Inbox) still holds every unfiltered row in `spec.rows` when not searching.
       const none=total||(searching&&!!spec.onSearch)||((hasFilters||!!spec.narrowed?.())&&!!spec.onFilter);
       const clearable=searching||hasFilters;
       const [title,line]=none?['No matching '+spec.noun[1],clearable?optionWords():'Nothing matches this view.']:spec.empty||['Nothing here yet',''];
       const clear=none&&hasFilters?button('Clear filters',()=>{
-        v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.page=0;
+        v.filters={};v.conditions=null;v.q='';v.search_options=undefined;v.viewId='';v.preset=pin?.label||'';v.page=0;
         if(v.as_of)setAsOf('');
         if(bar.search)bar.search.value='';
         draw();
       },'secondary small'):null;
       body.replaceChildren(empty(title,line,clear,'search'));pager.replaceChildren();drawn=null;return;}
     // Everything but the rows as drawn last time: when only rows were added (Show more), they are appended.
-    const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key)]);  // a column that appears with a row (whenAny) redraws the head
+    const sig=JSON.stringify([scope,v.conditions,v.collapsed,v.hidden,v.wrap,v.order,v.widths,menuSlot,onlyChanged,recentlyChanged(spec.id)?.size||0,[...unlimited],own,shownCols().map(c=>c.key),v.preset||'']);  // a column that appears with a row (whenAny) redraws the head
     const appendable=layout==='table'&&!(groupKey&&(spec.groupLimit||v.then&&v.then!==groupKey))&&drawn?.sig===sig;
     if(!(appendable&&appendRows(shown,groupKey))){drawn=null;
       if(layout==='table'){body.replaceChildren(tableOf(shown,groupKey));drawn!.sig=sig;}
@@ -1708,7 +1717,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       group:d.group,sort:d.sort,then_sort:[...(d.then_sort||[])],timeline:timeline?{...timeline}:null,q:d.q,search_options:normalSearch(d.search_options),
       then:d.then||'',wrap:[...(d.wrap||[])],order:[...(d.order||[])],widths:d.widths?{...d.widths}:id||reset?{}:{...v.widths},group_sort:[...(d.group_sort||[])],
       page:0,viewId:id,chosen:!!id});
-    save(stateId,v);if(bar.search)bar.search.value=v.q;if(!took)draw();  // a list that reads its rows for the day draws once they are read
+    save(stateId,v);if(bar.search)bar.search.value=v.q;presetOn()?.onApply?.();if(!took)draw();  // a list that reads its rows for the day draws once they are read
     return took;
   }
   tableDraws.set(root,draw);tableRoots.add(new WeakRef(root));
@@ -1746,14 +1755,14 @@ export function dataTable<T>(spec:TableSpec<T>){
   const endWait=()=>{if(!waiting)return false;waiting=false;still(false);body.querySelector(':scope>.loading')?.removeAttribute('aria-busy');unsay(WAIT_WORDS.savedViews);return true;};
   let waiting=own&&!missed&&(!!v.viewId&&!v.hydrated||!preset&&!givenDay&&awaitsViews(spec.id,v));const ready=own&&(waiting||!openedLists.has(spec.id))?viewsIn(spec.id):undefined;
   if(ready){waiting=false;saved=ready;reportedSearch=searchKey();const open=opening(spec.id,ready,v,!!preset||givenDay);openedLists.add(spec.id);
-    if(open!==undefined&&(open?.id||'')!==v.viewId){v.hydrated=true;const d=open?open.definition:defaultDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
+    if(open!==undefined&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;const d=open?open.definition:defaultDefinition();v.as_of=d.as_of||'';apply(d,open?.id||'');}
     else{if(v.viewId&&!ready.some(x=>x.id===v.viewId))v.viewId='';
       else if(open){if(!v.q&&!normalSearch(v.search_options)){v.q=open.definition.q||'';v.search_options=normalSearch(open.definition.search_options);}
         if(!givenDay)v.as_of=open.definition.as_of||'';if(bar.search)bar.search.value=v.q;}
-      v.hydrated=true;draw();}}
+      v.hydrated=true;presetOn()?.onApply?.();draw();}}
   else if(waiting){reportedSearch=searchKey();still(true);body.setAttribute('aria-busy','true');body.replaceChildren(skeleton('lines',WAIT_WORDS.savedViews));
     whenPageMounts(root,()=>{if(!waiting||!alive(root))return;const sk=body.querySelector<HTMLElement>(':scope>.loading');if(sk&&!sk.classList.contains('sk-wait'))say(WAIT_WORDS.savedViews);});}
-  else{if(missed)viewsMissed();draw();}
+  else{if(missed)viewsMissed();presetOn()?.onApply?.();draw();}
   const savedFocus=pendingSavedFocus.get(stateId);
   if(savedFocus){pendingSavedFocus.delete(stateId);
     if(savedFocus.session===sessionKey()&&savedFocus.hash===location.hash)
@@ -1767,7 +1776,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   if(own&&!missed)void fetchViews<Definition>(spec.id).then(r=>{saved=r;const was=endWait();if(!alive(root))return;
     // Opened from elsewhere already filtered (a preset or a day): that is what the person asked to see.
     const open=openingView(spec.id,saved);
-    if(open!==undefined&&!preset&&!givenDay&&(open?.id||'')!==v.viewId){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
+    if(open!==undefined&&!preset&&!givenDay&&((open?.id||'')!==v.viewId||!open&&!!v.preset)){v.hydrated=true;apply(open?open.definition:defaultDefinition(),open?.id||'');return;}
     // What each saved view's relative values mean today (its menu shows the dates or "per viewer").
     void resolveOperands(saved.flatMap(x=>relativeLines(x.definition.conditions)),scope()).then(()=>bar.sync());const named=v.viewId?saved.find(x=>x.id===v.viewId):undefined;
     if(v.viewId&&!named){v.viewId='';draw();return;}
