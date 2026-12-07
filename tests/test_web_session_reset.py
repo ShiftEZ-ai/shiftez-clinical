@@ -27,8 +27,34 @@ FORGETTERS = {
 
 
 def resets(text):
-    """What follows every onSessionReset( call in a module (its callback, which is short), joined."""
-    return " ".join(text[m.end():m.end() + 300] for m in re.finditer(r"onSessionReset\(", text))
+    """Return every onSessionReset(...) argument body in a module, joined."""
+    parts = []
+    for m in re.finditer(r"onSessionReset\(", text):
+        depth, i, start, quote = 1, m.end(), m.end(), ""
+        while i < len(text) and depth > 0:
+            ch = text[i]
+            if quote:
+                if ch == "\\" and i + 1 < len(text):
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+            elif ch in ("'", '"', "`"):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            i += 1
+        parts.append(text[start:i - 1 if depth == 0 else i])
+    return " ".join(parts)
+
+
+def test_resets_parses_full_callback_without_leaking_past_close():
+    sample = "onSessionReset(()=>{" + ("x=null;" * 60) + "lateCache.clear();});outsideCache=null;"
+    body = resets(sample)
+    assert "lateCache.clear()" in body
+    assert "outsideCache=null" not in body
 
 
 def test_per_account_caches_are_forgotten_on_session_reset():

@@ -4,11 +4,11 @@ import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead} from './side_panel.js';
+import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -361,10 +361,14 @@ export function coverOf(data:WorkspaceData){
     // An older check may keep only a gap status: it still stands for one required place (as rota_summary reads it).
     const required=r.required??Number(r.status==='gap');
     // R-2 (BE-FIX-B, COVERAGE-STATUS.md): the check's own places (packages/domain/coverage.py) count a skill, rank or
-    // supervisor shortfall as not filled; available_eligible is only the basic headcount, used for older checks.
-    const needed=r.places_needed??required,filled=r.places_filled??r.available_eligible??0,open=r.places_open??required-(r.available_eligible??0);
-    c.required=Math.max(c.required,needed);c.scheduled=Math.min(c.scheduled,r.scheduled??0);c.available=Math.min(c.available,filled);
-    c.gap=c.gap||r.status==='gap'||open>0;c.open=Math.max(c.open,open);c.basic=Math.max(c.basic,Math.min(open,required-(r.available_eligible??0)));
+    // supervisor shortfall as not filled; when no required place is open, available_eligible carries the real uncapped
+    // count so overfilled sessions (e.g. 7 assigned for 2 needed) read 7/2 instead of capping at places_needed.
+    const needed=r.places_needed??required,open=r.places_open??Math.max(0,required-(r.available_eligible??0));
+    const rawFilled=r.places_filled??r.available_eligible??0;
+    const filled=open>0?rawFilled:Math.max(rawFilled,r.available_eligible??0);
+    c.required=Math.max(c.required,needed);c.scheduled=Math.min(c.scheduled,r.scheduled??0);
+    if(needed>0)c.available=Math.min(c.available,filled);
+    c.gap=c.gap||r.status==='gap'||open>0;c.open=Math.max(c.open,open);c.basic=Math.max(c.basic,Math.min(open,Math.max(0,required-(r.available_eligible??0))));
     out.set(r.shift_id,c);
   }
   for(const c of out.values()){if(c.scheduled===Infinity)c.scheduled=0;if(c.available===Infinity)c.available=0;}
@@ -760,6 +764,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
+  const stale=new Set(w.validation?.stale_shift_ids||[]);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -805,7 +810,6 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // A session as each of its items is named (QA-127a): duty, place, date and time. Moving along a row reads no row head.
   const sessionWords=(s:Row)=>`${s.type_snapshot.name}, ${labelOf(locations.get(s.location_id))}, ${formatDate(s.start,zone)} ${time(s)}`;
   const need=(s:Row)=>cover.get(s.id)?.required||0;
-  const filled=(s:Row)=>{const c=cover.get(s.id);return c?Math.min(c.required,c.available):0;};
   // The key lists what this grid draws: each colour as it is painted, each tag, mark and code as it is placed.
   // `key` is where marks go now: the grid's key, or (drawnMarks) a holder that enters only what is drawn.
   const grid_key=legend('Key');let sink:Legend=grid_key;
@@ -837,7 +841,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const headTag=(by:Dim|'none',name:string,all:Row[]):Parameters<typeof tag>[1]|null=>{const s0=all[0];return !s0?null
     :by==='service'&&s0.service_ids.length===1?{kind:'service',service:s0.service_ids[0],label:name,sub:'Clinic',shifts:all.map(x=>x.id)}
     :by==='type'?{kind:'type',type:s0.assignment_type_id,label:name,sub:'Duty type',shifts:all.map(x=>x.id)}:by==='location'?{kind:'location',location:s0.location_id,label:name,sub:'Place',shifts:all.map(x=>x.id)}:null;};
-  const tally=(list:Row[])=>{const live=list.filter(s=>!isClosed(s));return {need:live.reduce((a,s)=>a+need(s),0),have:live.reduce((a,s)=>a+filled(s),0),sessions:live.length,open:live.reduce((a,s)=>a+openPlaces(cover.get(s.id)),0)};};
+  const tally=(list:Row[])=>{const live=list.filter(s=>!isClosed(s));return {...staffingTally(live.map(s=>cover.get(s.id)),live.length),sessions:live.length};};
 
   const withMenu=(node:HTMLElement,target:MenuTarget,label:string)=>attachMenu(node,hooks.menu,target,label);
   const menus=!hooks.open&&!!(hooks.menu||hooks.editable);
@@ -954,17 +958,17 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const weekendMark=<E extends Element>(n:E)=>markWeekend(key,n);
   /** A day's numbers and bar, entered in the key while they count something (a day without sessions says "—"). */
   const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov lg-sample','aria-hidden':'true'},checked?'e.g. 3/4':'e.g. 3'),
-    (checked?'Day numbers (example): places filled / needed, bar red when short':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
+    (checked?'Day numbers (example): places filled / needed, bar red when short, blue when overfilled':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
   /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
   function dayHead(day:string){
     const t=tally(onDay(day));
-    const pct=t.need?Math.round(t.have/t.need*100):t.sessions?100:0,short=t.open>0;  // nothing planned: an empty bar, not a full one
+    const short=t.short,over=!short&&t.over;
     const pub=inForce(day);
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
-    const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',pct+'%');
-    const label=(checked&&checks?`${t.have} of ${t.need} places filled`:plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
+    const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':over?' over':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',t.pct+'%');
+    const label=(checked&&checks?staffingWords(t):plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
-    const cell=el('div',{class:'wk-day'+(short?' short':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
+    const cell=el('div',{class:'wk-day'+(short?' short':over?' over':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
       el('div',{class:'wk-day-top'},el('strong',{},dayName(day)),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
@@ -977,7 +981,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
       const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
-      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.open?line('warn','Session staffing',`${t.open} place${t.open>1?'s':''} still open`):line('ok','Session staffing','Every session meets its minimum'),
+      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.short?line('warn','Session staffing',`${plural(t.open,'place')} still open${t.over?` · ${t.have} assigned across ${t.need} needed`:''}`):t.over?line('info','Session staffing',`Overfilled: ${t.have} assigned for ${plural(t.need,'needed place')}`):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
@@ -1048,7 +1052,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Filled counts the people who count towards each minimum, not names on the grid: say so when the two differ (SI-32).
       const heads=all.filter(s=>dayOf(s)===day&&!isClosed(s)).reduce((n,s)=>n+s.participants.length,0);
       const tip=checked&&t.need&&heads!==t.have?{'data-tip':`${heads} on the grid · ${t.have} count towards the minimum`}:{};
-      grow.append(el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},!t.sessions?el('span',{class:'wk-none'},'—'):checked&&t.need?el('span',{class:t.open?'short':'ok',...tip},el('b',{},`${t.have}/${t.need}`),t.open?' short':' filled'):el('span',{class:'wk-none'},`${t.sessions} session${t.sessions>1?'s':''}`)));
+      const state=t.short?'short':t.over?'over':'ok',word=t.short?' short':t.over?' over':' filled';
+      grow.append(el('div',{class:'wk-cell wk-sum'+dayCls(day),role:'gridcell'},!t.sessions?el('span',{class:'wk-none'},'—'):checked&&t.need?el('span',{class:state,...tip},el('b',{},`${t.have}/${t.need}`),word):el('span',{class:'wk-none'},`${t.sessions} session${t.sessions>1?'s':''}`)));
     }
     return grow;
   }
@@ -1068,7 +1073,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         // Status only (SI-07): what it needs and how it stands; who may work it and supervision are configuration.
         const t=tally(r.shifts);
         return [hcHead(String(req||mins[0]||'–'),r.type,`${r.time} · ${r.place} · ${r.shifts.length} day${r.shifts.length>1?'s':''} this ${unit}`,`duty-${r.colour}`),el('ul',{class:'hc-lines'},
-          line(t.open?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} filled this ${unit}`:''),
+          line(t.short?'warn':'info',mins.length?`Needs ${Math.max(...mins)} ${Math.max(...mins)===1?'person':'people'}`:'No minimum staffing set',checked&&t.need?`${t.have}/${t.need} ${t.short?'short':t.over?'over':'filled'} this ${unit}`:''),
           ...[...byRule.entries()].slice(0,2).map(([m,n])=>line('err',m,`${n} time${n>1?'s':''} this ${unit}`))),
           ...ruleSummary(rt)];
       },400);
@@ -1386,6 +1391,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         issueMarker(atOpen.map(f=>findingIssue(f)),{title,key,now:now(true),act:()=>atCause(atOpen)||(hooks.open?hooks.open(s):openPanel({kind:'fill',shift:s.id}))}));
       if(rest.length)out.push(el('span',{class:'wk-cell-mark'},issueMarker(rest.map(f=>findingIssue(f)),{title,key,now:now(false),act:()=>atCause(rest)||(hooks.open?hooks.open(s):openPanel({kind:'session',shift:s.id}))})));
     }
+    // #1436: a session an edit changed whose complete check is still to come shows a neutral clock (its marks as before).
+    if(stale.has(s.id)){const pending=el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'));
+      const mark=out.find(n=>n.classList.contains('wk-cell-mark'));if(mark)mark.append(pending);else out.push(el('span',{class:'wk-cell-mark'},pending));}
     return out;
   }
 
@@ -1492,7 +1500,7 @@ function helpPanel(close:()=>void){
     ['Change things from here','Open session details to edit a draft. Grid and People shortcuts can add sessions, record leave or propose rules and exceptions. They use the same forms as Configuration.'],
     ['Your views',`Press ${SCHED_VIEWS.slice(0,-1).map(v=>v.letter).join(', ')} or ${SCHED_VIEWS.at(-1)!.letter} to switch views; Saved views keep a view with its filters. ‹ Today › moves through time across every rota.`]];
   const x=el('button',{type:'button',class:'icon-button bare','aria-label':'Close help','data-tip':'Close · Esc'},icon('close'));x.addEventListener('click',close);
-  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),x),
+  const aside=el('aside',{class:'wk-panel','aria-labelledby':'wk-help-title'},el('header',{class:'wk-panel-head'},el('h2',{id:'wk-help-title'},'How to read this schedule'),el('div',{class:'side-head-actions'},panelResizeButton(),x)),
     el('ol',{class:'wk-help'},...items.map(([t,b],i)=>el('li',{},el('span',{class:'wk-num'},String(i+1)),el('span',{},el('strong',{},t),el('span',{},b))))));
   aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();close();}});return sidePanel(aside,{key:'schedule',dismiss:close});
 }
@@ -1872,7 +1880,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
       const assign=choose?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
-        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`});
+        {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
@@ -1937,7 +1945,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
  *  again while the save is on its way (a live update, the rota's check), and its new box must not offer Assign again. */
 const assigning=new Set<string>();
 export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limit?:number;code:(personId:string)=>string;
-  done:(who:string)=>unknown;more:()=>void;
+  done:(who:string,resolves:boolean)=>unknown;more:()=>void;
   /** A save refused because the rota changed meanwhile (409 / STALE_*): read the rota and its Fix list again. */
   stale:()=>unknown;
   /** False: nobody asked for this session's candidates yet (the panel opened, an issue list's Open all): the box
@@ -1974,16 +1982,16 @@ export function inlineFill(o:{data:WorkspaceData;shift:Row;issue?:FillIssue;limi
     list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{asks.forget(key);box.replaceWith(inlineFill(o));},'secondary small'));});
   function draw(result:Row){
     candidateList({result,list,search,code:o.code,replace:false,issue:o.issue,limit:o.limit??3,brief:true,
-      assign:(c,reason='')=>{if(assigning.has(flight))return;assigning.add(flight);busy(true);list.prepend(working('Saving…'));
-        void (async()=>{
-          try{await assignCandidate(w,o.shift,c,result,reason);asks.forget(key);assigning.delete(flight);await o.done(nameOf(c));}
+      assign:(c,reason='')=>{if(assigning.has(flight))return;assigning.add(flight);busy(true);
+        return (async()=>{
+          try{await assignCandidate(w,o.shift,c,result,reason);asks.forget(key);assigning.delete(flight);await o.done(nameOf(c),o.issue?c.resolves===true:c.fills===true);}
           catch(error){assigning.delete(flight);asks.forget(key);
             // The rota moved on before this save (another edit, a check, another tab): nothing was saved. A stale save is
             // said once by the app's conflict message (api.ts rota-conflict); any other 409 says the server's words. Either
             // way the rota is read again, so the box offers who can work it now.
             if(error instanceof ApiError&&(error.status===409||error.code.startsWith('STALE_'))){
               if(!error.code.startsWith('STALE_'))notify(error.message||'The rota changed before this could be saved. Nothing was assigned.','warning');await o.stale();}
-            else{busy(false);list.querySelector('.wk-loading')?.remove();if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
+            else{busy(false);if((error as Error).message)notify((error as Error).message,'error',undefined,error);}}})();},
       supervisorPick:()=>button('Choose a supervisor…',o.more,'secondary small')});
   }
   return box;

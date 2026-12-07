@@ -250,10 +250,16 @@ and a desktop window narrowed below it gets the same rule at once.
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
 - **Phone-finishable coordinator work (approved mockups):** on a published session a
   coordinator can Replace… and Mark absent from a phone (the session panel rises as a sheet). Home's Needs you lists
-  only rows a phone can finish (`onPhone` in `home.ts`: requests, swaps and person facts to decide, a rota review,
-  a reported absence → Replace, a draft's Fix list), then one quiet line naming the rest, "1 more item needs a
-  desktop: Rule change", with no button into the "Best on a desktop" wall; the Rota card and New rota are
-  desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+  every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
+  facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
+  `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
+  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
+  remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
+  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
+  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
+  rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.

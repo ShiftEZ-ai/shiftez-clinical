@@ -89,7 +89,10 @@ def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
 
 
 @pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
-def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted):
+def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, submitted, monkeypatch):
+    from apps.api import snapshots
+    from apps.api.services import planning
+
     pub, amendment = two_person_duty_amendment(h)
     if submitted:
         amendment = h.lifecycle(amendment, 'submit')['workspace']
@@ -100,7 +103,22 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
 
     role = 'approver' if submitted else 'coordinator'
-    view = h.get(role, url + ('/review' if submitted else ''))
+    rebuilt, checked = [], []
+    build, revalidate = snapshots._domain_snapshot, planning.revalidate
+
+    def counted_build(db, workspace, *args, **kwargs):
+        rebuilt.append(workspace.id)
+        return build(db, workspace, *args, **kwargs)
+
+    def counted_check(db, workspace, *args, **kwargs):
+        checked.append(workspace.id)
+        return revalidate(db, workspace, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, '_domain_snapshot', counted_build)
+        patch.setattr(planning, 'revalidate', counted_check)
+        view = h.get(role, url + ('/review' if submitted else ''))
+    assert rebuilt == checked == [amendment['id']]
     validation = view['workspace']['validation']
     assert view['change_diff']['sessions'] == []
     assert not view['workspace']['validation_current']
@@ -128,6 +146,10 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
         assert h.lifecycle(amendment, 'approve', 'approver', status=409)['error']['code'] == 'STALE_INPUTS'
         amendment = h.lifecycle(amendment, 'reopen')['workspace']
     else:
+        [home] = [row for row in h.get('coordinator', '/api/home')['attention']
+                  if row.get('rota_id') == amendment['id'] and row['key'] in {'unchecked', 'blocking'}]
+        assert home['key'] == 'unchecked' and home['checked'] is False
+        amendment = h.lifecycle(amendment, 'validate')['workspace']
         home = next(row for row in h.get('coordinator', '/api/home')['attention']
                     if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
         assert home['fix_list']['summary']['places_filled'] == 1
@@ -235,6 +257,57 @@ def test_approved_protected_time_rechecks_cover_on_an_unchanged_published_duty(h
     assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
 
 
+@pytest.mark.parametrize('source', ['calendar_fact', 'catalogue_conversion', 'person_conversion', 'catalogue_policy'])
+def test_current_protection_checks_an_unchanged_amendment_duty_after_capture(h, source):
+    from .test_resources_calendars import update
+    from .test_rule_catalogue_api import approve, line, propose
+    from .test_rule_catalogue_v2_api import proposed
+    from .test_scheduling_facts_api import decide
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Synthetic protection rank',
+        'starts_on': '2026-10-05' if source == 'calendar_fact' else '2026-01-01'})['record']
+    conditions = [{'field': 'category_ids', 'values': [rank['id']]}]
+    if source == 'person_conversion':
+        conditions.append({'field': 'person_ids', 'values': [person]})
+    rule_line = line(who={'conditions': conditions},
+        weekdays=[6], start_time='08:00', end_time='12:00',
+        numbers={'apply': {'value': None, 'level': 'mandatory'}})
+    if source != 'calendar_fact':
+        approve(h, propose(h, 'protected_time', [rule_line])['record'])
+    pub, amendment = two_person_duty_amendment(h)
+    amendment = h.lifecycle(h.lifecycle(amendment, 'submit')['workspace'], 'approve', 'approver')['workspace']
+
+    if source == 'calendar_fact':
+        fact = h.command('coordinator', 'calendar.protection.propose', {
+            'kind': 'protected_time', 'catalogue_id': 'protected_time', 'person_id': person,
+            'line': rule_line, 'reason': 'Protect time for the current rank',
+        })['fact']
+        decide(h, fact)
+        update(h, 'categories', rank, starts_on='2026-10-04')
+    elif source.endswith('conversion'):
+        conversion = proposed(h)
+        h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent conversion review'},
+                  conversion['id'], conversion['revision'])
+    unaffected = h.detail(amendment)
+    assert unaffected['workspace']['validation']['valid']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+
+    detail = h.detail(amendment)
+    assert detail['change_diff']['sessions'] == []
+    [duty] = detail['shifts']
+    expected = {('RESTRICTION', person, duty['id']), ('COVERAGE_GAP', None, duty['id'])}
+    check = detail['workspace']['validation']
+    assert {(f['code'], f['person_id'], f['shift_id']) for f in finding_observations(check)
+            if f['severity'] == 'error'} >= expected
+    refused = h.lifecycle(amendment, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert {(f['code'], f['person_id'], f['shift_id']) for f in finding_observations(refused['details'])
+            if f['severity'] == 'error'} >= expected
+    assert h.get('coordinator', f'/api/publications/{pub}')['original_validation']['valid']
+
+
 def assert_qualification_loss_and_replacement(h, pub, amendment, code):
     person, colleague, replacement = h.seed['people'][:3]
     url = f"/api/workspaces/{amendment['id']}"
@@ -260,6 +333,10 @@ def assert_qualification_loss_and_replacement(h, pub, amendment, code):
     must = [cause for cause in fix['causes'] if cause['level'] == 'must']
     assert {code, 'COVERAGE_GAP'} <= {finding['code'] for cause in must for finding in cause['evidence']}
     assert all(not cause['acknowledgeable'] for cause in must)
+    [home] = [row for row in h.get('coordinator', '/api/home')['attention']
+              if row.get('rota_id') == amendment['id'] and row['key'] in {'unchecked', 'blocking'}]
+    assert home['key'] == 'unchecked' and home['checked'] is False
+    amendment = h.lifecycle(amendment, 'validate')['workspace']
     home = next(row for row in h.get('coordinator', '/api/home')['attention']
                 if row['key'] == 'blocking' and row['rota_id'] == amendment['id'])
     assert home['fix_list']['summary']['places_filled'] == 1
@@ -529,7 +606,7 @@ def _publish_grant_lead_duty(h, lead, colleague, skills, *, ordered=True):
     approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
         numbers={'min': {'value': 1, 'level': 'mandatory'}},
         settings={'team_lead_requirement': settings})])['record'])
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     draft = h.shift(h.workspace())['workspace']
     issued = h.shift(draft, start, end,
                      people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
@@ -817,6 +894,52 @@ def test_amendment_api_reaches_changed_cover_facts(h, qualification_fact_amendme
     _assert_role_on_amendment_and_review(h, amendment, change, code)
 
 
+def test_amendment_compares_the_skill_definition_used_at_issue(h):
+    from .test_resources_calendars import update
+
+    skill = next(row for row in h.get('admin', '/api/catalogues')['capabilities']
+                 if row['id'] == h.seed['capability'])
+    skill = update(h, 'capabilities', skill, ends_on='2026-10-06')
+    typ = h.configure('assignment_types', {'name': 'Dated cover qualification', 'starts_on': '2026-10-01',
+        'definition': {'requirements': [{'minimum': 1, 'capabilities': [
+            {'capability_id': skill['id'], 'minimum': 1}]}]}})['record']['id']
+    draft = h.shift(h.workspace())['workspace']
+    skill = update(h, 'capabilities', skill, ends_on=None)
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                    typ=typ, people=[h.seed['people'][0]])['workspace']
+    pub = h.publish(draft)['publication_id']
+    with transaction(h.app.state.engine) as db:
+        cover = db.get(m.Publication, pub).snapshot['fairness_qualification']['cover']
+        assert cover['capabilities'][skill['id']]['ends_on'] == '2026-10-06'
+        assert cover['authority']['_duty_capabilities'][skill['id']]['ends_on'] is None
+    amendment = h.workspace(base=pub)
+    update(h, 'capabilities', skill, ends_on='2026-10-06')
+
+    _assert_role_service_scope(h, amendment, 'CAPABILITY_GAP')
+
+
+def test_amendment_rechecks_unchanged_rule_with_changed_current_rank(h):
+    from .test_resources_calendars import update
+    from .test_rule_catalogue_api import approve, line, propose
+
+    person = h.seed['people'][0]
+    rank = h.configure('categories', {'name': 'Dated minimum cover rank', 'starts_on': '2026-10-05'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': person,
+        'category_id': rank['id'], 'starts_on': '2026-10-04'})
+    approve(h, propose(h, 'people_per_session', [line(starts_on='2026-10-06',
+        who={'conditions': [{'field': 'category_ids', 'values': [rank['id']]}]},
+        numbers={'min': {'value': 1, 'level': 'mandatory'}})])['record'])
+    draft = h.shift(h.workspace())['workspace']
+    rank = update(h, 'categories', rank, starts_on='2026-10-04')
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
+                    people=[person])['workspace']
+    pub = h.publish(draft)['publication_id']
+    amendment = h.workspace(base=pub)
+    update(h, 'categories', rank, starts_on='2026-10-07')
+
+    _assert_role_service_scope(h, amendment, 'SCOPED_COVERAGE_GAP')
+
+
 @pytest.mark.parametrize('role,expected', [('seat', 2), ('supervisor', 1), ('lead', 1)])
 def test_old_publication_rechecks_role_duties_without_frozen_qualifications(h, role, expected, monkeypatch):
     from apps.api.services import planning, published_changes
@@ -898,6 +1021,22 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
         monkeypatch.setattr(published_changes, 'PUBLISHED_CHECK_VERSION', published_changes.PUBLISHED_CHECK_VERSION + 1)
         assert set(cheap_fingerprints(db, workspaces, checks=checks)) == {ordinary.id}
         assert current_check(db, ordinary) and not current_check(db, changed)
+
+
+def test_amendment_rechecks_when_a_change_list_takes_ownership(h):
+    _, publication_id, [shift_id] = issue(h, days=(4,))
+    amendment = h.workspace(base=publication_id)
+    before = h.detail(amendment)
+    assert before['workspace']['validation_current']
+    assert before['workspace']['validation']['scope'] == 'published_changes'
+
+    h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': shift_id,
+        'reason': 'Cancel the issued session'}, target=publication_id)
+
+    after = h.detail(amendment)
+    assert after['current_fingerprint'] == before['current_fingerprint']
+    assert not after['workspace']['validation_current']
+    assert after['workspace']['validation'].get('scope') != 'published_changes'
 
 
 @pytest.mark.parametrize('kind', ['leave', 'pattern', 'recorded'])

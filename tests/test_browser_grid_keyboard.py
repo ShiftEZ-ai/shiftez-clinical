@@ -45,7 +45,7 @@ def test_tab_enters_the_schedule_grid_at_a_cell_and_a_grip_keeps_its_focus(brows
         assert grid.evaluate(IN_GRID) and page.evaluate('document.activeElement.outerHTML') != first
         expect(grid.locator('[tabindex="0"]')).to_have_count(1)
         # Enter opens the session; Escape comes back to the same name.
-        chip = grid.locator('button.pchip:not(.gap)').first
+        chip = grid.locator('button.pchip[data-assignment]').first
         chip.focus()
         name = chip.get_attribute('aria-label')
         page.keyboard.press('Enter')

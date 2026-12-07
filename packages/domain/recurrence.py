@@ -160,12 +160,17 @@ def _cover_index(data, policies, start, end):
         for key in keys:
             groups[department, key].append((lo, hi, (policy, scope)))
     groups = {key: _overlap_lookup(rows) for key, rows in groups.items()}
+    live_locations = (data.get('_current_safety_scope_inputs') or {}).get('locations')
 
     def rules_for(shift, a, b):
         typ = shift['assignment_type_id']
         department = data['types'][typ]['department_id']
+        location = shift['location_id']
+        ancestors = ancestor_ids(data, location)
+        if live_locations:
+            ancestors.extend(ancestor_ids({'locations': live_locations}, location))
         keys = [('all', None), ('type', typ), *[('service', sid) for sid in shift['service_ids']],
-                *[('location', lid) for lid in ancestor_ids(data, shift['location_id'])]]
+                *[('location', lid) for lid in dict.fromkeys(ancestors)]]
         return {id(policy): (policy, scope) for key in keys if (lookup := groups.get((department, key)))
                 for _, _, (policy, scope) in lookup(a, b)}.values()
 
@@ -174,6 +179,7 @@ def _cover_index(data, policies, start, end):
 
 def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, cuts_for, presence):
     from . import leadership
+    from .conditions import reported_rule_id
     from .validation import (duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
                              required_supervisors, rule_coverage_people, staffing_applies, staffing_counts,
                              staffing_peers, trainee_cap)
@@ -183,7 +189,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
     def add(kind, name, minimum, policy=None, pooled=False, key=None):
         if minimum <= 0:
             return
-        rule_id = policy['id'] if policy else None
+        rule_id = reported_rule_id(policy) if policy else None
         line = (policy.get('template_line') or {}).get('line') if policy else None
         key = kind, rule_id, line, key
         if key not in lines or lines[key]['minimum'] < minimum:
@@ -191,6 +197,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                           'minimum': minimum, 'pooled': pooled}
 
     definition = effective_type_definition(data, shift)
+    capabilities = data.get('_duty_capabilities') or data['capabilities']
     empty_extra = is_open_extra_cover(definition) and not shift['participants']
     own_bounds = sorted({start, end, *(t for t in cuts_for(shift) if start < t < end)})
     for a, b in zip(own_bounds, own_bounds[1:]):
@@ -200,7 +207,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
             if not empty_extra:
                 for clause in req['capabilities']:
                     ident = clause['capability_id']
-                    add('capability', data['capabilities'].get(ident, {}).get('name') or 'Required skill',
+                    add('capability', capabilities.get(ident, {}).get('name') or 'Required skill',
                         clause['minimum'], key=ident)
                 if req['distinct_capability_seats']:
                     add('capability', 'Distinct qualified people', sum(c['minimum'] for c in req['capabilities']))
@@ -238,7 +245,7 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
 def closure_proposal(data, start, end):
     """Offer editable sessions whose usual people are away for the entire duty."""
     from . import leadership
-    from .conditions import active_rules
+    from .conditions import COVER_AUTHORITY_KEYS, active_rules
     from .date_sets import prepare_date_sets
     from .validation import (TrialPresence, coverage_boundaries, coverage_boundary_inputs, effective_type_definition,
                              index_person_rows, supervision_commitments)
@@ -251,7 +258,7 @@ def closure_proposal(data, start, end):
         return []
     # Prepared callers may carry mutable evaluation caches. This read owns its own.
     context = {key: value for key, value in data.items() if not key.startswith('_')
-               or key in {'_draft_type_safety', '_catalogue_v2_materialized'}}
+               or key in (*COVER_AUTHORITY_KEYS, '_draft_type_safety', '_catalogue_v2_materialized')}
     finish = max(aware(row['end']) for row in candidates)
     zone = ZoneInfo(context['organisation']['timezone'])
     days = start.astimezone(zone).date(), (finish - timedelta(microseconds=1)).astimezone(zone).date()
