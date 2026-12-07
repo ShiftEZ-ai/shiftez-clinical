@@ -1086,15 +1086,75 @@ export function logout():Promise<SignOutResult>{
   return signOutRun=Promise.race([run,late]).finally(()=>{clearTimeout(timer);signOutRun=null;signingOut=false;});
 }
 export async function instant(local:string):Promise<string>{return (await get<{instant:string}>(`/api/time/resolve?local=${encodeURIComponent(local)}`)).instant;}
+/** Extract a safe filename from Content-Disposition, preferring RFC 5987 UTF-8 `filename*=`. */
+export function contentDispositionFilename(header:string|null):string{
+  if(!header)return '';
+  const clean=(raw:string)=>raw.replace(/[\x00-\x1f\x7f]/g,'').replace(/[\\/]+/g,'-').trim();
+  const ext=/filename\*\s*=\s*(?:UTF-8|utf-8)'[^']*'("?)([^";\r\n]+)\1/i.exec(header);
+  if(ext){
+    try{const decoded=clean(decodeURIComponent(ext[2]));if(decoded)return decoded;}
+    catch{/* malformed percent-encoding: fall through to ASCII filename */}
+  }
+  const quoted=/filename\s*=\s*"((?:[^"\\]|\\.)*)"/i.exec(header);
+  if(quoted){const name=clean(quoted[1].replace(/\\(.)/g,'$1'));if(name)return name;}
+  const bare=/filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  if(bare){const name=clean(bare[1]);if(name)return name;}
+  return '';
+}
+export type BinaryDownloadOptions={method?:'GET'|'POST';body?:unknown;signal?:AbortSignal};
+export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
+/** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
+export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
+  const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;
+  const headers=new Headers();
+  if(binding)headers.set(SESSION_HEADER,binding.id);
+  let body:string|undefined;
+  if(options.body!==undefined){body=JSON.stringify(options.body);headers.set('Content-Type','application/json');}
+  if(!readMethod(method))headers.set('X-CSRF-Token',csrf());
+  const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The download was cancelled.',0);};
+  let response:Response;
+  try{response=await track(fetch(path,{method,body,headers,credentials:'same-origin',cache:'no-store',signal:options.signal}));}
+  catch{
+    requireSession(generation);left();
+    recordError(`${method} ${path.split('?')[0]} · no response`,'network');
+    throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
+  }
+  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));
+  if(!response.ok){
+    const text=await response.text().catch(()=>'');
+    requireSession(generation);left();
+    let payload:any={};
+    try{payload=JSON.parse(text);}catch{payload={};}
+    const error=payload?.error||(response.status>=500?{code:'SERVER_ERROR',message:'The service had a problem. Try again in a moment.'}:{code:'EXPORT_FAILED',message:'Export failed'});
+    const csrfFailed=response.status===403&&error.code==='CSRF_FAILED'&&!readMethod(method);
+    const expired=response.status===401&&error.code==='SESSION_EXPIRED';
+    if(!replayed&&binding&&(expired||csrfFailed)&&!signingOut){
+      const renewed=await recoverRotation(binding,generation,options.signal,csrfFailed);
+      requireSession(generation);left();
+      if(renewed)return downloadBlob(path,options,true);
+    }
+    recordError(`${method} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
+    if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
+      window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
+      throw new ApiError(error.code,'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
+    }
+    if(!signingOut&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
+    const retryAfter=response.headers.get('Retry-After');
+    const details=retryAfter?{...(error.details&&typeof error.details==='object'&&!Array.isArray(error.details)?error.details:{}),retry_after:retryAfter}:error.details;
+    const list:{field?:string;code?:string;message?:string}[]=Array.isArray(error.details)?error.details:[];
+    const own=(v:{code?:string})=>v.code==='value_error'||v.code==='assertion_error';
+    const detailText=list.map(v=>own(v)?plainWords(v.message):detailWords(v)).filter(Boolean).join('; ');
+    const said=list.length&&list.every(own)&&detailText?detailText:`${error.message}${detailText?' '+detailText:''}`;
+    throw new ApiError(error.code,READ_PLAIN[error.code]||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload?.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,details);
+  }
+  const blob=await response.blob();
+  requireSession(generation);left();
+  return {blob,filename:contentDispositionFilename(response.headers.get('content-disposition')),contentType:response.headers.get('content-type')||blob.type};
+}
 /** Saves a server export; with no filename the server's Content-Disposition name is used. */
 export async function download(path:string,filename=''){
-  const generation=sessionGeneration;
-  let response:Response;
-  try{response=await track(fetch(path,{credentials:'same-origin',cache:'no-store'}));}catch(e){requireSession(generation);throw e;}
-  requireSession(generation);
-  if(!response.ok){const data=await response.json();requireSession(generation);throw new Error(data.error?.message||'Export failed');}
-  const blob=await response.blob();requireSession(generation);
-  const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||/filename="([^"]+)"/.exec(response.headers.get('content-disposition')||'')?.[1]||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const result=await downloadBlob(path);
+  const url=URL.createObjectURL(result.blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename||result.filename||'export';anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 /** Module state that belongs to the signed-in person (staged Sheet cells, kept selections, cached limits): each module
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
