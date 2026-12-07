@@ -142,6 +142,18 @@ export const dockRevision=()=>sequence;
  *  it then never opens over it, nor after it closes. Redraws of an open panel do not call this. */
 export const claimSlot=()=>{sequence++;suppressRestingHover();};
 const live=()=>open&&open.aside.isConnected?open:null;
+/** What a panel focuses when it opens: the chosen tab or first field, else its heading. */
+const FIRST_CONTROL='[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)';
+/** A panel shown under a modal dialog (a message's next step pressed while its form still saves) cannot take focus: the
+ *  page under a modal is inert. When that dialog closes, by any path (its `close` event), and after its own focus return,
+ *  focus comes into the panel as it is then, if it is still the open one and focus is not already in it; under another
+ *  modal still open, it waits for that one. A dialog removed without closing (signing out) fires nothing. */
+function focusWhenModalCloses(aside:HTMLElement){
+  const modal=[...document.querySelectorAll<HTMLDialogElement>('dialog')].filter(d=>d.open&&d.matches(':modal')).at(-1);
+  modal?.addEventListener('close',()=>{const cur=live();if(cur?.aside!==aside||aside.contains(document.activeElement))return;
+    if([...document.querySelectorAll<HTMLDialogElement>('dialog')].some(d=>d.open&&d.matches(':modal'))){focusWhenModalCloses(aside);return;}
+    (cur.inner.querySelector<HTMLElement>('.dock-body')?.querySelector<HTMLElement>(FIRST_CONTROL)||cur.h2).focus();},{once:true});
+}
 /* One panel slot per page reviewed. A page's own panel (sidePanel: the Schedule's session,
  * Auto-schedule and rules panels) and the docked panel never show side by side:
  * - a docked panel opened from inside the panel in the slot takes its place, at its width, with "‹ Back to <it>": a page
@@ -272,9 +284,10 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
   if(o.refresh&&!within)return;
-  const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>('[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')||h2;
+  const first=arrow&&!arrow.disabled?arrow:body.querySelector<HTMLElement>(FIRST_CONTROL)||h2;
   // Back returns to the control that opened the panel just left.
   if(to)refocus(body,to,first);else first.focus({preventScroll:!!o.refresh});
+  if(!aside.contains(document.activeElement))focusWhenModalCloses(aside);
   if(scrollTop)body.scrollTop=scrollTop;
 }
 function finish(back:boolean,leaving=false){
