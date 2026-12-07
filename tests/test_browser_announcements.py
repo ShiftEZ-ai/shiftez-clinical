@@ -160,3 +160,24 @@ def test_announcement_send_time_and_reminders_are_department_settings_with_undo(
                 department['announcement_reminder_interval_hours']) == ('07:00', None, 24)
     finally:
         context.close()
+
+
+def test_announcement_form_toggle_help_matches_history_preserving_switch_off(browser, live_server, h):
+    row = h.configure('department_content', {
+        'name': 'Room move notice', 'description': 'Use room 4 today.', 'starts_on': '2026-10-04',
+        'kind': 'announcement', 'importance': 'normal', 'active': True,
+    })['record']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'inbox')
+        page.get_by_role('button', name='New announcement', exact=True).click()
+        form = page.get_by_role('dialog', name='New announcement', exact=True)
+        expect(form).to_contain_text('Switch off to hide it from everyone while keeping it in history.')
+        expect(form).not_to_contain_text('deleting')
+        form.get_by_role('button', name='Cancel', exact=True).click()
+        page.goto(live_server + '/#configuration/announcements?open=' + row['id'])
+        edit = page.get_by_role('dialog', name='Edit announcement', exact=True)
+        expect(edit).to_contain_text('Switch off to hide it from everyone while keeping it in history.')
+        expect(edit).not_to_contain_text('deleting')
+    finally:
+        context.close()
