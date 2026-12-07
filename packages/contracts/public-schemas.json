@@ -32563,6 +32563,59 @@
         "title": "ExplainedConflictReach",
         "type": "object"
       },
+      "ExplainedPersonBinding": {
+        "additionalProperties": false,
+        "description": "The single binding value the server resolved for one person across overlapping lines.",
+        "properties": {
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "winning_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Winning Line Id",
+            "type": "string"
+          },
+          "line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Ids",
+            "type": "array"
+          },
+          "line_refs": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentence",
+          "number",
+          "reason",
+          "winning_line_id",
+          "line_ids",
+          "line_refs"
+        ],
+        "title": "ExplainedPersonBinding",
+        "type": "object"
+      },
       "ExplainedRule": {
         "additionalProperties": false,
         "description": "A rule grouped in the Rules explained view.",
@@ -32649,6 +32702,15 @@
             "maxItems": 2000,
             "title": "Line Ids",
             "type": "array"
+          },
+          "person_bindings": {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "$ref": "#/$defs/ExplainedPersonBinding"
+              }
+            },
+            "title": "Person Bindings",
+            "type": "object"
           }
         },
         "required": [
@@ -33331,6 +33393,59 @@
   },
   "ExplainedRule": {
     "$defs": {
+      "ExplainedPersonBinding": {
+        "additionalProperties": false,
+        "description": "The single binding value the server resolved for one person across overlapping lines.",
+        "properties": {
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "winning_line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Winning Line Id",
+            "type": "string"
+          },
+          "line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Ids",
+            "type": "array"
+          },
+          "line_refs": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Line Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sentence",
+          "number",
+          "reason",
+          "winning_line_id",
+          "line_ids",
+          "line_refs"
+        ],
+        "title": "ExplainedPersonBinding",
+        "type": "object"
+      },
       "RuleExplainedSentence": {
         "additionalProperties": false,
         "description": "One server-owned plain-language sentence for an effective rule line.",
@@ -33520,6 +33635,15 @@
         "maxItems": 2000,
         "title": "Line Ids",
         "type": "array"
+      },
+      "person_bindings": {
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "$ref": "#/$defs/ExplainedPersonBinding"
+          }
+        },
+        "title": "Person Bindings",
+        "type": "object"
       }
     },
     "required": [
