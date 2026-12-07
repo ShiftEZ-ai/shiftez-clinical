@@ -264,11 +264,23 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=Dat
   const maxAgeMs=worker&&Number(worker.worker_heartbeat_max_age_seconds)>0?Number(worker.worker_heartbeat_max_age_seconds)*1000:null;
   const workerLiveness=worker?.worker_liveness??null;
   const heartbeatAgeMs=ageMs(job.heartbeat_at,now)??ageMs(job.started_at,now);
-  const queueAgeMs=ageMs(job.created_at,now);
-  // A manual "Fill everything else" continuation sets job.continuation without WORKER_LEASE_EXPIRED.
+  const requeuedAtMs=ageMs(job.search_control?.requeued_at,now);
+  const queueAgeMs=requeuedAtMs??ageMs(job.created_at,now);
+  // A manual continuation reuses the job row with search_control.attempts_before_requeue (worker/main.py);
+  // count attempts within the current phase so repeated manual continuations are not flagged as crash restarts.
+  const priorRaw=job.search_control?.attempts_before_requeue;
+  const priorAttempts=priorRaw!=null&&priorRaw!==''&&Number.isFinite(Number(priorRaw))?Math.max(0,Number(priorRaw)):null;
   const leaseRecovery=job.error_code==='WORKER_LEASE_EXPIRED';
-  const requeued=status==='queued'&&attempts>=1&&(leaseRecovery||!job.continuation);
-  const restarted=requeued||(status!=='queued'&&attempts>1&&(!job.continuation||leaseRecovery||attempts>2));
+  let requeued:boolean;
+  let restarted:boolean;
+  if(priorAttempts!=null){
+    const phaseAttempts=Math.max(0,attempts-priorAttempts);
+    requeued=status==='queued'&&(leaseRecovery||phaseAttempts>=1);
+    restarted=requeued||(status!=='queued'&&(leaseRecovery||phaseAttempts>1));
+  }else{
+    requeued=status==='queued'&&attempts>=1&&(leaseRecovery||!job.continuation);
+    restarted=requeued||(status!=='queued'&&attempts>1&&(leaseRecovery||!job.continuation));
+  }
   const attempt=requeued?attempts+1:attempts;
   if(status==='running'){
     const heartbeatStale=maxAgeMs!=null&&heartbeatAgeMs!=null&&heartbeatAgeMs>=maxAgeMs;
@@ -290,8 +302,9 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=Dat
       return {state:'offline',nonresponding:true,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
         label,tone:statusTone('attention')};
     }
-    // Only judge queue wait against created_at for first attempts; requeued runs carry an older created_at from attempt 1.
-    const queueStale=!requeued&&maxAgeMs!=null&&queueAgeMs!=null&&queueAgeMs>=maxAgeMs;
+    // Only judge queue wait against created_at for first attempts unless search_control.requeued_at marks the new wait.
+    const hasQueueStart=requeuedAtMs!=null||attempts===0;
+    const queueStale=!requeued&&hasQueueStart&&maxAgeMs!=null&&queueAgeMs!=null&&queueAgeMs>=maxAgeMs;
     if(queueStale){
       return {state:'stalled',nonresponding:true,restarted,attempt,heartbeatAgeMs,queueAgeMs,maxAgeMs,workerLiveness,
         label:'Worker not responding',tone:statusTone('attention')};
@@ -421,7 +434,7 @@ function searchLine(job:Row,searched:number,searching:boolean,defaults?:Generati
       t.at==null?'':quiet?`levelling off, none better since ${duration(t.at)}`:`last better at ${duration(t.at)}`].filter(Boolean).join(' · ').replace(/^./,c=>c.toUpperCase())):'',
     el('dl',{class:'auto-facts'},...(open!=null?[fact('Open places',String(open))]:[]),fact('Better schedules',String(t.count)),...(stall?[fact('Stops after no gain',duration(stall))]:[])));
 }
-function livenessBanner(liveness:GenerationLiveness,queued:boolean,announce:boolean):HTMLElement|string{
+function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|string{
   if(!liveness.nonresponding&&!liveness.restarted)return '';
   const badges:HTMLElement[]=[];
   if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
@@ -432,35 +445,50 @@ function livenessBanner(liveness:GenerationLiveness,queued:boolean,announce:bool
       :liveness.workerLiveness==='not_responding'?'Scheduler worker is offline'
       :liveness.queueAgeMs!=null?`Waiting ${duration(Math.round(liveness.queueAgeMs/1000))} without starting`:'Waiting without starting')
     :(queued?`Previous attempt lost its worker; queued for attempt ${liveness.attempt}`:`Recovered after previous worker stopped responding`);
-  return el('div',{class:'auto-liveness',...(announce?{role:'status'}:{})},...badges,el('span',{class:'auto-liveness-detail'},detail));
+  return el('div',{class:'auto-liveness'},...badges,el('span',{class:'auto-liveness-detail'},detail));
 }
-/** `announce`: the stage line is the live region; off where the footer's run strip already announces each step. */
+function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolean){
+  const p:Row=job.progress||{},queued=job.status==='queued';
+  const stage=queued?'queued':String(p.stage||'checking'),step=stepOf(stage)-1;
+  const names:string[]=p.objective_names||[],aim=AIMS[names[Number(p.tier)]]||'';
+  const label=queued?(liveness.restarted?'Waiting for the scheduler to restart':'Waiting for the scheduler to start'):stage==='finding'&&diagnostic?'Filling what can be filled':stage==='improving'&&aim?`Improving ${aim}`
+    :stage in GENERATION_PROGRESS_STAGES?stageLabel(stage):LIVE_STEPS[step];
+  return {stage,step,label,line:queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`};
+}
+/** Non-ticking status summary for a persistent polite live region (phone panel, when the footer run strip is hidden). */
+export function generationAnnouncement(job:Row,diagnostic=false,worker?:GenerationWorker|null,now=Date.now()):string{
+  const liveness=generationLiveness(job,worker,now);
+  const {line}=progressStageLine(job,liveness,diagnostic);
+  const parts=[line];
+  if(liveness.label)parts.push(liveness.label);
+  if(liveness.nonresponding&&liveness.restarted)parts.push(`Restarted · attempt ${liveness.attempt}`);
+  return parts.join('. ');
+}
+/** `announce`: the stage line is the live region; off where the footer's run strip or a persistent panel region announces changes. */
 /** `defaults`: the department's run options, for a run that used them (its job carries no effective_options). */
 export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions,worker?:GenerationWorker|null,now=Date.now()):HTMLElement{
   const p:Row=job.progress||{},queued=job.status==='queued';
   const liveness=generationLiveness(job,worker,now);
-  const stage=queued?'queued':String(p.stage||'checking'),step=stepOf(stage)-1,search=RUN_STEPS[2][1].includes(stage)&&!GENERATION_SEARCH_FINISHED_STAGES.includes(stage);
+  const {stage,line}=progressStageLine(job,liveness,diagnostic);
+  const search=RUN_STEPS[2][1].includes(stage)&&!GENERATION_SEARCH_FINISHED_STAGES.includes(stage);
   const {limit,searched}=searchClock(job);
   const share=limit?Math.min(1,searched/limit):0;
   const value=queued?0:stage==='checking'?2:stage==='preparing'?2+13*(p.total_sessions?Number(p.prepared_sessions)/Number(p.total_sessions):0)
     :search?15+75*share:stage==='scoring'||stage==='explaining'?92:stage==='validating'?95:100;
-  const names:string[]=p.objective_names||[],aim=AIMS[names[Number(p.tier)]]||'';
-  const label=queued?(liveness.restarted?'Waiting for the scheduler to restart':'Waiting for the scheduler to start'):stage==='finding'&&diagnostic?'Filling what can be filled':stage==='improving'&&aim?`Improving ${aim}`
-    :stage in GENERATION_PROGRESS_STAGES?stageLabel(stage):LIVE_STEPS[step];
   // While it searches: the search time used and what is left of the run's allowance, said as a ceiling ("up to"): a
   // plateau may end it sooner (A4: never a forecast). Before the search: the time the run has been going; after it, the
-  // search time it used.
+  // search time it used. While stalled, freeze the clock (no wall-clock fallback and no "up to ... left" countdown).
   // The search clock is the one the footer's run strip shows (ME-02: one measure, one number).
-  const going=Number(p.elapsed_seconds)||elapsed;
+  const reportedElapsed=Number(p.elapsed_seconds);
+  const going=liveness.nonresponding?(reportedElapsed>0?reportedElapsed:null):(reportedElapsed||elapsed);
   const before=!searched&&['checking','preparing'].includes(stage);
-  const pct=Math.round(value),when=queued?'':before?duration(going):`${duration(searched)} used${search&&limit?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
-  const line=queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`;
+  const pct=Math.round(value),when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
   const valueText=`${line}, ${pct}%${when?', '+when:''}${liveness.label?', '+liveness.label:''}`;
   return el('div',{class:'auto-progress'+(liveness.nonresponding?' is-stalled':''),'data-liveness':liveness.state},
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),
     el('progress',{max:'100',value:String(pct),'aria-label':'Auto-schedule progress','aria-valuetext':valueText}),
-    livenessBanner(liveness,queued,announce),
-    queued?'':searchLine(job,searched,search,defaults));
+    livenessBanner(liveness,queued),
+    queued?'':searchLine(job,searched,search&&!liveness.nonresponding,defaults));
 }
 /** One window listener per kind for the scheduling panel: each redrawn panel's listener replaces the previous one's, so
  *  a panel taken off the page is not kept alive by an idle stream, like the visibility listener. */
