@@ -3054,13 +3054,13 @@ class DutyRun(Schema):
         return value
 
 
-class ConsecutiveDutyDays(DutyRun):
-    kind: Literal['max_consecutive_duty_days']
-    maximum: int = Field(ge=1, le=31, strict=True)
-
-
 DUTY_RUN_MAX_DAYS = 31
 DUTY_RUN_MAX_REST_HOURS = 168
+
+
+class ConsecutiveDutyDays(DutyRun):
+    kind: Literal['max_consecutive_duty_days']
+    maximum: int = Field(ge=1, le=DUTY_RUN_MAX_DAYS, strict=True)
 
 
 class RestAfterDutyRun(DutyRun):
@@ -4018,6 +4018,7 @@ RulePrimitive = Annotated[Union[PRIMITIVE_MODELS + (CatalogueRule,)], Field(disc
 # The number a line of a rule can change (the rule field each kind's line sets).
 PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties': 'maximum', 'max_consecutive_days': 'maximum',
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
+                    'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
                     'spread_evenly': 'maximum_gap'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
@@ -11371,9 +11372,11 @@ SCORE_WEIGHT_HELP = {
 RULE_KINDS = (
     ('team_lead_requirement', 'Team leads', 'Require qualified named leaders for a duty.', 'One qualified leader for the whole duty'),
     ('min_rest', 'Minimum rest', 'Require a break between the end of one duty and the start of the next.', '11 hours after a night shift'),
+    ('rest_after_duty_run', 'Hours off after a duty run', 'Require rest after a run of the selected duty types.', '48 hours off after three nights in a row'),
     ('max_hours', 'Maximum hours', 'Cap reserved duty hours per day, week or rolling period.', '48 hours in any 7 days'),
     ('max_duties', 'Maximum number of duties', 'Cap the number of duties in a day, week or rolling period.', 'No more than 5 duties a week'),
     ('max_consecutive_days', 'Days in a row', 'Limit how many days in a row someone can work.', 'At most 6 days in a row'),
+    ('max_consecutive_duty_days', 'Duty types in a row', 'Limit consecutive days with the selected duty types.', 'At most 4 nights in a row'),
     ('max_consecutive_weekends', 'Consecutive weekends', 'Limit how many weekends in a row someone can work.', 'No more than 2 weekends running'),
     ('forbidden_transition', 'Next-day combination', 'Stop one duty being followed by another on the next day.', 'No clinic the morning after a night'),
     ('travel_buffer', 'Travel time', 'Leave time to move between two locations.', '30 minutes from Clinic A to UCC'),
@@ -11395,9 +11398,11 @@ RULE_KINDS = (
 RULE_HELP = {
     'team_lead_requirement': 'Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.',
     'min_rest': 'After a duty ends, the person is off for at least this many hours before their next duty starts.',
+    'rest_after_duty_run': 'Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.',
     'max_hours': 'Adds up each person’s duty hours in a day, a week or a rolling window, and flags anything over the limit.',
     'max_duties': 'Counts each person’s duties in a day, a week or a rolling window, and flags anything over the limit.',
     'max_consecutive_days': 'Counts the days a person works in a row. A day without a duty starts the count again.',
+    'max_consecutive_duty_days': 'Counts each local start date with a selected duty type once. A day without any selected duty types breaks the run.',
     'max_consecutive_weekends': 'Counts the weekends a person works in a row. A weekend off starts the count again.',
     'forbidden_transition': 'Stops one kind of duty being followed by another on the next day, even when the rest hours are met.',
     'travel_buffer': 'Leaves enough minutes between duties at two places for the person to get from one to the other.',
@@ -11419,6 +11424,7 @@ RULE_NUMBER_FIELD = {
     kind: (PER_PERSON_FIELD[kind], label) for kind, label in {
         'block_quota': 'Amount', 'max_hours': 'Hours', 'max_duties': 'Maximum duties',
         'max_consecutive_days': 'Days in a row', 'max_consecutive_weekends': 'Weekends in a row',
+        'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
     }.items()
@@ -11426,7 +11432,8 @@ RULE_NUMBER_FIELD = {
 RULE_TOPICS = (
     {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly'),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
-    {'name': 'Limits & rest', 'kinds': ('min_rest', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
+    {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
+                                    'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
      'icon': 'clock', 'hint': 'Ceilings that keep workload safe.', 'hue': 'indigo'},
     {'name': 'Targets & commitments', 'kinds': ('block_quota', 'balance_goal'),
      'icon': 'chart', 'hint': 'What people should reach over a period.', 'hue': 'amber'},

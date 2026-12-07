@@ -8,13 +8,13 @@ from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from datetime import date, timedelta
 from operator import itemgetter
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import and_, false, func, or_, select, tuple_
+from sqlalchemy import and_, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
 from packages.domain.conditions import has_session_lines, with_tags
-from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, context_padding
+from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS, REST, context_padding
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -1028,6 +1028,34 @@ def snapshot_window(workspace, timezone, *, padding_days=0):
     return lo, hi
 
 
+def _hint_has_duty_run_rest(db, workspace, department_ids):
+    """Check for a possible rest window without loading a full snapshot or baseline."""
+    def relevant(definition):
+        rule = definition['rule']
+        scope = definition['workspace_id'].as_string()
+        return or_(scope.is_(None), scope == workspace.id) & or_(
+            rule['kind'].as_string() == REST,
+            (rule['kind'].as_string() == 'catalogue') & (rule['id'].as_string() == REST),
+        )
+
+    P = m.Policy
+    status = (P.status == 'active') & P.active.is_(True)
+    # Published rotas can still read a policy that was retired after publication.
+    if workspace.status == 'published':
+        status |= P.status == 'retired'
+    if db.scalar(select(P.id).where(P.department_id.in_(department_ids), status, relevant(P.definition)).limit(1)):
+        return True
+    baseline_id, _ = _baseline_hint(db, workspace)
+    if baseline_id is None:
+        return False
+    B = m.WorkspaceBaseline
+    policies = json_array_rows(db, B.canonical_payload['policies'], 'captured_event_hint_policy')
+    policy = policies.c.value
+    return db.scalar(select(B.id).join(policies, true()).where(
+        B.id == baseline_id, B.workspace_id == workspace.id, policy['status'].as_string() == 'active',
+        policy['active'].as_boolean().is_(True), relevant(policy['definition'])).limit(1)) is not None
+
+
 def event_local_date_for_hint(db, workspace, organisation, *, now=None):
     """Return the local date only when recurring blocking-event facts depend on today.
 
@@ -1045,27 +1073,35 @@ def event_local_date_for_hint(db, workspace, organisation, *, now=None):
         return HINT_DATE_UNRESOLVED
     now = now or m.now()
     today = now.astimezone(local_zone).date()
+
+    def includes_today(lo, hi):
+        last = (hi - timedelta(microseconds=1)).astimezone(local_zone).date()
+        return lo.astimezone(local_zone).date() <= today <= last
+
     try:
-        # The hint has no resolved rules or baseline, so use the maximum duty-run window.
-        lo, hi = snapshot_window(workspace, timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
+        lo, hi = snapshot_window(workspace, timezone)
+        extended = not includes_today(lo, hi)
+        if extended:
+            lo, hi = snapshot_window(workspace, timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
+            if not includes_today(lo, hi):
+                return None
     except (AttributeError, TypeError, ValueError):
         # A malformed draft window cannot prove that the clock is irrelevant.
         return today.isoformat()
-    last = (hi - timedelta(microseconds=1)).astimezone(local_zone).date()
-    if not lo.astimezone(local_zone).date() <= today <= last:
-        return None
     revision = (organisation.get('input_revision'), organisation.get('availability_revision')) \
         if isinstance(organisation, Mapping) else (getattr(organisation, 'input_revision', None),
                                                     getattr(organisation, 'availability_revision', None))
     department = db.get(m.Department, workspace.department_id)
     department_ids = snapshot_department_ids(db, department.organisation_id)
-    key = (tuple(department_ids), workspace.starts_on, workspace.ends_on, timezone, today, revision)
+    key = (tuple(department_ids), lo, hi, timezone, today, revision)
     cache = db.info.setdefault('_hint_blocking_event_dates', {})
     if key not in cache:
         from .services import events
         event_where = events.blocking_sources(department_ids, lo, hi)['events'][1]
         cache[key] = db.scalar(select(m.Event.id).where(event_where, m.Event.repeat.is_not(None)).limit(1)) is not None
-    return today.isoformat() if cache[key] else None
+    if not cache[key] or extended and not _hint_has_duty_run_rest(db, workspace, department_ids):
+        return None
+    return today.isoformat()
 
 
 def hint_with_event_local_date(db, workspace, hint, organisation):

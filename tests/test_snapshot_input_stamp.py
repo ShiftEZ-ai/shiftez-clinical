@@ -530,12 +530,27 @@ def test_currency_hint_uses_the_shared_snapshot_window(h, monkeypatch):
 
 
 def test_currency_hint_covers_recurring_events_in_the_extended_duty_run_window(h):
+    from .governance_support import identity
+
     event(h, event_type(h, blocks_duties=True, default_audience={"everyone": True}), repeat=repeat())
-    h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
-              'run_days': 31, 'hours': 168})
+    rule = h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']],
+                     'run_days': 31, 'hours': 168})
     workspace = h.workspace('Extended event currency', start='2026-11-10', end='2026-11-11')
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, workspace['id'])
         org = db.get(m.Organisation, h.seed['organisation_id'])
         now = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
         assert snapshots.event_local_date_for_hint(db, row, org, now=now) == '2026-10-04'
+
+    identity(h, 'second_retirement_reviewer', ['approver'])
+    decision = {'reason': 'Retire the synthetic duty-run rule'}
+    h.command('approver', 'policy.retire', decision, rule['id'], rule['revision'])
+    retired = h.command('second_retirement_reviewer', 'policy.retire', decision, rule['id'], rule['revision'])
+    assert retired['record']['status'] == 'retired'
+    fresh = h.workspace('Event currency after retirement', start='2026-11-10', end='2026-11-11')
+    with transaction(h.app.state.engine) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        captured = db.get(m.Workspace, workspace['id'])
+        current = db.get(m.Workspace, fresh['id'])
+        assert snapshots.event_local_date_for_hint(db, captured, org, now=now) == '2026-10-04'
+        assert snapshots.event_local_date_for_hint(db, current, org, now=now) is None
