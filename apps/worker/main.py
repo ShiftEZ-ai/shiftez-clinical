@@ -2412,9 +2412,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             # Make the first choice durable before CPU work on the rest of the list.
                             try:
                                 with checkpoint_write_lock:
+                                    with progress_lock:
+                                        current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
                                     renewed_at, alive, _ = retry_write(
                                         engine.execution_options(rota_defer_busy_writer=True),
-                                        lambda writer: renew(writer, None), deadline=lease_deadline)
+                                        lambda writer: renew(writer, None, current_progress), deadline=lease_deadline,
+                                        context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
                                     if not alive:
                                         stopped.set()
                                         check_cancelled()
