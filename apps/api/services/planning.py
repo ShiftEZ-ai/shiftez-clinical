@@ -539,7 +539,7 @@ def assignment_check(db, workspace, before, *, shared_inputs=None):
 def defer_complete_check(db, actor, workspace, previous, result, data):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from .jobs import queue_validation, queue_current_validation
-    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, replace_session_coverage
+    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
     checked_scope = 'engine_version' in result
@@ -566,8 +566,10 @@ def defer_complete_check(db, actor, workspace, previous, result, data):
                 findings=previous.get('findings', []), coverage=previous.get('coverage', []))
     result = {**held, 'findings': findings + result['findings'], 'coverage': coverage + admitted_coverage}
     if pending_reply:
-        # Keep the last complete evidence for settlement and the admitted coverage for schedule reads.
-        pending_coverage = replace_session_coverage(previous.get(PENDING_ASSIGNMENT_COVERAGE, []), admitted_coverage)
+        # Undo and Redo can invalidate pending rows without returning new admission coverage.
+        invalidated = scope['shifts'] | refreshed
+        pending_coverage = [row for row in previous.get(PENDING_ASSIGNMENT_COVERAGE, ())
+                            if row['shift_id'] not in invalidated] + admitted_coverage
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}

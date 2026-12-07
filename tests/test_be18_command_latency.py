@@ -171,6 +171,63 @@ def test_pending_assignment_coverage_matches_reply_on_schedule_read(h):
     assert not final['validation'].get('scope')
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('filled, earlier_edit', [
+    (False, False), (True, False), (False, True),
+], ids=['add', 'remove', 'unrelated-edit'])
+def test_pending_assignment_undo_invalidates_affected_coverage(h, monkeypatch, filled, earlier_edit):
+    freeze_clock(monkeypatch)
+    w = h.workspace()
+    if earlier_edit:
+        w = h.shift(w, '2026-10-05T08:00:00Z', '2026-10-05T12:00:00Z', people=[])['workspace']
+    person = h.seed['people'][0]
+    w = h.shift(w, '2026-10-06T08:00:00Z', '2026-10-06T12:00:00Z', people=[person] if filled else [])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    base = f'/api/workspaces/{w["id"]}'
+    schedule = f'{base}?view=schedule'
+    window = f'{base}/parts?part=validation&start=2026-10-04&end=2026-10-11'
+    shifts = h.get('coordinator', schedule)['shifts']
+
+    def assign(shift):
+        participant = {'person_id': person, 'start': shift['start'], 'end': shift['end']}
+        return edit(h, w, shift, [participant])
+
+    def open_places(rows):
+        return {row['shift_id']: row['places_open'] for row in rows}
+
+    worker_up(h)
+    if earlier_edit:
+        w = assign(shifts[0])['workspace']
+    target = shifts[-1]
+    target_id = target['id']
+    saved = edit(h, w, target, []) if filled else assign(target)
+    assert open_places(saved['delta']['coverage']['items'])[target_id] == int(filled)
+
+    w = saved['workspace']
+    undone = h.command('coordinator', 'workspace.undo', {'reason': 'Restore the previous assignment'},
+                       w['id'], w['revision'])
+    w = undone['workspace']
+    current = h.get('coordinator', schedule)
+    check = current['workspace']['validation']
+    expected = {shift['id']: 0 for shift in shifts[:-1]}
+    expected[target_id] = int(not filled)
+    delta = open_places(undone['delta']['coverage']['items'])
+    assert (delta.get(target_id), open_places(check['coverage']), open_places(h.get('coordinator', window)['coverage'])) == (
+        expected[target_id], expected, expected)
+    assert delta == {shift_id: expected[shift_id] for shift_id in delta}
+    assert check['scope'] == 'command_changes'
+    assert current['workspace']['validation_current'] is False
+
+    redone = h.command('coordinator', 'workspace.redo', {'reason': 'Reapply the assignment'},
+                       w['id'], w['revision'])
+    assert redone['validation']['scope'] == 'command_changes'
+    assert process_one(h.app.state.engine)
+    settled = h.get('coordinator', schedule)['workspace']
+    expected[target_id] = int(filled)
+    assert open_places(settled['validation']['coverage']) == expected
+    assert settled['validation_current'] is True
+
+
 def test_new_edit_supersedes_obsolete_check_and_old_claim_cannot_store(h):
     w = h.workspace()
     typ = optional_type(h)
