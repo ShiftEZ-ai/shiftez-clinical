@@ -61,6 +61,108 @@ console.log(JSON.stringify({whole,cleared,earlierDraftsLoaded,failures}));proces
     assert got['earlierDraftsLoaded'] and got['failures'] == [], got
 
 
+def test_default_new_rota_dates_starts_after_latest_unless_viewing_future_empty_period(client_modules):
+    got = run(client_modules, r"""
+const {defaultNewRotaDates}=await import(FORMS);
+const existing=[{starts_on:'2026-12-01',ends_on:'2027-01-01'}];
+const out={
+  home:defaultNewRotaDates(existing,'2026-12-06',6),
+  currentWeek:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2026-12-06',ends_on:'2026-12-13',fromView:true}}),
+  coveredFutureWeek:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2026-12-13',ends_on:'2026-12-20',fromView:true}}),
+  straddlingWeek:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2026-12-27',ends_on:'2027-01-03',fromView:true}}),
+  futureEmptyMonth:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2027-02-01',ends_on:'2027-03-01',fromView:true}}),
+  futureEmptyWeek:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2027-01-03',ends_on:'2027-01-10',fromView:true}}),
+  adjacentFutureMonth:defaultNewRotaDates(existing,'2026-12-06',6,{preset:{starts_on:'2027-01-01',ends_on:'2027-02-01',fromView:true}}),
+  noRotasMidWeek:defaultNewRotaDates([],'2026-12-09',6,{preset:{starts_on:'2026-12-06',ends_on:'2026-12-13',fromView:true}}),
+  noRotasPastWeek:defaultNewRotaDates([],'2026-12-09',6,{preset:{starts_on:'2026-10-04',ends_on:'2026-10-11',fromView:true}}),
+  noRotasFutureMonth:defaultNewRotaDates([],'2026-12-09',6,{preset:{starts_on:'2028-02-01',ends_on:'2028-03-01',fromView:true}}),
+  explicitMonthStart:defaultNewRotaDates([{starts_on:'2027-03-01',ends_on:'2027-04-01'}],'2026-12-06',6,{preset:{name:'February rota',starts_on:'2027-02-01',ends_on:'2027-03-01'}}),
+  amendment:defaultNewRotaDates(existing,'2026-12-06',6,{base:{starts_on:'2026-12-01',ends_on:'2027-01-01'}}),
+};
+console.log(JSON.stringify({out,failures}));process.exit(0);""")
+    assert got['failures'] == [], got
+    assert got['out'] == {
+        'home': {'starts_on': '2027-01-01', 'ends_on': '2027-02-01'},
+        'currentWeek': {'starts_on': '2027-01-01', 'ends_on': '2027-02-01'},
+        'coveredFutureWeek': {'starts_on': '2027-01-01', 'ends_on': '2027-02-01'},
+        'straddlingWeek': {'starts_on': '2027-01-01', 'ends_on': '2027-02-01'},
+        'futureEmptyMonth': {'starts_on': '2027-02-01', 'ends_on': '2027-03-01'},
+        'futureEmptyWeek': {'starts_on': '2027-01-03', 'ends_on': '2027-01-10'},
+        'adjacentFutureMonth': {'starts_on': '2027-01-01', 'ends_on': '2027-02-01'},
+        'noRotasMidWeek': {'starts_on': '2026-12-13', 'ends_on': '2026-12-20'},
+        'noRotasPastWeek': {'starts_on': '2026-12-13', 'ends_on': '2026-12-20'},
+        'noRotasFutureMonth': {'starts_on': '2028-02-01', 'ends_on': '2028-03-01'},
+        'explicitMonthStart': {'starts_on': '2027-02-01', 'ends_on': '2027-03-01'},
+        'amendment': {'starts_on': '2026-12-01', 'ends_on': '2027-01-01'},
+    }, got['out']
+
+
+def test_new_rota_keeps_a_custom_name_set_without_trusted_typing_across_date_changes(client_modules):
+    got = run(client_modules, r"""
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+const held=[];globalThis.fetch=path=>String(path).includes('/api/schedule/overlaps')?new Promise(answer=>held.push(answer))
+  :Promise.resolve(json({workspaces:[],coverage_gaps:[],has_more:false,previous_workspace_id:null}));
+const f=await import(FORMS);
+const openForm=async()=>{
+  await f.workspaceForm(ctx);await settle();
+  const dlg=[...document.querySelectorAll('dialog')].at(-1);
+  const name=dlg.querySelectorAll('input').find(i=>i.attrs.name==='Rota name');
+  const dates=dlg.querySelectorAll('input').filter(i=>/^\d{4}-\d{2}-\d{2}$/.test(i.value));
+  const changeDates=async(a,b,suggested)=>{
+    dates[0].value=a;dates[1].value=b;dates[0].dispatchEvent(new Event('change'));dates[1].dispatchEvent(new Event('change'));
+    await settle();held.at(-1)(json({publications:[],drafts:[],suggested_name:suggested}));await settle();};
+  return {name,changeDates};};
+
+// 1. Programmatic input before initial suggestion lands survives both the initial suggestion and later date changes.
+const first=await openForm();
+first.name.value='Winter rota';first.name.dispatchEvent(new Event('input'));
+held.at(-1)(json({publications:[],drafts:[],suggested_name:'Rota 1–31 Jan 2027'}));await settle();
+const beforeInitial=first.name.value;
+await first.changeDates('2027-02-01','2027-02-28','Rota 1–28 Feb 2027');
+const afterDateChange=first.name.value;
+
+// 2. Programmatic change event after initial suggestion lands is preserved across date changes.
+const second=await openForm();
+held.at(-1)(json({publications:[],drafts:[],suggested_name:'Rota 1–31 Jan 2027'}));await settle();
+const initialSuggested=second.name.value;
+second.name.value='Spring cover';second.name.dispatchEvent(new Event('change'));
+await second.changeDates('2027-03-01','2027-03-31','Rota 1–31 Mar 2027');
+const afterChangeEvent=second.name.value;
+
+// 3. Direct autofill-style value assignment without events is still preserved across date changes.
+const third=await openForm();
+held.at(-1)(json({publications:[],drafts:[],suggested_name:'Rota 1–31 Jan 2027'}));await settle();
+third.name.value='Autofilled rota';
+await third.changeDates('2027-04-01','2027-04-30','Rota 1–30 Apr 2027');
+const afterSilentFill=third.name.value;
+
+// 4. Untouched suggested names and cleared custom names still follow date changes.
+const fourth=await openForm();
+held.at(-1)(json({publications:[],drafts:[],suggested_name:'Rota 1–31 Jan 2027'}));await settle();
+await fourth.changeDates('2027-02-01','2027-02-28','Rota 1–28 Feb 2027');
+const followedUntouched=fourth.name.value;
+fourth.name.value='Temporary name';fourth.name.dispatchEvent(new Event('input'));
+await fourth.changeDates('2027-03-01','2027-03-31','Rota 1–31 Mar 2027');
+const keptTemporary=fourth.name.value;
+fourth.name.value='';fourth.name.dispatchEvent(new Event('input'));
+await fourth.changeDates('2027-04-01','2027-04-30','Rota 1–30 Apr 2027');
+const followedAfterClear=fourth.name.value;
+
+console.log(JSON.stringify({beforeInitial,afterDateChange,initialSuggested,afterChangeEvent,afterSilentFill,
+  followedUntouched,keptTemporary,followedAfterClear,failures}));process.exit(0);""")
+    assert got == {
+        'beforeInitial': 'Winter rota',
+        'afterDateChange': 'Winter rota',
+        'initialSuggested': 'Rota 1–31 Jan 2027',
+        'afterChangeEvent': 'Spring cover',
+        'afterSilentFill': 'Autofilled rota',
+        'followedUntouched': 'Rota 1–28 Feb 2027',
+        'keptTemporary': 'Temporary name',
+        'followedAfterClear': 'Rota 1–30 Apr 2027',
+        'failures': [],
+    }, got
+
+
 def test_earlier_draft_picker_reports_a_failed_read(client_modules):
     got = run(client_modules, r"""
 globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});

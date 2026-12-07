@@ -66,6 +66,11 @@ export function adoptPicker(key: string, anchor: HTMLElement | null) {
   if (current?.key === key) current.adopt(anchor);
 }
 
+/** Close the open picker (or only when it belongs to `anchor`). */
+export function closePicker(anchor?: HTMLElement) {
+  if (current && (!anchor || current.anchor === anchor)) current.close();
+}
+
 // Recently used values per list, kept in this browser only (cleared at sign-out) and never sent anywhere.
 const RECENT = 'rota.recent.', RECENT_MAX = 5;
 function recentOf(key: string): string[] {
@@ -139,7 +144,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const firstChosen = new Set(cfg.multiple && !short ? cfg.selected : []);  // "already chosen" section, fixed while open
   const recentKey = cfg.recentKey || cfg.label;
   // Recent picks lead longer lists (when not searching); anything already chosen is shown under Chosen instead.
-  const recent = new Set(cfg.recent !== false && cfg.choices.length > LONG_LIST ? recentOf(recentKey).filter(v => v && cfg.choices.some(c => c.value === v) && !firstChosen.has(v)) : []);
+  const recent = new Set(cfg.recent !== false && cfg.choices.length > LONG_LIST ? recentOf(recentKey).filter(v => v && cfg.choices.some(c => c.value === v && !c.disabled) && !firstChosen.has(v)) : []);
   // A leading ungrouped empty-value choice (Everyone, No grouping) stays first without an Others heading or Recent entry.
   const lead = (it: Item) => !it.c.value && !it.c.group && it.index === 0;
   // Group chips narrow a longer list to one or more groups (for example a rank), then search and select within them.
@@ -431,8 +436,9 @@ function openFor(select: HTMLSelectElement, query = '') {
     onPick: value => { if (select.value === value) return; select.value = value; select.dispatchEvent(new Event('input', {bubbles: true})); select.dispatchEvent(new Event('change', {bubbles: true})); }});
 }
 
-// On a phone a short list is best in the system's own picker; everything else opens the searchable list.
-const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined || (matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
+// On a phone a short list is best in the system's own picker unless the field opts into the shared picker; everything else opens the searchable list.
+const nativeHere = (select: HTMLSelectElement) => select.dataset.native !== undefined
+  || (select.dataset.picker === undefined && matchMedia('(pointer: coarse)').matches && phoneQuery.matches && select.options.length <= LONG_LIST);
 
 // A select too narrow for its choice ends in "…" (CSS); pointing at it or focusing it shows the whole choice as a
 // tooltip. The choice itself is already what a screen reader reads. Only a tooltip set here is ever removed.
@@ -457,24 +463,35 @@ let installed = false;
 export function enhanceSelects() {
   if (installed) return; installed = true;
   for (const type of ['pointerover', 'focusin', 'change']) document.addEventListener(type, tipIfClipped, true);
+  let touchTap: {x: number; y: number; moved: boolean} | null = null;
+  document.addEventListener('touchstart', e => {
+    const t = e.touches.length === 1 ? e.touches[0] : null;
+    touchTap = t ? {x: t.clientX, y: t.clientY, moved: false} : null;
+  }, {capture: true, passive: true});
+  document.addEventListener('touchmove', e => {
+    const t = touchTap && e.touches.length === 1 ? e.touches[0] : null;
+    if (t && Math.hypot(t.clientX - touchTap!.x, t.clientY - touchTap!.y) > 10) touchTap!.moved = true;
+  }, {capture: true, passive: true});
+  document.addEventListener('touchcancel', () => { touchTap = null; }, {capture: true, passive: true});
   document.addEventListener('mousedown', e => {
     const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || e.button !== 0 || nativeHere(s)) return;
+    if (!(s instanceof HTMLSelectElement) || s.disabled || e.button !== 0 || nativeHere(s)) return;
     e.preventDefault(); s.focus();
     if (current?.anchor === s) { current.close(); return; }
     openFor(s);
   }, true);
   // Touch: phones and tablets open their own list on tap, not on mousedown, so take the tap as well.
   document.addEventListener('touchend', e => {
+    const tap = touchTap; touchTap = null;
     const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || nativeHere(s)) return;
+    if (!(s instanceof HTMLSelectElement) || s.disabled || nativeHere(s) || tap?.moved || !e.cancelable) return;
     e.preventDefault(); s.focus();
     if (current?.anchor === s) { current.close(); return; }
     openFor(s);
   }, {capture: true, passive: false});
   document.addEventListener('keydown', e => {
     const s = e.target as HTMLElement;
-    if (!(s instanceof HTMLSelectElement) || nativeHere(s) || e.ctrlKey || e.metaKey) return;
+    if (!(s instanceof HTMLSelectElement) || s.disabled || nativeHere(s) || e.ctrlKey || e.metaKey) return;
     const printable = e.key.length === 1 && e.key !== ' ' && !e.altKey;
     if (['Enter', ' ', 'ArrowDown', 'ArrowUp', 'F4'].includes(e.key) || printable) { e.preventDefault(); openFor(s, printable ? e.key : ''); }
   }, true);
