@@ -11,7 +11,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,appliesWord,measureText,periodText,countingEndText} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -167,7 +167,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     ...(v2?{measure:['Measure',l=>measureText(l)||'No measure'],period:['Period',l=>periodText(l)||'No period']} as Record<string,[string,(l:RuleLine)=>string]>:{})};
   const LINE_SORT_LABELS:[string,string][]=[['where','Where'],...(v2?[['measure','Measure'],['period','Period']] as [string,string][]:[]),['numbers','Numbers'],['days','Days'],['valid','Valid']];
   const LINE_SORT:Record<string,(e:Entry,l:RuleLine)=>string>={name:(_,l)=>treeText(l.who,names,'Everyone'),where:(_,l)=>treeText(l.where,names,'All clinics'),
-    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id],undefined,'',appliedOf(e)?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
+    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id],appliesWord(e),'',appliedOf(e)?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
   const facetValues=(k:string)=>[...new Set(all.flatMap(e=>lines(e).flatMap(l=>[LINE_FACETS[k][1](l,e)].flat())))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   /** The Rules collection's properties, defined once (keys: the contract's `rule-tree` table): [name, values, group].
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
@@ -516,14 +516,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
+    const ranksOnly=allowedRanksApply(e)&&'apply' in (l.numbers||{})&&l.numbers.max?.value==null&&e.inherited?.[l.id]?.max?.value==null;
     const reached=e.reach[l.id],applied=reached===0?undefined:appliedOf(e)?.[l.id];
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)),undefined,applied);
+    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied);
     // Put strength after the measure in a mixed-strength rule. Candidate strengths for a line that reaches nobody
     // stay available on its rule page and in the pack.
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
-    const unit=e.measures&&l.numbers.apply||mode?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);if(unit)num.append(el('small',{class:'muted'},' '+unit));
+    const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);if(unit)num.append(el('small',{class:'muted'},' '+unit));
     // 12 + C1: a safety line (no duties, …) carries its lock.
     const lock=noDuties||e.mixed_safety&&setsSafety(e,l)?[safetyLock(),' ']:[];
     marks.numbers(num);
@@ -719,7 +720,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best,...rest]=x.fixes;
     const lineCell=el('div',{class:'rt-ilines'},...x.lines.map(n=>live[n]?el('div',{class:'rt-iline'},el('span',{class:'rt-n'},String(n+1)),pills(ctx,live[n].who,names,'Everyone',openTag,'Who',1,marks),pills(ctx,live[n].where,names,'All clinics',openTag,'Where',1,marks),
-      numbersNode(live[n],e?.inherited?.[live[n].id],sourceWords(()=>live,names),undefined,marks)):''));
+      numbersNode(live[n],e?.inherited?.[live[n].id],sourceWords(()=>live,names),e?appliesWord(e):undefined,marks)):''));
     const can=canEdit&&!!e&&(best.kind==='resolve'||editable(e)),a=x.acknowledged,description=what(x);
     return el('tr',{class:'rt-issue','data-issue':x.id},el('td',{class:'dt-check'},canEdit?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
       el('td',{'data-col':'issue-rule',class:wrapped('issue-rule').trim()},e?

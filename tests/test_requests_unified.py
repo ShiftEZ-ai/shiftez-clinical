@@ -30,8 +30,8 @@ def both(request):
 
 
 def leave(h, role="staff", person=None, day="2026-10-04", kind="leave"):
-    return h.command(role, "request.create", {"person_id": person or h.seed["people"][0], "start": f"{day}T00:00:00+03:00",
-                                              "end": f"{day}T23:59:00+03:00", "private_reason": "Family matter", "kind": kind})["record"]
+    return h.command(role, "request.create", {"person_id": person or h.seed["people"][0], "start": f"{day}T00:00:00+02:00",
+                                              "end": f"{day}T23:59:00+02:00", "private_reason": "Family matter", "kind": kind})["record"]
 
 
 def everything(h, role, **query):
@@ -45,7 +45,7 @@ def test_staff_see_their_own_requests_of_every_kind(h):
     h.command("staff", "availability_pattern.propose", {"person_id": me, "weekdays": [1], "start_time": "13:00", "end_time": "17:00", "starts_on": "2026-10-01"})
     h.command("staff", "wish.create", {"person_id": me, "first_day": "2026-11-10", "last_day": "2026-11-10", "kind": "prefer_off", "points": 2})
     for person in (me, other):
-        h.command("coordinator", "availability.record", {"person_id": person, "start": "2026-11-01T00:00:00+03:00", "end": "2026-11-02T00:00:00+03:00",
+        h.command("coordinator", "availability.record", {"person_id": person, "start": "2026-11-01T00:00:00+02:00", "end": "2026-11-02T00:00:00+02:00",
                                                          "private_reason": "Recorded by the coordinator", "kind": "off_duty"})
     leave(h, "coordinator", other)
     mine = everything(h, "staff")
@@ -154,7 +154,7 @@ def test_swaps_are_listed_with_their_stage_and_history(both):
     swap_automation(h, prepare=False, publish=False)
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     pid = h.publish(w)["publication_id"]
     first, second = [s["participants"][0]["id"] for s in h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"]]
     row = h.command("staff", "swap.offer", {"publication_id": pid, "assignment_id": first, "recipient_person_id": h.seed["people"][1],
@@ -312,7 +312,7 @@ def swap_fixture(h):
     swap_automation(h, prepare=False, publish=False)
     identity(h, "staff_two", ["staff"], h.seed["people"][1])
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[h.seed["people"][1]])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
     pid = h.publish(w)["publication_id"]
     first, second = [s["participants"][0]["id"] for s in h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"]]
     row = h.command("staff", "swap.offer", {"publication_id": pid, "assignment_id": first, "recipient_person_id": h.seed["people"][1],

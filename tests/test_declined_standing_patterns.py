@@ -123,8 +123,8 @@ def test_replacement_recomputes_pattern_breaches_and_keeps_original_reasons(h):
     person = h.seed['people'][0]
     saved = wish(h, '2026-10-01', last='2026-10-31', kind='max_days_in_row', limit=1)['wish']
     workspace = h.shift(h.workspace(), people=[person])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     publication_id = h.publish(workspace)['publication_id']
     original = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
     assert original['wishes'][0]['outcome'] == 'declined' and original['wishes'][0]['outcome_reasons']
@@ -132,8 +132,8 @@ def test_replacement_recomputes_pattern_breaches_and_keeps_original_reasons(h):
         stored_original = copy.deepcopy(db.get(m.Publication, publication_id).snapshot)
     replacement = h.command('coordinator', 'workspace.create', {'name': 'Replace after one work day',
         'starts_on': '2026-10-05', 'ends_on': '2026-10-11', 'replaces_publication_id': publication_id})['workspace']
-    replacement = h.shift(replacement, start='2026-10-05T08:00:00+03:00',
-                          end='2026-10-05T12:00:00+03:00', people=[person])['workspace']
+    replacement = h.shift(replacement, start='2026-10-05T08:00:00+02:00',
+                          end='2026-10-05T12:00:00+02:00', people=[person])['workspace']
     h.publish(replacement)
     prior = h.get('coordinator', '/api/publications/' + publication_id)['snapshot']
     [trimmed] = prior['wishes']

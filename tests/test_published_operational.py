@@ -21,14 +21,14 @@ def issue(h, days=(4, 5, 6)):
     w = h.workspace('Issued duties')
     ids = []
     for day in days:
-        result = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00')
+        result = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00')
         w = result['workspace']
         ids.append(result['shift_id'])
     pub = h.publish(w)['publication_id']
     return w, pub, ids
 
 
-def absence(h, kind, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00'):
+def absence(h, kind, start='2026-10-06T09:00:00+02:00', end='2026-10-06T10:00:00+02:00'):
     pid = h.seed['people'][0]
     if kind == 'pattern':
         row = h.command('staff', 'availability_pattern.propose', {'person_id': pid, 'weekdays': [1],
@@ -200,7 +200,7 @@ def test_report_needs_an_unchanged_unambiguous_amendment(h, change):
     if change == 'service':
         draft = update_duty(h, draft, clone, service_ids=[h.seed['services'][1]])
     elif change == 'ambiguous lineage':
-        extra = h.shift(draft, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00')
+        extra = h.shift(draft, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00')
         draft = extra['workspace']
         # Simulate ambiguous historical lineage while both assignments and their dates are valid.
         with transaction(h.app.state.engine, write=True) as db:
@@ -232,7 +232,7 @@ def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h, monkey
     workspace = h.workspace('Issued reservations')
     duties = []
     for day in (5, 6):
-        created = h.shift(workspace, f'2026-10-{day:02d}T09:00:00+03:00', f'2026-10-{day:02d}T12:00:00+03:00',
+        created = h.shift(workspace, f'2026-10-{day:02d}T09:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00',
                           people=[person, peer])
         workspace = created['workspace']
         duties.append(created['shift_id'])
@@ -261,8 +261,8 @@ def test_legacy_shorter_reservation_uses_own_bounds_on_published_reads(h, monkey
     monkeypatch.setattr(schedule_view, 'session_overlap_flags', legacy_reservation)
 
     # Both overlap the enclosing session. Only the second overlaps this person's actual reservation.
-    absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
-    absence(h, 'leave', '2026-10-06T09:00:00+03:00', '2026-10-06T10:30:00+03:00')
+    absence(h, 'leave', '2026-10-05T09:00:00+02:00', '2026-10-05T10:00:00+02:00')
+    absence(h, 'leave', '2026-10-06T09:00:00+02:00', '2026-10-06T10:30:00+02:00')
     for role, expected in (('staff', [duties[1]]), ('staff_peer', []), ('coordinator', [duties[1]])):
         window = h.client(role).get(staff)
         assert window.status_code == 200, window.text
@@ -287,10 +287,10 @@ def approved_leave_and_reclassified_meeting(h):
     away = h.command('coordinator', 'availability.update', {'kind': 'recorded_leave', 'reason': 'Reclassify the entry'},
                      protected['id'], protected['revision'])['record']
     assert away['id'] == protected['id'] and away['request_id'] == meeting['id'] and meeting['kind'] == 'meeting'
-    absence(h, 'leave', '2026-10-05T09:00:00+03:00', '2026-10-05T10:00:00+03:00')
+    absence(h, 'leave', '2026-10-05T09:00:00+02:00', '2026-10-05T10:00:00+02:00')
     _, rotation, _ = resident(h, 'needs_approval', create=False)
     h.configure('rotations', {**rotation, 'starts_on': '2026-10-06', 'ends_on': '2026-10-07'})
-    routed = record_away(h, start='2026-10-06T09:00:00+03:00', end='2026-10-06T10:00:00+03:00')
+    routed = record_away(h, start='2026-10-06T09:00:00+02:00', end='2026-10-06T10:00:00+02:00')
     assert routed['approval_required']
     request = routed['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed rotation leave'},
@@ -320,7 +320,7 @@ def test_published_approval_follows_the_viewers_current_leave_decision(request, 
     for role in ('peer-lead', 'lead-only', 'linked-coordinator'):
         assert projected(role) == dict.fromkeys(initial, [])
     issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
-    changes = [{'end': '2026-10-05T11:00:00+03:00'},
+    changes = [{'end': '2026-10-05T11:00:00+02:00'},
                {'end': leave['end'], 'leave_type_id': h.configure('leave_types', {
                    'name': 'Synthetic second leave type', 'short_code': 'SCND'})['record']['id']},
                {'kind': 'external_commitment'}]
@@ -376,7 +376,7 @@ def update_duty(h, workspace, row, **changes):
     return h.command('coordinator', 'shift.update', {**payload, **changes}, revision=workspace['revision'])['workspace']
 
 
-def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+03:00'):
+def two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
     draft = h.shift(h.workspace(), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
@@ -394,7 +394,7 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
     [duty] = h.detail(amendment)['shifts']
     url = f"/api/workspaces/{amendment['id']}"
     before = frozen(h, pub)
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
 
     role = 'approver' if submitted else 'coordinator'
     view = h.get(role, url + ('/review' if submitted else ''))
@@ -440,7 +440,7 @@ def test_new_leave_checks_unchanged_amendment_duty_and_clears_after_cover(h, sub
 
 @pytest.mark.parametrize('submitted', [False, True], ids=['draft', 'review'])
 def test_partial_leave_checks_unchanged_amendment_duty(h, submitted):
-    leave_start, duty_end = '2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00'
+    leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     _, amendment = two_person_duty_amendment(h, end=duty_end)
     if submitted:
         amendment = h.lifecycle(amendment, 'submit')['workspace']
@@ -474,13 +474,13 @@ def test_amendment_keeps_an_issued_person_warning_on_another_duty(h):
     typ = extra_type(h)['id']
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     rota = h.shift(h.workspace())['workspace']
-    rota = h.shift(rota, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', typ=typ)['workspace']
+    rota = h.shift(rota, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', typ=typ)['workspace']
     pub = h.publish(rota)['publication_id']
     issued = h.get('coordinator', f'/api/publications/{pub}')['original_validation']
     assert any(f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == person for f in issued['findings'])
 
     amendment = h.workspace(base=pub)
-    absence(h, 'leave', start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00')
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
     detail = h.detail(amendment)
     other = next(s for s in detail['shifts'] if s['assignment_type_id'] == typ)
     assert detail['change_diff']['sessions'] == []
@@ -613,7 +613,7 @@ def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
 
 def _role_amendment(h, role):
     person, colleague = h.seed['people'][:2]
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     skill = h.seed['capability' if role == 'seat' else 'supervisor_capability']
     people = [person]
     if role == 'lead':
@@ -664,7 +664,7 @@ def _person_cover_amendment(h):
                   numbers={'min': {'value': 1, 'level': 'mandatory'}})
     live = approve(h, propose(h, rule, [scoped])['record'])
     draft = h.shift(h.workspace())['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     pub = h.publish(draft)['publication_id']
     stronger = {**scoped, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}
     return h.workspace(base=pub), lambda: approve(h, propose(h, rule, [stronger],
@@ -785,7 +785,7 @@ def test_ordered_lead_group_changes_recheck_published_duties(h, case):
         numbers={'min': {'value': 1, 'level': 'mandatory'}},
         settings={'team_lead_requirement': {'selection_order': order}})])['record'])
 
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     draft = h.shift(h.workspace())['workspace']
     issued = h.shift(draft, start, end,
                      people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
@@ -826,7 +826,7 @@ def _publish_grant_lead_duty(h, lead, colleague, skills, *, ordered=True):
     approve(h, propose(h, 'team_leads', [line(starts_on='2026-10-06',
         numbers={'min': {'value': 1, 'level': 'mandatory'}},
         settings={'team_lead_requirement': settings})])['record'])
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     draft = h.shift(h.workspace())['workspace']
     issued = h.shift(draft, start, end,
                      people=[{'person_id': lead, 'start': start, 'end': end, 'team_lead': True}, colleague])
@@ -996,7 +996,7 @@ def cover_rule_amendment(h):
 
     def amendment(case):
         a, b = h.seed['people'][:2]
-        start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
         draft = h.shift(h.workspace())['workspace']
         people, typ = [a], None
         if case == 'condition_trigger':
@@ -1052,7 +1052,7 @@ def qualification_fact_amendment(h):
             _, draft, _ = _role_amendment(h, 'seat')
             return draft, lambda: retire('capabilities', h.seed['capability']), 'CAPABILITY_GAP'
 
-        start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+        start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
         person, colleague = h.seed['people'][:2]
         lead = {'person_id': person, 'start': start, 'end': end, 'team_lead': True}
         typ = None
@@ -1182,7 +1182,7 @@ def test_amendment_check_version_expires_only_amendment_evidence(h, monkeypatch)
 
     _, amendment = two_person_duty_amendment(h)
     rota = h.workspace(start='2026-10-11', end='2026-10-18')
-    rota = h.shift(rota, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00')['workspace']
+    rota = h.shift(rota, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00')['workspace']
     h.lifecycle(rota, 'validate')
     h.lifecycle(amendment, 'validate')
     with transaction(h.app.state.engine) as db:
@@ -1214,7 +1214,7 @@ def test_publish_then_approved_absence_has_one_current_task_and_frozen_evidence(
     assert item['count'] == 1 and len(item['sample']) == 1
     fact = item['sample'][0]
     assert fact['publication_id'] == pub and fact['shift_id'] == ids[2]
-    assert aware(fact['start']) == aware('2026-10-06T06:00:00Z') and aware(fact['end']) == aware('2026-10-06T07:00:00Z')
+    assert aware(fact['start']) == aware('2026-10-06T07:00:00Z') and aware(fact['end']) == aware('2026-10-06T08:00:00Z')
     assert fact['action'] == item['action']
     assert fact['action'] == {'key': 'amend_publication', 'publication_id': pub, 'workspace_id': w['id'],
         'amendment_workspace_id': None, 'amendment_shift_id': None, 'amendment_shift_state': 'not_created',
@@ -1313,21 +1313,21 @@ def test_only_effective_future_heads_count(h):
 
 def test_partial_presence_and_endpoint_touching_are_exact(h):
     w = h.workspace()
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     # Two people meet cover while the first has a planned off-cover interval.
     parts = [{'person_id': h.seed['people'][0], 'start': start, 'end': end,
-              'segments': [{'start': start, 'end': '2026-10-06T09:00:00+03:00'},
-                           {'start': '2026-10-06T11:00:00+03:00', 'end': end}]},
+              'segments': [{'start': start, 'end': '2026-10-06T09:00:00+02:00'},
+                           {'start': '2026-10-06T11:00:00+02:00', 'end': end}]},
              {'person_id': h.seed['people'][1], 'start': start, 'end': end}]
     w = h.shift(w, start, end, people=parts)['workspace']
     pub = h.publish(w)['publication_id']
-    absence(h, 'recorded', '2026-10-06T09:00:00+03:00', '2026-10-06T11:00:00+03:00')
+    absence(h, 'recorded', '2026-10-06T09:00:00+02:00', '2026-10-06T11:00:00+02:00')
     assert attention(h) == []
-    absence(h, 'recorded', '2026-10-06T10:30:00+03:00', '2026-10-06T11:30:00+03:00')
+    absence(h, 'recorded', '2026-10-06T10:30:00+02:00', '2026-10-06T11:30:00+02:00')
     item, = attention(h)
     assert item['count'] == 1
-    assert aware(item['sample'][0]['start']) == aware('2026-10-06T08:00:00Z')
-    assert aware(item['sample'][0]['end']) == aware('2026-10-06T08:30:00Z')
+    assert aware(item['sample'][0]['start']) == aware('2026-10-06T09:00:00Z')
+    assert aware(item['sample'][0]['end']) == aware('2026-10-06T09:30:00Z')
 
 
 def test_replacement_window_and_cancelled_duties_do_not_alert(h):
@@ -1335,15 +1335,15 @@ def test_replacement_window_and_cancelled_duties_do_not_alert(h):
     old = published_rota(h)
     new = h.publish(replacement(h, old))['publication_id']
     before = frozen(h, old)
-    absence(h, 'recorded', '2026-10-09T08:00:00+03:00', '2026-10-09T12:00:00+03:00')
+    absence(h, 'recorded', '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00')
     assert attention(h) == []  # Old Oct 9 duty belongs to the replaced partition.
     assert frozen(h, old) == before
     w = h.workspace('Cancelled issued duty', '2026-10-18', '2026-10-25')
-    created = h.shift(w, '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00')
+    created = h.shift(w, '2026-10-19T08:00:00+02:00', '2026-10-19T12:00:00+02:00')
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [created['shift_id']],
         'action': 'cancel', 'reason': 'Cancelled synthetic clinic'}, revision=created['workspace']['revision'])['workspace']
     h.publish(w)
-    absence(h, 'recorded', '2026-10-19T09:00:00+03:00', '2026-10-19T10:00:00+03:00')
+    absence(h, 'recorded', '2026-10-19T09:00:00+02:00', '2026-10-19T10:00:00+02:00')
     assert attention(h) == []
 
 
@@ -1354,7 +1354,7 @@ def test_home_pages_samples_and_source_tags_track_current_absence(h):
     client = h.client('coordinator')
     days = '/api/schedule/days?start=2026-10-04&end=2026-10-11'
     first = client.get(days)
-    absence(h, 'recorded', '2026-10-04T09:00:00+03:00', '2026-10-06T10:00:00+03:00')
+    absence(h, 'recorded', '2026-10-04T09:00:00+02:00', '2026-10-06T10:00:00+02:00')
     second = client.get(days, headers={'if-none-match': first.headers['etag']})
     assert second.status_code == 200
     assert second.json()['sources'][0]['operational']['conflicting_assignments'] == 3
@@ -1409,11 +1409,11 @@ def test_amendment_target_ignores_changed_roster_and_keeps_issued_approval(h):
 @pytest.mark.parametrize('side', ['source', 'destination', 'both'])
 def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, side):
     w = h.workspace('Duplicated issued demand')
-    created = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+    created = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
     w, original = created['workspace'], created['shift_id']
     if side in ('source', 'both'):
         # The duplicate has no absent person, so Home never includes it in its warning sample.
-        w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+        w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                     people=[h.seed['people'][1]])['workspace']
     pub = h.publish(w)['publication_id']
     before = frozen(h, pub)
@@ -1427,7 +1427,7 @@ def test_duplicate_demands_are_ambiguous_beyond_home_page_and_person_filter(h, s
             'shift_ids': [clone['id']], 'action': 'remove', 'reason': 'Synthetic duplicate removal'},
             revision=amendment['revision'])['workspace']
     elif side == 'destination':
-        amendment = h.shift(amendment, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00',
+        amendment = h.shift(amendment, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00',
                             people=[])['workspace']
     action = warning_action(h, pub, original)
     assert action['amendment_shift_state'] == 'ambiguous' and action['amendment_shift_id'] is None
@@ -1516,7 +1516,7 @@ def test_matching_is_scoped_per_publication_and_noncoordinators_do_not_read_amen
     from apps.api.services import published_operational
     _, pub, ids = issue(h, (6,))
     other = h.workspace('Next issued period', '2026-10-11', '2026-10-18')
-    other = h.shift(other, '2026-10-13T08:00:00+03:00', '2026-10-13T12:00:00+03:00')['workspace']
+    other = h.shift(other, '2026-10-13T08:00:00+02:00', '2026-10-13T12:00:00+02:00')['workspace']
     other_pub = h.publish(other)['publication_id']
     amendment = h.workspace('Matching current base', base=pub)
     h.workspace('Other publication amendment', '2026-10-11', '2026-10-18', base=other_pub)
@@ -1590,7 +1590,7 @@ def test_shared_mapping_keeps_score_baseline_duplicate_and_inactive_semantics():
     from apps.api.snapshots import mapped_score_baseline
     old = {'id': 'issued', 'assignment_type_id': 'type', 'type_revision': 1, 'type_snapshot': {},
         'location_id': 'place', 'attributes': {}, 'cancelled': False, 'service_ids': [],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
         'participants': [{'person_id': 'person', 'team_lead': True, 'overtime': False}]}
     clone = {**old, 'id': 'clone', 'participants': []}
     duplicate = {**old, 'id': 'duplicate'}
@@ -1652,7 +1652,7 @@ def test_published_cover_line_compares_json_and_typed_instants_identically():
     from apps.api.services.published_changes import _changed_cover_lines
     from packages.domain.serialization import json_value
 
-    stamp = aware('2026-10-04T08:00:00+03:00')
+    stamp = aware('2026-10-04T08:00:00+02:00')
     policy = {'department_id': 'department', '_protected_interval': {'start': stamp},
               'definition': {'scope': {'conditions': [{'instant': stamp}]},
                              'severity': 'mandatory', 'rule': {'kind': 'restriction'}}}

@@ -178,10 +178,10 @@ def test_greedy_respects_grouped_lines_and_actual_overtime(h, metric):
         h.policy({'kind': 'allocation_overtime'}, severity='advisory')
     w = h.workspace(start='2026-10-05', end='2026-10-12')
     for day, pid, counted in ((5, first, True), (6, first, True), (7, second, False), (8, second, False)):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         w = h.shift(w, start=start, end=end, typ=typ if counted else h.seed['type'],
                     people=[{'person_id': pid, 'start': start, 'end': end, 'overtime': overtime and counted}])['workspace']
-    w = h.shift(w, start='2026-10-09T08:00:00+03:00', end='2026-10-09T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-09T08:00:00+02:00', end='2026-10-09T12:00:00+02:00',
                 typ=typ, people=[])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid] for pid in (first, second)}

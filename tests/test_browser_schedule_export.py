@@ -437,7 +437,7 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
     kind = next(t for t in h.get('admin', '/api/catalogues')['leave_types'] if t.get('counts_as_unavailable', True))
     reason = 'Synthetic leave note'
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave',
-              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+03:00', 'end': '2026-10-04T20:00:00+03:00',
+              'leave_type_id': kind['id'], 'start': '2026-10-04T14:00:00+02:00', 'end': '2026-10-04T20:00:00+02:00',
               'private_reason': reason})
     context, page, dialog, preview = people_export(browser, live_server, 'coordinator')
     try:
@@ -464,9 +464,9 @@ def test_group_images_draw_leave_as_away_alone_whatever_the_leave_display(browse
         'clinic-codes-image', 'clinic-codes-print', 'tag-counts-image', 'tag-counts-print'])
 def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, live_server, h, width, image, partial, cells):
     person = h.seed['people'][0]
-    rota = h.shift(h.workspace(), '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    rota = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     if cells == 'codes':
-        rota = h.shift(rota, '2026-10-06T13:00:00+03:00', '2026-10-06T15:00:00+03:00', service=1)['workspace']
+        rota = h.shift(rota, '2026-10-06T13:00:00+02:00', '2026-10-06T15:00:00+02:00', service=1)['workspace']
     h.publish(rota)
     saved = 'Grouped leave ' + cells
     if cells == 'counts':
@@ -590,7 +590,7 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
 
 
 def recorded_export_day(h, day, previous=None):
-    times = {'start': f'{day}T09:00:00+03:00', 'end': f'{day}T12:00:00+03:00'}
+    times = {'start': f'{day}T09:00:00+02:00', 'end': f'{day}T12:00:00+02:00'}
     if previous:
         return h.command('admin', 'availability.update', {**times, 'reason': 'Move the absence to the correct day'},
                          previous['id'], previous['revision'])['record']
@@ -607,7 +607,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         db.get(m.Person, person).staff_number = staff_number
     w = h.workspace('Published groups', '2026-10-04', '2026-10-18')
     for day in ('2026-10-06', '2026-10-13'):
-        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=h.seed['people'][:2])['workspace']
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=h.seed['people'][:2])['workspace']
     h.publish(w)
     saved = 'Assigned member'
     h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': saved, 'definition': {'planner': {
@@ -693,7 +693,7 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
 
 @pytest.mark.parametrize('width', [390, 1440], ids=['phone', 'desktop'])
 def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_server, h, width):
-    w = h.shift(h.workspace(), '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace(), '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
     pub = h.publish(w)['publication_id']
     old, new = '2026-10-06', '2026-10-07'
     record = recorded_export_day(h, old)
@@ -739,7 +739,7 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
         next_month = (first + timedelta(days=31)).replace(day=1)
         duty_day = first.replace(day=20)
         rota = h.workspace('Synthetic group image month', first.isoformat(), next_month.isoformat())
-        h.publish(h.shift(rota, f'{duty_day}T08:00:00+03:00', f'{duty_day}T12:00:00+03:00', people=people[:2])['workspace'])
+        h.publish(h.shift(rota, f'{duty_day}T08:00:00+02:00', f'{duty_day}T12:00:00+02:00', people=people[:2])['workspace'])
 
     if partial:
         slots = [(people[0], shown_months[0] + timedelta(days=i % 15)) for i in range(AVAILABILITY_LIST_LIMIT + 1)]
@@ -892,7 +892,7 @@ def test_this_rota_is_its_own_days_read_in_pieces(browser, live_server, h):
     typ = clinic(h)
     w = h.workspace('Long rota', '2026-10-07', '2027-01-08')
     for day, person in (('2026-10-07', 0), ('2027-01-07', 1)):
-        w = h.shift(w, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[h.seed['people'][person]], typ=typ)['workspace']
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[h.seed['people'][person]], typ=typ)['workspace']
     h.lifecycle(w, 'validate')
     context, page = sign_in(browser, live_server, 'coordinator')
     reads = sessions_reads(page)
@@ -1057,3 +1057,418 @@ def test_a_phone_export_names_everyone_on_my_duties(browser, live_server, h):
             dialog.get_by_role('button', name='Cancel', exact=True).click()
         finally:
             context.close()
+
+
+def test_bundle_serializes_in_flight_preview_and_defers_late_presets(browser, live_server, h):
+    # Scenario (a) + late preset read: a set change during an in-flight preview draw before Save never lets
+    # the preview overlap the bundle draws, and a late saved-preset read landing mid-save never rebuilds the form.
+    typ = clinic(h)
+    a, b, _ = h.seed['people']
+    w = h.workspace('Two week export', '2026-10-04', '2026-10-18')
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a], typ=typ)['workspace']
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[b], typ=typ)['workspace']
+    h.publish(w)
+    preset_view = h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Wide margins',
+        'definition': {'print': {'format': 'print', 'margins': 'wide', 'orientation': 'portrait'}}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'schedule_print', 'scope': 'personal',
+        'view_id': preset_view['id'], 'clear': False})
+    held_presets, hold_presets = [], [True]
+    held_sessions, hold_sessions = [], [False]
+
+    def release(bucket):
+        for route in list(bucket):
+            bucket.remove(route)
+            route.continue_()
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04?edit=none'); settled(page)
+        page.route(re.compile(r'/api/table-views\?table=schedule_print'),
+                   lambda route: held_presets.append(route) if hold_presets[0] else route.continue_())
+        dialog, preview = open_export(page)
+        # First saved-preset read is still in flight while the user switches to a two-week image bundle.
+        assert len(held_presets) >= 1
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(preview.locator('.export-head').first).to_contain_text('4 Oct')
+        # Record the rendered page header text for each PNG rendered off-screen during Save.
+        page.evaluate('''() => {
+            window.__renderedHeads = [];
+            const origAppend = document.body.append.bind(document.body);
+            document.body.append = function(...nodes) {
+                for (const n of nodes) {
+                    if (n instanceof HTMLElement && n.classList.contains('export-offscreen')) {
+                        const head = n.querySelector('.export-head');
+                        if (head && n.querySelector('.export-doc')) window.__renderedHeads.push(head.textContent || '');
+                    }
+                }
+                return origAppend(...nodes);
+            };
+        }''')
+        week2 = re.compile(r'/api/schedule/sessions\?start=2026-10-11&')
+        page.route(week2, lambda route: held_sessions.append(route) if hold_sessions[0] else route.continue_())
+        hold_sessions[0] = True
+        with page.expect_request(week2):
+            sets.nth(1).click()
+        # Switch back to set 1 while set 2's preview draw is still in flight, then press Save.
+        sets.nth(0).click()
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
+        # Release the first saved-preset read mid-save: it must not rebuild the form or mutate sets.
+        hold_presets[0] = False
+        with page.expect_response(re.compile(r'/api/table-views\?table=schedule_print')):
+            release(held_presets)
+        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
+        expect(sets).to_have_count(2)
+        # Release the held preview draw so the serialized bundle completes and downloads.
+        hold_sessions[0] = False
+        with page.expect_download() as download:
+            release(held_sessions)
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            names = bundle.namelist()
+            assert names[0] == '00 Contents.csv'
+            rows = list(csv.DictReader(io.StringIO(bundle.read(names[0]).decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-04', '2026-10-10'), ('2026-10-11', '2026-10-17')]
+            for name in names[1:]:
+                assert bundle.read(name)[:8] == b'\x89PNG\r\n\x1a\n'
+        heads = page.evaluate('() => window.__renderedHeads')
+        assert len(heads) == 2
+        assert '4 Oct' in heads[0] and '11 Oct' not in heads[0]
+        assert '11 Oct' in heads[1] and '4 Oct' not in heads[1]
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        hold_presets[0] = False
+        hold_sessions[0] = False
+        release(held_presets)
+        release(held_sessions)
+        context.close()
+
+
+def test_export_dialog_serializes_host_draws_when_set_changes_before_save(browser, live_server, h):
+    # Direct shared-host proof for scenario (a): a stateful host mutated across awaits never sees overlapping
+    # draw calls when the user switches sets during an in-flight preview draw and presses Save.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        page.evaluate('''async () => {
+            const {exportDialog} = await window.importBundle('schedule_export.js');
+            const {session} = await window.importBundle('print_presets.js');
+            const {el} = await window.importBundle('dom.js');
+            session.last = null;
+            const hostState = {range: ''};
+            const probe = window.__hostProbe = {
+                active: 0, maxActive: 0, draws: 0, log: [], pending: [], rendered: []
+            };
+            const origAppend = document.body.append.bind(document.body);
+            document.body.append = function(...nodes) {
+                for (const n of nodes) {
+                    if (n instanceof HTMLElement && n.classList.contains('export-offscreen') && n.querySelector('.export-doc')) {
+                        const marker = n.querySelector('[data-marker]');
+                        if (marker) probe.rendered.push(marker.getAttribute('data-marker'));
+                    }
+                }
+                return origAppend(...nodes);
+            };
+            exportDialog({
+                views: [],
+                days: ['2026-10-05', '2026-10-11'],
+                rota: false,
+                canShare: false,
+                restore: () => {},
+                draw: o => {
+                    const id = ++probe.draws;
+                    const tag = `${o.from || 'view'}..${o.to || 'view'}`;
+                    probe.active++;
+                    probe.maxActive = Math.max(probe.maxActive, probe.active);
+                    probe.log.push(`start:${id}:${tag}`);
+                    hostState.range = tag;
+                    return new Promise(resolve => {
+                        const finish = () => {
+                            const captured = hostState.range;
+                            probe.log.push(`end:${id}:${captured}`);
+                            probe.active--;
+                            const view = el('div', {class: 'wk-grid'}, el('div', {class: 'wk-row', 'data-marker': captured}, captured));
+                            const asked = o.from && o.to ? [o.from, o.to] : ['2026-10-05', '2026-10-11'];
+                            resolve([{title: 'Week', period: captured, department: 'Department', status: 'Published',
+                                draft: false, by: 'Coordinator', filters: [], view, days: {asked, shown: asked}}]);
+                        };
+                        probe.pending.push(finish);
+                    });
+                }
+            });
+        }''')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        expect(dialog.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-05', '2026-10-11')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        expect(dialog.locator('.export-page').first).to_be_visible()
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-12', '2026-10-18')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        # Click set 2: its preview draw starts and stays held in flight.
+        sets.nth(1).click()
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        # Switch back to set 1 (already cached) and press Save while set 2's preview draw is still in flight.
+        sets.nth(0).click()
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        # Bundle must NOT have started a concurrent host.draw while set 2's preview draw is still active.
+        assert page.evaluate('() => ({active: window.__hostProbe.active, maxActive: window.__hostProbe.maxActive, pending: window.__hostProbe.pending.length})') == {
+            'active': 1, 'maxActive': 1, 'pending': 1}
+        # Release set 2's in-flight preview draw; only then does bundle set 1 draw start.
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        page.evaluate('() => window.__hostProbe.pending.shift()()')
+        page.wait_for_function('() => window.__hostProbe.pending.length === 1')
+        with page.expect_download() as download:
+            page.evaluate('() => window.__hostProbe.pending.shift()()')
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-05', '2026-10-11'), ('2026-10-12', '2026-10-18')]
+        probe = page.evaluate('() => ({maxActive: window.__hostProbe.maxActive, log: window.__hostProbe.log, rendered: window.__hostProbe.rendered})')
+        assert probe['maxActive'] == 1
+        assert [entry.split(':')[0] for entry in probe['log']] == ['start', 'end'] * (len(probe['log']) // 2)
+        assert probe['rendered'] == ['2026-10-05..2026-10-11', '2026-10-12..2026-10-18']
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_preview_triggered_during_bundle_redraws_cleanly_after_bundle_finishes(browser, live_server, h):
+    # Scenario (b): a preview triggered during an active bundle export (and a late preset read) is held until
+    # the bundle finishes without overlapping it, then redraws cleanly once the bundle is idle.
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=none'); settled(page)
+        page.evaluate('''async () => {
+            const {exportDialog} = await window.importBundle('schedule_export.js');
+            const {session} = await window.importBundle('print_presets.js');
+            const {el} = await window.importBundle('dom.js');
+            session.last = null;
+            const probe = window.__bundlePreview = {
+                active: 0, maxActive: 0, draws: 0, log: [], pending: [], triggerPreview: null, label: 'Initial', emptyNext: false
+            };
+            const peopleGrid = label => el('div', {class: 'people-grid'},
+                el('div', {class: 'pg-row pg-head', role: 'row'},
+                    el('div', {class: 'pg-name', role: 'columnheader'}, '1 person'),
+                    el('div', {class: 'pg-day', role: 'columnheader', 'aria-label': 'Mon 5 Oct'}, el('span', {}, 'Mon 5'))),
+                el('div', {class: 'pg-row person-group', role: 'row', 'data-row-person': 'p1'},
+                    el('div', {class: 'pg-name', role: 'rowheader'}, el('strong', {}, label), el('small', {}, 'P1')),
+                    el('div', {class: 'pg-cell', role: 'gridcell', 'data-day': '2026-10-05'})));
+            exportDialog({
+                views: [],
+                days: ['2026-10-05', '2026-10-11'],
+                rota: false,
+                canShare: false,
+                restore: () => {},
+                groups: {views: [{id: 'g1', name: 'Cohort one', filtered: true}], people: () => true, leave: false},
+                adjust: (_panel, _close, changed) => { probe.triggerPreview = changed; },
+                draw: () => {
+                    const id = ++probe.draws;
+                    probe.active++;
+                    probe.maxActive = Math.max(probe.maxActive, probe.active);
+                    probe.log.push(`start:${id}:${probe.label}`);
+                    return new Promise(resolve => {
+                        probe.pending.push(() => {
+                            const hasMember = !probe.emptyNext;
+                            probe.emptyNext = false;
+                            const members = hasMember ? new Set(['p1']) : new Set();
+                            const group = {everyone: new Set(members), of: () => ({members, keeps: () => true})};
+                            probe.log.push(`end:${id}:${probe.label}`);
+                            probe.active--;
+                            resolve([{title: 'People', period: '5–11 Oct 2026', department: 'Department', status: 'Published',
+                                draft: false, by: 'Coordinator', filters: [], view: el('div', {}, peopleGrid(probe.label)),
+                                days: {asked: ['2026-10-05'], shown: ['2026-10-05']}, group}]);
+                        });
+                    });
+                }
+            });
+        }''')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        # Initial preview draw #1.
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='Images for').get_by_role('radio', name='Each group', exact=True).click()
+        dialog.get_by_role('checkbox', name='Everyone else', exact=True).check()
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        expect(dialog.get_by_role('button', name='Save images', exact=True)).to_be_enabled()
+        # Capture the adjust changed callback via Adjust what shows… popover, then close the popover.
+        dialog.get_by_role('button', name='Adjust what shows…', exact=True).click()
+        page.wait_for_function('() => typeof window.__bundlePreview.triggerPreview === "function"')
+        page.keyboard.press('Escape')
+        # Start bundle save: bundle draw finds no one so it completes cleanly without closing the dialog.
+        page.evaluate('() => { window.__bundlePreview.emptyNext = true; }')
+        dialog.get_by_role('button', name='Save images', exact=True).click()
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        # Trigger a preview redraw mid-bundle; it must NOT overlap the active bundle draw.
+        page.evaluate('''() => {
+            window.__bundlePreview.label = 'Updated after bundle';
+            window.__bundlePreview.triggerPreview();
+        }''')
+        assert page.evaluate('() => ({active: window.__bundlePreview.active, maxActive: window.__bundlePreview.maxActive, pending: window.__bundlePreview.pending.length})') == {
+            'active': 1, 'maxActive': 1, 'pending': 1}
+        # Finish the bundle draw: bundle finishes cleanly (nobody in group -> dialog stays open),
+        # and the held preview redraws cleanly AFTER the bundle finishes.
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        page.wait_for_function('() => window.__bundlePreview.pending.length === 1')
+        page.evaluate('() => window.__bundlePreview.pending.shift()()')
+        expect(dialog.get_by_role('img', name='Preview of the pages', exact=True)).to_contain_text('Updated after bundle')
+        probe = page.evaluate('() => ({maxActive: window.__bundlePreview.maxActive, log: window.__bundlePreview.log})')
+        assert probe['maxActive'] == 1
+        assert [entry.split(':')[0] for entry in probe['log']] == ['start', 'end'] * (len(probe['log']) // 2)
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('exit_path', ['cancel', 'escape'])
+def test_closing_export_dialog_mid_bundle_stops_remaining_sets_and_restores_schedule(browser, live_server, h, exit_path):
+    # Scenario (c): closing the export dialog mid-bundle stops remaining sets cleanly, restores the Schedule
+    # behind the dialog, leaks no offscreen nodes or rejections, and allows reopening export cleanly.
+    checked_rota(h)
+    held, hold = [], [False]
+    requested_spans = []
+
+    def release():
+        for route in list(held):
+            held.remove(route)
+            route.continue_()
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads, errors = [], []
+    page.on('download', lambda d: downloads.append(d))
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text('Oct')
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 3', '2026-10-18', '2026-10-24')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(3)
+        expect(preview.locator('.export-page').first).to_be_visible()
+
+        def handle_sessions(route):
+            q = parse_qs(urlparse(route.request.url).query)
+            requested_spans.append((q['start'][0], q['end'][0]))
+            if hold[0] and q['start'][0] == '2026-10-11':
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.route(re.compile(r'/api/schedule/sessions\?'), handle_sessions)
+        hold[0] = True
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-11&')):
+            dialog.get_by_role('button', name='Save images (.zip)', exact=True).click()
+        # Close dialog mid-bundle while set 2 of 3 is in flight.
+        if exit_path == 'cancel':
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+        else:
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        hold[0] = False
+        release()
+        # Schedule is restored cleanly, set 3 was never requested, and no download or error occurred.
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'Week view')
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 5 Oct|Sun 4 Oct'))
+        assert not any(start == '2026-10-18' for start, _ in requested_spans)
+        assert downloads == []
+        assert errors == []
+        expect(page.locator('.export-offscreen')).to_have_count(0)
+        # Re-opening export works cleanly with no stuck busy state.
+        dialog, preview = open_export(page)
+        expect(dialog.get_by_role('button', name='Save images (.zip)', exact=True)).to_be_enabled()
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        expect(dialog).to_have_count(0)
+    finally:
+        hold[0] = False
+        release()
+        context.close()
+
+
+def test_set_draw_error_surfaces_releases_queue_and_recovers(browser, live_server, h):
+    # Scenario (d): a set draw that throws surfaces the error, releases the draw queue/mutex,
+    # unlocks controls, and allows subsequent previews and bundle saves to succeed.
+    checked_rota(h)
+    fail_second = [True]
+    context, page = sign_in(browser, live_server, 'coordinator')
+    downloads, errors = [], []
+    page.on('download', lambda d: downloads.append(d))
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    try:
+        navigate(page, 'schedule/week/2026-10-04'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        dialog.get_by_label('Range', exact=True).select_option('dates')
+        dates(dialog, 'Dates', '2026-10-04', '2026-10-10')
+        dialog.get_by_role('button', name='Add dates', exact=True).click()
+        dates(dialog, 'Dates 2', '2026-10-11', '2026-10-17')
+        sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
+        expect(sets).to_have_count(2)
+        expect(preview.locator('.export-page').first).to_be_visible()
+        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-11&'),
+                   lambda route: route.abort() if fail_second[0] else route.continue_())
+        save = dialog.get_by_role('button', name='Save images (.zip)', exact=True)
+        expect(save).to_be_enabled()
+        save.click()
+        expect(dialog.get_by_role('status')).to_contain_text('Nothing saved · set 2 of 2 could not be drawn')
+        expect(sets.nth(0)).to_contain_text('Ready')
+        expect(sets.nth(1)).to_contain_text('Not drawn')
+        expect(preview).to_contain_text('Couldn’t load the published sessions')
+        expect(dialog.get_by_label('Range', exact=True)).to_be_enabled()
+        expect(save).to_be_disabled()
+        assert downloads == []
+        assert errors == []
+        # Clear the failure: subsequent preview draws and a retry bundle save must succeed cleanly.
+        fail_second[0] = False
+        sets.nth(0).click()
+        expect(preview.locator('.export-page').first).to_be_visible()
+        expect(save).to_be_enabled()
+        sets.nth(1).click()
+        expect(preview.locator('.export-head').first).to_contain_text('11 Oct')
+        expect(sets.nth(1)).not_to_contain_text('Not drawn')
+        expect(save).to_be_enabled()
+        with page.expect_download() as download:
+            save.click()
+        with zipfile.ZipFile(download.value.path()) as bundle:
+            rows = list(csv.DictReader(io.StringIO(bundle.read('00 Contents.csv').decode('utf-8-sig'))))
+            assert [(r['First day'], r['Last day']) for r in rows] == [('2026-10-04', '2026-10-10'), ('2026-10-11', '2026-10-17')]
+        expect(dialog).to_have_count(0)
+        assert errors == []
+    finally:
+        fail_second[0] = False
+        context.close()

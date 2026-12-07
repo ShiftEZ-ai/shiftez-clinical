@@ -36,7 +36,7 @@ def themed(browser, origin, role, viewport, theme):
 def two_sessions(h, name='Lock rota'):
     w = h.workspace(name)
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 
@@ -47,7 +47,7 @@ def locked(h, w):
 def test_rapid_draft_locks_and_undos_follow_each_saved_revision(browser, live_server, h):
     w = h.workspace('Rapid draft edits')
     for day in (4, 5, 6):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     first = min(h.detail(w)['shifts'], key=lambda s: s['start'])
     w = h.command('coordinator', 'shift.action',
         {'workspace_id': w['id'], 'shift_ids': [first['id']], 'action': 'lock', 'reason': 'Locked on the schedule'},
@@ -302,8 +302,8 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
     department = h.get('staff', '/api/me')['department']['id']
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=department, role='approver', starts_on=date(2020, 1, 1)))
-    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+03:00',
-                                                 'end': '2026-10-21T00:00:00+03:00', 'private_reason': 'Own leave'})['record']
+    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+02:00',
+                                                 'end': '2026-10-21T00:00:00+02:00', 'private_reason': 'Own leave'})['record']
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
         navigate(page, f"requests?open={made['id']}")
@@ -321,18 +321,18 @@ def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, 
     workspace = h.workspace('Published with leave')
     duties = []
     for day in (5, 6, 7):
-        start, end = f'2026-10-{day:02d}T08:00:00+03:00', f'2026-10-{day:02d}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
         issued = h.shift(workspace, start, end, people=[person, peer])
         workspace = issued['workspace']
         duties.append(issued['shift_id'])
     h.publish(workspace)
     approved, pattern, assignable = duties
-    absence(h, 'leave', '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    absence(h, 'leave', '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     absence(h, 'pattern')  # Tuesday's weekly pattern has no leave record.
     typ = h.configure('leave_types', {'name': 'Assignable study', 'short_code': 'ASSTDY', 'counts_as_unavailable': False})['record']
     nonblocking = h.command('coordinator', 'availability.record', {
         'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'leave_type_id': typ['id'],
-        'start': '2026-10-07T08:00:00+03:00', 'end': '2026-10-07T12:00:00+03:00', 'private_reason': 'Study',
+        'start': '2026-10-07T08:00:00+02:00', 'end': '2026-10-07T12:00:00+02:00', 'private_reason': 'Study',
     })['record']
     assert not nonblocking['counts_as_unavailable']
     context, page = themed(browser, live_server, 'staff', viewport, theme)
@@ -376,14 +376,14 @@ def test_staff_warm_leave_after_another_actor_undoes_rotation_approval(browser, 
     report = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
         'assignment_id': assignment['id'], 'reason': 'Synthetic private report'})['record']
     resident(h, 'needs_approval')
-    routed = record_away(h, start='2026-10-05T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    routed = record_away(h, start='2026-10-05T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     assert routed['approval_required']
     request = routed['record']
     decision = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Reviewed leave'},
                          request['id'], request['revision'])['record']
     absence(h, 'pattern')  # Tuesday's pattern survives Undo of the overlapping approval.
-    absence(h, 'leave', '2026-10-07T09:00:00+03:00', '2026-10-07T10:00:00+03:00')
-    absence(h, 'actual_absence', '2026-10-08T09:00:00+03:00', '2026-10-08T10:00:00+03:00')
+    absence(h, 'leave', '2026-10-07T09:00:00+02:00', '2026-10-07T10:00:00+02:00')
+    absence(h, 'actual_absence', '2026-10-08T09:00:00+02:00', '2026-10-08T10:00:00+02:00')
     context, page = sign_in(browser, live_server, role, viewport=viewport)
     view = page.locator('#schedule-view')
     generic = 'Your duty overlaps unavailability'

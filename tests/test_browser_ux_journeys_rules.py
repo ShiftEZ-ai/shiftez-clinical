@@ -16,7 +16,7 @@ pytestmark = pytest.mark.browser
 
 
 def test_a_new_rule_starts_with_the_rota_being_planned(browser, live_server, h):
-    today = clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()  # the browser's pinned clock, organisation day
+    today = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()  # the browser's pinned clock, organisation day
     first = today - timedelta(days=40)  # before every demo rota
     h.workspace('Rota being planned', first.isoformat(), (today + timedelta(days=20)).isoformat())
     for n in range(100):  # newer rotas fill the first page of /api/workspaces; the one being planned must still be found

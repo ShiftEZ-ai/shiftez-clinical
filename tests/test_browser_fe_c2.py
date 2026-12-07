@@ -12,7 +12,10 @@ import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import ABSENCE_REPORT_LABEL
 
-from .test_browser import browser, live_server, sign_in, navigate, open_config, open_rota, route_fetch, save_dialog, fix_list_reply  # noqa: F401
+from .test_browser import (  # noqa: F401
+    browser, live_server, sign_in, navigate, open_app, open_config, open_rota,
+    route_fetch, save_dialog, fix_list_reply, wait_held,
+)
 from .test_browser_fix_list import cause, fix_list, serve
 from .test_browser import fix_pill
 from .test_browser_autoschedule_live import start_run
@@ -172,6 +175,8 @@ def test_a_stale_csrf_token_renews_once_then_asks_to_sign_in_again(browser, live
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
         navigate(page, 'home')
+        other = open_app(context, live_server)
+        expect(other.get_by_role('button', name='Account menu', exact=False)).to_be_visible()
         sent, renewed = [], []
         refusal = {'error': {'code': 'CSRF_FAILED', 'message': 'Refresh your session before saving'}}
 
@@ -189,9 +194,12 @@ def test_a_stale_csrf_token_renews_once_then_asks_to_sign_in_again(browser, live
         payload = {'kind': 'workspace.create', 'payload': {'name': 'Renewed save', 'starts_on': '2027-03-01', 'ends_on': '2027-03-08'}}
         with page.expect_request('**/api/commands'):
             page.evaluate(start, payload)
-        csrf = next(c['value'] for c in context.cookies() if c['name'] == 'rota_csrf')
-        rotated = context.request.post(live_server+'/auth/refresh', headers={'origin': live_server, 'x-csrf-token': csrf})
-        assert rotated.ok
+        wait_held(page, sent)
+        # Another tab renews through the app's lock, including the cookie-installation window.
+        with other.expect_response('**/auth/refresh') as rotation:
+            other.evaluate("""async()=>{const api=await window.importBundle('api.js');
+              localStorage.setItem(api.ROTATED,'1');await api.rotateIfDue();}""")
+        assert rotation.value.ok
         sent[0].fulfill(status=403, json=refusal)
         assert page.evaluate("window.pendingSave") == ['CSRF_FAILED', 'Your sign-in was renewed. Try saving again.']
         assert len(sent) == 1 and sent[0].request.headers.get('idempotency-key') and renewed == []

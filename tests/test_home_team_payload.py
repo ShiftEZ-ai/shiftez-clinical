@@ -42,13 +42,13 @@ def test_hidden_supervisor_is_not_missing_and_duplicate_trainees_are_counted_onc
 
 
 def test_rank_uses_local_session_day_and_half_open_membership_dates_without_mutation():
-    data = {'organisation': {'timezone': 'Asia/Riyadh'}, 'categories': {
+    data = {'organisation': {'timezone': 'Etc/GMT-2'}, 'categories': {
         'junior': {'name': 'Synthetic junior', 'short_code': 'R1'},
         'senior': {'name': 'Synthetic senior', 'short_code': ''}}, 'memberships': [
         {'person_id': 'a', 'category_id': 'junior', 'starts_on': '2026-10-01', 'ends_on': '2026-10-05'},
         {'person_id': 'a', 'category_id': 'senior', 'starts_on': '2026-10-05', 'ends_on': None}]}
     shifts = [{'start': day, 'participants': [participant('a'), participant('absent')]}
-              for day in ('2026-10-04T20:00:00Z', '2026-10-04T21:00:00Z', '2026-09-30T08:00:00Z')]
+              for day in ('2026-10-04T21:00:00Z', '2026-10-04T22:00:00Z', '2026-09-30T09:00:00Z')]
     result = with_duty_ranks(data, shifts)
     assert [s['participants'][0]['rank'] for s in result] == ['R1', 'Synthetic senior', '']
     assert all(s['participants'][1]['rank'] == '' for s in result)
@@ -61,7 +61,7 @@ def test_rank_uses_local_session_day_and_half_open_membership_dates_without_muta
 def test_home_calendar_shows_paired_rank_and_supervisor_presence(pg, present):
     h = pg
     me, supervisor, unrelated = h.seed['people']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     rows = [{'person_id': me, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisor},
             {'person_id': unrelated, 'start': start, 'end': end}]
     if present:

@@ -23,7 +23,7 @@ def test_scoped_cover_counts_match_api_summary_home_fix_list_and_grid(h):
     h.policy({'kind': 'minimum_cover', 'minimum': 2}, {'person_id': h.seed['people'][0]})
     w = h.workspace()
     for day in range(4, 9):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00',
                     typ=typ, people=h.seed['people'][:2])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     summary = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")

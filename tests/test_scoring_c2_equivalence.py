@@ -13,8 +13,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services import scoring_defaults
-from packages.contracts.schemas import PolicyDefinition, TypeDefinition
-from packages.domain import cp_sat, cp_sat_goals, fairness, score
+from packages.contracts.schemas import PolicyDefinition, Scope, TypeDefinition
+from packages.domain import cp_sat, cp_sat_goals, fairness, quotas, score
 from packages.domain.conditions import active_rules
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, policy_applies
@@ -22,7 +22,7 @@ from ._c1_scoring import BASELINE_C1_SHA, FORMULAS
 
 
 @contextmanager
-def c1_formulas(monkeypatch):
+def c1_formulas(monkeypatch, *, catalogue_lead_caps=False):
     """Restore only changed C1 formulas; unrelated validation and solver machinery stays shared."""
     with monkeypatch.context() as patch:
         for name, source in FORMULAS.items():
@@ -38,15 +38,35 @@ def c1_formulas(monkeypatch):
                             assert emphasis == 0.5
                             return _frozen(mean, worst, **kwargs)
                         value = compatible_share
+                    elif key == 'add_balance_goals':
+                        def compatible_goals(model, data, *args, fixed_goals=None, _frozen=value, **kwargs):
+                            # These solver fixtures compare relative goals. C1 has no separate target stage.
+                            if fixed_goals is not None:
+                                assert all(p['definition']['rule']['aim'] == 'equal_share'
+                                           for p in fairness.balance_goals(data))
+                            return _frozen(model, data, *args, **kwargs)
+                        value = compatible_goals
                     patch.setattr(module, key, value, raising=False)
         original = cp_sat_goals.add_score_goals
         frozen_workload = importlib.import_module('packages.domain.cp_sat_score').workload_component
+        quota_bound = quotas.quota_bound
+
+        def comparable_quota_bound(policy, person=None):
+            if catalogue_lead_caps and policy.get('builtin') and policy['id'].startswith('lead-cap:'):
+                # The migrated catalogue line also puts the existing duty-type filter in the scope.
+                # Use that representation for the bound key while evaluating the original C1 rule.
+                definition = policy['definition']
+                assert not definition['scope']
+                [type_id] = definition['rule']['assignment_type_ids']
+                scope = Scope(assignment_type_id=type_id).model_dump(mode='json')
+                policy = {**policy, 'definition': {**definition, 'scope': scope}}
+            return quota_bound(policy, person)
 
         def with_builtin_workload(model, data, choices, participants, overtime, pairings, focus, strengths, leads=None,
-                                  *, presence=None):
+                                  *, presence=None, fixed_goals=None):
             # C1 put workload beside goals in the same weighted numerator/denominator.
             goals = original(model, data, choices, participants, overtime, pairings, focus, strengths, leads,
-                             presence=presence)
+                             presence=presence, fixed_goals=fixed_goals)
             workload, present = frozen_workload(model, data, choices, participants,
                 data['generation_options'].get('balance_measure', 'reserved_hours'))
             if present and presence is not None:
@@ -54,6 +74,7 @@ def c1_formulas(monkeypatch):
             return ([(1, workload)] if present else []) + goals
 
         patch.setattr(cp_sat_goals, 'add_score_goals', with_builtin_workload)
+        patch.setattr(quotas, 'quota_bound', comparable_quota_bound)
         yield
 
 
@@ -87,7 +108,7 @@ def existing_department(h, strength, *, explicit=False, cap=None, independent=Fa
     first, second = h.seed['people'][:2]
     workspace = h.workspace()
     for day in (5, 6, 7, 8):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         workspace = h.shift(workspace, start=start, end=end, people=[
             {'person_id': person, 'start': start, 'end': end, 'team_lead': person == first}
             for person in (first, second)])['workspace']
@@ -243,7 +264,7 @@ def test_singleton_defaults_preserve_c1_active_weights_and_goal_mean(h, monkeypa
         'lead-cap-week', 'lead-cap-month', 'v1-independent-defaults'])
 def test_c1_scores_findings_and_solver_components_survive_backfill(h, monkeypatch, strength, explicit, cap, independent):
     workspace = existing_department(h, strength, explicit=explicit, cap=cap, independent=independent)
-    with c1_formulas(monkeypatch):
+    with c1_formulas(monkeypatch, catalogue_lead_caps=not independent):
         before = two_person_snapshot(h, workspace)
         before['lead_balance'] = strength  # C1 snapshots carried the old department strength separately.
         old_validation, old_score, old_generated = checked_result(before)

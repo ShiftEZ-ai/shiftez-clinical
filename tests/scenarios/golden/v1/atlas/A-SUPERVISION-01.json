@@ -131,7 +131,7 @@
     {"key": "bait_active", "role": "approver", "kind": "policy.activate", "target": "$bait", "revision": "$bait.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "duty", "role": "coordinator", "kind": "shift.create", "revision": "$workspace.revision",
-     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "participants": [{"start": "2027-01-04T08:00:00+03:00", "end": "2027-01-04T12:00:00+03:00", "person_id": "$p0", "participation": "supervisor", "fixed": true}]}}
+     "payload": {"workspace_id": "$workspace", "assignment_type_id": "$duty_type", "location_id": "$room", "service_ids": ["$service"], "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "participants": [{"start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "person_id": "$p0", "participation": "supervisor", "fixed": true}]}}
   ],
   "expect": {
     "binding_rules": [

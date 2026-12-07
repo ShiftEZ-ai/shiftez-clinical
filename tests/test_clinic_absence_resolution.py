@@ -32,7 +32,7 @@ def test_closure_reason_survives_publication_and_amendment_without_counting_work
 
 @pytest.mark.parametrize('locked',[False,True])
 def test_auto_cover_releases_only_absent_person_and_keeps_other_fixed_work(h,locked):
-    start='2026-10-04T08:00:00+03:00';end='2026-10-04T12:00:00+03:00'
+    start='2026-10-04T08:00:00+02:00';end='2026-10-04T12:00:00+02:00'
     people=[{'person_id':pid,'start':start,'end':end,'fixed':True} for pid in h.seed['people'][:2]]
     w=h.shift(h.workspace(),people=people)['workspace'];sid=h.detail(w)['shifts'][0]['id']
     h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],

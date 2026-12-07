@@ -17,7 +17,7 @@ pytestmark = pytest.mark.browser
 
 
 def local_start(shift):
-    return datetime.fromisoformat(shift['start']).astimezone(ZoneInfo('Asia/Riyadh'))
+    return datetime.fromisoformat(shift['start']).astimezone(ZoneInfo('Etc/GMT-2'))
 
 
 @pytest.mark.parametrize('width', [1440, 390])
@@ -97,8 +97,8 @@ def test_schedule_membership_filters_follow_duty_local_dates(browser, live_serve
             h.configure('programme_memberships', {**values, 'programme_id': selected['id']}, role='coordinator')
     w = h.workspace('Dated membership filters')
     for day in (4, 5, 6):
-        # 21:30 UTC belongs to the NEXT day in the department timezone.
-        w = h.shift(w, f'2026-10-{day:02}T00:30:00+03:00', f'2026-10-{day:02}T02:00:00+03:00', people=[alex, jordan])['workspace']
+        # 22:30 UTC belongs to the next day in the department timezone.
+        w = h.shift(w, f'2026-10-{day:02}T00:30:00+02:00', f'2026-10-{day:02}T02:00:00+02:00', people=[alex, jordan])['workspace']
     detail = h.detail(w)
     expected = {s['id'] for s in detail['shifts'] if local_start(s).day in (4, 6)}
     assert len(expected) == 2  # start date inclusive, end exclusive; current facts differ by person
@@ -123,8 +123,8 @@ def test_schedule_person_facets_must_hold_for_one_participant(browser, live_serv
     alex, jordan = h.seed['people'][:2]
     h.command('coordinator', 'membership.create', {'person_id': jordan, 'category_id': rank['id'], 'starts_on': '2020-01-01'})
     w = h.workspace('One participant holds every person facet')
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[alex, jordan])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[alex])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[alex, jordan])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[alex])['workspace']
     two = next(s['id'] for s in h.detail(w)['shifts'] if len(s['participants']) == 2)
     name = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == [alex, jordan][person])
     h.lifecycle(w, 'validate')
@@ -148,7 +148,7 @@ def test_schedule_person_facets_must_hold_for_one_participant(browser, live_serv
 def test_selected_auto_schedule_intersects_dates_clinics_and_unlocked_sessions(browser, live_server, h, matching):
     w = h.workspace('Selected scope')
     for day, service, hour in [(4, 0, 8), (5, 0, 8), (4, 1, 13), (4, 0, 13)]:
-        w = h.shift(w, f'2026-10-{day:02}T{hour:02}:00:00+03:00', f'2026-10-{day:02}T{hour+3:02}:00:00+03:00',
+        w = h.shift(w, f'2026-10-{day:02}T{hour:02}:00:00+02:00', f'2026-10-{day:02}T{hour+3:02}:00:00+02:00',
                     people=[], service=service)['workspace']
     duties = h.detail(w)['shifts']
     locked = next(s for s in duties if s['service_ids'] == [h.seed['services'][0]] and local_start(s).day == 4 and local_start(s).hour == 13)

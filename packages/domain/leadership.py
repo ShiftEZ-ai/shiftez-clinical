@@ -453,6 +453,27 @@ def outside_selected_group(data, shift, *, boundary_inputs):
             for pid in pool - first_eligible_group(groups)}
 
 
+def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
+    """Map each possible lead to the higher-group attendees who must be absent.
+
+    The duty includes every potential attendee, including people whose lead flag
+    cannot be edited. A candidate outside an ordered line's groups is omitted.
+    """
+    blockers = dict.fromkeys(candidates, frozenset())
+    if not blockers:
+        return blockers
+    for _, _, _, pool, groups in _duty_lead_order(data, shift, boundary_inputs):
+        higher = frozenset()
+        for group in groups:
+            if higher:
+                for pid in group.intersection(blockers):
+                    blockers[pid] |= higher
+            higher |= group
+        for pid in pool - higher:
+            blockers.pop(pid, None)
+    return blockers
+
+
 def proposed_order_failures(data, shift, *, boundary_inputs=None):
     """Ordered lines each attendee could not lead under the proposed participation."""
     failures = {}

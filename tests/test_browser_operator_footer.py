@@ -44,8 +44,8 @@ def test_planner_rota_health_and_score_live_only_in_the_footer(browser, live_ser
     w = h.workspace('Footer with a long session list')
     for day in range(4, 10):
         for hour in (8, 13):
-            w = h.shift(w, start=f'2026-10-{day:02}T{hour:02}:00:00+03:00',
-                        end=f'2026-10-{day:02}T{hour+4:02}:00:00+03:00')['workspace']
+            w = h.shift(w, start=f'2026-10-{day:02}T{hour:02}:00:00+02:00',
+                        end=f'2026-10-{day:02}T{hour+4:02}:00:00+02:00')['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     must = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['summary']['must']
     assert must > 0

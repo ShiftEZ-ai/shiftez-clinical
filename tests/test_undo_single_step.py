@@ -38,7 +38,7 @@ def test_the_undo_description_names_the_target_and_a_stale_target_cannot_undo_an
         assert h.get('coordinator', f'{path}?view={view}')['workspace']['undo_edit'] == other
     assert h.get('approver', path)['workspace']['undo_edit'] is None
 
-    second = h.shift(first, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+    second = h.shift(first, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     refused = h.command('coordinator', 'workspace.undo', {'reason': REASON, 'undo_of': edit['id']},
                         first['id'], second['revision'], status=409)
     assert refused['error']['code'] == 'STALE_UNDO'
