@@ -1,7 +1,8 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,PAGE_WHY} from './dom.js';
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
-import {byLabel} from './dom.js';  // the one name order of every list of people
+import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
+import {closePicker} from './picker.js';
 import {working} from './loading.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
@@ -278,7 +279,7 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
 }
 
 // Same-day duties show the date once: "QA day shift · 1 Dec 2026 08:00–16:00 · Treatment area".
-function assignmentLabel(ctx:Context,a:Row){const sameDay=formatDate(a.start,zone(ctx))===formatDate(a.end,zone(ctx));return `${a.type} · ${dateTime(ctx,a.start)}–${sameDay?formatTime(a.end,zone(ctx)):dateTime(ctx,a.end)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>dateTime(ctx,part.start)+'–'+dateTime(ctx,part.end)).join('; ')+' (gaps remain reserved)':''}`;}
+function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${a.type} · ${formatDutySpan(a.start,a.end,z)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
 function assignmentCard(ctx:Context,title:string,a:Row|null){
   return el('div',{class:'nested-card'},el('h3',{},title),a?el('div',{},el('strong',{},a.person),el('p',{},assignmentLabel(ctx,a)),
     a.overtime?el('p',{},'Overtime'):null):el('p',{},'No duty has been offered in return yet.'));
@@ -311,16 +312,21 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const kind=select('Kind of offer',kinds,kinds[0].value);
   const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a)})),
     options.assignments.some(a=>a.assignment_id===chosen)?chosen:'');
-  const recipient=select('Swap with',options.recipients.map(r=>({value:r.id,label:r.display_name||r.id})).sort(byLabel));
+  // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
+  const recipient=select('Swap with',[]);
+  recipient.input.dataset.picker='';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
+  const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
+    const choices=distinct(rows.map(x=>({value:x.id,label:x.display_name||x.id})).sort(byLabel));
+    recipient.input.replaceChildren(...choices.map(c=>el('option',{value:c.value},c.label)));blank();};
   blank();
   // F11 (maintenance): only colleagues who can take the chosen duty are offered; nobody, said plainly.
   // SW-03/SW-25: the same for a give-away or an open offer (it goes to every eligible colleague): when nobody can take the
   // duty, Send is off and says why, so an offer is never sent to nobody.
   // SW3-C-06: the check has its own states, said apart: checking, could not check (Retry), nobody, or (hidden) some.
   // #1360: the server says why, from the same check that found nobody (`no_eligible_recipients_reason`).
-  let why='';
+  let why='',wanted='';
   const nobody=()=>`Nobody eligible can take this duty.${why?' '+why:''} Ask your coordinator instead, or choose another duty.`;
   const whoCan=el('div',{id:'swap-check','aria-live':'polite'});whoCan.hidden=true;
   let eligible:number|null=null,checking=false;
@@ -330,24 +336,28 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const paintSend=(again=true)=>{const b=sendButton();if(!b){if(again)setTimeout(()=>paintSend(false));return;}  // fields built before the sheet attaches them
    const off=checking||eligible===0;b.disabled=off;b.toggleAttribute('data-held',off);
     if(off)b.setAttribute('aria-describedby','swap-check');else b.removeAttribute('aria-describedby');};
+  const syncRecipient=()=>{const off=kind.input.value!=='exchange'||!duty.input.value||checking||!eligible;
+    recipient.input.disabled=off;if(off)closePicker(recipient.input);};
   const show=(...nodes:Node[])=>{whoCan.hidden=!nodes.length;whoCan.replaceChildren(...nodes);};
+  recipient.input.addEventListener('change',()=>{wanted='';});
   // Who can take it depends on the kind: an exchange (named or open) needs a duty in return, a give-away does not.
   const offerKind=()=>kind.input.value==='give'?'give':'exchange';
-  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();eligible=null;checking=!!id;
-    show(...(id?[working('Checking who can take this duty…')]:[]));recipient.input.disabled=checking||kind.input.value!=='exchange';paintSend();if(!id)return;
+  const eligibleFor=async()=>{const id=duty.input.value,k=offerKind();wanted=recipient.input.value||wanted;eligible=null;checking=!!id;setRecipients([]);
+    show(...(id?[working('Checking who can take this duty…')]:[]));syncRecipient();paintSend();if(!id){wanted='';return;}
     let r:SwapOptions;
     try{r=await swapChoices({assignment_id:id,kind:k});}
     catch(e){if(sessionChanged(e)||duty.input.value!==id||offerKind()!==k)return;checking=false;
-      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));recipient.input.disabled=kind.input.value!=='exchange';paintSend();return;}
+      show(failedNote('Couldn’t check who can take this duty.',e,()=>void eligibleFor()));syncRecipient();paintSend();return;}
     if(duty.input.value!==id||offerKind()!==k)return;  // a later choice is being checked
-    const ok=r.recipients.filter(x=>x.eligible!==false),chosen=recipient.input.value;
-    recipient.input.replaceChildren(...ok.map(x=>el('option',{value:x.id},x.display_name||x.id)));blank();
-    // A colleague chosen while the list was read stays chosen when they can take the duty.
-    if(ok.some(x=>x.id===chosen))recipient.input.value=chosen;
-    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));recipient.input.disabled=!ok.length||kind.input.value!=='exchange';paintSend();};
+    const ok=r.recipients.filter(x=>x.eligible!==false);
+    setRecipients(ok);
+    // A colleague chosen earlier stays chosen only when they can take this duty too.
+    if(wanted&&ok.some(x=>x.id===wanted))recipient.input.value=wanted;
+    wanted='';
+    checking=false;eligible=ok.length;why=r.no_eligible_recipients_reason||'';show(...(ok.length?[]:[note(nobody(),'info')]));syncRecipient();paintSend();};
   duty.wrap.classList.add('span-2');  // the duty's full label (time and clinic) has the form's width
   // A colleague is named only for an exchange; an open offer or a give-away goes to every eligible colleague.
-  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;recipient.input.disabled=!named||checking||eligible===0;
+  const syncKind=()=>{const named=kind.input.value==='exchange';recipient.wrap.hidden=!named;syncRecipient();
     // Only the label's words change: its (optional) cue stays.
     const words=[...reason.wrap.querySelector('label')?.childNodes||[]].find(n=>n.nodeType===Node.TEXT_NODE);if(words)words.textContent=named?'Message to them':'Message to colleagues';
     const tip=reason.wrap.querySelector('.hint');if(tip)tip.textContent=`${named?'Your colleague':'Colleagues'} and the reviewers see it: leave out private medical or personal details.`;
@@ -403,8 +413,28 @@ function prepareForm(ctx:Context,row:Row){
   },'Prepare draft amendment');
 }
 
+export type SwapHistoryEvent={action:string;actor?:string|null};
+/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
+ *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
+ *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
+export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
+  if((r.effective_status||r.status)!=='withdrawn')return null;
+  if(r.declined_by_name)return String(r.declined_by_name);
+  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
+  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
+    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
+  if(!history?.length)return null;
+  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
+  if(!closed?.actor)return null;
+  const offered=history.find(e=>e.action==='swap.offered');
+  const proposer=offered?.actor||r.proposer_name;
+  if(!proposer||closed.actor===proposer)return null;
+  return String(r.recipient_name||closed.actor);
+}
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
-export const swapNext=(r:Row,ctx?:Context)=>{
+export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
+  const declined=swapDeclinedBy(r,history);
+  if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
     // F12: the server found nobody to tell; never "waiting" for a colleague who cannot exist.
@@ -414,7 +444,7 @@ export const swapNext=(r:Row,ctx?:Context)=>{
     return r.audience_pending?'Checking eligibility before notifying colleagues'
       :`Waiting for an eligible colleague to ${r.kind==='give'?'accept this duty':'offer a duty in return'}`;
   }
-  // Whose turn it is is the status word ("Your turn", "Waiting for Staff 02(test)"): this line names only the step.
+  // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
   offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
@@ -449,8 +479,14 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
   if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(button('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&row.workspace_id)out.push(button('Open rota',()=>{ctx.setWorkspace(row.workspace_id);ctx.navigate('schedule');},'secondary small'));
   const menu:RowAction[]=[];
-  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id))))menu.push({label:'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction('Withdraw from swap',row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',async reason=>{
-    await command('swap.withdraw',{reason},row.id,row.revision);notify('Swap withdrawn.');await ctx.refresh();},'Withdraw',undefined,true)});
+  if(staff&&open&&(row.proposer_id===ctx.me.identity_id||(row.recipient_person_id===ctx.me.person_id&&(!row.recipient_id||row.recipient_id===ctx.me.identity_id)))){
+    const declining=state==='offered'&&row.recipient_person_id===ctx.me.person_id&&row.proposer_id!==ctx.me.identity_id;
+    menu.push({label:declining?'Decline offer':'Withdraw from swap',icon:'close',danger:true,run:()=>confirmAction(
+      declining?'Decline swap offer':'Withdraw from swap',
+      row.open_offer&&!row.recipient_person_id?'The offer stops and your duty stays as published.':'The swap stops and both duties stay as published. Your colleague is told.',
+      async reason=>{await command('swap.withdraw',{reason},row.id,row.revision);notify(declining?'Offer declined.':'Swap withdrawn.');await ctx.refresh();},
+      declining?'Decline offer':'Withdraw',undefined,true)});
+  }
   if(permitted(ctx,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&open)menu.push({label:'Decline swap',icon:'close',danger:true,run:()=>confirmAction('Decline swap request','Close this request without changing published duties. Both people are told.',async reason=>{
     await command('swap.reject',{reason},row.id,row.revision);notify('Swap declined.');await ctx.refresh();},'Decline swap')});
   return {buttons:out,menu};

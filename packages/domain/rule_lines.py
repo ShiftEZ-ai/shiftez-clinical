@@ -21,7 +21,7 @@ from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, NEVER_OVERRIDDEN, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
-from .conditions import INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
+from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # These values change how a line is applied, not the quantity it counts.  Keeping them
@@ -88,6 +88,7 @@ def fact_policy(row):
     return {'id': row['id'], 'revision': row.get('revision', 1), 'department_id': row.get('department_id'),
             **({'_protected_interval': data['interval'], 'event_occurrence_id': row['event_occurrence_id']}
                if row.get('kind') == 'protected_time' and data.get('interval') else {}),
+            **({'_current_safety_scope': True} if row.get('_current_safety_scope') else {}),
             '_v2_source': True,
             **({'_overtime_fact': True, '_overtime_request': bool(row.get('request_id')),
                 '_overtime_source': data.get('offer_source'), '_overtime_dates': data.get('offer_dates')}
@@ -169,7 +170,7 @@ def _safety_fact(data):
                                        for binding in ((data.get('line') or {}).get('source_bindings') or {}).values())
 
 
-def _native_facts(policies, facts):
+def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozenset()):
     """Personal Fair-share amounts amend their exact approved goal, never create another goal."""
     policies = list(policies)
     positions = {p['id']: n for n, p in enumerate(policies)}
@@ -186,7 +187,7 @@ def _native_facts(policies, facts):
                 continue
             source_id = source['policy_id']
             if safety_rule(policies[positions[source_id]]['definition']):
-                if not _has_identical_person_line(policies[positions[source_id]], fact):
+                if fact.get('_current_safety_scope') or not _has_identical_person_line(policies[positions[source_id]], fact):
                     policies.append(fact_policy(fact))
                 continue
             source_history.add(source_id)
@@ -199,6 +200,11 @@ def _native_facts(policies, facts):
             policies.append(fact_policy(fact))
             continue
         position = positions.get(goal['policy_id'])
+        # A captured basis can coexist with live amounts approved for a later goal.
+        match_captured = (match_goal_sources and fact.get('id') not in strict_goal_ids
+                          and goal['policy_id'] not in strict_goal_ids)
+        if match_captured and (position is None or policies[position].get('revision', 1) != goal['revision']):
+            continue
         if position is None:
             raise ValueError('Personal Fair-share target has no active source goal')
         policy = deepcopy(policies[position])
@@ -211,12 +217,18 @@ def _native_facts(policies, facts):
         if rule['kind'] == 'catalogue':
             matches = [line for line in rule.get('lines') or []
                        if line.get('_source_identity', line['id']) == goal.get('line_id')]
+            if match_captured and not matches:
+                continue
             if len(matches) != 1:
                 raise ValueError('Personal Fair-share target needs one exact source line')
             [line] = matches
             body = line.setdefault('settings', {}).setdefault('balance_goal', {})
             level = (line['numbers'].get('target') or line['numbers'].get('apply') or {}).get('level', 'medium')
-        elif rule['kind'] == 'balance_goal' and not goal.get('line_id'):
+        elif rule['kind'] == 'balance_goal':
+            if goal.get('line_id'):
+                if match_captured:
+                    continue
+                raise ValueError('Personal target reference is not its original Fair-share goal')
             body = rule
             level = d.get('strength') or 'medium'
         else:
@@ -421,9 +433,9 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
     return completed
 
 
-def bound_policies(policies, context=None, *, read_quality=None):
+def bound_policies(policies, context=None, *, read_quality=None, match_goal_sources=False, strict_goal_ids=frozenset()):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
-    result = _bound_policies(policies, context)
+    result = _bound_policies(policies, context, match_goal_sources=match_goal_sources, strict_goal_ids=strict_goal_ids)
     if context and not context.get('_catalogue_v2_materialized'):
         present = {p['id'] for p in result}
         for fact in context.get('scheduling_facts') or ():
@@ -474,6 +486,148 @@ def safety_display_key(policy):
     return (not bool(limits), rule['kind'] if limits else '', tuple(
         (rule.get(field) is None, -(rule.get(field) or 0) if direction == 'max' else rule.get(field) or 0)
         for field, direction in limits.items()))
+
+
+# Numeric limits where two overlapping lines for the same person and obligation group compare on one scalar.
+# Distinct-pool and duty-level staffing rules (minimum_cover, maximum_participants, team_lead_requirement,
+# spread_evenly) count separate pools or intersect duty-level eligibility and stay separate.
+_BINDING_STRICTNESS = {
+    'min_rest': {'hours': 'max'},
+    'supervision_limit': {'maximum': 'min'},
+    'max_duties': {'maximum': 'min'},
+    'max_hours': {'hours': 'min'},
+    'max_consecutive_days': {'maximum': 'min'},
+    'max_consecutive_weekends': {'maximum': 'min'},
+    'travel_buffer': {'minutes': 'max'},
+    'run_length': {'minimum': 'max', 'maximum': 'min'},
+    'days_off_run': {'minimum': 'max'},
+}
+
+
+def _strictness_qualifier(kind, rule):
+    """Return the hashable measure/window qualifier that must match before two copies can compare on one scalar."""
+    if kind == 'block_quota':
+        weekdays = rule.get('proration_weekdays')
+        return (
+            str(rule.get('starts_on') or ''),
+            str(rule.get('ends_on') or ''),
+            rule.get('window_alignment') or 'rolling',
+            rule.get('window_days'),
+            str(rule.get('window_anchor_on') or ''),
+            bool(rule.get('repeat')),
+            rule.get('metric'),
+            rule.get('overtime') or 'include',
+            tuple(sorted(rule.get('assignment_type_ids') or ())),
+            tuple(sorted(rule.get('participation') or ())),
+            bool(rule.get('prorate_partial_windows')),
+            bool(rule.get('prorate_department_days')),
+            rule.get('proration_basis') or DEFAULT_QUOTA_PRORATION_BASIS,
+            tuple(sorted(weekdays)) if weekdays is not None else None,
+            rule.get('weekend_start'),
+            rule.get('weekend_days'),
+        )
+    if kind == 'supervision_limit':
+        return (
+            rule.get('mode'),
+            tuple(sorted(rule.get('trainee_category_ids') or ())),
+            rule.get('overflow_maximum', 0),
+            tuple(sorted(rule.get('overflow_category_ids') or ())),
+        )
+    if kind == 'max_duties':
+        return (
+            rule.get('window', 'week'),
+            rule.get('window_days', 7),
+            bool(rule.get('include_overtime', True)),
+            rule.get('group_by', 'all'),
+        )
+    if kind == 'max_hours':
+        return (
+            rule.get('window', 'week'),
+            rule.get('window_days', 7),
+            bool(rule.get('include_overtime', True)),
+        )
+    if kind == 'max_consecutive_days':
+        return (bool(rule.get('include_overtime', True)), rule.get('overtime_extension_days', 0))
+    if kind == 'max_consecutive_weekends':
+        return (rule.get('weekend_start', 4), rule.get('weekend_days', 2), bool(rule.get('overtime_only', False)))
+    if kind == 'travel_buffer':
+        return (rule.get('from_location_id'), rule.get('to_location_id'))
+    return ()
+
+
+def binding_strictness(copy):
+    """Return ``(kind, field, direction, value, qualifier)`` when an effective copy has one comparable numeric limit."""
+    slot = (copy.get('template_line') or {}).get('slot') or ''
+    if '+' in slot:
+        return None
+    rule = (copy.get('definition') or {}).get('rule') or {}
+    kind = rule.get('kind')
+    if kind == 'block_quota':
+        if rule.get('target_amount') is not None or rule.get('maximum_amount') is not None:
+            return None
+        direction = {'maximum': 'min', 'minimum': 'max'}.get(rule.get('comparison'))
+        value = rule.get('amount')
+        if not direction or value is None:
+            return None
+        return (kind, 'amount', direction, value, _strictness_qualifier(kind, rule))
+    limits = _BINDING_STRICTNESS.get(kind) or {}
+    populated = [(field, direction, rule[field]) for field, direction in limits.items() if rule.get(field) is not None]
+    if len(populated) != 1:
+        return None
+    field, direction, value = populated[0]
+    return (kind, field, direction, value, _strictness_qualifier(kind, rule))
+
+
+def strictest_copy(copies, *, tiers=None):
+    """Pick the single strictest copy among comparable overlapping mandatory copies, or ``None`` when not comparable."""
+    from .conditions import effective_severity
+
+    if not copies:
+        return None
+    scored = []
+    signature = None
+    for index, copy in enumerate(copies):
+        definition = copy.get('definition') or {}
+        rule = definition.get('rule') or {}
+        if effective_severity(
+            rule.get('kind'),
+            definition.get('severity', 'mandatory'),
+            advisory_slot=bool(copy.get('_advisory_catalogue_slot')),
+        ) != 'mandatory':
+            return None
+        info = binding_strictness(copy)
+        if info is None:
+            return None
+        kind, field, direction, value, qualifier = info
+        current_signature = (kind, field, direction, qualifier)
+        if signature is None:
+            signature = current_signature
+        elif current_signature != signature:
+            return None
+        line_id = (copy.get('template_line') or {}).get('id')
+        line_no = (copy.get('template_line') or {}).get('line', index)
+        specificity = tiers.get(line_id, 0) if tiers else 0
+        key = (-value if direction == 'max' else value, -specificity, line_no, index)
+        scored.append((key, copy))
+    return min(scored, key=lambda item: item[0])[1]
+
+
+def overlapping_line_groups(policy):
+    """Return ``[(number_key, group_key, line_indexes)]`` for lines that overlap under ``both_apply``."""
+    rule = (policy.get('definition') or {}).get('rule') or {}
+    if rule.get('kind') != 'catalogue' or len(rule.get('lines') or ()) < 2:
+        return []
+    pairs = set(both_apply(policy, include_safety=True))
+    if not pairs:
+        return []
+    groups = []
+    for (number_key, group_key), members in _by_number(rule).items():
+        member_set = set(members)
+        participating = sorted({idx for left, right in pairs if left in member_set and right in member_set
+                                for idx in (left, right)})
+        if len(participating) >= 2:
+            groups.append((number_key, group_key, participating))
+    return groups
 
 
 def mandatory_safety_copies(policies):
@@ -624,7 +778,7 @@ def catalogue_display_policies(policies, context):
     return result
 
 
-def _bound_policies(policies, context=None):
+def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids):
     """Reassemble approved source partitions from their current destinations, never retired policy definitions."""
     policies = seeded_policies(policies, (context or {}).get('policy_seed_lines', []))
     if not context or context.get('_catalogue_v2_materialized') or any(p.get('_v2_source') for p in policies):
@@ -634,7 +788,11 @@ def _bound_policies(policies, context=None):
                 if b.get('status', 'active') == 'active' and b.get('active', True)]
     facts = context.get('scheduling_facts') or []
     if not bindings:
-        return _native_facts(policies, facts)
+        return _native_facts(policies, facts, match_goal_sources=match_goal_sources, strict_goal_ids=strict_goal_ids)
+    # Current safety copies already carry an independent scope. Treating them as
+    # additional lineage successors can make one approved replacement ambiguous.
+    safety_scopes = [policy for policy in policies if policy.get('_current_safety_scope')]
+    policies = [policy for policy in policies if not policy.get('_current_safety_scope')]
 
     def versions(rows, fact=False):
         by_id, successors = {r['id']: r for r in rows}, {}
@@ -690,17 +848,22 @@ def _bound_policies(policies, context=None):
 
     policy_version, fact_version = versions(policies), versions(facts, True)
     used_lines, used_facts, sources, line_indexes = {}, set(), [], {}
+    strict_sources = set(strict_goal_ids)
     for binding in sorted(bindings, key=lambda b: b['source_order']):
         destinations = []
+        skip_safety = []
         for destination in binding['destinations']:
             row = (fact_version if destination['kind'] == 'fact' else policy_version)(destination['id'])
+            if destination['id'] in strict_goal_ids or row is not None and row['id'] in strict_goal_ids:
+                strict_sources.add(binding['source_policy_id'])
             if row is None:
                 continue
             if destination['kind'] == 'fact':
                 if (_safety_fact(row.get('data') or {})
                         and (row.get('kind') != 'protected_time'
+                             or row.get('_current_safety_scope')
                              or any(item['kind'] == 'policy' for item in binding['destinations']))):
-                    # A policy destination or non-calendar safety fact remains independently visible.
+                    # A fact that binds on current authority keeps its own scope.
                     continue
                 used_facts.add(row['id'])
                 line = row['data']['line']
@@ -719,9 +882,12 @@ def _bound_policies(policies, context=None):
                     line = {**line, '_source_default_only': True}
                 used_lines.setdefault(row['id'], set()).add(line['id'])
             destinations.append((destination, line))
+            skip_safety.append(bool(row.get('_skip_safety_scope')))
         if destinations or not binding['destinations']:
             source = source_policy(binding, destinations)
             if source is not None:
+                if skip_safety and all(skip_safety):
+                    source['_skip_safety_scope'] = True
                 roots = {(d['kind'], d['id']) for d in binding['destinations']}
                 source['revision'] = binding['source_revision'] + sum(
                     (fact_version if kind == 'fact' else policy_version).delta(root) for kind, root in roots)
@@ -742,7 +908,8 @@ def _bound_policies(policies, context=None):
         not any((f.get('data', {}).get('line', {}).get('source_bindings') or {}).values())
         or _safety_fact(f.get('data') or {}))]
     # With binding rows, source-bound non-safety facts are consumed above; safety facts stay native.
-    return _native_facts([*sources, *remaining], native)
+    return _native_facts([*sources, *remaining, *safety_scopes], native,
+                         match_goal_sources=match_goal_sources, strict_goal_ids=strict_sources)
 
 
 def source_edits(copies):
@@ -863,8 +1030,6 @@ def _edited_copy(definition, rule):
 # A top-level "any of" line an old flat scope field can hold is written there (as the old rules and their lines did):
 # lists, and single values. Applicability and qualification share dated evaluation in conditions.py.
 FLAT_MANY = {'person_ids': 500, 'category_ids': 100, 'service_ids': 32}
-FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id', 'location_ids': 'location_id',
-            'assignment_type_ids': 'assignment_type_id'}
 
 
 def tier(line):
@@ -1078,21 +1243,23 @@ def _kinds(rule, line):
     return sorted({_slot(entry, k, rule, line, keys)['kind'] for k in keys})
 
 
-def preserve_quota_maximum(rule, source, fragment):
-    """Keep a quota maximum on the same measure after a rota adjustment splits its source line."""
+def preserve_maximum_kind(rule, source, fragment):
+    """Keep the source maximum's kind when a split removes a number that selected it."""
     if 'max' not in fragment['numbers']:
         return
     entry = _entry(rule)
     slots = entry['numbers']['max']
-    if (len(slots) < 2 or _slot(entry, 'max', rule, source, source['numbers'])['kind'] != 'block_quota'
-            or _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == 'block_quota'):
+    if len(slots) < 2:
         return
-    # Without the sibling number, local settings must select the same quota slot through schema validation.
+    kind = _slot(entry, 'max', rule, source, source['numbers'])['kind']
+    if _slot(entry, 'max', rule, fragment, fragment['numbers'])['kind'] == kind:
+        return
+    # Local settings select the source slot during validation and expansion.
     settings = fragment.setdefault('settings', {})
     for slot in slots:
-        if slot['kind'] != 'block_quota':
+        if slot['kind'] != kind:
             settings.pop(slot['kind'], None)
-    settings.setdefault('block_quota', {})
+    settings.setdefault(kind, {})
 
 
 def _measure_settings(entry, kind, settings, *, block=False, maximum=False):
@@ -1596,7 +1763,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
         settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
-        lead_bounds = policy.get('_lead_count_sources', {}).get(line['id'], {})
+        lead_bounds = policy.get('_lead_count_sources', {}).get(line.get('_source_identity', line['id']), {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue

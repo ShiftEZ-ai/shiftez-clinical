@@ -343,3 +343,187 @@ def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week
             expect(chip).to_have_accessible_name(re.compile(r', absent, breaks a rule:'))
     finally:
         context.close()
+
+
+def test_home_replace_opens_duty_day_and_assignment_across_month_end_without_amendment(browser, live_server, h):
+    """Issue #2753: Replace from Home on a duty crossing midnight/month-end with leave starting in the next month
+    opens the duty's own local day and preselects that assignment for replacement, with or without an amendment."""
+    from zoneinfo import ZoneInfo
+    from packages.domain.time import aware
+
+    own = h.seed['people'][0]
+    w = h.workspace('October month-end duty', '2026-10-25', '2026-11-08')
+    created = h.shift(w, '2026-10-31T22:00:00+03:00', '2026-11-01T06:00:00+03:00', people=[own])
+    pub = h.publish(created['workspace'])['publication_id']
+    absence(h, 'leave', start='2026-11-01T00:00:00+03:00', end='2026-11-02T00:00:00+03:00')
+
+    team, = attention(h, 'admin')
+    assert team['count'] == 1
+    assert aware(team['sample'][0]['start']).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat() == '2026-11-01'
+    assert team['action']['date'] == '2026-10-31'
+    assert team['action']['publication_id'] == pub
+    assert team['action']['amendment_workspace_id'] is None
+    assert team['sample'][0]['assignment_id']
+
+    names = {p['id']: p['display_name'] for p in h.get('admin', '/api/catalogues')['people']}
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000}, color_scheme='light')
+    try:
+        navigate(page, 'home')
+        row = page.locator('[data-need=published_absence_conflicts]')
+        expect(row).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and (r.request.post_data_json or {}).get('kind') == 'publication.changes.prepare') as prepared:
+            row.get_by_role('button', name='Replace', exact=True).click()
+        assert prepared.value.ok, prepared.value.text()
+        expect_loaded(page, 'schedule')
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        expect(page.get_by_role('grid', name=re.compile(r'Sun 25 Oct to Sat 31 Oct'))).to_be_visible()
+        expect(page.get_by_role('columnheader', name=re.compile(r'^31 Oct 2026'))).to_be_visible()
+        expect(page.locator('.dock-panel').get_by_role('heading', name=f"Replace {names[own]}", exact=True)).to_be_visible()
+        expect(page.locator('.dock-panel .wk-cands')).to_contain_text('Can take over')
+        expect(page.locator('.toast').filter(has_text=re.compile(r'not shown|not on this week'))).to_have_count(0)
+
+        # Once the amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        updated, = attention(h, 'admin')
+        amendment = h.get('admin', '/api/workspaces/' + updated['action']['amendment_workspace_id'])['workspace']
+        navigate(page, 'home')
+        row.get_by_role('button', name='Open amendment', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        assert_amendment_session(page, updated['action'], amendment, h, names)
+    finally:
+        context.close()
+
+
+def _live_command(page, kind, payload, target=None, revision=None):
+    import uuid
+    reply = page.evaluate("""async ([kind, payload, key, target, revision]) => {
+        const csrf = document.cookie.split('; ').find(c => c.startsWith('rota_csrf=')).split('=')[1];
+        const r = await fetch('/api/commands', {method: 'POST', headers: {'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf, 'Idempotency-Key': key},
+            body: JSON.stringify({kind, payload, target_id: target, expected_revision: revision})});
+        return {status: r.status, body: await r.json()};}""", [kind, payload, str(uuid.uuid4()), target, revision])
+    assert reply['status'] == 200, reply
+    return reply['body']
+
+
+def _wait_availability_pulse(page, since):
+    page.wait_for_function("""([since]) => window.livePulses.slice(since)
+        .some(p => (p.changes || []).some(c => c.scope === 'availability'))""", arg=[since], timeout=15000)
+    page.clock.run_for(1000)
+
+
+def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, live_server, h):
+    """Two-session live regression: when a coordinator records new Annual leave covering a published duty,
+    an employee's already-open duty panel updates live without a reload (on phone 390px light and desktop
+    1440px light) while keeping focus/scroll and strict leave privacy."""
+    from .test_browser_live_scopes import RECORD_PULSES
+
+    own, other = h.seed['people'][:2]
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
+    created = h.shift(h.workspace('Live duty panel leave'), start, end, people=[own])
+    shift_id = created['shift_id']
+    created = h.shift(created['workspace'], start, end, people=[other], location=1)
+    h.publish(created['workspace'])
+    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    own_name, other_name = names[own], names[other]
+    leave_types = h.get('coordinator', '/api/leave-types')['leave_types']
+    annual = next(t for t in leave_types if t.get('short_code') == 'ANNUAL')
+    sick = next(t for t in leave_types if t.get('short_code') == 'SICK')
+
+    coord_ctx, coord = sign_in(browser, live_server, 'coordinator')
+    staff_ctx, staff = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844}, color_scheme='light')
+    approver_ctx, approver = sign_in(browser, live_server, 'approver', viewport={'width': 1440, 'height': 900}, color_scheme='light')
+    try:
+        for ctx, pg in ((staff_ctx, staff), (approver_ctx, approver)):
+            ctx.add_init_script(RECORD_PULSES)
+            pg.reload()
+            expect(pg.locator('#main[data-loaded-view]')).to_have_count(1, timeout=15000)
+
+        navigate(staff, 'schedule/week/2026-10-06')
+        expect(staff.locator('#schedule-view[data-live-checked]')).to_be_attached(timeout=15000)
+        staff.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
+        staff_duty = staff.locator(f'button.ag-item[data-session="{shift_id}"]').first
+        expect(staff_duty).to_be_visible()
+        expect(staff_duty).not_to_contain_text('Leave approved · cover being arranged')
+        staff_duty.click()
+        staff_panel = staff.locator('.dock-panel')
+        expect(staff_panel).to_be_visible()
+        expect(staff_panel.locator('.clash-note')).to_have_count(0)
+        expect(staff_panel).not_to_contain_text('Passes every check')
+
+        navigate(approver, 'schedule/week/2026-10-06?edit=none')
+        expect(approver.locator('#schedule-view[data-live-checked]')).to_be_attached(timeout=15000)
+        approver.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
+        approver.locator(f'button.pchip[data-assignment][data-shift="{shift_id}"]').first.click()
+        approver_panel = approver.locator('.dock-panel')
+        expect(approver_panel).to_be_visible()
+        expect(approver_panel.locator('.clash-note')).to_have_count(0)
+        expect(approver_panel).to_contain_text('Passes every check')
+
+        # Privacy: recording leave for a colleague on the same duty must not leak into staff's open panel.
+        staff_since = staff.evaluate('window.livePulses.length')
+        _live_command(coord, 'availability.record', {
+            'person_id': other, 'kind': 'recorded_leave', 'leave_type_id': annual['id'],
+            'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
+            'private_reason': 'PRIVATE_OTHER_LIVE_LEAVE'})
+        _wait_availability_pulse(staff, staff_since)
+        expect(staff_panel).to_be_visible()
+        expect(staff_panel.locator('.clash-note')).to_have_count(0)
+        expect(staff_panel).not_to_contain_text('PRIVATE_OTHER_LIVE_LEAVE')
+        expect(staff_panel).not_to_contain_text(other_name)
+        expect(staff_panel).not_to_contain_text(annual['name'])
+
+        # First newly recorded Annual leave covering the employee's own duty: both open panels update live.
+        staff_since = staff.evaluate('window.livePulses.length')
+        approver_since = approver.evaluate('window.livePulses.length')
+        recorded = _live_command(coord, 'availability.record', {
+            'person_id': own, 'kind': 'recorded_leave', 'leave_type_id': annual['id'],
+            'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00',
+            'private_reason': 'PRIVATE_OWN_LIVE_LEAVE'})['record']
+        _wait_availability_pulse(staff, staff_since)
+        _wait_availability_pulse(approver, approver_since)
+
+        expect(staff_panel.locator('.clash-note')).to_be_visible(timeout=15000)
+        expect(staff_panel.locator('.clash-note')).to_contain_text('Someone on this session is away.')
+        expect(staff_panel.locator('.clash-note')).to_contain_text(own_name)
+        expect(staff_panel.locator('.clash-note')).to_contain_text(annual['name'])
+        expect(staff_panel).not_to_contain_text('PRIVATE_OWN_LIVE_LEAVE')
+        expect(staff_panel).not_to_contain_text('PRIVATE_OTHER_LIVE_LEAVE')
+        expect(staff_panel).not_to_contain_text('Passes every check')
+        expect(staff.locator(f'button.ag-item[data-session="{shift_id}"]').first).to_contain_text(
+            'Leave approved · cover being arranged', timeout=15000)
+        assert staff.evaluate("() => !!document.querySelector('.dock-panel')?.contains(document.activeElement)")
+
+        expect(approver_panel.locator('.clash-note')).to_be_visible(timeout=15000)
+        expect(approver_panel.locator('.clash-note')).to_contain_text(own_name)
+        expect(approver_panel.locator('.clash-note')).to_contain_text(annual['name'])
+        expect(approver_panel).not_to_contain_text('Passes every check', timeout=15000)
+        expect(approver_panel.locator('.iss-row.error').first).to_be_visible(timeout=15000)
+        assert approver.evaluate("() => !!document.querySelector('.dock-panel')?.contains(document.activeElement)")
+
+        # Subsequent kind change and retract also update the still-open duty panel live.
+        staff_since = staff.evaluate('window.livePulses.length')
+        approver_since = approver.evaluate('window.livePulses.length')
+        updated = _live_command(coord, 'availability.update', {
+            'kind': 'actual_absence', 'leave_type_id': sick['id'], 'reason': 'Change leave kind'},
+            target=recorded['id'], revision=recorded['revision'])['record']
+        _wait_availability_pulse(staff, staff_since)
+        _wait_availability_pulse(approver, approver_since)
+        expect(staff_panel.locator('.clash-note')).to_contain_text(sick['name'], timeout=15000)
+        expect(approver_panel.locator('.clash-note')).to_contain_text(sick['name'], timeout=15000)
+
+        staff_since = staff.evaluate('window.livePulses.length')
+        approver_since = approver.evaluate('window.livePulses.length')
+        _live_command(coord, 'availability.retract', {'reason': 'Retract leave'},
+                      target=updated['id'], revision=updated['revision'])
+        _wait_availability_pulse(staff, staff_since)
+        _wait_availability_pulse(approver, approver_since)
+        expect(staff_panel.locator('.clash-note')).to_have_count(0, timeout=15000)
+        expect(staff.locator(f'button.ag-item[data-session="{shift_id}"]').first).not_to_contain_text(
+            'Leave approved · cover being arranged', timeout=15000)
+        expect(approver_panel.locator('.clash-note')).to_have_count(0, timeout=15000)
+        expect(approver_panel).to_contain_text('Passes every check', timeout=15000)
+    finally:
+        staff_ctx.close()
+        approver_ctx.close()
+        coord_ctx.close()

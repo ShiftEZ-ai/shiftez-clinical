@@ -6,7 +6,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
-from apps.api import models as m
+from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
 from apps.api.serialization import record, job_record, job_progress_record, json_value, generation_defaults_record
@@ -16,7 +16,8 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
                                 publication_score_baseline, snapshot_hash, workspace_content)
 from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
-from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
+from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+                                generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_search_receipt,
                                 requeue_conflicted_generation)
@@ -292,6 +293,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     from .policies import check_policy
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
+    safety_ids = set()
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -302,6 +304,8 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields})
         overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(policy.id)
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -312,9 +316,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active scheduling fact')
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
-        checked = check_policy(db, actor, fact_policy(candidate)['definition'], preview=False)
+        definition = fact_policy(candidate)['definition']
+        checked = check_policy(db, actor, definition, preview=False)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(fact.id)
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -324,6 +331,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        for binding in bindings:
+            if binding['policy_id'] in safety_ids:
+                binding['safety_selector_currency'] = selector_currency
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
@@ -449,7 +462,7 @@ def queue_fill_options(db, actor, value):
     """Queue bounded candidate validation; the HTTP request never evaluates candidate rows."""
     from . import staffing
     value = s.FillOptionsInput.model_validate(value)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     request, key = _fill_options_request_key(workspace, source, value)
     pending = db.scalars(select(m.Job).where(
         m.Job.department_id == actor.department_id, m.Job.workspace_id == workspace.id,
@@ -465,6 +478,7 @@ def queue_fill_options(db, actor, value):
                 input_fingerprint=source, input_snapshot=snapshot)
     db.add(job)
     db.flush()
+    live.signal(db, job.department_id, scope='jobs', id=job.id)
     return _attach_fill_options_consumer(db, actor, job, source, key, joined=False)
 
 
@@ -494,7 +508,7 @@ def attach_fill_options(db, actor, command):
     require_role(actor, 'coordinator')
     payload = command.payload.get('request') or command.payload.get('fill_options') or command.payload
     value = s.FillOptionsInput.model_validate(payload)
-    workspace, source = staffing.fill_options_job_scope(db, actor, value)
+    workspace, source = staffing.fill_options_job_scope(db, actor, value, reuse_projection=True)
     _, key = _fill_options_request_key(workspace, source, value)
     job_id = command.target_id or command.payload.get('job_id')
     if job_id:
@@ -734,6 +748,7 @@ def cancel_job(db, actor, command):
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
+        clear_clash_candidate_evidence(db, job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")

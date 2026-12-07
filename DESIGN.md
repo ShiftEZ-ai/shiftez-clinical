@@ -198,7 +198,8 @@ Home is everyone's landing page (the approved coordinator and staff Home mockups
 and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
 a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
 **Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
-amber by sessions filled, today marked, Open / Start for that month) and **Today** (the shared table: a row per clinic, a
+amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
+outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
 column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
 people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
 as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
@@ -250,10 +251,16 @@ and a desktop window narrowed below it gets the same rule at once.
   that needs the planner (a scoped auto-schedule, a session's cover) lands on the desktop notice as any planning link.
 - **Phone-finishable coordinator work (approved mockups):** on a published session a
   coordinator can Replace… and Mark absent from a phone (the session panel rises as a sheet). Home's Needs you lists
-  only rows a phone can finish (`onPhone` in `home.ts`: requests, swaps and person facts to decide, a rota review,
-  a reported absence → Replace, a draft's Fix list), then one quiet line naming the rest, "1 more item needs a
-  desktop: Rule change", with no button into the "Best on a desktop" wall; the Rota card and New rota are
-  desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+  every row whose target opens on a phone (`onPhone` in `home.ts`: requests, availability patterns, swaps and person
+  facts to decide; a rota review; a rota to resubmit or an overlapping rota, opening its Schedule screen via
+  `#schedule?rota=<rota>`; a reported absence or published-duty unavailability without an open amendment draft; a
+  draft's Fix list; self-approved decisions in their Home sheet; notices to acknowledge), then one quiet line naming
+  the rest, "1 more item needs a desktop: Rule change", with no button into the "Best on a desktop" wall. The
+  remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
+  flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
+  Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
+  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
+  rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.
@@ -571,7 +578,10 @@ and a desktop window narrowed below it gets the same rule at once.
   one summary toast with Undo. All checks batches (the Fix list's per-check view), Rules acknowledgements, and Schedule assign / remove (the
   person shows joining or leaving the session at once). Every draft edit, forward or Undo, applies in place from its
   reply (the sessions changed or removed, the issues that came and went, the rota's health): the Schedule reads only
-  the draft again — two requests per action, no page refresh, scroll and selection kept. Long jobs (auto-schedule)
+  the draft again — two requests per action, no page refresh, scroll and selection kept. Eligible draft assignment
+  saves can finish before some workload and travel limits are checked. The Fix list shows the pending check and any
+  conflicts it finds. Undo remains available, and review waits for a current check and a correction to any late conflict.
+  Long jobs (auto-schedule)
   show a real percentage, the step and time used (in the footer's run strip; time left of the allowance is on the run
   card) and Cancel, never block, and say when a run finishes while you
   work elsewhere.
@@ -867,8 +877,9 @@ and a desktop window narrowed below it gets the same rule at once.
     per type).
   - **Grid** (`.sheet-grid`, `role=grid`, roving tabindex, `aria-selected` true/false on every cell): editable cells on
     `--surface`, related (read-only) columns on `--subtle` with muted text; the cursor is a 2px accent inset ring, a
-    range is `--accent-soft`; Enter/F2 edit, Esc cancels, arrows move, Ctrl C/V copy and paste, Ctrl D fills down;
-    the fill handle is a 9px accent square at the cursor's corner.
+    range is `--accent-soft`; Enter/F2 edit, Esc cancels, arrows move, Shift, drag or Select range selects a range
+    (touch pointers keep native scrolling), Ctrl C/V copy and paste (Copy in the cell bar for a range), Ctrl D or Fill
+    down fills down; the fill handle is a 9px accent square at the cursor's corner.
   - **Cell bar** (`.cellbar`): "<record> · <field>", the value in mono (cut with an ellipsis, its words in the tip) and
     the field's shared input while editing.
   - **Staged and changed cells**: staged = `--warn-soft` with a top-right corner mark and the "was" value struck

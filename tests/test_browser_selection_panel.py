@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, pick_view, press_escape, planner_tool, wait_held  # noqa: F401
-from .test_browser_rules_in_planner import rota, open_planner, synthetic_rules
+from .test_browser_rules_in_planner import MARK_VIEW, REDRAWN, rota, open_planner, synthetic_rules
 from .test_rule_templates import propose
 from .rules_support import rule_action, rule_row
 
@@ -68,6 +68,45 @@ def test_a_late_rule_map_keeps_focus_on_the_selected_day(browser, live_server, h
         press_escape(page)
         expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
         expect(page.locator('.rk-selected')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_loading_rules_panel_keeps_focus_across_planner_redraw(browser, live_server, h):
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator'); errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    held = []
+    try:
+        page.route(f"**/api/workspaces/{w['id']}/rule-map", lambda route: held.append(route))
+        open_planner(page, w)
+        day = page.locator('.wk-day[data-rk*="2026-10-05"]').first
+        day.click()
+        panel = page.locator('.rk-panel')
+        expect(panel).to_contain_text('Working out which rules apply')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+        wait_held(page, held)
+
+        # Crossing the phone breakpoint triggers a cached Schedule redraw while the rule map is still loading.
+        page.evaluate(MARK_VIEW)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        page.wait_for_function(REDRAWN)
+        expect(panel).to_contain_text('Working out which rules apply')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+
+        page.evaluate(MARK_VIEW)
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.wait_for_function(REDRAWN)
+        expect(panel).to_contain_text('Working out which rules apply')
+        expect(panel.get_by_role('heading', level=2)).to_be_focused()
+
+        while held:
+            held.pop().continue_()
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_be_visible()
+        expect(panel.locator(':focus')).to_have_count(1)
+        press_escape(page)
+        expect(page.locator('.rk-panel')).to_have_count(0)
+        assert errors == []
     finally:
         context.close()
 

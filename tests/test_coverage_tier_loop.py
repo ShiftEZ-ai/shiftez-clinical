@@ -3,17 +3,19 @@ import copy
 from datetime import timedelta
 from random import Random
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat, solver_control
+from packages.domain import cp_sat, fill_priority, solver_control
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import FillPriority, allocation_tier
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.solver_control import SolverControl
+from packages.domain.solver_resume import compress_state
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, department
@@ -42,6 +44,146 @@ def synthetic_fill_tiers(monkeypatch, count):
             rows.append((f'fill:desired:synthetic-{index}', [cost], 0))
         return rows
     monkeypatch.setattr(FillPriority, 'objectives', objectives)
+
+
+@pytest.fixture
+def search_clock(monkeypatch):
+    elapsed = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: elapsed[0], thread_time=solver_control.time.thread_time)
+    monkeypatch.setattr(cp_sat, 'time', clock)
+    monkeypatch.setattr(solver_control, 'time', clock)
+    return elapsed
+
+
+@pytest.mark.parametrize('source', ['close', 'heartbeat'])
+def test_added_time_restarts_at_the_first_skipped_stage(h, monkeypatch, search_clock, source):
+    data = tier_loop_data(h)
+    synthetic_fill_tiers(monkeypatch, 2)
+    first_fill, second_fill = 'fill:desired:synthetic-0', 'fill:desired:synthetic-1'
+    original = SolverControl.solve
+    controls, searched, admitted, closed = [], [], [], []
+    extension = {}
+
+    def solve(control, solver, model, tier):
+        controls.append(control)
+        if tier is not None:
+            searched.append(control.context['objective_names'][tier])
+        return original(control, solver, model, tier)
+
+    def progress(update):
+        if update['stage'] != 'improving' or 'shared_validation_passed' in update:
+            return
+        name = update['objective_names'][update['tier']]
+        admitted.append(name)
+        if name == first_fill:
+            controls[-1].incumbent_latency_seconds = 20
+        if name == 'weighted' and source == 'heartbeat':
+            extension['minutes'] = 2
+
+    def close_search(extension_after, spent):
+        closed.append((extension_after, spent))
+        if source == 'close':
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 12, progress=progress, search_control=lambda: extension, close_search=close_search)
+    first_skip = admitted.index(first_fill)
+    assert admitted[first_skip:first_skip + 3] == [first_fill, second_fill, 'weighted']
+    assert searched[-3:] == [first_fill, second_fill, 'weighted']
+    assert closed == ([(12, 0)] if source == 'close' else [])
+    rows = {row['name']: row for row in result['objectives']}
+    assert all(rows[name]['search_status'] == 'OPTIMAL' for name in (first_fill, second_fill, 'weighted'))
+    assert result['validation']['valid'] and result['optimality_proven']
+
+
+@pytest.mark.parametrize('extend', [False, True])
+def test_exhausted_infeasibility_confirmation_checks_for_added_time(h, monkeypatch, search_clock, extend):
+    data = tier_loop_data(h)
+    solve, solve_once = SolverControl.solve, SolverControl._solve_once
+    presolve, closed = [], []
+    extension = {}
+
+    def solve_with_presolve(control, solver, model, tier):
+        if tier is not None and control.context['objective_names'][tier] == 'weighted':
+            solver.parameters.cp_model_presolve = True
+        return solve(control, solver, model, tier)
+
+    def return_infeasible(control, solver, model, tier, *, extend_slice=True):
+        if len(presolve) < 2 and tier is not None and control.context['objective_names'][tier] == 'weighted':
+            assert model.proto.solution_hint.vars
+            presolve.append(solver.parameters.cp_model_presolve)
+            control.search_spent += 5 if solver.parameters.cp_model_presolve else 55
+            return cp_model.INFEASIBLE
+        return solve_once(control, solver, model, tier, extend_slice=extend_slice)
+
+    def close_search(extension_after, spent):
+        closed.append((extension_after, spent))
+        if extend:
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve_with_presolve)
+    monkeypatch.setattr(SolverControl, '_solve_once', return_infeasible)
+    result = generate(data, 60, search_control=lambda: extension, close_search=close_search)
+    assert presolve == [True, False] and closed == [(60, 60)]
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['solver_status'] == ('OPTIMAL' if extend else 'FEASIBLE')
+    assert result['search_elapsed_seconds'] == 60 and len(result['additions']) == 1
+    weighted = next(row for row in result['objectives'] if row['name'] == 'weighted')
+    assert weighted['search_status'] == ('OPTIMAL' if extend else 'INFEASIBLE')
+    assert weighted['proven_optimal'] == extend
+    assert weighted.get('solver_inconsistency', False) != extend
+    assert any('INFEASIBLE' in warning for warning in result['warnings'])
+
+
+@pytest.mark.parametrize('extend_before_admission', [False, True])
+def test_add_time_reopens_fill_with_its_configured_share(h, monkeypatch, search_clock, extend_before_admission):
+    data = tier_loop_data(h)
+    data['generation_options'].update(fill_tier_time_share=0.25, stop_without_improvement_seconds=0)
+    synthetic_fill_tiers(monkeypatch, 1)
+    fill = 'fill:desired:synthetic-0'
+    solve, native = SolverControl.solve, cp_model.CpSolver.solve
+    stop_search = cp_model.CpSolver.stop_search
+    slices, extension = [], {}
+    limit_reached = Event()
+    first_fill_solver = None
+
+    def solve_tier(control, solver, model, tier):
+        nonlocal first_fill_solver
+        if tier is not None:
+            name = control.context['objective_names'][tier]
+            slices.append((name, solver.parameters.max_time_in_seconds))
+            if name == fill and first_fill_solver is None:
+                first_fill_solver = solver
+        return solve(control, solver, model, tier)
+
+    def interrupt(solver):
+        if solver is first_fill_solver:
+            limit_reached.set()
+        stop_search(solver)
+
+    def native_solve(solver, model, callback):
+        status = native(solver, model, callback)
+        if solver is first_fill_solver:
+            assert status == cp_model.OPTIMAL
+            extension['minutes'] = 2
+            search_clock[0] += 15
+            assert limit_reached.wait(5), 'The active fill stage exceeded its original allocation'
+            return cp_model.FEASIBLE
+        return status
+
+    def progress(update):
+        if (extend_before_admission and first_fill_solver is None and update['stage'] == 'improving'
+                and update['objective_names'][update['tier']] == fill):
+            extension['minutes'] = 2
+
+    monkeypatch.setattr(SolverControl, 'solve', solve_tier)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', native_solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', interrupt)
+    result = generate(data, 60, search_control=lambda: extension, progress=progress)
+    assert slices[-3:] == [(fill, 15), (fill, 15), ('weighted', 105)]
+    row = next(row for row in result['objectives'] if row['name'] == fill)
+    assert row['search_status'] == 'OPTIMAL' and row['proven_optimal']
+    assert result['validation']['valid'] and result['optimality_proven']
 
 
 @pytest.mark.parametrize('ending', ['later_optimum', 'later_infeasible', 'clock'])
@@ -462,6 +604,100 @@ def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkey
         assert 'required cover' in warnings[0]
 
 
+@pytest.mark.parametrize('obligation', ['pooled-cover', 'duty-lead', 'concurrent-lead',
+                                        'captured-and-live-duty', 'captured-and-live-concurrent'])
+def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, obligation):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = tier_loop_data(h)
+    shift = data['shifts'][0]
+    captured = obligation.startswith('captured-and-live-')
+    scope = None
+    if obligation == 'pooled-cover':
+        rule = {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}
+        scope = {'service_ids': shift['service_ids']}
+        code = 'SCOPED_COVERAGE_GAP'
+    else:
+        line = lead_line(shift['assignment_type_id'], [h.seed['people'][2]])
+        if obligation in ('concurrent-lead', 'captured-and-live-concurrent'):
+            line['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+        code = 'LEAD_GAP'
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    assert live['id'] != policy['id']
+    if captured:
+        data['policies'].append(policy)
+    data['policies'].append(live)
+
+    checkpoints = []
+    fresh = generate(data, 5, deterministic=True, diagnostic_proposal=True,
+                     checkpoint=lambda state: checkpoints.append(copy.deepcopy(state)))
+    preparation = next(state for state in checkpoints if state.get('model'))
+    resumed = generate(data, 5, deterministic=True, diagnostic_proposal=True, resume_state=compress_state(preparation))
+    assert resumed['preparation_reused']
+    for result in (fresh, resumed):
+        assert result['status'] == 'candidate_with_gaps', result
+        gaps = [row for row in finding_observations(result['validation'])
+                if row['code'] == code and row['severity'] == 'error']
+        assert len(gaps) == (2 if captured else 1) and {gap['rule_id'] for gap in gaps} == {policy['id']}
+        coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
+        # A duty has one binding floor. Concurrent requirements each count their own group.
+        assert coverage['value'] == (480 if obligation == 'captured-and-live-concurrent' else 240)
+        assert not coverage.get('solver_inconsistency', False), result['warnings']
+        assert coverage['proven_optimal']
+
+
+@pytest.mark.parametrize('kind,code', [('restriction', 'RESTRICTION'),
+                                     ('maximum_participants', 'SCOPED_PARTICIPANT_LIMIT'),
+                                     ('lead-cap', 'LEAD_GAP'),
+                                     ('lead-qualification', 'LEAD_NOT_QUALIFIED')])
+@pytest.mark.parametrize('sibling', [False, True], ids=['live-only', 'with-advisory-copy'])
+def test_diagnostic_rejects_errors_from_a_distinct_live_safety_rule(h, kind, code, sibling):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:2])['workspace'])
+    scope = None
+    if kind == 'restriction':
+        rule = {'kind': 'restriction'}
+        scope = {'person_id': h.seed['people'][0]}
+    elif kind == 'maximum_participants':
+        rule = {'kind': 'maximum_participants', 'maximum': 1}
+    else:
+        shift = data['shifts'][0]
+        for participant in shift['participants']:
+            participant['team_lead'] = True
+        line = (lead_line(shift['assignment_type_id']) if kind == 'lead-cap' else
+                lead_line(shift['assignment_type_id'], h.seed['people'][:1], maximum=None))
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    data['policies'] = [live]
+    if sibling:
+        data['policies'].append(synthetic_policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'day'},
+                                                 severity='advisory'))
+    gaps = [row for row in finding_observations(evaluate(data)) if row['code'] == code]
+    assert gaps and all(row['severity'] == 'error' and row['rule_id'] == policy['id'] for row in gaps)
+    assert cp_sat._proposal_has_unexpected_errors(data, gaps, lambda finding: False, set(), True)
+
+
+def test_diagnostic_rejects_unqualified_legacy_duty_lead(h):
+    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:1])['workspace'])
+    shift = data['shifts'][0]
+    shift['type_snapshot']['definition']['lead'] = {
+        'minimum': 1, 'maximum': 1, 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': [],
+    }
+    shift['participants'][0]['team_lead'] = True
+    data['grants'] = []
+    findings = [row for row in finding_observations(evaluate(data)) if row['code'] == 'LEAD_NOT_QUALIFIED']
+    assert findings and all(row['severity'] == 'error' and row['rule_id'] is None for row in findings)
+    assert cp_sat._proposal_has_unexpected_errors(data, findings, lambda finding: False, set(), True)
+
+
 def _scoped_gap_data(h, *, context=False):
     data = tier_loop_data(h)
     first = data['shifts'][0]
@@ -607,6 +843,243 @@ def test_desired_coverage_keeps_the_fill_reserve(h, monkeypatch):
 @pytest.mark.parametrize('share', [0, 0.25, 1])
 def test_configured_fill_time_share_controls_the_total_budget(h, monkeypatch, share):
     fill_budget_check(h, monkeypatch, share)
+
+
+@pytest.mark.parametrize('share, fill_share, cover_time, first_limit, first_value, mode', [
+    (0, 0.5, 0, 4 / 14, 3, 'fixed'),
+    (0.25, 0.5, 0, 0.875, 2, 'fixed'),
+    (0.5, 0.5, 0, 1.5, 2, 'fixed'),
+    (0.5, 0.5, 0, 1.5, 2, 'resume'),
+    (0.5, 0.5, 0, 3.0, 2, 'extend'),
+    (0.5, 0.5, 6, 23 / 45, 3, 'fixed'),
+    (0.5, 0, 0, 0, 3, 'fixed'),
+], ids=['even', 'quarter', 'half', 'resumed', 'extend-wall-time', 'cover-uses-most-time', 'fill-disabled'])
+def test_first_round_search_reserves_time_before_earlier_fill_stages(
+        h, monkeypatch, share, fill_share, cover_time, first_limit, first_value, mode):
+    data = tier_loop_data(h)
+    data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    data['generation_options']['fill_tier_time_share'] = fill_share
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+    first_name, second_name = f'{prefix}20', f'{prefix}10'
+    repeat_names = [f'fill:{stage}:{rank}' for stage in fill_priority.STAGE_ORDER for rank in range(4, 0, -1)]
+    first = second = None
+    fill_objectives = FillPriority.objectives
+    now, update = [100.0], {}
+    deterministic = mode != 'extend'
+    if not deterministic:
+        monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+
+    def earlier_fills(self):
+        repeat = self.model.new_int_var(0, 1, 'earlier_fill_cost')
+        self.model.add(repeat == 1)
+        for stage in fill_priority.STAGE_ORDER:
+            for rank in range(1, 5):
+                self.costs[stage, rank].append(repeat)
+        return fill_objectives(self)
+
+    def first_places(rows, allocation_order, model, editable):
+        nonlocal first, second
+        first = model.new_int_var(0, 3, 'first_round_high_rank')
+        second = model.new_int_var(0, 4, 'first_round_low_rank')
+        model.add(first >= 1)
+        model.add(first + second == 5)  # Without the bound, the second stage would give up first places.
+        return [(first_name, [first], 0), (second_name, [second], 0)]
+
+    original, slices = SolverControl.solve, {}
+
+    def spend(control, work):
+        if deterministic:
+            control.last_solve_deterministic_time = work
+        else:
+            now[0] += work
+            control.search_spent += work
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else None
+        budget = (solver.parameters.max_deterministic_time if deterministic else solver.parameters.max_time_in_seconds)
+        if name is not None:
+            slices[name] = budget
+        if name == 'coverage' or tier is None or name in repeat_names:
+            model = model.clone()
+            model.add(first == 3)
+        if name == first_name and budget < 0.75:
+            spend(self, budget)
+            return cp_model.UNKNOWN
+        if name == first_name:
+            model = model.clone()
+            model.add(first >= 2)  # A time-limited search finds 2 while 1 is still possible.
+        status = original(self, solver, model, tier)
+        if name == 'coverage' or tier is None:
+            spend(self, cover_time if name == 'coverage' else 0)
+        elif name in repeat_names or name == first_name:
+            assert status == cp_model.OPTIMAL
+            if mode == 'extend' and name == repeat_names[0]:
+                update['minutes'] = 16 / 60
+            spend(self, budget)
+            return cp_model.FEASIBLE
+        elif name == second_name:
+            assert status == cp_model.OPTIMAL
+            assert solver.value(first) == first_value
+        return status
+
+    monkeypatch.setattr(FillPriority, 'objectives', earlier_fills)
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    checkpoint = None
+    if mode == 'resume':
+        checkpoint = {}
+        def no_incumbent(self, *args):
+            self.last_solve_deterministic_time = 0
+            return cp_model.UNKNOWN
+        with monkeypatch.context() as paused:
+            paused.setattr(SolverControl, 'solve', no_incumbent)
+            trial = generate(data, 8, deterministic=True, checkpoint=checkpoint.update)
+        assert trial['status'] == 'needs_more_time' and checkpoint['model']
+        monkeypatch.setattr(cp_sat, '_prepare', lambda *args: pytest.fail('Continuation rebuilt its prepared model'))
+    data['generation_options']['first_round_fill_time_share'] = share
+    frozen = copy.deepcopy(data)
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = generate(data, 8, deterministic=deterministic, resume_state=checkpoint, search_control=lambda: update)
+    rows = {row['name']: row for row in result['objectives']}
+    order = list(rows)
+
+    assert order[0] == 'coverage'
+    assert [name for name in order if name.startswith('fill:')] == [*repeat_names, first_name, second_name]
+    assert rows['coverage']['value'] == 0 and rows['coverage']['proven_optimal']
+    assert rows[first_name]['value'] == first_value and not rows[first_name]['proven_optimal']
+    assert rows[second_name]['value'] == 5 - first_value
+    if fill_share:
+        assert slices[first_name] == pytest.approx(first_limit)
+        assert rows[first_name]['search_status'] == ('FEASIBLE' if first_value == 2 else 'UNKNOWN')
+        assert rows[second_name]['search_status'] == 'OPTIMAL' and rows[second_name]['proven_optimal']
+    else:
+        assert not any(name.startswith('fill:') for name in slices)
+        assert all(rows[name]['search_status'] == 'NOT_RUN' for name in [*repeat_names, first_name, second_name])
+    assert result['preparation_reused'] == (mode == 'resume')
+    assert result['effective_options']['first_round_fill_time_share'] == share
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert result['validation']['valid'] and data == frozen
+
+
+@pytest.mark.parametrize('extend', [False, True], ids=['fixed-work', 'extend-wall-time'])
+def test_first_round_search_leaves_half_the_fill_budget_for_all_candidates(h, monkeypatch, extend):
+    data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+    data['generation_options'] = {'shortlist_width': 1, 'first_round_fill_time_share': 0.5}
+    frozen = copy.deepcopy(data)
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+
+    def first_places(rows, allocation_order, model, editable):
+        cost = model.new_int_var(0, 1, 'trainee_cost')
+        model.add(cost == 1)
+        return [(f'{prefix}{rank}', [cost], 0) for rank in (3, 2, 1)]
+
+    original, slices = SolverControl._solve_once, {'shortlist': [], 'all': []}
+    now, update = [100.0], {}
+    if extend:
+        monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+
+    def solve(self, solver, model, tier, *, extend_slice=True):
+        if tier is not None and self.context['objective_names'][tier].startswith(prefix):
+            candidates = self.context['candidates']
+            if extend:
+                assert not extend_slice
+                budget = solver.parameters.max_time_in_seconds
+                if candidates == 'shortlist' and not slices[candidates]:
+                    update['minutes'] = 16 / 60
+                    self.poll()
+                now[0] += budget
+                self.search_spent += budget
+            else:
+                budget = solver.parameters.max_deterministic_time
+                self.last_solve_deterministic_time = budget
+            slices[candidates].append(budget)
+            return cp_model.UNKNOWN
+        status = original(self, solver, model, tier, extend_slice=extend_slice)
+        self.last_solve_deterministic_time = 0
+        return status
+
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    monkeypatch.setattr(SolverControl, '_solve_once', solve)
+    result = generate(data, 8, deterministic=not extend, search_control=lambda: update)
+
+    assert slices['shortlist'] == pytest.approx([1, 1.5, 1.5] if extend else [1, 0.6, 0.4])
+    assert slices['all'] == pytest.approx([2, 1, 1] if extend else [1, 0.5, 0.5])
+    assert result['validation']['valid'] and data == frozen
+
+
+@pytest.mark.parametrize('earlier_count, first_count, shortlist, share, fill_share, cover_time', [
+    (12, 2, 0, 0.01, 0.5, 0),
+    (1, 1, 0, 0.25, 0.5, 0),
+    (1, 1, 1, 0.25, 0.5, 0),
+    (0, 2, 0, 0.5, 1.0, 0),
+    (0, 2, 0, 0.5, 0.5, 6),
+    (12, 2, 0, 0.5, 0.5, 7),
+], ids=['below-even', 'one-each', 'one-each-shortlisted', 'all-time-for-fill', 'tight-cover', 'near-exhausted-cover'])
+def test_first_round_reserve_protects_trainee_and_weighted_search(
+        h, monkeypatch, earlier_count, first_count, shortlist, share, fill_share, cover_time):
+    if shortlist:
+        data, _ = department(h, 7, people=6, days=2, rules='none', leave_rate=0)
+    else:
+        data = tier_loop_data(h)
+        data['shifts'][0]['type_snapshot']['definition']['requirements'][0].update(minimum=1, target=1)
+    synthetic_fill_tiers(monkeypatch, earlier_count)
+    prefix = fill_priority.FIRST_TRAINEE_STAGE_PREFIX
+
+    def first_places(rows, allocation_order, model, editable):
+        cost = model.new_int_var(0, 1, 'trainee_cost')
+        model.add(cost == 1)
+        return [(f'{prefix}{rank}', [cost], 0) for rank in range(first_count, 0, -1)]
+
+    original, slices = SolverControl.solve, {}
+
+    def solve(self, solver, model, tier):
+        name = self.context['objective_names'][tier] if tier is not None else None
+        if name is not None:
+            slices.setdefault(self.context['candidates'], {})[name] = solver.parameters.max_deterministic_time
+        if name and name.startswith('fill:'):
+            self.last_solve_deterministic_time = solver.parameters.max_deterministic_time
+            return cp_model.UNKNOWN
+        status = original(self, solver, model, tier)
+        self.last_solve_deterministic_time = cover_time if name == 'coverage' else 0
+        return status
+
+    monkeypatch.setattr(fill_priority, 'first_trainee_place_objectives', first_places)
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+
+    def run(first_round_share):
+        slices.clear()
+        snapshot = {**data, 'generation_options': {**data['generation_options'], 'shortlist_width': shortlist,
+            'fill_tier_time_share': fill_share, 'first_round_fill_time_share': first_round_share}}
+        frozen = copy.deepcopy(snapshot)
+        result = generate(snapshot, 8, deterministic=True)
+        assert result['validation']['valid'] and snapshot == frozen
+        return result, slices.copy()
+
+    _, baseline = run(0)
+    result, reserved = run(share)
+    passes = {'shortlist', 'all'} if shortlist else {'all'}
+    assert set(baseline) == set(reserved) == passes
+    first_names = [f'{prefix}{rank}' for rank in range(first_count, 0, -1)]
+    for candidates in passes:
+        for name in first_names:
+            assert reserved[candidates][name] >= baseline[candidates][name] - 1e-9, (baseline, reserved)
+    assert reserved['all'].get('weighted', 0) > 0, reserved
+    weighted = next(row for row in result['objectives'] if row['name'] == 'weighted')
+    assert weighted['search_status'] in {'OPTIMAL', 'FEASIBLE', 'UNKNOWN'}
+    if cover_time == 7:
+        early = [value for name, value in reserved['all'].items() if name.startswith('fill:desired:')]
+        assert len(early) == earlier_count and sum(early) == pytest.approx(7 / 30)
+        for name in first_names:
+            assert reserved['all'][name] == pytest.approx(23 / 90)
+            assert reserved['all'][name] / baseline['all'][name] == pytest.approx(23 / 6)
+        assert reserved['all']['weighted'] == pytest.approx(23 / 90)
+
+
+def test_first_round_fill_time_share_has_a_validated_opt_in():
+    assert GenerationOptions().first_round_fill_time_share == 0
+    assert GenerationOptions(first_round_fill_time_share=0.5).first_round_fill_time_share == 0.5
+    for value in (-0.1, 0.51, float('inf'), float('nan')):
+        with pytest.raises(ValidationError):
+            GenerationOptions(first_round_fill_time_share=value)
 
 
 def test_fill_tier_time_share_has_a_validated_default():

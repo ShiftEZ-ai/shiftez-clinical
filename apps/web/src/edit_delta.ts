@@ -47,6 +47,34 @@ export interface CompleteCheckDelta {
   current_fingerprint?:string;validation:Row;health?:WorkspaceData['health']|null;
 }
 
+function compareCheckedAt(a:unknown,b:unknown):number{
+  if(!a&&!b)return 0;
+  if(!a)return -1;
+  if(!b)return 1;
+  const sa=String(a),sb=String(b),ta=Date.parse(sa),tb=Date.parse(sb);
+  if(Number.isFinite(ta)&&Number.isFinite(tb)&&ta!==tb)return ta-tb;
+  return sa<sb?-1:sa>sb?1:0;
+}
+
+/** Chooses the newer full draft copy when an earlier whole-rota read resolves after an edit or completed check. */
+export function keepNewerDraft(held:WorkspaceData|undefined,incoming:WorkspaceData):WorkspaceData{
+  if(!held||held.partial||String(held.workspace.id)!==String(incoming.workspace.id))return incoming;
+  const heldRev=Number(held.workspace.revision),nextRev=Number(incoming.workspace.revision);
+  if(heldRev>nextRev)return held;
+  if(nextRev>heldRev)return incoming;
+  const heldInputs=Number(held.current_input_revision??0),nextInputs=Number(incoming.current_input_revision??0);
+  const heldAvail=Number(held.current_availability_revision??0),nextAvail=Number(incoming.current_availability_revision??0);
+  if(nextInputs>heldInputs||nextAvail>heldAvail)return incoming;
+  if(heldInputs>nextInputs||heldAvail>nextAvail)return held;
+  if(held.current_fingerprint!==incoming.current_fingerprint)return incoming;
+  const heldV=held.workspace.validation,nextV=incoming.workspace.validation;
+  const heldCurrent=held.workspace.validation_current===true&&heldV?.scope!=='command_changes';
+  const nextCurrent=incoming.workspace.validation_current===true&&nextV?.scope!=='command_changes';
+  if(heldCurrent&&!nextCurrent)return held;
+  if(nextCurrent&&!heldCurrent)return incoming;
+  return compareCheckedAt(heldV?.evaluated_at,nextV?.evaluated_at)>0?held:incoming;
+}
+
 /** Applies a terminal complete-check envelope to the held full rota. A partial,
  * stale or missing envelope must use the authoritative workspace read. */
 export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
@@ -56,7 +84,7 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
     ||!Array.isArray(d.validation.findings)||!Array.isArray(d.validation.coverage))return null;
   const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
   if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
-    ||previous?.evaluated_at&&(!d.validation.evaluated_at||d.validation.evaluated_at<previous.evaluated_at))return null;
+    ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
   return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
 }

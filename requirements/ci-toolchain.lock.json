@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "base": "python:3.13.18-slim-bookworm@sha256:281d39ff02e3b389401586134ff9e6572954687822a58055ec07a60ded4e0b7f",
-  "recipe_sha256": "a7a83aaa884ee70cc2362b21e25dc1a78de03066887d4d222edf0ede4c4904ae",
+  "recipe_sha256": "1f368c718ee6c6608a2a13a114a34dc0a594eaacb2ee3dcde1cedc8ba731c498",
   "scanner": {
     "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
     "sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
@@ -23,6 +23,21 @@
         "suite": "bookworm-security",
         "inrelease_sha256": "024f023cb2aafd6ed4dd2d93b1db40e527112f4f2ff6bb01ab6c7b0922329e53"
       }
+    ],
+    "core_packages": [
+      "apt",
+      "ca-certificates",
+      "git",
+      "libapt-pkg6.0",
+      "libpam-modules",
+      "libpam-modules-bin",
+      "libpam-runtime",
+      "libpam0g",
+      "libzstd1",
+      "procps",
+      "sudo",
+      "unzip",
+      "zlib1g"
     ],
     "packages": [
       "apt",

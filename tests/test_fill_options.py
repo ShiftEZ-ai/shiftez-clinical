@@ -26,7 +26,7 @@ def test_fill_options_equal_loads_use_per_session_shuffle(h, monkeypatch):
     source = h.snapshot(workspace)
     for pid, name in zip(sorted(candidates), ('Zulu', 'Alpha')):
         source['people'][pid]['display_name'] = name
-    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_, **__: source)
     shift = source['shifts'][0]
     result = options(h, workspace, shift['id'], replace_assignment_id=shift['participants'][0]['id'])
     ordered = [row['person_id'] for row in result['candidates']]
@@ -119,6 +119,7 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
     from apps.api.services.issues import best_replacements
     from tests.test_assignment_override_reason import payload
     from tests.test_fill_options_async import completed_options
+    from tests.test_replace_ranking import reference_replacements
 
     outgoing, incoming = h.seed['people'][:2]
     origin, destination = h.seed['locations']
@@ -156,8 +157,10 @@ def test_ordinary_replacement_checks_the_outgoing_persons_remaining_duties(h, bl
             ('blocked', False, False) if blocked else ('ok', True, True))
         assert travel_evidence(row) == expected
 
-    [pick] = best_replacements(source, {(target, outgoing): ['replace']}, {incoming})
+    targets = {(target, outgoing): ['replace']}
+    [pick] = best_replacements(source, targets, {incoming})
     assert pick['replacement_id'] == (None if blocked else incoming)
+    assert reference_replacements(source, targets, {incoming}) == [pick]
     assert shift['participants'] == [seat] and seat['person_id'] == outgoing
     edit = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[incoming],
                    location_id=middle_location, override_reason='Synthetic travel buffer check')
@@ -1288,6 +1291,24 @@ def test_fill_options_offer_reasoned_manual_absence_override_without_waiving_fin
     assert participant['source'] == 'manual' and participant['override_reason'] == REASON
     assert any(f['code'] == code and f['severity'] == 'error' for f in saved['validation']['findings'])
     assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_fill_options_short_reason_summarises_the_hard_refusal(h):
+    from .test_assignment_override_reason import absence
+
+    person = h.seed['people'][0]
+    rest = h.policy({'kind': 'min_rest', 'hours': 12})
+    w = h.shift(h.workspace(), '2026-10-04T04:00:00+03:00', '2026-10-04T07:00:00+03:00', people=[person])['workspace']
+    target = h.shift(w, people=[])
+    leave_code = absence(h, 'approved_leave')
+
+    candidate = next(row for row in options(h, target['workspace'], target['shift_id'])['candidates']
+                     if row['person_id'] == person)
+    hard_refusal, leave = candidate['findings']
+    assert candidate['status'] == 'blocked' and not candidate['override_allowed']
+    assert (hard_refusal['code'], hard_refusal['severity'], hard_refusal['rule_id']) == ('MIN_REST', 'error', rest['id'])
+    assert (leave['code'], leave['severity']) == (leave_code, 'error')
+    assert candidate['reason_short'] == hard_refusal['message']
 
 
 @pytest.mark.parametrize('blocker', ['overlap', 'ineligible'])

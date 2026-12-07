@@ -292,6 +292,108 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 768, 'height': 900}])
+def test_stage_paste_leaves_save_clear_and_saves_immediately(browser, live_server, h, viewport):
+    """Staging pasted rows announces the count without an overlapping toast, so Save can be pressed at once."""
+    staff_numbers(h)
+    service, _ = walk_in(h)
+    for i in range(6):
+        extra = clinic(h, f'Overflow Clinic {i + 1}')
+        for pid in h.seed['people']:
+            permit(h, pid, extra)
+    context, page = sign_in(browser, live_server, CRED, viewport)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        dialog.get_by_label('Pasted').fill('Staff number\tClinic\tLast day\n'
+                                           '10423\tWalk-in North\t31/12/2026\n'
+                                           '10431\tWalk-in North\t31/12/2026\n')
+        expect(dialog.locator('button[type=submit]')).to_have_text('Stage 2 changes')
+        dialog.get_by_role('button', name='Stage 2 changes').click()
+        expect(dialog).to_be_hidden()
+        assert page.locator('#toast-tray .toast').count() == 0
+        bar = stage_bar(main)
+        expect(bar).to_contain_text('2 changes in 2 rows')
+        expect(bar).to_contain_text('not saved yet')
+        expect(page.locator('#sr-live')).to_have_text('2 changes staged · not saved yet.')
+        save = bar.get_by_role('button', name='Save 2 changes', exact=True)
+        expect(save).to_be_visible()
+        hit = save.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return {onButton: !!el && b.contains(el), onToast: !!el?.closest('#toast-tray'), onFooter: !!el?.closest('.app-footer')};
+        }""")
+        assert hit == {'onButton': True, 'onToast': False, 'onFooter': False}, hit
+        save.click()
+        apply_reviewed(page, 2)
+        expect(page.locator('#toast-tray .toast').filter(has_text='2 clinic permissions changed')).to_be_visible()
+        saved = {e['person_id']: e['ends_on'] for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id']}
+        assert saved[h.seed['people'][0]] == '2027-01-01'
+        assert saved[h.seed['people'][1]] == '2027-01-01'
+    finally:
+        context.close()
+
+
+def test_bulk_editor_toast_clears_stage_bar_save_button(browser, live_server, h):
+    """Any toast shown while staged changes are waiting lifts above the stage bar so Save stays clickable."""
+    service, _ = walk_in(h)
+    for i in range(6):
+        extra = clinic(h, f'Stacked Clinic {i + 1}')
+        for pid in h.seed['people']:
+            permit(h, pid, extra)
+    context, page = sign_in(browser, live_server, CRED, {'width': 1440, 'height': 900})
+    try:
+        main, grid = open_sheet(page)
+        until = cell(grid, 'Until (included)', 'Staff 01(test)', 'Walk-in North')
+        until.click()
+        page.keyboard.press('Enter')
+        box = main.get_by_label('Until (included) for Staff 01(test)')
+        box.fill('31/12/2026')
+        box.press('Enter')
+        bar = stage_bar(main)
+        expect(bar).to_contain_text('1 change in 1 row')
+        # Trigger a real warning toast while the stage bar is at the bottom of the viewport.
+        until.focus()
+        page.keyboard.press('Shift+ArrowDown')
+        main.get_by_role('button', name='Change 2 cells…').click()
+        toast = page.locator('#toast-tray .toast.warning')
+        expect(toast).to_contain_text('Some of these rows have staged changes')
+        save = bar.get_by_role('button', name='Save 1 change', exact=True)
+        page.wait_for_function("""() => {
+            const t = document.querySelector('#toast-tray .toast'), b = document.querySelector('.stage-bar');
+            return t && b && t.getBoundingClientRect().bottom <= b.getBoundingClientRect().top;
+        }""")
+        toast_box = toast.bounding_box()
+        bar_box = bar.bounding_box()
+        assert toast_box['y'] + toast_box['height'] <= bar_box['y'], (toast_box, bar_box)
+        assert save.evaluate("""b => {
+            const r = b.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!el && b.contains(el);
+        }""")
+        save.click()
+        apply_reviewed(page, 1)
+        expect(page.locator('#toast-tray .toast').filter(has_text='1 clinic permission changed')).to_be_visible()
+        saved = {e['person_id']: e['ends_on'] for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id']}
+        assert saved[h.seed['people'][0]] == '2027-01-01'
+    finally:
+        context.close()
+
+
+def test_bulk_editor_phone_width_shows_desktop_notice_without_toast(browser, live_server, h):
+    """At phone width the Bulk editor shows the desktop-only notice cleanly with no toast."""
+    context, page = sign_in(browser, live_server, CRED, {'width': 390, 'height': 844})
+    try:
+        navigate(page, ROUTE)
+        main = page.locator('#main')
+        expect(main.get_by_role('heading', name='Best on a desktop', exact=True)).to_be_visible()
+        expect(main).to_contain_text('Bulk editor is built for a larger screen.')
+        expect(page.locator('#toast-tray .toast')).to_have_count(0)
+    finally:
+        context.close()
+
+
 def resolution_label(h, clinic_name, ends_on, resolution_id):
     """The words the server's dry run gives a fix (by its id), for Staff 01's open-ended permission at a clinic."""
     services = {x['id']: x['name'] for x in h.get(CRED, '/api/catalogues')['services']}
@@ -530,6 +632,153 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
         context.close()
 
 
+def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keeping_drag_and_scroll(browser, live_server, h):
+    """WCAG 2.2 SC 2.5.7 (issue 1745): on a touch desktop, Select range picks a rectangular range with two taps (no
+    drag or Shift), unlocking Change N cells… and Copy; touch scrolling stays native and leaves armed/selected state
+    intact, Escape and a second tap cancel cleanly, and mouse drag still selects a range."""
+    walk_in(h)
+    context, page = sign_in(browser, live_server, CRED, has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        from_col, until_col = headers.index('From'), headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        live = page.locator('#sr-live')
+        select_range = bar.get_by_role('button', name='Select range', exact=True)
+        fill = bar.get_by_role('button', name='Fill down', exact=True)
+
+        def at(r, c):
+            return rows.nth(r).get_by_role('gridcell').nth(c)
+
+        # Native touch scrolling is kept on the sheet scroll container and cells (never touch-action: none).
+        touch_actions = page.evaluate("""() => ({
+            scroll: getComputedStyle(document.querySelector('.sheet-scroll')).touchAction,
+            cell: getComputedStyle(document.querySelector('.sheet-grid td.cell')).touchAction,
+        })""")
+        assert touch_actions['scroll'] != 'none' and touch_actions['cell'] != 'none', touch_actions
+
+        # Tap start cell, arm Select range, simulate an interrupted touch scroll (pointerdown + pointercancel)
+        # before tapping the far corner: Select range stays armed and then selects all 6 cells.
+        at(0, from_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_have_count(0)
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        expect(bar).to_contain_text('Choose the last cell of the range.')
+        expect(live).to_have_text('Choose the last cell of the range.')
+
+        at(1, from_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, from_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+
+        at(2, until_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+        expect(grid.locator('td.sel-range')).to_have_count(6)
+        expect(bar).to_contain_text('6 cells selected')
+        expect(live).to_have_text('6 cells selected.')
+
+        # A touch scroll gesture over the grid after selecting a range leaves the 6-cell selection intact.
+        at(1, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, until_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Copy works both from the Copy button (no keyboard needed) and from the grid copy event.
+        page.evaluate("""() => {
+            window.__copiedSheetText = null;
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: async (t) => { window.__copiedSheetText = t; } },
+            });
+        }""")
+        bar.get_by_role('button', name='Copy', exact=True).tap()
+        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.').last).to_be_visible()
+        copied_btn = page.evaluate("() => window.__copiedSheetText")
+        copied_evt = page.evaluate("""() => {
+            const c = document.querySelector('[role=grid] td[tabindex="0"]');
+            const data = new DataTransfer();
+            c.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+            return data.getData('text/plain');
+        }""")
+        assert copied_btn == copied_evt, (copied_btn, copied_evt)
+        lines = [ln.split('\t') for ln in copied_btn.splitlines()]
+        assert len(lines) == 3 and all(len(row) == 2 for row in lines), lines
+        assert all(row == ['1 Oct 2026', '31 Oct 2026'] for row in lines), lines
+
+        # Change 6 cells… opens the bulk Change panel for the 3 selected rows with both editable columns preset.
+        bar.get_by_role('button', name='Change 6 cells…', exact=True).tap()
+        dock = page.locator('.dock-panel.bulk-panel')
+        expect(dock).to_be_visible()
+        expect(dock).to_contain_text('3 clinic permissions')
+        expect(dock.locator('.bulk-changes .cond-row')).to_have_count(2)
+        dock.get_by_role('button', name='Close panel', exact=True).tap()
+        expect(dock).to_have_count(0)
+
+        # Reverse direction (bottom-right to top-left) selects the same rectangle.
+        at(2, until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+        select_range.tap()
+        at(0, from_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Cancel via Escape and via tapping Select range again; switching to Fill down disarms Select range.
+        at(0, until_col).tap()
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+
+        select_range.tap()
+        fill.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(fill).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(fill).to_have_attribute('aria-pressed', 'false')
+
+        # Mouse pointer drag still selects a range identically.
+        at(0, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'mouse', 'bubbles': True})
+        at(2, until_col).dispatch_event('pointerover', {'pointerType': 'mouse', 'bubbles': True})
+        page.evaluate("window.dispatchEvent(new PointerEvent('pointerup', {pointerType: 'mouse'}))")
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('3 cells selected')
+        expect(bar.get_by_role('button', name='Change 3 cells…', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+    # A read-only role can also select a range and copy with single taps (no Fill down or Change N cells…).
+    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        until_col = headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        rows.nth(0).get_by_role('gridcell').nth(until_col).tap()
+        bar.get_by_role('button', name='Select range', exact=True).tap()
+        rows.nth(2).get_by_role('gridcell').nth(until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('Read only · 3 cells selected')
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Fill down', exact=True)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_a_paste_choice_holds_only_while_its_line_still_names_that_record(browser, live_server, h):
     """Review #1: the record chosen for an ambiguous pasted line is dropped when that line changes (here to a staff
     number that matches nobody), so Stage never changes a record the paste no longer names."""
@@ -660,8 +909,10 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         if pop.get_by_role('button', name='Clear all filters', exact=True).count():
             pop.get_by_role('button', name='Clear all filters', exact=True).click()
         page.keyboard.press('Escape')
+        from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
+        phone_label = next(t['name'] for t in DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone')
         settings = toolbar(main, 'View settings')
-        for name in ('Title', 'Short code', 'Work phone'):
+        for name in ('Title', 'Short code', phone_label):
             box = settings.get_by_role('checkbox', name=name, exact=True)
             if not box.is_checked():
                 box.check()
@@ -686,7 +937,7 @@ def test_a_list_shown_as_sheet_keeps_its_grouping_and_shown_columns(browser, liv
         stage_bar(main).get_by_role('button', name=re.compile('Discard all')).click()
         people_view(page, 'Table')
         expect(main.get_by_role('button', name=re.compile('^Group'))).to_contain_text('Status')
-        for name in ('Title', 'Short code', 'Work phone'):
+        for name in ('Title', 'Short code', phone_label):
             expect(main.locator('th', has_text=name)).to_have_count(1)
     finally:
         context.close()

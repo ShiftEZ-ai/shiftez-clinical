@@ -5,6 +5,8 @@ from uuid import uuid4
 import pytest
 from ortools.sat.python import cp_model
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.cp_sat import canonical_order, generate, objective_bound
 from packages.domain.cp_sat_score import ScoreModel, ScorePrecisionError, fractional_scale
 from packages.domain.score import schedule_score
@@ -395,6 +397,36 @@ def test_unsupported_rule_is_rejected_before_search(h):
     assert result['additions'] == result['removals'] == []
 
 
+@pytest.mark.parametrize('stored_rule', [None, []], ids=['null', 'list'])
+def test_historical_non_mapping_rule_returns_structured_solver_incompatibility(h, stored_rule):
+    rule = h.policy({'kind': 'max_hours', 'hours': 60, 'window': 'week'}, severity='advisory')
+    draft = h.shift(h.workspace(), people=[])['workspace']
+    data = h.snapshot(draft)
+    row = next(policy for policy in data['policies'] if policy['id'] == rule['id'])
+    row['definition']['rule'] = stored_rule
+    original = copy.deepcopy(row['definition'])
+
+    result = generate(data, 5)
+    assert result['status'] == 'unsupported_rules'
+    assert result['additions'] == result['removals'] == []
+    assert row['definition'] == original
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == rule['revision']
+               for issue in result['issues'])
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.get(m.Policy, rule['id'])
+        policy.definition = {**policy.definition, 'rule': stored_rule}
+        policy.revision += 1
+        revision = policy.revision
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    error = h.lifecycle(draft, 'validate', status=422)['error']
+    assert error['code'] == 'SOLVER_RULE_INCOMPATIBLE'
+    assert any(issue['code'] == 'INVALID_RULE_DEFINITION' and issue['field'].startswith('definition.rule')
+               and issue['rule_id'] == rule['id'] and issue['rule_revision'] == revision for issue in error['details'])
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, rule['id']).definition['rule'] == stored_rule
+
+
 @pytest.mark.parametrize('setting', [
     {'share_adjustment': {'mode': 'percent', 'value': 1e-20}},
     {'share_adjustment': {'mode': 'amount', 'value': 1e-20}},
@@ -504,6 +536,7 @@ def test_named_supervision_respects_scoped_supervisor_limits(h):
     preview = h.command('coordinator', 'workspace.baseline.refresh.preview', {}, w['id'], w['revision'])
     refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
         'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+        'expected_comparison_hash': preview['comparison_hash'],
         'decisions': {source: 'use_department' for source in preview['conflicts']},
         'reason': 'Refresh the draft baseline after the reviewed supervision limit change',
     }, w['id'], w['revision'])
@@ -629,6 +662,60 @@ def test_compiled_supervision_spread_checks_selected_pairs_and_capacity_variants
             assert any(ref.get('rule_id') == rule_id for ref in result['conflict']['requirements']), result
         else:
             assert result['validation']['valid'], result
+
+
+@pytest.fixture(scope='session')
+def spread_mode_case(golden_case):
+    return golden_case('A-SPREAD-01', lambda data, ids, spec: (data, ids))
+
+
+@pytest.mark.parametrize('rule_key,other_rule_key,skewed_loads,wider_gap', [
+    ('spread', 'weekly', (3, 0), 3),
+    ('weekly', 'spread', (2, 2), 2),
+], ids=['session', 'calendar_week'])
+def test_spread_evenly_mode_changes_match_solver_feasibility(
+        spread_mode_case, rule_key, other_rule_key, skewed_loads, wider_gap):
+    from packages.contracts.schemas import SpreadEvenly
+    from packages.domain.rule_lines import weakens_safety_rules
+    from tests.golden_checks import disabled, place
+    from tests.golden_safety import policy
+
+    baseline, ids = spread_mode_case
+    baseline = disabled(baseline, ids[other_rule_key])
+    current = policy(baseline, ids[rule_key])
+    supervisors = [ids['p0'], ids['p1']]
+    trainees = [ids[key] for key in ('p2', 'p3', 'p4')]
+
+    def check_mode(mode, gap, allows_skew):
+        definition = current['definition']
+        rule = SpreadEvenly.model_validate({**definition['rule'], 'mode': mode, 'maximum_gap': gap})
+        replacement = {**current, 'definition': {**definition, 'rule': rule.model_dump(mode='json')}}
+        # Counts are for the first supervisor on each duty. (2, 1) passes both scopes,
+        # (2, 2) exceeds the weekly gap of one, and (3, 0) exceeds the session gap of one.
+        for loads, feasible in [((2, 1), True), (skewed_loads, allows_skew)]:
+            trial = copy.deepcopy(baseline)
+            trial['policies'] = [replacement if p['id'] == current['id'] else p for p in trial['policies']]
+            for duty_key, first_load in zip(('one', 'two'), loads, strict=True):
+                pairs = [supervisors[0]] * first_load + [supervisors[1]] * (len(trainees) - first_load)
+                place(trial, ids[duty_key], [
+                    *({'person_id': pid, 'participation': 'supervisor', 'fixed': True} for pid in supervisors),
+                    *({'person_id': pid, 'participation': 'trainee', 'supervisor_person_id': supervisor, 'fixed': True}
+                      for pid, supervisor in zip(trainees, pairs, strict=True)),
+                ])
+            original = copy.deepcopy(trial)
+            result = generate(trial, 5, workers=1, feasibility_only=True)
+            assert result['solver_status'] == ('FEASIBLE' if feasible else 'INFEASIBLE'), (mode, gap, loads, result)
+            assert evaluate(trial)['valid'] is feasible, (mode, gap, loads)
+            assert trial == original
+        return replacement
+
+    levelled = check_mode('levelled', 1, False)
+    same_gap = check_mode('maximum_gap', 1, False)
+    wider = check_mode('maximum_gap', wider_gap, True)
+    assert not weakens_safety_rules([levelled], [same_gap])
+    assert not weakens_safety_rules([same_gap], [levelled])
+    assert weakens_safety_rules([levelled], [wider])
+    assert not weakens_safety_rules([wider], [levelled])
 
 
 @pytest.mark.parametrize('selected_supervision_case', ['zero_gap'], indirect=True)
@@ -922,6 +1009,20 @@ def test_overnight_supervision_respects_consecutive_grants(h, gap):
     assert evaluate(witness)['valid'] is not gap
     result = generate(data, 5)
     assert result['status'] == ('requirements_conflict' if gap else 'candidate_feasible')
+
+
+@pytest.mark.parametrize('collection', ['programmes', 'cohorts', 'rotation_types'])
+def test_overnight_solver_splits_coverage_at_current_definition_dates(h, collection):
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain.cp_sat import _prepare
+    from packages.domain.solver_control import SolverControl
+
+    out = h.shift(h.workspace(), people=[], start='2026-10-04T20:00:00+02:00', end='2026-10-05T04:00:00+02:00')
+    data = h.snapshot(out['workspace'])
+    data['policies'] = []  # Other rule clocks may independently cut the duty at midnight.
+    data['_current_safety_scope_inputs'] = {collection: {'definition': {'starts_on': '2026-10-05'}}}
+    prepared = _prepare(data, 3, 1, SolverControl(), GenerationOptions(), False, False)
+    assert [row[0] for row in prepared['live_coverage']] == [out['shift_id']] * 2
 
 
 @pytest.mark.parametrize('named', [False, True])

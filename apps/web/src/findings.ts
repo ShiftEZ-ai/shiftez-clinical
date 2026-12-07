@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone} from './dom.js';
+import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Current operational warnings include leave, recorded absence and unavailable rotations; not all are approvals. */
 export const publishedAbsenceLabel=(count:number,own=false)=>own
@@ -14,6 +14,11 @@ import {FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseG
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
+/** A closed day carries the calendar's reason and the owning place in the server's words. */
+export function findingMessage(f:Finding):string{
+  const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
+  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+}
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
@@ -119,7 +124,7 @@ export const issueKind=(f:{code?:string;message?:string;[k:string]:unknown},rule
 /** The leave type as a pill, beside the person on an issue or a Why row. */
 export const leavePill=(l:Leave|undefined)=>l?badge(l.type,'info'):'';
 const unavailable=(f:{leave?:Leave})=>f.leave?leaveText(f.leave):leaveDisplay==='none'?'On leave or away at this time (the reason stays private)':'On leave or away at this time';
-type Finding={code?:unknown;message?:unknown;severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
+type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
 type Rota={starts_on?:unknown;ends_on?:unknown;validation?:unknown;workspace?:Rota};
 type Span={starts_on?:string;ends_on?:string};
 /** Rewrites findings in place (anything with a code and message that belongs to a check: it has a severity or a session; API errors are left alone).
@@ -140,7 +145,7 @@ export function plainFindings<T>(value:T):T{
     if(Array.isArray(node)){for(const item of node)walk(item,rota);return;}
     const f=node as Finding,r=node as Rota;
     rota=typeof r.workspace?.starts_on==='string'?r.workspace as Span:typeof r.starts_on==='string'&&'validation' in r?r as Span:rota;
-    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):PLAIN[f.code];}
+    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
     // Rota and window ends are exclusive days.
     if(f.outside_rota&&f.window&&rota?.starts_on&&!f.reach){const a=localDay(f.window.start);
       f.reach=a<rota.starts_on?'before':typeof rota.ends_on==='string'&&a>=rota.ends_on?'after':undefined;}
@@ -216,13 +221,30 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
+type ProrationLike=Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
+/** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'>)=>{
+  const basis=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'rotation weekdays'
+    :'working days';
+  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+};
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
-export const prorated=(p?:Pick<QuotaProration,'working_days'|'full_working_days'|'basis'|'planned_days'|'window_days'>|null)=>{
+export const prorated=(p?:ProrationLike|null)=>{
   if(!p)return '';
-  const unit=p.basis==='countable_session_days'?'matching session days':p.basis==='rotation_weekdays'?'days by rotation schedule':'days';
+  const unit=p.basis==='eligible_duty_days'?'eligible duty days'
+    :p.basis==='countable_session_days'?'matching session days'
+    :p.basis==='rotation_weekdays'?'days by rotation schedule'
+    :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
-  return ` (prorated: ${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan})`;
+  const days=prorationDays(p);
+  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  if(!p.full_working_days)return ` (${body}, configured amount retained)`;
+  if((p.weekdays?.length||p.basis==='eligible_duty_days')&&p.configured_amount!=null&&p.amount!=null&&p.amount===p.configured_amount)return ` (${body})`;
+  return ` (prorated: ${body})`;
 };
 const needs=(c:FindingCause)=>c.proration?num(c.proration.amount)+prorated(c.proration):num(c.required);
 const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:string,dates:string)=>string}>={
