@@ -2044,7 +2044,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         log.info("job_started", extra={"job_id": claim["id"], "kind": claim["kind"], "attempt": claim["attempt"],
                                        "lane": lane})
         stopped, finished = threading.Event(), threading.Event()
-        lease_wake = threading.Event()
+        progress_wake = (threading.Event()
+                         if claim['kind'] == 'fill_options' and engine.dialect.name != 'postgresql' else None)
         progress = dict(claim.get('progress') or {"stage": "checking", "elapsed_seconds": 0})
         deferred_generation = claim['kind'] == 'generation' and claim['input'].get('_deferred_generation')
         try:
@@ -2213,8 +2214,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         def maintain_lease():
             nonlocal lease_deadline, search_controls
             while True:
-                page_ready = lease_wake.wait(min(heartbeat_seconds, max(0, lease_deadline - time.monotonic())))
-                lease_wake.clear()
+                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
+                page_ready = False
+                if progress_wake is None:
+                    if finished.wait(interval):
+                        return
+                else:
+                    page_ready = progress_wake.wait(interval)
+                    progress_wake.clear()
                 if finished.is_set():
                     return
                 if time.monotonic() >= lease_deadline:
@@ -2404,9 +2411,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         checked, total = page.pop('evaluated_count'), page.pop('total')
                         report({'stage': 'checking_candidates', 'checked': checked,
                                 'total': total, 'result': disclose_leave(db, actor, page)})
-                        if not postgres:
+                        if progress_wake is not None:
                             # Keep computing if the SQLite reader delays its concurrent writer.
-                            lease_wake.set()
+                            progress_wake.set()
                             return
                         if not first_choice_sent and any(row['status'] != 'blocked' for row in page['candidates']):
                             # Make the first choice durable before CPU work on the rest of the list.
@@ -2490,7 +2497,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 **job_exception_fields(exc)})
         finally:
             finished.set()
-            lease_wake.set()
+            if progress_wake is not None:
+                progress_wake.set()
             monitor.join()
         computed = time.monotonic()
         generation_timings = {}
