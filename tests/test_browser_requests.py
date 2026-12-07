@@ -1677,6 +1677,48 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
         context.close()
 
 
+def test_saving_new_request_updates_in_place_without_loading_wipe_or_triple_read(browser, live_server, h):
+    """W-12: sending a request on desktop updates the Requests list in place without dropping back to
+    'Loading Requests…' and performs at most one /api/requests/all refresh read after the save."""
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        expect(page.locator('#main .dt-toolbar')).to_be_visible()
+        page.evaluate("""() => {
+          document.querySelector('#main .dt-toolbar').dataset.kept = 'yes';
+          window._requestWipes = 0;
+          new MutationObserver(() => {
+            if (document.querySelector('#main .page-sk') || document.querySelector('#main')?.textContent?.includes('Loading Requests'))
+              window._requestWipes++;
+          }).observe(document.querySelector('#main'), {childList: true, subtree: true});
+        }""")
+        dialog = new_request(page, 'Leave')
+        dialog.get_by_label('All day').check()
+        dialog.get_by_label('First day', exact=True).fill(day())
+        dialog.get_by_label('Last day', exact=True).fill(day())
+        dialog.get_by_label('Type', exact=True).select_option(label='Annual')
+        dialog.get_by_label('Reason', exact=True).fill('Conference travel')
+        post_save_reads = []
+        saved_flag = {'done': False}
+
+        def track(req):
+            if req.method == 'POST' and req.url.endswith('/api/commands') and 'request.create' in (req.post_data or ''):
+                saved_flag['done'] = True
+            elif saved_flag['done'] and req.method == 'GET' and '/api/requests/all' in req.url:
+                post_save_reads.append(req.url)
+
+        page.on('request', track)
+        dialog.get_by_role('button', name='Send request', exact=True).click()
+        expect(page.get_by_text('Request submitted, not yet approved.')).to_be_visible()
+        expect(row(page, 'Annual')).to_be_visible()
+        page.clock.run_for(1200)
+        assert page.evaluate("document.querySelector('#main .dt-toolbar')?.dataset.kept") == 'yes', 'Requests page was rebuilt'
+        assert page.evaluate("window._requestWipes") == 0, 'Requests wiped to Loading Requests…'
+        assert len(post_save_reads) == 1, post_save_reads
+    finally:
+        context.close()
+
+
 def test_colleague_declined_swap_shows_declined_and_self_withdrawal_stays_withdrawn(browser, live_server, h):
     """A swap offer declined by the invited colleague reads Declined with their name (and Declined in history),
     while the proposer withdrawing their own offer stays Withdrawn."""
@@ -1847,6 +1889,37 @@ def test_wish_calendar_stays_grouped_on_desktop_toolbar_row(browser, live_server
         expect(calendar).to_be_visible()
         assert abs(calendar.bounding_box()['y'] - saved.bounding_box()['y']) < 6, (
             saved.bounding_box(), calendar.bounding_box())
+        no_horizontal_scroll(page)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_requests_view_selector_stays_legible_on_phone(browser, live_server, h, role):
+    """Issue 2967: at 390 px phone width on Requests, the active view selector keeps its full title legible instead of
+    collapsing beside the toolbar icon buttons, with zero horizontal page overflow."""
+    leave(h)
+    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'requests')
+        bar = page.locator('#main .dt-toolbar')
+        saved = bar.locator('.dt-saved')
+        label = saved.locator('.dt-tool-label')
+        expect(saved).to_be_visible()
+        metrics = bar.evaluate("""t => {
+            const btn = t.querySelector('.dt-saved'), lbl = btn.querySelector('.dt-tool-label');
+            const br = btn.getBoundingClientRect(), lr = lbl.getBoundingClientRect();
+            return {
+                text: (lbl.textContent || '').trim(),
+                btnWidth: br.width,
+                labelWidth: lr.width,
+                labelScroll: lbl.scrollWidth,
+                labelClient: lbl.clientWidth,
+            };
+        }""")
+        assert len(metrics['text']) >= 8, metrics
+        assert metrics['labelWidth'] >= 80, metrics
+        assert metrics['labelScroll'] <= metrics['labelClient'] + 1, metrics
         no_horizontal_scroll(page)
     finally:
         context.close()

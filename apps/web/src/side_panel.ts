@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -140,7 +140,7 @@ const rowFocus=(row:Element|null)=>row?.matches('button,a[href],[tabindex]')?row
 export const dockRevision=()=>sequence;
 /** A page's own panel opened by the person (the Schedule's session panel) takes the slot too: a late read started before
  *  it then never opens over it, nor after it closes. Redraws of an open panel do not call this. */
-export const claimSlot=()=>{sequence++;};
+export const claimSlot=()=>{sequence++;suppressRestingHover();};
 const live=()=>open&&open.aside.isConnected?open:null;
 /* One panel slot per page reviewed. A page's own panel (sidePanel: the Schedule's session,
  * Auto-schedule and rules panels) and the docked panel never show side by side:
@@ -189,10 +189,10 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
   // Shown later by un-hiding it (the Auto-schedule button).
   let mounted=false;
-  const watch=new MutationObserver(()=>{if(mounted&&!aside.isConnected){watch.disconnect();return;}check();});
+  const watch=new MutationObserver(()=>{if(mounted&&!aside.isConnected){watch.disconnect();return;}if(shown(aside))suppressRestingHover();check();});
   watch.observe(aside,{attributes:true,attributeFilter:['hidden']});
   // Drawn now (attached synchronously or when its building page mounts): coordinate once on screen.
-  whenPageMounts(aside,()=>{mounted=true;check();},()=>watch.disconnect());
+  whenPageMounts(aside,()=>{mounted=true;if(shown(aside))suppressRestingHover();check();},()=>watch.disconnect());
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
 export const rowMark=(id:string)=>`[data-row="${CSS.escape(id)}"]`;
@@ -223,6 +223,7 @@ export function dockPanel(o:DockOptions){
   show(o,how);
 }
 function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
+  if(!o.refresh)suppressRestingHover();
   stopRefocus?.();
   focusReturn=null;
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
