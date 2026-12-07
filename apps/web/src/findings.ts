@@ -14,6 +14,11 @@ import {FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseG
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
+/** A closed day carries the calendar's reason and the owning place in the server's words. */
+export function findingMessage(f:Finding):string{
+  const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
+  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+}
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
@@ -119,7 +124,7 @@ export const issueKind=(f:{code?:string;message?:string;[k:string]:unknown},rule
 /** The leave type as a pill, beside the person on an issue or a Why row. */
 export const leavePill=(l:Leave|undefined)=>l?badge(l.type,'info'):'';
 const unavailable=(f:{leave?:Leave})=>f.leave?leaveText(f.leave):leaveDisplay==='none'?'On leave or away at this time (the reason stays private)':'On leave or away at this time';
-type Finding={code?:unknown;message?:unknown;severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
+type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
 type Rota={starts_on?:unknown;ends_on?:unknown;validation?:unknown;workspace?:Rota};
 type Span={starts_on?:string;ends_on?:string};
 /** Rewrites findings in place (anything with a code and message that belongs to a check: it has a severity or a session; API errors are left alone).
@@ -140,7 +145,7 @@ export function plainFindings<T>(value:T):T{
     if(Array.isArray(node)){for(const item of node)walk(item,rota);return;}
     const f=node as Finding,r=node as Rota;
     rota=typeof r.workspace?.starts_on==='string'?r.workspace as Span:typeof r.starts_on==='string'&&'validation' in r?r as Span:rota;
-    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):PLAIN[f.code];}
+    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
     // Rota and window ends are exclusive days.
     if(f.outside_rota&&f.window&&rota?.starts_on&&!f.reach){const a=localDay(f.window.start);
       f.reach=a<rota.starts_on?'before':typeof rota.ends_on==='string'&&a>=rota.ends_on?'after':undefined;}

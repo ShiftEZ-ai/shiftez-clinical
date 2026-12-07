@@ -1,6 +1,6 @@
 import {overflowMore,el,icon,hoverCard,popover,button,badge,type IconName,type Legend} from './dom.js';
-import {FINDING_MESSAGES,ISSUE_LIST_LIMIT} from './generated.js';
-import {issueKey,leavePill,sinceBadge,type Leave,type Since} from './findings.js';
+import {ISSUE_LIST_LIMIT} from './generated.js';
+import {findingMessage,issueKey,leavePill,sinceBadge,type Leave,type Since} from './findings.js';
 import type {Row} from './types.js';
 
 /** The one issue marker reviewed: every entity with an issue (a person, a team, a
@@ -29,9 +29,9 @@ export const levelCounts=(must:number,could:number)=>[must?`${must} ${SEVERITY_W
 export const LEVEL_WORDS={must:SEVERITY_WORDS.error,could:SEVERITY_WORDS.warning} as const;
 const GLYPH:Record<Severity,IconName>={error:'alert',warning:'notice'};
 type Finding={readonly [key:string]:unknown};
-/** A rota check finding as an issue: the contract's short words for its code, else the server's own message. */
+/** A rota check finding as an issue, using the same words as the rest of the planner. */
 export const findingIssue=(f:Finding,where=''):Issue=>({severity:f.severity==='error'?'error':'warning',
-  words:FINDING_MESSAGES[String(f.code) as keyof typeof FINDING_MESSAGES]||String(f.message||f.code||''),...(where?{where}:{}),
+  words:findingMessage(f),...(where?{where}:{}),
   ...(f.shift_id?{shift:String(f.shift_id)}:{}),key:issueKey(f as Row),...(f.code?{code:String(f.code)}:{})});
 export const worstOf=(xs:readonly Issue[]):Severity=>xs.some(i=>i.severity==='error')?'error':'warning';
 /** An issue's identity (UIUX live check F1): what it is and what it says, never its severity, so one finding that is

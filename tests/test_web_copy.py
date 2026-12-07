@@ -141,3 +141,9 @@ def test_personal_schedule_agenda_uses_personal_empty_day_words():
     assert "agendaEmptyWords(run.length,personal)" in week
     assert "agendaEmptyWords(1,personal)" in week
     assert "weekHooks.personOnly=about.length===1" in app
+
+
+def test_announcement_toggle_help_copy_matches_switch_off_behaviour():
+    forms = source('forms.ts')
+    assert 'Switch off to hide it from everyone while keeping it in history.' in forms
+    assert 'without deleting it' not in forms

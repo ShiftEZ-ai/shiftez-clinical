@@ -298,6 +298,13 @@ def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
     assert gone == ['Other changes1 change']  # a cause the before list no longer names is never a blank row
     empty = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));", {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': []}})
     assert empty == ''
+    # A legacy stored breakdown whose rows sum to more/less than the deduplicated total is omitted so the caller falls
+    # back to the deduplicated change list instead of showing contradictory numbers.
+    mismatch = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,2)));", {'facts': facts})
+    assert mismatch == ''
+    zero_total = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));",
+                     {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': None, 'changes': 0}]}})
+    assert zero_total == ''
 
 
 def test_still_to_fix_prefers_the_kept_absence_card(client_modules):
@@ -653,3 +660,125 @@ def test_a_timed_out_safe_subset_check_says_it_ran_out_of_time_not_that_nothing_
     late = partial_line(True)
     assert '1 of 2 changes still fit' in late and '1 is left out.' in late
     assert 'The check ran out of time, so it was not applied and may still fit.' in late
+
+
+def test_cleared_must_fix_banner_omits_all_for_singular_count_and_keeps_it_for_plural(client_modules):
+    """Issue 2967: drop 'all' for 1 cleared must-fix cause, keep 'all' for 2 or more."""
+    one = {**FACTS, 'before': {**FACTS['before'], 'must': 1}}
+    two = {**FACTS, 'before': {**FACTS['before'], 'must': 2}}
+    out = run(client_modules, """
+        const read = facts => m.resultHead(facts, {changes: 1, scoreDelta: null, optimality: 'Best proposal for these priorities'}).nodes[0].querySelector('.auto-outcome-text').children[0].textContent;
+        console.log(JSON.stringify({one: read(a.one), two: read(a.two)}));
+    """, {'one': one, 'two': two})
+    assert out == {
+        'one': 'Better: 1 must-fix cause cleared',
+        'two': 'Better: all 2 must-fix causes cleared',
+    }
+
+
+def test_inputs_changed_offers_clickable_actions_for_remaining_facts_and_omitted_placements(client_modules):
+    """More than 8 changed facts and more than 3 omitted/conflicting placements expose clickable buttons to open paged
+    lists; <=8 facts and <=3 conflicts render no remaining buttons."""
+    additions = [{'shift_id': f's{i}', 'participant': {'person_id': f'p{i}'}} for i in range(10)]
+    facts_12 = [{'kind': 'wish', 'change': 'added', 'person_id': f'p{i}', 'person_name': f'Person {i}',
+                 'starts_on': '2026-10-06', 'ends_on': '2026-10-06'} for i in range(12)]
+    conflicts_5 = [{'bundle_id': f'b{i}', 'shift_id': f's{i}', 'person_ids': [f'p{i}'],
+                    'addition_indexes': [i], 'removal_indexes': [], 'code': 'MANDATORY_CONFLICT', 'findings': []}
+                   for i in range(5)]
+    out = run(client_modules, """
+        N.prototype.addEventListener = function(ev, fn) { (this._ev ??= {})[ev] = fn; };
+        const click = n => n._ev?.click?.();
+        const calls = [];
+        const hooks = {
+            person: id => 'Staff ' + id,
+            session: id => 'Session ' + id,
+            openChangedFacts: () => calls.push('facts'),
+            openConflictingPlacements: () => calls.push('conflicts'),
+        };
+        const over = m.inputsChanged(a.job, {...a.facts, reconciliation: a.over}, hooks);
+        const buttons = over.nodes.flatMap(n => n.querySelectorAll('.link-button'));
+        for (const b of buttons) click(b);
+        const list = over.nodes.find(n => n.className.split(' ').includes('changed-list'));
+        const metaOnly = m.inputsChanged(a.job, {...a.facts, reconciliation: a.metaOnly}, hooks);
+        const metaButtons = metaOnly.nodes.flatMap(n => n.querySelectorAll('.link-button')).map(b => b.textContent);
+        const small = m.inputsChanged(a.job, {...a.facts, reconciliation: a.small}, hooks);
+        const smallButtons = small.nodes.flatMap(n => n.querySelectorAll('.link-button')).map(b => b.textContent);
+        console.log(JSON.stringify({
+            inlineFacts: list.children.length,
+            buttons: buttons.map(b => b.textContent),
+            calls,
+            metaButtons,
+            smallButtons,
+        }));
+    """, {
+        'job': {'id': 'job-1', 'result': {'additions': additions, 'removals': []}},
+        'facts': FACTS,
+        'over': {'status': 'partial', 'addition_indexes': [0, 1, 2, 3, 4], 'removal_indexes': [],
+                 'changed_facts': facts_12, 'changed_fact_count': 12,
+                 'conflicting_placements': conflicts_5, 'conflicting_placement_count': 5},
+        'metaOnly': {'status': 'partial', 'addition_indexes': [0, 1, 2, 3, 4], 'removal_indexes': [],
+                     'changed_facts': [], 'changed_fact_count': 12,
+                     'conflicting_placements': [], 'conflicting_placement_count': 5},
+        'small': {'status': 'partial', 'addition_indexes': [0, 1, 2, 3, 4, 5, 6], 'removal_indexes': [],
+                  'changed_facts': facts_12[:8], 'changed_fact_count': 8,
+                  'conflicting_placements': conflicts_5[:3], 'conflicting_placement_count': 3},
+    })
+    assert out['inlineFacts'] == 8
+    assert out['buttons'] == ['Show 4 more changes', 'Show 2 more omitted placements']
+    assert out['calls'] == ['facts', 'conflicts']
+    assert out['metaButtons'] == ['Show all 12 changes', 'Show all 5 omitted placements']
+    assert out['smallButtons'] == []
+
+
+def test_pre_apply_drift_action_and_reconciliation_page_readers(client_modules):
+    """Pre-Apply drifted proposals expose a separate action beside driftNote (leaving .auto-stale text intact),
+    and both paged endpoint readers build the exact query strings and normalize server responses."""
+    out = run(client_modules, """
+        N.prototype.addEventListener = function(ev, fn) { (this._ev ??= {})[ev] = fn; };
+        let opened = 0;
+        const driftedJob = {id: 'job/1', currency: 'revalidation_required', reconciliation: null};
+        const currentJob = {id: 'job-2', currency: 'current', reconciliation: null};
+        const note = m.driftNote(driftedJob);
+        const action = m.driftChangesAction(driftedJob, () => { opened++; });
+        action.querySelector('.link-button')._ev.click();
+        const none = m.driftChangesAction(currentJob, () => { opened++; });
+        const paths = [];
+        const reader = async path => {
+            paths.push(path);
+            if (path.includes('/input-changes')) {
+                return {changes: [{kind: 'wish', change: 'added'}], total: 30, offset: 25, limit: 25, has_more: false,
+                        attribution_complete: true, current_fingerprint: 'fp-2'};
+            }
+            if (path.includes('section=conflicting_placements')) {
+                return {receipt_id: 'rec-1', conflicting_placements: [{bundle_id: 'b1', shift_id: 's1', code: 'CONTENT_CONFLICT', addition_indexes: [0], removal_indexes: []}],
+                        total: 28, offset: 25, limit: 25, has_more: false};
+            }
+            return {receipt_id: 'rec-1', changed_facts: [{kind: 'shifts', change: 'changed'}],
+                    total: 30, offset: 0, limit: 25, has_more: true};
+        };
+        const pre = await m.readInputChanges('job/1', 25, 25, reader);
+        const factsPage = await m.readReconciliationPage('job-1', 'changed_facts', 0, 25, reader);
+        const conflictsPage = await m.readReconciliationPage('job-1', 'conflicting_placements', 25, 25, reader);
+        console.log(JSON.stringify({
+            staleText: note.textContent,
+            actionText: action.textContent,
+            opened,
+            none,
+            paths,
+            pre,
+            factsPage,
+            conflictsPage,
+        }));
+    """, None)
+    assert out['staleText'] == 'The rota changed since this run · Apply checks it against the current rota first'
+    assert out['actionText'] == 'See what changed'
+    assert out['opened'] == 1
+    assert out['none'] == ''
+    assert out['paths'] == [
+        '/api/jobs/job%2F1/input-changes?offset=25&limit=25',
+        '/api/jobs/job-1/reconciliation?section=changed_facts&offset=0&limit=25',
+        '/api/jobs/job-1/reconciliation?section=conflicting_placements&offset=25&limit=25',
+    ]
+    assert out['pre']['total'] == 30 and out['pre']['has_more'] is False and len(out['pre']['rows']) == 1
+    assert out['factsPage']['receipt_id'] == 'rec-1' and out['factsPage']['has_more'] is True and len(out['factsPage']['rows']) == 1
+    assert out['conflictsPage']['receipt_id'] == 'rec-1' and out['conflictsPage']['total'] == 28 and len(out['conflictsPage']['rows']) == 1

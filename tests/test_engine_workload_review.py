@@ -6,7 +6,8 @@ import pytest
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
 from packages.domain.rule_lines import scope_of
-from packages.domain.validation import PERSON_ROWS, evaluate
+from packages.domain.time import aware, overlaps
+from packages.domain.validation import PERSON_ROWS, _focal_workload_windows, evaluate, workload_windows
 
 
 PROGRAMME = '00000000-0000-4000-8000-000000000091'
@@ -159,3 +160,28 @@ def test_unrelated_exception_does_not_change_advisory_run_penalty(h, exception):
     else:
         assert costs[0] == costs[1], (exception, costs)
         assert warnings == [3, 3]
+
+
+@pytest.mark.parametrize('window, window_days', [('day', None), ('week', None), ('rolling', 1)])
+def test_focal_workload_windows_match_half_open_overlaps_across_dst(window, window_days):
+    zone = 'America/New_York'
+    week_start = 6
+    data = {'organisation': {'week_start': week_start}}
+    rule = {'window': window, 'window_days': window_days}
+    bounds = [
+        ('2026-10-31T20:00:00-04:00', '2026-11-01T00:00:00-04:00'),
+        ('2026-11-01T00:00:00-04:00', '2026-11-01T04:00:00-05:00'),
+        ('2026-11-01T01:40:00-04:00', '2026-11-01T01:20:00-05:00'),
+        ('2026-11-02T00:00:00-05:00', '2026-11-02T04:00:00-05:00'),
+        ('2026-11-08T00:00:00-05:00', '2026-11-08T04:00:00-05:00'),
+    ]
+    selected = [(None, None, aware(start), aware(end)) for start, end in bounds]
+    # The inner interval comes first, even though it starts later and ends sooner.
+    focal = [selected[2], selected[1]]
+    windows = {pair for _, _, start, end in selected for pair in workload_windows(start, end, rule, zone, week_start)}
+    expected = sorted((start, end) for start, end in windows
+                      if any(overlaps(start, end, left, right) for _, _, left, right in focal))
+    actual = list(_focal_workload_windows(data, rule, selected, focal, zone))
+    assert actual == expected
+    if window == 'day':
+        assert actual == [(aware('2026-11-01T00:00:00-04:00'), aware('2026-11-02T00:00:00-05:00'))]

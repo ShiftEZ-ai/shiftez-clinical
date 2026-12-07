@@ -5,6 +5,7 @@ import logging
 import pickle
 import re
 import time
+from copy import deepcopy
 from sqlalchemy import select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -797,7 +798,13 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None):
               bulk_staged.receipt_result(result))
     if db is not None:
         from .services.leave_disclosure import overlap_labels
-        result = overlap_labels(db, actor, result)
+        if kind == "bulk.apply":
+            from .services.bulk import read_reply
+            result = read_reply(db, actor, result)
+        elif not kind.startswith("bulk."):
+            if kind == "request.decide_many" or kind == "request.undo" and "batch_id" in result:
+                availability.project_absence_receipt(db, actor, kind, result)
+            result = overlap_labels(db, actor, result)
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
@@ -887,8 +894,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     require(workspace.status == state, 'WORKFLOW_STATE', 'The rota is not ready for this action', 409)
                     if command.kind in {'workspace.submit', 'workspace.publish'}:
                         planning.require_official_context(db, workspace)
+                # Pending drafts go directly to lifecycle so authority and state checks keep their usual order.
                 # Publish keeps the cheap preconditions; only its final writer acquires inputs.
-                if command.kind != 'workspace.publish':
+                if command.kind != 'workspace.publish' and (command.kind == 'workspace.validate'
+                                                            or not planning.assignment_check_pending(workspace)):
                     since = m.now()
                     if command.kind == 'workspace.submit':
                         checked, data = planning.review_gate_check(db, workspace, reuse=True)
@@ -1034,8 +1043,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     background_merge = command.kind in {'workspace.merge.preview', 'workspace.merge.apply'} and command.payload.get('background', True)
     # Batch checks and overlap projections share one final preparation calculation.
     # Publication performs its fresh safety validation at the final writer boundary.
-    staged = (not assignment_reply and not background_merge and command.kind != 'workspace.publish'
-              and (command.kind in planning_preparation.KINDS or command.kind == 'workspace.approve'
+    staged = ((not assignment_reply or command.kind == 'draft.move') and not background_merge
+              and command.kind != 'workspace.publish'
+              and (command.kind in planning_preparation.KINDS or command.kind == 'workspace.approve' and workspace_check is not None
               and (command.payload.get('rejected_review_item_ids') or
                    any(item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))))
     if staged:
@@ -1062,6 +1072,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     require_role(actor, *command_roles(command))
                     if not existing_receipt(db, actor):
                         planning_preparation.bind(db, planning_plan)
+                        db.info['_assignment_reply'] = assignment_reply
                         planner_tools.assert_precondition(db, actor, command)
                         if command.kind == 'workspace.approve':
                             planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
@@ -1330,8 +1341,12 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         authorization_url = db.info.pop('email_authorization_url', None)
         if authorization_url:
             result = {**result, 'authorization_url': authorization_url}
-        from .services.leave_disclosure import overlap_labels
-        result = overlap_labels(db, actor, result)
+        if command.kind == "bulk.apply":
+            from .services.bulk import read_reply
+            result = read_reply(db, actor, deepcopy(result))
+        elif not command.kind.startswith("bulk."):
+            from .services.leave_disclosure import overlap_labels
+            result = overlap_labels(db, actor, result)
         if command.kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             current = workspace_check[2]['fingerprint'] if workspace_check is not None else None
