@@ -507,7 +507,10 @@ Operations reports current-department live leases and the shared limits. The lim
   validation. A lost lease can finalize a committed result or run another attempt when the budget permits.
   Continue carries elapsed search time from the preceding run or clash phase. The frozen manifest records the terminal
   state and the retained result, including when a worker fails or a run is cancelled. See `apps/worker/main.py` for cleanup.
-- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in the same transaction as its result. Like expiring solver resume state, this derived solver output falls outside the data-safety limit.
+- When auto-schedule continues after a clash, completion replaces the earlier candidate evidence for that run in
+  the same transaction as its result. Failure or cancellation removes unreferenced clash evidence in the same
+  transaction as the terminal run update. Like expiring solver resume state, this derived solver output falls
+  outside the data-safety limit.
 - Each agent tool call records only its time, grant, client, tool, outcome and correlation ID.
 - Retain agent call rows for 90 days by default. Set `agent_call_retention_days` in deployment configuration
   (30 to 3650 days), following `password_login_audit_retention_days` in `apps/api/settings.py`. Expire rows in
