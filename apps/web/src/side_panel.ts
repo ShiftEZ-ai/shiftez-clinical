@@ -96,7 +96,7 @@ export type PanelPosition={index:number;total:number;noun:string;go:(index:numbe
  * previous/next item when there is a list, × to close (Esc) — each with a tooltip. Pair with `panelHighlight` (dom.ts)
  * so the opened item is outlined in its list.
  */
-export function panelHead(o:{title:Child;sub?:Child;lead?:Child;position?:PanelPosition;close:()=>void;id?:string;
+export function panelHead(o:{title:Child;sub?:Child;subId?:string;lead?:Child;position?:PanelPosition;close:()=>void;id?:string;
   /** Opened from another panel: "‹ Back to <it>" goes back to it. */back?:{label:string;go:()=>void}}):HTMLElement{
   const id=o.id||'side-title-'+Math.random().toString(36).slice(2,8);
   const btn=(label:string,tip:string,glyph:'chevronUp'|'chevronDown'|'close',run:()=>void)=>{
@@ -109,7 +109,7 @@ export function panelHead(o:{title:Child;sub?:Child;lead?:Child;position?:PanelP
   if(p)paint(p);
   const back=o.back?backLink(o.back):null;
   const head=el('header',{class:'side-head'},o.lead||null,
-    el('div',{class:'side-head-text'},back,pos,el('h2',{id,class:'truncate'},o.title),o.sub?el('small',{},o.sub):null),
+    el('div',{class:'side-head-text'},back,pos,el('h2',{id,class:'truncate'},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
     el('div',{class:'side-head-actions'},...arrows,panelResizeButton(),btn('Close panel','Close · Esc','close',o.close)));
   if(p)repaint.set(head,paint);
   return head;
@@ -123,7 +123,7 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
 export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void};
-export type DockOptions={key:string;title:Child;sub?:Child;className?:string;width?:number;
+export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   position?:PanelPosition;mark?:string;onClose?:(leaving:boolean)=>void;build:(d:Dock)=>void;
   /** Drawn again with fresh data (a live update), not opened: focus stays where it is unless it was inside. */
   refresh?:boolean;
@@ -244,8 +244,8 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(width)aside.style.setProperty('--panel-w',Math.round(width)+'px');
     (document.querySelector('.shell')||document.body).append(aside);
   }
-  const id='dock-title-'+(++sequence);
-  aside.className=`side-panel dock-panel ${o.className||''}`.trim();aside.setAttribute('aria-labelledby',id);
+  const id='dock-title-'+(++sequence),subId=o.labelWithSub?`${id}-sub`:undefined;
+  aside.className=`side-panel dock-panel ${o.className||''}`.trim();aside.setAttribute('aria-labelledby',subId&&o.sub?`${id} ${subId}`:id);
   // × and Esc close every panel in the slot; Close after a save goes back to a covered page panel.
   const all=()=>{stack=[];const c=covered;covered=null;finish(true);if(c?.dismiss)c.dismiss();else if(c)uncover();};
   // A late close (a save's, after its refresh) closes only this panel: once it has gone, another one stays open.
@@ -253,7 +253,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const prev=stack.at(-1);
   const back=prev?{label:prev.title,go:()=>{pending=()=>{const p=stack.pop()!;show(p.o,'back',p.focus);};g.tryClose();}}
     :covered?.back?{label:covered.label,go:()=>{pending=()=>{finish(false);uncover(true);};g.tryClose();}}:undefined;
-  const head=panelHead({title:o.title,sub:o.sub,position:o.position,close:tryClose,id,back}),h2=head.querySelector<HTMLElement>('h2')!;h2.tabIndex=-1;
+  const head=panelHead({title:o.title,sub:o.sub,subId,position:o.position,close:tryClose,id,back}),h2=head.querySelector<HTMLElement>('h2')!;h2.tabIndex=-1;
   const body=el('div',{class:'dialog-body dock-body'}),inner=el('div',{class:'dock-inner'},head,body);
   aside.append(inner);
   // Discard in the guard's bar: what was asked for next (another item, Back) goes ahead; otherwise the panels close.
@@ -264,7 +264,8 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(step!==undefined){text.querySelector(':scope>.side-step')?.remove();const own=text.querySelector<HTMLElement>(':scope>.side-back');if(own)own.hidden=!!step;
       if(step){const b=backLink(step);b.classList.add('side-step');text.prepend(b);}}
     if(sub===undefined)return;
-    const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{},sub);if(old)old.replaceWith(next);else text.append(next);};
+    const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
+    if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
   markOpen(document,true);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
