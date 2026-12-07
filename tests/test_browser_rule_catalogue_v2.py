@@ -1,5 +1,6 @@
 """Catalogue v2 uses the existing Rules/People surfaces and independent decision workflow."""
-from .browser_seed import seeded
+import json
+from .browser_seed import authenticated, seeded
 import os
 import re
 import uuid
@@ -17,8 +18,12 @@ from apps.api.db import transaction
 from packages.contracts.rule_catalogue import RULE_CATALOGUE_V2
 from packages.contracts.schemas import ROLE_NAMES, SupervisionLimit
 from packages.domain.rule_lines import expand
+from .conftest import TEST_PASSWORD
 from .governance_support import identity, retirement_vote
-from .test_browser import add_filter, browser, condition, holding, live_server, fonts_ready, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import (  # noqa: F401
+    PAGE_LOAD_MS, add_filter, browser, condition, fonts_ready, holding, live_server,
+    navigate, new_context, open_app, route_fetch, sign_in, wait_held,
+)
 from .test_browser_rule_catalogue import flag, rule_action, rules_action
 from .test_browser_rule_filter_builder import pick, rota_this_week
 from .test_browser_shared_controls import panel_has_handle
@@ -49,11 +54,21 @@ def shot(page, name, width, theme):
 
 
 def themed(browser, origin, role, width=1440, theme='light'):
-    context, page = sign_in(browser, origin, role, {'width': width, 'height': 1000 if width == 1440 else 844})
-    page.evaluate("t => localStorage.setItem('rota.prefs', JSON.stringify({forms:'all', theme:t}))", theme)
-    page.reload()
-    expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
-    return context, page
+    context = new_context(browser, {'width': width, 'height': 1000 if width == 1440 else 844})
+    try:
+        prefs = json.dumps({'forms': 'all', 'theme': theme})
+        context.add_init_script(f"try{{if(!localStorage.getItem('rota.prefs'))localStorage.setItem('rota.prefs',{json.dumps(prefs)});}}catch(e){{}}")
+        cookies = getattr(getattr(browser, 'harness', None), 'browser_auth', {}).get(role, {})
+        if not authenticated(context, origin, cookies):
+            reply = context.request.post(origin + '/auth/login', data={'username': role, 'password': TEST_PASSWORD}, headers={'origin': origin})
+            assert reply.ok, f'Sign-in failed (HTTP {reply.status})'
+        page = open_app(context, origin)
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=20000)
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        return context, page
+    except BaseException:
+        context.close()
+        raise
 
 
 def line(numbers, **more):
@@ -85,6 +100,7 @@ def converted_world(h):
     return rule
 
 
+@seeded
 def simple_legacy(h):
     flag(h, legacy=False)
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
@@ -118,6 +134,7 @@ def test_allocation_order_editor_offers_mandatory_and_keeps_it_in_the_proposal(b
         context.close()
 
 
+@seeded
 def blank_strength_children(h, *, workload_donor_ends=None):
     """Each donor line and a narrower child for the first seeded person with its own amount, the child's strength then
     set to blank on the same line ids by an approved edit (first authoring fills blank strengths); and one historical
@@ -699,14 +716,21 @@ def test_measure_or_period_alone_refreshes_draft_reach(browser, live_server, h, 
         context.close()
 
 
-@pytest.mark.parametrize('role', READERS)
-@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
-def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+@seeded
+def role_permissions_world(h, role):
     original = converted_world(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
-    person = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
-    active_facts(h, person)
+    who = h.get('staff', '/api/me')['person_id'] if role == 'staff' else h.seed['people'][0]
+    active_facts(h, who)
+    h.client(role)
+    return original, who
+
+
+@pytest.mark.parametrize('role', READERS)
+@pytest.mark.parametrize('width,theme', VIEWS, ids=VIEW_IDS)
+def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
+    original, person = role_permissions_world(h, role)
     context, page = themed(browser, live_server, role, width, theme)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
