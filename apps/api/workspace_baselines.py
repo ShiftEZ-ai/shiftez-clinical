@@ -410,6 +410,7 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         return [frozen, _distinct_live_policy(live)]
     if kind == "team_lead_requirement":
         merged = deepcopy(live)
+        # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
         merged["id"] = frozen.get("id", merged.get("id"))
         frozen_lines = ((frozen.get("definition") or {}).get("rule") or {}).get("lines") or []
         lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
