@@ -9,7 +9,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import workspace_shifts, project_series_shifts
 from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
-from packages.domain.overlap import overlap_dates
+from packages.domain.overlap import MAX_DUTY_DURATION
 from packages.domain.time import aware, overlaps
 from packages.domain.recurrence import inactive
 from .common import scoped, local_date_span
@@ -72,9 +72,9 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
 
     draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
     # Each rota on the days it is in force, read for this window only (Shift rows, not snapshots: design §9); one being
-    # replaced from the shown draft's first day ends there. Admission widens via overlap_dates so overnight duties
-    # starting in a prior publication and ending inside [lo, hi) are included, matching Requests impact.
-    pub_start = overlap_dates(lo, hi, org.timezone)[0] if start > date.min + timedelta(days=3) else start
+    # replaced from the shown draft's first day ends there. Admission widens by MAX_DUTY_DURATION from lo alone so
+    # overnight duties starting in a prior publication and ending inside [lo, hi) are included without overflowing date.max.
+    pub_start = (aware(lo) - MAX_DUTY_DURATION).astimezone(ZoneInfo(org.timezone)).date() if start > date.min + timedelta(days=3) else start
     pubs = [p for p in current_publications(db, [actor.department_id], pub_start, end, light=True)
             if not draft or p.id != draft.base_publication_id and p.workspace_id != draft.id]
     window = published_shifts(db, pubs, org.timezone, start, end,

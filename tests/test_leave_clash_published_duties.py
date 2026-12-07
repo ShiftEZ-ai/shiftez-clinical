@@ -4,9 +4,12 @@ from datetime import date
 from sqlalchemy import delete
 
 from apps.api import models as m
+from apps.api.auth import PASSWORDS
 from apps.api.db import transaction
+from apps.api.settings import new_department_session_limits
 from .governance_support import identity
 from .test_client_form_answers import run
+from .test_organisation_isolation import second_organisation
 
 
 def test_calendar_includes_own_published_duty_without_active_rank_membership(h):
@@ -104,9 +107,39 @@ def test_calendar_includes_overnight_duty_crossing_publication_end_boundary(h):
 
 
 def test_calendar_isolates_unknown_or_cross_department_person_id(h):
-    """Requesting a person_id outside the department returns no people and no events."""
-    other_org = h.get("coordinator", "/api/calendar?start=2026-10-06&end=2026-10-07&person_id=00000000-0000-4000-8000-000000000999")
-    assert other_org["people"] == [] and other_org["events"] == []
+    """Requesting a person_id from another department, another organisation, or an unknown UUID returns no people/events."""
+    with transaction(h.app.state.engine, write=True) as db:
+        other_dept = m.Department(
+            organisation_id=h.seed["organisation_id"],
+            name="Other department (test)",
+            **new_department_session_limits(),
+        )
+        db.add(other_dept)
+        db.flush()
+        other_cat = m.Category(department_id=other_dept.id, name="Other rank", sort_order=1, starts_on=date(2020, 1, 1))
+        other_dept_person = m.Person(organisation_id=h.seed["organisation_id"], display_name="Fictional member D2")
+        db.add_all([other_cat, other_dept_person])
+        db.flush()
+        db.add(m.Membership(
+            department_id=other_dept.id,
+            person_id=other_dept_person.id,
+            category_id=other_cat.id,
+            starts_on=date(2026, 1, 1),
+        ))
+        other_org = second_organisation(db, PASSWORDS.hash("Not-a-real-secret-1!"))
+        other_dept_person_id = other_dept_person.id
+        other_org_person_id = other_org["people"][0]
+
+    for target_id in (other_dept_person_id, other_org_person_id, "00000000-0000-4000-8000-000000000999"):
+        res = h.get("coordinator", f"/api/calendar?start=2026-10-06&end=2026-10-07&person_id={target_id}")
+        assert res["people"] == [] and res["events"] == []
+
+
+def test_calendar_near_date_max_does_not_overflow(h):
+    """Widening the publication lookup lower bound never overflows date.max on valid end-of-calendar ranges."""
+    for query in ("start=9999-12-30&end=9999-12-31", "start=9999-12-30&end=9999-12-30"):
+        res = h.get("staff", f"/api/calendar?{query}")
+        assert res["events"] == []
 
 
 def test_client_calendar_windows_and_overlapping_published_duties(client_modules):
