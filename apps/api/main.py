@@ -2695,14 +2695,19 @@ def create_app(settings: Settings | None = None, engine=None):
             began = time.perf_counter()
             adjusted = [r["policy_id"] for r in workspace.rule_adjustments or []]
             originals = {p.id: record(p) for p in db.scalars(select(m.Policy).where(m.Policy.id.in_(adjusted)))} if adjusted else {}
-            from .services.read_projections import cached as cached_projection
+            from .services.read_projections import cached as cached_projection, CANONICAL_AUDIENCE
+            from .services.workspace_reads import rule_map_content_stamp
             prepared = {}
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
                 return rule_map(data, originals)
-            result = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: tag},
-                                       build_map)[workspace.id]
+            # One body per rota content for every planner who can open it; the viewer's names, proposals and
+            # check status are added below on copies, so the shared value is never changed.
+            shared = cached_projection(db, [workspace.id], 'rule_map', {workspace.id: rule_map_content_stamp(db, workspace)},
+                                       build_map, audience=CANONICAL_AUDIENCE)[workspace.id]
+            result = {**shared, 'markers': [dict(marker) for marker in shared['markers']],
+                      'rules': [{**rule, 'adjusted': rule['adjusted'] and dict(rule['adjusted'])} for rule in shared['rules']]}
             # short_days only needs the rota's date window.  On a projection hit
             # this avoids loading the full snapshot altogether.
             data = prepared.get('data') or {'workspace': {'starts_on': workspace.starts_on},
