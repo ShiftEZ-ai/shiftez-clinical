@@ -1013,6 +1013,8 @@ button.cov-cell:hover{filter:brightness(.97)}
 .rc-dots{display:flex;gap:4px}
 .rc-panel{position:sticky;top:calc(var(--top-h) + 16px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden}
 .rc-panel-head{padding:14px 16px;border-bottom:1px solid var(--line)}
+.rc-panel-head-row{display:flex;align-items:center;gap:8px}
+.rc-panel-head-row h2{flex:1;min-width:0}
 .rc-panel-head h2{margin:0 0 2px}
 .rc-panel-body{padding:12px 16px;display:flex;flex-direction:column;gap:14px;max-height:calc(100vh - 260px);overflow:auto}
 .rc-source{display:flex;flex-direction:column;gap:8px}
@@ -1162,7 +1164,7 @@ button.cov-cell:hover{filter:brightness(.97)}
 .auto-panel[hidden]{display:none}
 .automatic-scheduling{padding:0 16px 14px;display:flex;flex-direction:column;flex:1;min-height:0}
 .auto-head{display:flex;align-items:center;gap:10px;margin:0 -16px 14px;padding:14px 16px;border-bottom:1px solid var(--line);background:var(--surface);z-index:1}
-.auto-head>div{flex:1;min-width:0;display:flex;flex-direction:column}
+.auto-head>div:not(.side-head-actions){flex:1;min-width:0;display:flex;flex-direction:column}
 .auto-head h2{margin:0;font-size:16px}
 .auto-head small{color:var(--muted);font-size:12.5px}
 .auto-icon{width:34px;height:34px;border-radius:9px;background:var(--violet-bg);color:var(--violet);display:grid;place-items:center;flex:none}
@@ -1269,14 +1271,17 @@ button.cov-cell:hover{filter:brightness(.97)}
 .wk-check-hit{position:absolute;top:0;right:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;z-index:1}
 /* Only a cell's first line clears the selection box (and a session marker beside it); the lines below take the cell's
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
-.wk-cell{--wk-clear:0px}
+.wk-cell{--wk-clear:0px;--wk-pending-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
+.wk-cell:has(>.wk-cell-mark>.iss-mark + .wk-pending){--wk-pending-clear:var(--pill-h)}
+.wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:calc(var(--wk-clear) + var(--wk-pending-clear))}
 /* A session's own issue marker: at the cell's top right, or beside its "1 open" place when the issue is that place. */
-.wk-cell-mark{position:absolute;top:0;right:0;z-index:1}
+.wk-cell-mark{position:absolute;top:0;right:0;z-index:1;display:flex;align-items:center}
+.wk-pending{display:grid;place-items:center;width:var(--pill-h);height:var(--pill-h);color:var(--muted)}
+.wk-pending>.icon{width:12px;height:12px}
 .wk-open-row{display:flex;align-items:center;gap:var(--pill-gap);min-width:0}
 .wk-open-row>.pchip{flex:1 1 auto;min-width:0}
 .wk-cell:hover .wk-check,.wk-check:focus-visible,.wk-check:checked{opacity:1}
@@ -2640,7 +2645,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .subscription{display:flex;flex-direction:column;gap:10px}
 /* In a window (Schedule tools, search) the window is the panel and names it. */
 .dialog-body>.subscription{border:0;padding:0;margin:0}.dialog-body>.subscription .panel-title{display:none}
-.subscription .subscription-apps,.subscription .subscription-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.subscription .subscription-apps,.subscription .subscription-link,.subscription .subscription-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .subscription .feed-url{min-width:260px;flex:1 1 320px;font:12px var(--mono);padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub)}
 .toast.with-action{display:flex;align-items:center;gap:12px}
 /* maintenance: a message whose action is saving: the spinner in the message's own colour (as a busy button's). */
@@ -2748,7 +2753,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker-add{width:100%;border:0;background:none;font:inherit;color:var(--accent);font-weight:500;text-align:left}
 .picker-empty,.picker-more{margin:0;padding:10px 8px;font-size:13px;color:var(--muted)}
 .picker-done{display:none}
-.picker-chips{flex:none;display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:thin}
+.picker-chips{flex:none;display:flex;flex-wrap:wrap;gap:6px;overflow-x:visible;padding-bottom:0}
 .picker-chip{display:inline-flex;align-items:center;gap:6px;flex:none;padding:3px 10px;border:1px solid var(--line-2);border-radius:var(--r-full);background:var(--surface);color:var(--ink-2);font:inherit;font-size:12.5px;cursor:pointer}
 .picker-chip:hover{border-color:var(--faint)}
 .picker-chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-text,var(--ink))}
@@ -3269,7 +3274,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 @keyframes rk-in{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:none}}
 @keyframes rk-up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 .rk-head{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
-.rk-head>div{flex:1;min-width:0}
+.rk-head>div:not(.side-head-actions){flex:1;min-width:0}
 .rk-head h2{margin:0;font-size:15px;font-weight:700;line-height:1.3}
 .rk-head small{display:block;font-size:12.5px;color:var(--muted);margin-top:1px}
 .rk-head-icon{width:30px;height:30px;border-radius:var(--r);display:grid;place-items:center;flex:none;background:var(--accent-soft);color:var(--accent-text)}
@@ -4134,7 +4139,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .dt-saved{font-weight:600}.dt-saved>.icon:last-child{width:14px;height:14px}
 .dt-tool.dt-glyph,.dt-tool:not(:has(>.dt-tool-label)){padding:0;width:32px;justify-content:center}
 /* The Schedule's View settings popover and its pages (ViewSettings / ViewProps mockups). */
-.dt-pop.vs-pop{width:340px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
+.dt-pop.vs-pop{width:368px;max-width:calc(100vw - 16px);padding:0;max-height:min(640px,calc(100vh - var(--status-footer-height,0px) - 16px))}
 .vs-name,.vs-back{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .vs-name>.icon{width:16px;height:16px;color:var(--muted);flex:none}
 .vs-name input{flex:1;min-width:0;height:30px;font-weight:600}
@@ -4151,12 +4156,24 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .vs-row>.hint{text-align:right;min-width:0}
 .vs-foot{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:8px}
 .vs-foot>.hint{padding-inline:11px}  /* starts where a ghost button's content does (1 px border, 10 px padding), wrapped or not */
-.vs-prop{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px;padding:3px 4px 3px 2px;border-radius:var(--r-sm);font-size:13px}
-.vs-prop>span{display:flex;flex-direction:column;min-width:0}
+.vs-prop{display:flex;align-items:center;gap:4px;padding:3px 4px 3px 2px;border-radius:var(--r-sm);font-size:13px}
+.vs-prop>.vs-prop-label{display:flex;flex-direction:column;flex:1;min-width:0}
 .vs-prop small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vs-prop.off>span{color:var(--muted)}
+.vs-prop.off>.vs-prop-label{color:var(--muted)}
+.vs-prop .icon-button{width:28px;height:28px}
 .vs-prop .grip{cursor:grab;color:var(--muted)}  /* an operable handle, not decoration: 3:1 (SC 1.4.11) */
+.vs-prop .grip:disabled{cursor:not-allowed}
+.vs-moves{flex:none}
 .vs-eye[aria-pressed=true]{color:var(--accent-text)}
+@media(max-width:720px){
+  .vs-prop{flex-wrap:wrap;gap:4px;padding:6px 4px}
+  .vs-prop+.vs-prop{border-top:1px solid var(--line-soft)}
+  .vs-prop>.vs-prop-label{order:-1;flex:1 1 100%;padding-inline:6px}
+  .vs-prop>.vs-prop-label small{white-space:normal;overflow-wrap:anywhere}
+  .vs-prop .grip{margin-right:auto}
+  .vs-prop .vs-as-field{flex:1 1 auto;min-width:0}
+  .vs-prop .vs-as{max-width:none;width:100%;height:auto}
+}
 .vs-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:6px 8px 2px}
 /* Times of day (times_of_day.ts): the code in its colour (settings rows, the key); on a chip, the code before its words. */
 .tod-code{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 2px;box-sizing:border-box;border:1px solid var(--duty,currentColor);border-radius:4px;background:var(--duty-bg,transparent);color:var(--duty-ink,inherit);font-family:var(--mono);font-size:10px;font-weight:700;line-height:1;flex:none}
@@ -4231,7 +4248,6 @@ b.tl-more{color:var(--accent-text)}
 .vs-as{height:26px;font-size:12px;padding:0 4px;max-width:90px}
 .vs-as-field{margin:0;gap:0}
 .vs-as-field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.vs-prop:has(.vs-as){grid-template-columns:auto 1fr auto auto}
 
 /* Session panel tabs (Session | Why | Rules) and the Why tab. The open panel's subject is ringed on the schedule and its
    header carries the same accent edge, so it is always clear what opened the panel. */
@@ -4405,7 +4421,10 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 /* One panel slot per page (side_panel.ts): a page panel under a docked one is hidden until it comes back. */
 .slot-covered{display:none!important}
 .side-head-actions{display:flex;gap:2px;flex:none}
-@media(max-width:1180px){.side-panel{width:auto}.panel-grip{display:none}}
+/* Single-pointer panel resize button (WCAG 2.2 SC 2.5.7): shown wherever .panel-grip is shown (desktop docked only). */
+.panel-resize-btn{display:none}
+.side-panel .panel-resize-btn{display:inline-grid}
+@media(max-width:1180px){.side-panel{width:auto}.panel-grip,.side-panel .panel-resize-btn{display:none}}
 /* Phones reviewed: a side panel is a full-width sheet with no grip, for one hand. The Schedule's
    own panels (Auto-schedule, Rules in context, a session, help) rise above the footer and Schedule key and may grow up
    to the top bar; a session or help stops at 60% so the ringed session stays in sight. A list's item panel covers
@@ -4453,8 +4472,8 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .dock-panel .form-grid{grid-template-columns:minmax(0,1fr)}
 .dock-panel .form-footer{position:sticky;bottom:0;background:var(--surface);padding-top:10px;margin-top:4px;border-top:1px solid var(--line);z-index:2}
-@media(min-width:901px) and (max-width:1180px){.shell>.dock-panel{width:var(--panel-w,560px)}.shell>.dock-panel>.panel-grip{display:block}}
-@media print{.dock-panel{display:none!important}}
+@media(min-width:901px) and (max-width:1180px){.shell>.dock-panel{width:var(--panel-w,560px)}.shell>.dock-panel>.panel-grip{display:block}.shell>.dock-panel .panel-resize-btn{display:inline-grid}}
+@media print{.dock-panel,.panel-resize-btn{display:none!important}}
 @media(max-width:900px){
   .shell>.dock-panel{position:fixed;inset:0;width:auto;height:auto;border-left:0;z-index:850}
   .shell:has(>.dock-panel)>.workspace-shell{visibility:hidden}
@@ -4546,6 +4565,10 @@ tr.is-explained>td{background:var(--accent-soft)}
 .issue-reason{display:flex;flex-direction:column;align-items:flex-start;gap:2px;white-space:normal;min-width:min(22rem,60vw)}
 /* Published versions: a version's "What changed" entry sits under it (SR-35) */
 .menu-item.menu-sub{padding-left:32px;font-size:12.5px}
+.pub-version-group-start{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.pub-version-item{align-items:flex-start;justify-content:space-between;gap:4px 10px}
+.pub-version-item .issue-text{flex:1 1 180px;min-width:0}
+.pub-version-badge{flex:0 0 auto;white-space:normal;text-align:left}
 .issues-list td[data-col=fix]>span.muted:has(.icon){white-space:nowrap}
 .issues-list .dt-table td[data-col=fix]{white-space:normal;min-inline-size:160px}  /* "Replaced by <name>" wraps, never clipped */
 .dt-more-row>td{padding:4px 8px!important}
@@ -5883,6 +5906,8 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .fix-detail .fix-more-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
 .fix-gate{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r);border:1px solid var(--line);background:var(--subtle);font-size:13px;color:var(--ink-2)}
 .fix-gate>.icon{width:16px;height:16px;flex:none}
+.fix-gate.warn{background:var(--warn-soft);border-color:var(--warn-line)}
+.fix-gate.warn>.icon{color:var(--warn-text)}
 .fix-gate.err>.icon{color:var(--err)}
 .fix-gate.warn>.icon{color:var(--warn)}
 .fix-gate.ok>.icon{color:var(--ok)}
@@ -6155,6 +6180,8 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .fix-fill-box{margin:0 4px 12px 36px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
 .fix-fill-head{display:flex;align-items:baseline;gap:8px;min-width:0;padding:8px 10px;border-bottom:1px solid var(--line-soft);font-size:12.5px}
 .fix-fill-day{white-space:nowrap;flex:none}
+.fix-session-meta{margin:0;padding:8px 10px 0;font-size:12.5px}
+.fix-session-box>.actions{padding:8px 10px}
 .fix-fill .wk-cands{display:flex;flex-direction:column;gap:6px;padding:8px}
 .fix-fill .wk-cand{padding:7px 9px}
 /* L21: a name is never cut; it wraps between words (a single very long word breaks only when it must). */

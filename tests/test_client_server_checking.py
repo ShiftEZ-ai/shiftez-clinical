@@ -90,6 +90,11 @@ def test_a_queued_check_nobody_starts_reads_as_not_started_with_check_again(clie
     assert out['running'] == ['Checking the rota', False]
 
 
+def test_a_complete_check_uses_the_same_words_when_nothing_must_be_fixed(client_modules):
+    out = run(client_modules, "out.words=[r.checkSettledWords(0,0),r.checkSettledWords(1,0)];")
+    assert out['words'] == ['Rota checked: Nothing must be fixed.', 'Rota checked: 1 cleared. Nothing must be fixed.']
+
+
 def test_a_failed_or_refused_check_stopped(client_modules):
     out = run(client_modules, WAIT +
               "out.ended=await follow('running','failed');out.said=said;"

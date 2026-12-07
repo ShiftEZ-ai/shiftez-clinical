@@ -2,9 +2,9 @@ import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningCont
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,ApiError,type KeptReadOptions} from './api.js';
-import {CHECK_AGAIN,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {addDays,isClosed} from './planner_logic.js';
-import {skeleton,swap} from './loading.js';
+import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,fetchViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
@@ -40,7 +40,10 @@ export type FixCause=Omit<FixListCause,'action'|'rule_lines'|'who'|'evidence'|'a
   rule_lines:FixRuleLine[];who:Conditions[];evidence:FixEvidence[];acknowledgement?:FixAcknowledgement|null};
 /** `checking`: a recheck is running (keep the last counts, with a spinner); `since`: causes cleared / new today. */
 export type FixSummary=Omit<FixListSummary,'since'>&{since?:{at?:string;cleared:number;new:number}|null;
-  /** The check's words where its job is known (the Planner: checkingWords); else the summary's (summaryCheckWords). */checking_words?:string};
+  /** The check's words where its job is known (the Planner: checkingWords); else the summary's (summaryCheckWords). */checking_words?:string;
+  /** When the check began (epoch ms; the Planner's one clock, from the server's stale_since): "· m:ss" after its words. */checking_since?:number;
+  /** Must fix the server marked New on the held list (#1437's late must fix first): "n must fix · 1 new". */added?:number;
+  check_stop?:{lead:string;cause:string;tryAgain?:()=>void}};
 export type FixList=Omit<FixListWire,'summary'|'causes'|'review_items'>&{summary:FixSummary;causes:FixCause[];review_items?:ReviewItem[]};
 export type ReviewItem=Omit<RotaReviewItem,'source'>&{source:Row};
 export type ReviewDecision=RotaItemDecision;
@@ -231,7 +234,7 @@ export function fixRow(c:FixCause,h:FixHooks,o:{primary?:boolean;extra?:Child;de
   const replace=h.act&&!focus&&!assign?h.replace?.(c)||null:null;
   const own=h.act&&c.action?button(actionLabel(c),()=>h.act!(c),(o.primary&&!focus&&!assign&&!replace?'primary':'secondary')+' small',{'aria-describedby':id}):null;
   // Assign (open place) or Find a replacement (mandatory session breach) is the row's direct fix; the cause's own action then joins its other fixes (▾).
-  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id})
+  const act=focus?null:assign?button(fixLabel(c,'assign','Assign someone'),assign,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id,'data-busy':'Applying…'})
     :replace?button('Find a replacement',replace,(o.primary?'primary':'secondary')+' small',{'aria-describedby':id}):own;
   const aside=(focus||assign||replace)&&!ASSIGN_KINDS.has(c.action?.kind)?own:null;  // the server's action is often Assign itself
   const detail=o.detail===false?null:deferredEvidence.has(c)?el('div',{class:'fix-detail'}):evidence(c,h,aside);
@@ -300,6 +303,10 @@ const withIconPrimary=(label:string,run:()=>unknown)=>{const b=button(label,run,
  *  the places filled, the day's cleared / new, and when it was checked; a spinner shows only while genuinely waiting or
  *  running, while unstarted, stopped or stale checks show a clear warning (with Check again for draft coordinators). */
 export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:string},step:FixStep='submit',check?:FixGateCheck|null):HTMLElement{
+  if(s.check_stop){const {lead,cause,tryAgain}=s.check_stop;
+    return el('div',{class:'fix-gate warn check-stopped'},icon('clock'),
+      el('span',{class:'grow'},el('strong',{},lead),cause?' '+cause:''),
+      tryAgain?button(CHECK_AGAIN,tryAgain,'secondary small'):'');}
   const state=check??summaryGateCheck(s);
   const active=state.kind==='waiting'||state.kind==='running';
   const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale';
@@ -309,7 +316,9 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
   let statusNode:Child='';
   if(active){
-    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind},el('span',{class:'spinner','aria-hidden':'true'}),state.words);
+    statusNode=el('span',{class:'muted fix-checking','data-check-state':state.kind},el('span',{class:'spinner','aria-hidden':'true'}),state.words,
+      // The time ticks in place (app.ts tickCheck) and is never said: nothing is announced while the check runs.
+      ...(s.checking_since?[' · ',el('span',{class:'elapsed-time','data-check-clock':String(s.checking_since),'aria-hidden':'true'},clock(Date.now()-s.checking_since))]:[]));
   }else if(warning){
     const warnEl=el('span',{class:'fix-check-warn','data-check-state':state.kind,...(state.describedBy?{'aria-describedby':state.describedBy}:{})},
       icon('alert'),el('span',{},state.words));
@@ -330,7 +339,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
     statusNode=el('span',{class:'muted'},checkedAgo(s.checked_at));
   }
   const tone=blocked?'err':warning?'warn':'ok';
-  return el('div',{class:'fix-gate '+tone,role:'status'},icon(blocked||warning?'alert':'check'),
+  return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'})},icon(blocked||warning?'alert':'check'),
     el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
@@ -381,7 +390,7 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     },{label:'Rota health',placement:'below',key});});
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
-  if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix',mustWords(s.must)+(o.lists?'':' · open the fix list')));
+  if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
   else{const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
@@ -437,6 +446,7 @@ export interface FixPageHooks extends FixHooks{
   /** The rota's whole Fix list as the page holds it (an edit's fix_list_delta applied, no read per edit); a scheduling
    *  group's view still reads its own. Unset: read it. */
   read?:()=>Promise<FixList>;
+  checkSummary?:(summary:FixSummary)=>FixSummary;
 }
 /** Whether a cause meets a view's Filter. Its plain rows (`filters`): the rule lines' population (who) names one of a
  *  property's values, or someone in the cause has one. The rest of its tree (`conditions`) is read with the shared
@@ -478,7 +488,8 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
         body.replaceChildren(readFailed('the Fix list',error,draw));});}return;}
     const shown=list.causes.filter(c=>inView(c)).sort((a,b)=>rankOf(a,view.sort)-rankOf(b,view.sort));h.all=shown;key.clear();
     const must=shown.filter(c=>c.level==='must'),could=shown.filter(c=>c.level==='could'),filtered=narrows(view);
-    const parts:HTMLElement[]=[fixGate(list.summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateCheckOf(h,list.summary))];
+    const summary=h.checkSummary?.(list.summary)??list.summary;
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateCheckOf(h,summary))];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}
@@ -491,6 +502,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       const row=(name:string,n:number,open?:()=>void)=>el('li',{class:'fix-outside'},el('strong',{},name),el('span',{class:'grow'}),badge(String(n),n?'err':'neutral','fix-count'),el('span',{class:'muted'},'must fix'),open?button('Open view',open,'link-button'):'');
       const rows=[...others.map(v=>row(v.name,rest.filter(c=>inView(c,stateOf(v.definition))).length,()=>{take(v);})),...(elsewhere.length?[row('Everyone else',elsewhere.length)]:[])];
       if(rows.length)parts.push(el('section',{class:'panel fix-panel','aria-label':'Outside this view'},el('div',{class:'fix-level'},el('h2',{},'Outside this view'),badge(String(rest.length),'neutral')),el('ul',{class:'fix-list'},...rows)));}
+    if(summary.checking)body.setAttribute('aria-busy','true');else body.removeAttribute('aria-busy');
     body.replaceChildren(...parts);search();bar.sync();};
   // Search reads what each row says (its sentence, line and evidence, names included): nothing is counted again.
   let searching:Promise<void>|null=null;

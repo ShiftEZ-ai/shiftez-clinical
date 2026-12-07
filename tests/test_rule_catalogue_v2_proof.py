@@ -127,10 +127,17 @@ def test_all_27_legacy_catalogue_paths_preserve_the_complete_primitive_multiset(
     pid = next(iter(data['people']))
     for i, entry in enumerate(RULE_CATALOGUE):
         settings = copy.deepcopy(entry['default_settings'])
+        default_line = copy.deepcopy(entry['default_line'])
         for kind, fields in entry['needs'].items():
-            settings.setdefault(kind, {}).update({field: 'together' if field == 'mode' else uid((700 if field.startswith('to_') else 600) + i) if field.endswith('_id')
-                                                 else [uid(600 + i), uid(700 + i)] for field in fields})
-        line = {'id': uid(800 + i), **copy.deepcopy(entry['default_line']),
+            settings.setdefault(kind, {}).update({
+                field: 2 if field == 'run_days' else 'together' if field == 'mode'
+                else uid((700 if field.startswith('to_') else 600) + i) if field.endswith('_id')
+                else [uid(600 + i), uid(700 + i)] for field in fields})
+        if entry['id'] == 'consecutive_duty_days':
+            default_line['numbers']['max']['value'] = 2
+        if entry['id'] == 'rest_after_duty_run':
+            default_line['numbers']['min']['value'] = 12
+        line = {'id': uid(800 + i), **default_line,
                 'settings': settings, 'starts_on': '2026-10-01', 'ends_on': '2026-11-01',
                 'who': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [pid]}]}}
         data['policies'].append(source(500 + i, {'kind': 'catalogue', 'id': entry['id'], 'lines': [line]}))
