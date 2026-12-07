@@ -28,13 +28,17 @@ def github(h, monkeypatch):
 
 
 def test_developer_connects_tests_replaces_and_disconnects_github(github, browser, live_server, h):
+    from packages.contracts.schemas import BRANDING_DEFAULTS
     context, page = sign_in(browser, live_server, 'developer', viewport=DESKTOP)
     try:
         navigate(page, 'configuration/integrations')
         panel = page.locator('.config-pane .integration')
         expect(panel.locator('.integration-head')).to_contain_text('Not connected')
         # F13 A-41: the token steps are shown in the form (not folded away); no tagline above.
-        expect(panel.get_by_role('list', name='How to get a token')).to_contain_text('Read and write')
+        steps = panel.get_by_role('list', name='How to get a token')
+        expect(steps).to_contain_text('Read and write')
+        expect(steps).to_contain_text(f"{BRANDING_DEFAULTS['app_name']} warns two weeks before.")
+        expect(steps).not_to_contain_text('Rota warns')
         expect(page.locator('#main')).not_to_contain_text('Services Rota connects to')
         panel.get_by_label('Repository').fill('example-org/rota')
         panel.get_by_label('Token', exact=True).fill('github_pat_bad')

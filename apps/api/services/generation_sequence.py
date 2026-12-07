@@ -331,21 +331,29 @@ def run_step(engine, claim, settings, worker_id, cancelled):
     return None
 
 
-def read(db, actor, sequence_id):
+def require_read_access(db, actor, sequence_id):
+    """Check every step's visibility before reading the sequence or watching its job."""
     require_role(actor, 'coordinator')
-    sequence = scoped(db, m.Job, sequence_id, actor)
+    sequence = scoped(db, m.Job, sequence_id, actor, options=(load_only(
+        m.Job.department_id, m.Job.kind, m.Job.requested_by, m.Job.input_snapshot, m.Job.status, m.Job.result,
+        m.Job.error_code),))
     require(sequence.kind == KIND, 'NOT_FOUND', 'Scheduling sequence not found', 404)
     require(not sequence.input_snapshot.get('private') or sequence.requested_by == actor.identity_id,
             'NOT_FOUND', 'Scheduling sequence not found', 404)
-    specs = sequence.input_snapshot['steps']
     workspace_query = select(m.Workspace).where(m.Workspace.department_id == actor.department_id).options(
-        defer(m.Workspace.validation))
-    workspace_ids = [step['workspace_id'] for step in specs]
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+    workspace_ids = [step['workspace_id'] for step in sequence.input_snapshot['steps']]
     workspaces = {workspace.id: workspace for ids in chunks(workspace_ids)
                   for workspace in db.scalars(workspace_query.where(m.Workspace.id.in_(ids)))}
     for workspace_id in workspace_ids:
         require(workspace_id in workspaces, 'NOT_FOUND', 'Scheduling sequence not found', 404)
         require_visible(db, actor, workspaces[workspace_id])
+    return sequence, workspaces
+
+
+def read(db, actor, sequence_id):
+    sequence, workspaces = require_read_access(db, actor, sequence_id)
+    specs = sequence.input_snapshot['steps']
     state = sequence.result
     keys = [step_key(sequence.id, index) for index in range(state['step_index'] + 1)]
     R = m.CommandReceipt

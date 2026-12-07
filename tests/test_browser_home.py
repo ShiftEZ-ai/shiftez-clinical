@@ -1272,6 +1272,48 @@ def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h
         context.close()
 
 
+def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, live_server, h):
+    """Issue 2967 S6: on Approver Home at 1440 wide, a long wrapped rota status keeps all month headings and status
+    bars aligned horizontally and never renders a visible leading middle dot at the start of a wrapped line."""
+    start, end = month_start(local_today(), 1), month_start(local_today(), 2)
+    w = h.shift(
+        h.workspace('Clinical Department Extended Rota For Review', start.isoformat(), end.isoformat()),
+        start=f'{start.isoformat()}T08:00:00+02:00', end=f'{start.isoformat()}T12:00:00+02:00',
+        people=[h.seed['people'][0]],
+    )['workspace']
+    w = h.command('coordinator', 'workspace.validate', {'reason': 'Ready to submit'}, w['id'], w['revision'])['workspace']
+    h.command('coordinator', 'workspace.submit', {'reason': 'Submitted for review'}, w['id'], w['revision'])
+    context, page = sign_in(browser, live_server, 'approver', viewport=DESKTOP)
+    try:
+        navigate(page, 'home')
+        months = page.locator('#main .home-month')
+        expect(months).to_have_count(4)
+        target = page.locator(f'#main .home-month[data-month="{start.isoformat()[:7]}"]')
+        expect(target).to_contain_text('Clinical Department Extended Rota For Review')
+        expect(target).to_contain_text('Waiting for approval')
+        layout = months.evaluate_all("""cols => cols.map(col => {
+            const head = col.querySelector('.home-month-head strong').getBoundingClientRect();
+            const bar = col.querySelector('.home-bar').getBoundingClientRect();
+            const state = col.querySelector('.home-month-state');
+            const sr = state ? state.getBoundingClientRect() : null;
+            const visibleLeadingDots = state ? [...state.querySelectorAll('.home-month-part')].filter(part => {
+                const sep = part.querySelector('.home-month-sep');
+                if (!sep) return false;
+                const pr = part.getBoundingClientRect(), sepr = sep.getBoundingClientRect();
+                // A wrapped part starting at the left edge must have its separator clipped outside state's left edge.
+                return pr.left <= sr.left + 2 && sepr.right > sr.left + 1;
+            }).length : 0;
+            return {headTop: Math.round(head.top), barTop: Math.round(bar.top), visibleLeadingDots};
+        })""")
+        head_tops = [c['headTop'] for c in layout]
+        bar_tops = [c['barTop'] for c in layout]
+        assert max(head_tops) - min(head_tops) <= 1, layout
+        assert max(bar_tops) - min(bar_tops) <= 1, layout
+        assert all(c['visibleLeadingDots'] == 0 for c in layout), layout
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_phone_home_short_staffing_rows_open_published_duties(browser, live_server, h, theme):
     """Coordinator Home Today short rows on a 390 px phone open a single short duty directly in its published
