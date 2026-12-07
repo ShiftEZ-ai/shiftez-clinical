@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,CAPABILITY,typeColour} from './dom.js';
 import {readFailed,refused,failedNote,couldntLoad,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,lastDayIncluded} from './date_picker.js';
@@ -810,7 +810,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
-      el('button',{type:'button',class:'rc-info','aria-label':`About ${e.name}: ${about}`,'data-tip':about},'i')),
+      helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
     // Whether "Allow once…" can ever appear on the Schedule for this rule, and what it is checked against.
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
@@ -1100,7 +1100,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         d.body.classList.add('rc-lp-body');
         // Read-only: values read as text, not as empty or dimmed fields that look editable.
         d.body.classList.toggle('is-readonly',!s.editable);
-        const info=el('button',{type:'button',class:'rc-info','aria-label':`${s.family}: ${e.description}`,'data-tip':e.description},'i');
+        const info=helpButton(`${s.family}: ${e.description}`,e.description,'rc-info');
         // B4: the justification, required (reviewed with the rota, or with the department rule change).
         const rota=s.relax?.rota;
         const why=s.relax?area(rota?'Justification':'Reason','',2):null;if(why){why.input.required=true;why.input.minLength=3;why.input.maxLength=500;why.wrap.querySelector('label')?.classList.add('sr-only');}
@@ -1189,7 +1189,7 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
 }
 /** "Effect"'s help: only the drafts the line's dates overlap are checked (D6). */
 const effectHelp=(l:RuleLine)=>{const text=`Only drafts whose dates overlap ${lineDates(l)||'this line'} are checked. Other drafts are not affected.`;
-  return el('button',{type:'button',class:'icon-button bare','aria-label':text,'data-help':'','data-tip':text},icon('help'));};
+  return helpButton(text,text);};
 /** The markup a repaint compares: a reach link's open state and the list it opened (picker.ts mounts it beside the
  *  link, with its arrow from dom.ts tether) are not content. */
 const paintedAs=(nodes:Iterable<Node>)=>[...nodes].filter(n=>!(n instanceof Element&&n.matches('.picker,.pop-arrow'))).map(n=>{

@@ -185,3 +185,167 @@ def test_rules_controls_are_at_least_24_px(browser, live_server, h):
         assert min(box['width'], box['height']) >= 24, box
     finally:
         context.close()
+
+
+def _assert_tooltip_fits(page, tip):
+    assert tip.evaluate("""n => {const r = n.getBoundingClientRect();
+        return r.left >= 7.5 && r.right <= innerWidth - 7.5 && r.top >= 7.5 && r.bottom <= innerHeight - 7.5
+          && n.scrollWidth <= n.clientWidth + 1;}""")
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'], ids=['light', 'dark'])
+def test_phone_tap_opens_rule_about_and_line_help(browser, live_server, h, scheme):
+    """Tapping rule About / help controls on a 390x844 touch viewport opens the shared tooltip in view with >= 44 px
+    targets, zero horizontal overflow, and clean dismissal."""
+    from .test_browser_rule_catalogue_v2 import line as v2_line, v2_rule
+
+    flag(h, legacy=False)
+    quota_line = v2_line(
+        {'max': {'value': 5, 'level': 'medium'}},
+        measure='duties',
+        period={'kind': 'calendar_week'},
+    )
+    v2_rule(h, 'workload_limit', [quota_line])
+    workload = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'workload_limit')
+    advisory_sentence = (
+        'Apply compares the worst deficit on each advisory quota line before and after the proposal. '
+        'It holds changes when that deficit grows and exceeds the limit.'
+    )
+    context, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        viewport={'width': 390, 'height': 844},
+        color_scheme=scheme,
+        has_touch=True,
+        is_mobile=True,
+    )
+    try:
+        tip = page.get_by_role('tooltip')
+
+        # 1. Rules list on phone: tapping a rule's help button shows its text without navigating away.
+        navigate(page, 'rules')
+        item = page.locator('#main li.rt-item[data-rule="workload_limit"]')
+        expect(item).to_be_visible()
+        item.get_by_role('button', name='Workload limit lines', exact=True).tap()
+        expect(item.locator('.rt-lines')).to_be_visible()
+        list_help = item.locator('.rt-help')
+        expect(list_help).to_be_visible()
+        list_box = list_help.bounding_box()
+        assert min(list_box['width'], list_box['height']) >= 44, list_box
+        list_help.tap()
+        expect(tip).to_have_count(1)
+        expect(tip).to_be_visible()
+        expect(tip).to_contain_text('the most specific who wins')
+        assert page.evaluate('location.hash').rstrip('/') == '#rules'
+        _assert_tooltip_fits(page, tip)
+        page.locator('.topbar h1').tap()
+        expect(tip).to_have_count(0)
+
+        # 2. Rule page on phone: tapping the info button beside the rule name opens the full About text
+        # including the advisory quota sentence.
+        navigate(page, 'rules/workload_limit')
+        info = page.locator('#main .rc-crumb .rc-info')
+        expect(info).to_be_visible()
+        info_box = info.bounding_box()
+        assert min(info_box['width'], info_box['height']) >= 44, info_box
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        info.tap()
+        expect(tip).to_have_count(1)
+        expect(tip).to_be_visible()
+        expect(tip).to_contain_text(workload['description'])
+        expect(tip).to_contain_text(advisory_sentence)
+        _assert_tooltip_fits(page, tip)
+        page.locator('.topbar h1').tap()
+        expect(tip).to_have_count(0)
+
+        # 3. Rule line sheet on phone: tapping the sibling info button beside the family pill opens the description,
+        # and Escape closes the help tooltip first without closing the sheet.
+        navigate(page, f"rules/workload_limit/{quota_line['id']}")
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_be_visible()
+        panel_info = panel.locator('.rc-lp-kind .rc-info')
+        expect(panel_info).to_be_visible()
+        panel_box = panel_info.bounding_box()
+        assert min(panel_box['width'], panel_box['height']) >= 44, panel_box
+        panel_info.tap()
+        expect(tip).to_have_count(1)
+        expect(tip).to_be_visible()
+        expect(tip).to_have_text(workload['description'])
+        _assert_tooltip_fits(page, tip)
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+        panel_info.tap()
+        expect(tip).to_have_count(1)
+        panel.get_by_role('heading', level=2).tap()
+        expect(tip).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'], ids=['light', 'dark'])
+def test_desktop_rule_about_hover_focus_and_keyboard(browser, live_server, h, scheme):
+    """Desktop hover, keyboard focus, Enter/Space activation, and Escape keep a single tooltip with no duplicates."""
+    from .test_browser_rule_catalogue_v2 import line as v2_line, v2_rule
+
+    flag(h, legacy=False)
+    quota_line = v2_line(
+        {'max': {'value': 5, 'level': 'medium'}},
+        measure='duties',
+        period={'kind': 'calendar_week'},
+    )
+    v2_rule(h, 'workload_limit', [quota_line])
+    workload = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'workload_limit')
+    advisory_sentence = 'Apply compares the worst deficit on each advisory quota line before and after the proposal.'
+    context, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        viewport={'width': 1440, 'height': 900},
+        color_scheme=scheme,
+    )
+    try:
+        tip = page.get_by_role('tooltip')
+        navigate(page, 'rules/workload_limit')
+        info = page.locator('#main .rc-crumb .rc-info')
+        expect(info).to_be_visible()
+
+        # Mouse hover shows one tooltip and moving away hides it.
+        info.hover()
+        expect(tip).to_have_count(1)
+        expect(tip).to_contain_text(advisory_sentence)
+        _assert_tooltip_fits(page, tip)
+        page.mouse.move(720, 450)
+        expect(tip).to_have_count(0)
+
+        # Keyboard focus, Escape, Enter, and Space keep a single tooltip cleanly.
+        page.keyboard.press('Shift')
+        info.focus()
+        expect(tip).to_have_count(1)
+        expect(tip).to_contain_text(advisory_sentence)
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(info).to_be_focused()
+        for key in ('Enter', 'Space'):
+            info.press(key)
+            expect(tip).to_have_count(1)
+            expect(tip).to_contain_text(advisory_sentence)
+            page.keyboard.press('Escape')
+            expect(tip).to_have_count(0)
+
+        # Line editor panel sibling info button opens on click and consumes Escape before closing the panel.
+        navigate(page, f"rules/workload_limit/{quota_line['id']}")
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_be_visible()
+        panel_info = panel.locator('.rc-lp-kind .rc-info')
+        panel_info.click()
+        expect(tip).to_have_count(1)
+        expect(tip).to_have_text(workload['description'])
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(panel).to_be_visible()
+    finally:
+        context.close()
+
