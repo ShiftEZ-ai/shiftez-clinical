@@ -1,4 +1,18 @@
 import {CAPABILITY} from './dom.js';
+import {recordCurrentRoute} from './feedback_context.js';
+
+/** The last hash the router handled. A different hash may have a hashchange still to come. */
+export let routeSeen='';
+export function rememberAddress(){routeSeen=location.hash;}
+
+/** Replacing an address keeps its history step unless the router assigns a new one. */
+export function writeAddress(url?:string|URL,{push=false,state}:{push?:boolean;state?:unknown}={}){
+  if(push)history.pushState(state??null,'',url);
+  else history.replaceState(state??history.state,'',url);
+  recordCurrentRoute();
+  if(url!==undefined)rememberAddress();
+}
+
 /** Addresses: one place that knows every page, its tabs and every old address (SSOT for redirects).
  * An address is `#page[/tab or record…][?query]`. Old pages that were merged redirect here, so bookmarks,
  * notification links, saved links and tests that use them keep working. */
@@ -41,7 +55,8 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
 /** `phone`: the tab opens on a phone (phone scope, maintenance); a tabbed page fits a phone through its phone tabs only. */
 export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];phone?:boolean}[]>=withoutPrototype({
   insights:[
-    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD]},
+    // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights stays desktop.
+    {key:'fairness',label:'Fairness',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],phone:true},
     {key:'workload',label:'Workload',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
     {key:'exports',label:'Exports',roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR]},
   ],
@@ -62,6 +77,27 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
 });
 
 export interface Route {page:string;parts:string[];query:URLSearchParams}
+export type RouteRefusal=null|{kind:'restricted'}|{kind:'unavailable';reason:string};
+
+/** One refusal decision for every page, merged-page tab and Configuration section:
+ *  - Role-restricted page, tab or section -> 'restricted' ("Restricted page", never a redirect with a toast).
+ *  - Feature turned off for this department (e.g. AI provider when score checking is off, for a permitted role) ->
+ *    'unavailable' ("Not available", never a permission refusal or redirect).
+ *  - Nonexistent tab/section -> null here (handled as unknown tab by the page). */
+export function routeRefusal(o:{
+  page:string;part:string;pageAllowed:boolean;planningBlocked:boolean;
+  allowedTabs:readonly string[];
+  configSection?:{known:boolean;allowed:boolean;unavailableReason?:string};
+}):RouteRefusal{
+  if(!o.pageAllowed||o.planningBlocked)return {kind:'restricted'};
+  const tabs=PAGE_TABS[o.page];
+  if(tabs&&o.part&&tabs.some(t=>t.key===o.part)&&!o.allowedTabs.includes(o.part))return {kind:'restricted'};
+  if(o.page==='configuration'&&o.part&&o.configSection?.known){
+    if(!o.configSection.allowed)return {kind:'restricted'};
+    if(o.configSection.unavailableReason)return {kind:'unavailable',reason:o.configSection.unavailableReason};
+  }
+  return null;
+}
 
 /** Follows aliases (at most a few hops) and splits the address. Unknown pages are left for the caller to refuse. */
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{

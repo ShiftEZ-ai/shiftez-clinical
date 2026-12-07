@@ -72,8 +72,8 @@ def _catalogue(h, entry, number, key):
 
 def _rest_rota(h, person, gap_hours):
     workspace = h.workspace("Strictest rest draft")
-    first_start = datetime.fromisoformat("2026-10-04T08:00:00+03:00")
-    first_end = datetime.fromisoformat("2026-10-04T12:00:00+03:00")
+    first_start = datetime.fromisoformat("2026-10-04T08:00:00+02:00")
+    first_end = datetime.fromisoformat("2026-10-04T12:00:00+02:00")
     workspace = h.shift(workspace, people=[person],
                         start=first_start.isoformat(), end=first_end.isoformat())["workspace"]
     second_start = first_end + timedelta(hours=gap_hours)
@@ -170,8 +170,8 @@ def _supervised_rota(h, trainees, day="2026-10-04"):
                 "capability_id": h.seed["supervisor_capability"], "trainees_per_supervisor": 2,
                 "require_pairing": True}}})["record"]["id"]
         h._strictest_supervision_type = typ
-    start = f"{day}T08:00:00+03:00"
-    end = f"{day}T12:00:00+03:00"
+    start = f"{day}T08:00:00+02:00"
+    end = f"{day}T12:00:00+02:00"
     people = [{"person_id": supervisor, "start": start,
                "end": end, "participation": "supervisor"}]
     for person in trainee_ids:
@@ -301,3 +301,16 @@ def test_reader_strictest_team_lead_lines():
     [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
     numbers = merged["definition"]["rule"]["lines"][0]["numbers"]
     assert numbers["min"]["value"] == 2 and numbers["max"]["value"] == 3
+
+    old_line = frozen["definition"]["rule"]["lines"][0]
+    live_line = live["definition"]["rule"]["lines"][0]
+    first = {"conditions": [{"field": "person_ids", "values": [str(uuid4())]}]}
+    second = {"conditions": [{"field": "person_ids", "values": [str(uuid4())]}]}
+    old_line["settings"] = {"team_lead_requirement": {"selection_order": [first, second]}}
+    live_line["settings"] = {"team_lead_requirement": {"selection_order": [second, first]}}
+    [merged] = _strictest_policy(frozen, live, "team_lead_requirement")
+    [merged_line] = merged["definition"]["rule"]["lines"]
+    assert merged_line["numbers"] == {"min": {"value": 2}, "max": {"value": 3}}
+    assert merged_line["settings"] == live_line["settings"]
+    assert old_line["settings"]["team_lead_requirement"]["selection_order"] == [first, second]
+    assert live_line["numbers"]["min"]["value"] == 1

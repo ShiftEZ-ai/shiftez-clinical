@@ -21,7 +21,7 @@ from .governance_support import retire_rule
 
 pytestmark = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
-START, END = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
 
 def line(typ, people=(), minimum=1, maximum=1, continuity='whole_duty', **kw):
@@ -31,6 +31,13 @@ def line(typ, people=(), minimum=1, maximum=1, continuity='whole_duty', **kw):
         'numbers': {'min': {'value': minimum, 'level': 'mandatory'},
                     **({'max': {'value': maximum, 'level': 'mandatory'}} if maximum is not None else {})},
         'settings': {'team_lead_requirement': {'continuity': continuity}}, **kw}
+
+
+def ordered_line(typ, *groups, continuity='whole_duty', count_scope='duty', **kwargs):
+    row = line(typ, continuity=continuity, **kwargs)
+    row['settings']['team_lead_requirement'].update(count_scope=count_scope, selection_order=[
+        {'conditions': [{'field': 'person_ids', 'values': list(group)}]} for group in groups])
+    return row
 
 
 def proposal(h, lines, **kw):
@@ -55,6 +62,7 @@ def refresh_leadership_baseline(h, monkeypatch):
         if preview['changes']:
             refreshed = h.command('coordinator', 'workspace.baseline.refresh.apply', {
                 'expected_baseline_hash': preview['baseline']['snapshot_hash'],
+                'expected_comparison_hash': preview['comparison_hash'],
                 'decisions': {source: 'use_department' for source in preview['conflicts']},
                 'reason': 'Refresh the leadership fixture baseline after reviewed input changes'},
                 workspace['id'], workspace['revision'])['workspace']
@@ -249,8 +257,8 @@ def test_new_whole_duty_requires_same_people_legacy_continuous_allows_handover(h
     activate(h, proposal(h,[line(typ['id'])]))
     data = h.snapshot(w)
     ps = data['shifts'][0]['participants']
-    ps[0].update(end='2026-10-04T10:00:00+03:00',team_lead=True)
-    ps[1].update(start='2026-10-04T10:00:00+03:00',team_lead=True)
+    ps[0].update(end='2026-10-04T10:00:00+02:00',team_lead=True)
+    ps[1].update(start='2026-10-04T10:00:00+02:00',team_lead=True)
     assert errors(data)
     for policy in data['policies']:
         if policy['definition']['rule'].get('id') == 'team_leads':
@@ -307,6 +315,46 @@ def test_read_only_context_includes_assigned_people_and_is_repeatable(h):
     assert h.client('coordinator').post(path, json=foreign).status_code == 404
 
 
+def test_planner_lead_context_and_fill_options_use_proposed_attendance(h):
+    first, fallback, _ = h.seed['people']
+    typ, workspace = prepared(h, [first])
+    requirement = ordered_line(typ['id'], [first], [fallback])
+    active = activate(h, proposal(h, [requirement]))
+    [shift] = h.snapshot(workspace)['shifts']
+    [senior] = shift['participants']
+    proposed = {key: shift[key] for key in s.ShiftInput.model_fields if key in shift}
+    senior_input = {key: senior[key] for key in s.ParticipantInput.model_fields if key in senior}
+    junior_input = {'person_id': fallback, 'start': shift['start'], 'end': shift['end']}
+    client = h.client('coordinator')
+    path = f"/api/workspaces/{workspace['id']}/lead-context"
+
+    for participants, eligible in (([senior_input], False), ([senior_input, junior_input], False), ([junior_input], True)):
+        response = client.post(path, json={'shift_id': shift['id'], 'person_ids': [fallback],
+                                          'shift': {**proposed, 'participants': participants}})
+        assert response.status_code == 200, response.text
+        [candidate] = response.json()['people']
+        assert candidate['can_lead'] is eligible
+        if not eligible:
+            [failure] = candidate['failures']
+            assert failure['code'] == 'LEAD_NOT_QUALIFIED'
+            [source] = failure['sources']
+            assert (source['policy_id'], source['line_id']) == (active['id'], requirement['id'])
+        else:
+            assert not candidate['failures']
+
+    unknown = {**senior_input, 'person_id': str(uuid.uuid4())}
+    assert client.post(path, json={'shift_id': shift['id'], 'person_ids': [fallback],
+                                   'shift': {**proposed, 'participants': [unknown]}}).status_code == 404
+
+    for replacement, eligible in (({}, False), ({'replace_assignment_id': senior['id']}, True)):
+        response = client.post('/api/planner/fill-options', json={
+            'workspace_id': workspace['id'], 'shift_id': shift['id'],
+            'expected_revision': workspace['revision'], **replacement})
+        assert response.status_code == 200, response.text
+        [candidate] = [r for r in response.json()['candidates'] if r['person_id'] == fallback]
+        assert candidate['can_lead'] is eligible
+
+
 def test_optional_and_null_only_leadership_and_conflicting_safety_lines(h):
     a,b,c = h.seed['people']
     typ,w = prepared(h,[a,b])
@@ -349,7 +397,7 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     draft = h.workspace()
     first = h.shift(draft, typ=typ['id'], people=[])
     second = h.shift(first['workspace'], typ=typ['id'], people=[],
-                     start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+                     start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     draft = second['workspace']
     new_line = line(typ['id'], minimum=live, maximum=live)
     current = activate(h, proposal(h, [new_line], expected_policy_id=old['id'], expected_revision=old['revision']))
@@ -374,6 +422,34 @@ def test_draft_lead_count_conflict_offers_current_line_and_refresh(h, captured, 
     refreshed = h.refresh_draft_baseline(draft)
     findings = h.lifecycle(refreshed, 'validate')['validation']['findings']
     assert not any(f['code'] == leadership.LEAD_COUNT_CONFLICT for f in findings)
+
+
+def test_draft_lead_order_uses_a_rank_that_ends_after_capture(h):
+    from .test_resources_calendars import update as update_catalogue
+
+    first, fallback, _ = h.seed['people']
+    rank = h.configure('categories', {'name': 'First lead group rank', 'starts_on': '2026-01-01'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': first, 'category_id': rank['id'], 'starts_on': '2026-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Ordered leadership duty', 'starts_on': '2026-01-01',
+                                          'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']
+    draft = h.workspace()
+    requirement = ordered_line(typ['id'], [first], [fallback])
+    requirement['settings']['team_lead_requirement']['selection_order'][0] = {
+        'conditions': [{'field': 'category_ids', 'values': [rank['id']]}],
+    }
+    active = activate(h, proposal(h, [requirement]))
+    draft = h.refresh_draft_baseline(draft)
+    placed = h.shift(draft, typ=typ['id'], people=[{'person_id': first, 'start': START, 'end': END, 'team_lead': True}, fallback])
+    assert placed['validation']['valid']
+    baseline_path = f"/api/workspaces/{draft['id']}/baseline"
+    baseline_hash = h.get('coordinator', baseline_path)['snapshot_hash']
+
+    update_catalogue(h, 'categories', rank, ends_on=START[:10])
+    checked = h.lifecycle(placed['workspace'], 'validate')
+    assert {f['code'] for f in checked['validation']['findings'] if f['rule_id'] == active['id']} == {
+        'LEAD_NOT_QUALIFIED', 'LEAD_GAP',
+    }
+    assert h.get('coordinator', baseline_path)['snapshot_hash'] == baseline_hash
 
 
 def test_leadership_dates_clock_cutover_and_strict_qualification(h):
@@ -445,9 +521,9 @@ def test_concurrent_duties_partial_overlap_counts_each_interval(h):
                        'shared_duty_reason': 'Synthetic concurrent leadership'}})['record']
     w = h.workspace()
     w = h.shift(w, typ=typ['id'], people=[a])['workspace']
-    w = h.shift(w, start='2026-10-04T10:00:00+03:00', end='2026-10-04T14:00:00+03:00',
+    w = h.shift(w, start='2026-10-04T10:00:00+02:00', end='2026-10-04T14:00:00+02:00',
                 typ=typ['id'], people=[b])['workspace']
-    w = h.shift(w, start='2026-10-04T11:00:00+03:00', end='2026-10-04T15:00:00+03:00',
+    w = h.shift(w, start='2026-10-04T11:00:00+02:00', end='2026-10-04T15:00:00+02:00',
                 typ=typ['id'], people=[h.seed['people'][2]])['workspace']
     requirement = line(typ['id'], [a, b])
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
@@ -479,6 +555,44 @@ def test_solver_concurrent_duties_can_use_one_leader(h):
     assert sum(bool(row['participant'].get('team_lead')) for row in result['additions']) == 1
 
 
+def test_concurrent_order_counts_invalid_flags_for_the_cap(h):
+    first, fallback, peer = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Ordered concurrent duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']
+    w = h.shift(h.workspace(), typ=typ['id'], people=[])['workspace']
+    w = h.shift(w, typ=typ['id'], people=[])['workspace']
+    requirement = ordered_line(typ['id'], [first], [fallback, peer], continuity='continuous',
+                               count_scope='concurrent_duties')
+    approved = activate(h, proposal(h, [requirement]))
+    data = h.snapshot(w)
+    from tests.golden_checks import place
+    editable, locked = sorted(data['shifts'], key=lambda row: row['id'])
+    locked['locked'] = True
+    place(data, locked['id'], [first, {'person_id': fallback, 'team_lead': True}])
+    place(data, editable['id'], [peer])
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    findings = errors(data)
+    assert any(f['code'] == 'LEAD_NOT_QUALIFIED' and f['person_id'] == fallback for f in findings)
+    [gap] = [f for f in findings if f['code'] == 'LEAD_GAP']
+    assert gap['detail']['available'] == 0
+    assert set(gap['detail']['affected_shift_ids']) == {editable['id'], locked['id']}
+
+    [peer_assignment] = editable['participants']
+    peer_assignment['team_lead'] = True
+    [gap] = [f for f in errors(data) if f['code'] == 'LEAD_GAP']
+    assert (gap['detail']['maximum'], gap['detail']['scheduled']) == (1, 2)
+    peer_assignment['team_lead'] = False
+
+    capped = generate(data, 10, workers=1, feasibility_only=True)
+    assert capped['solver_status'] == 'INFEASIBLE', capped
+    policy = next(p for p in data['policies'] if p['id'] == approved['id'])
+    policy['definition']['rule']['lines'][0]['numbers']['max']['value'] = 2
+    room = generate(data, 10, workers=1, feasibility_only=True)
+    assert room['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, room
+    assert [(row['shift_id'], row['participant']['person_id']) for row in room['additions']
+            if row['participant']['team_lead']] == [(editable['id'], peer)]
+
+
 def test_conversion_freezes_publication_and_future_cutover_then_retire(h):
     from apps.api.services.leadership import conversion_plan
     typ=legacy_type(h);a=h.seed['people'][0]
@@ -497,7 +611,7 @@ def test_conversion_freezes_publication_and_future_cutover_then_retire(h):
         current=domain_snapshot(db,db.get(m.Workspace,w['id']),current_scheduling=True)
     shift=current['shifts'][0]
     assert 'legacy' in leadership.requirements(current,shift,START,END)[0]
-    shifted={**shift,'start':'2026-10-05T08:00:00+03:00','end':'2026-10-05T12:00:00+03:00'}
+    shifted={**shift,'start':'2026-10-05T08:00:00+02:00','end':'2026-10-05T12:00:00+02:00'}
     assert 'policy' in leadership.requirements(current,shift,shifted['start'],shifted['end'])[0]
     retire_rule(h, p, 'Retire approved leadership with visible review')
     with transaction(h.app.state.engine) as db:

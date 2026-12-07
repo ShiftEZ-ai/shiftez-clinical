@@ -304,6 +304,27 @@ def test_rolling_period_requires_exactly_one_valid_window(fields):
         BalanceGoal(kind='balance_goal', metric='lead_turns', period='rolling', **fields)
 
 
+def test_least_used_aim_only_counts_lead_turns():
+    goal = BalanceGoal(kind='balance_goal', metric='lead_turns', aim='least_used_lead', period='rota')
+    assert goal.aim == 'least_used_lead'
+    with pytest.raises(ValidationError, match='only available for Lead turns'):
+        BalanceGoal(kind='balance_goal', metric='duties', aim=goal.aim, period='rota')
+
+
+@pytest.mark.parametrize('aim', ['equal_share', 'least_used_lead'])
+def test_relative_lead_turn_aims_preserve_the_staffing_cap(h, aim):
+    from packages.domain.cp_sat import generate
+
+    duty_type = h.configure('assignment_types', {'name': 'Optional cover', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']
+    data = h.snapshot(h.shift(h.workspace(), typ=duty_type['id'], people=[])['workspace'])
+    goal = policy({'metric': 'lead_turns', 'period': 'rota', 'aim': aim})
+    goal['department_id'] = data['workspace']['department_id']
+    result = generate({**data, 'policies': [goal]}, 5, deterministic=True, _on_objectives=lambda *_: None)
+    assert result['status'] == 'model_ready', result
+    assert 'Requested work and minimum staffing precede weighted quality.' in result['optimality_boundary']
+
+
 def test_rolling_months_use_existing_report_and_compiler_pipeline():
     from tests.test_weighted_goals import assert_losses, report_losses, solver_losses
     data = world([duty(1, '2026-12-05', [A]), duty(2, '2026-12-15', [B])], '2026-12-01', '2027-01-01')
@@ -337,13 +358,13 @@ def test_calendar_month_contract_survives_catalogue_save_and_publication_history
         'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     activate(h, proposal(h, [lead_line(typ['id'], [person])]))
     w = h.workspace()
-    start, end = '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00'
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00'
     w = h.shift(w, typ=typ['id'], start=start, end=end, people=[{'person_id': person,
         'start': start, 'end': end, 'participation': 'supervisor', 'team_lead': True}])['workspace']
     h.publish(w)
     nxt = h.workspace(start='2026-12-17', end='2027-01-17')
-    nxt = h.shift(nxt, typ=typ['id'], start='2026-12-18T08:00:00+03:00',
-        end='2026-12-18T12:00:00+03:00', people=[])['workspace']
+    nxt = h.shift(nxt, typ=typ['id'], start='2026-12-18T08:00:00+02:00',
+        end='2026-12-18T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(nxt)
     [report] = [r for r in evaluate(data)['goals'] if r['policy_id'] == saved['id']]
     assert report['period_start'] == '2026-01-17' and report['period_end'] == '2027-01-17'
@@ -360,13 +381,13 @@ def test_each_calendar_period_reads_its_own_publication_history(h, monkeypatch):
         settings={'balance_goal': {'metric': 'duties', 'period': 'month'}})
     saved = approve(h, propose(h, 'fair_share', [row])['record'])
     w = h.workspace(start='2026-12-01', end='2026-12-08')
-    w = h.shift(w, start='2026-12-05T08:00:00+03:00', end='2026-12-05T12:00:00+03:00', people=[person])['workspace']
+    w = h.shift(w, start='2026-12-05T08:00:00+02:00', end='2026-12-05T12:00:00+02:00', people=[person])['workspace']
     h.publish(w)
     nxt = h.workspace(start='2026-12-29', end='2027-01-26')
     for month, day in ((12, 30), (1, 5)):
         year = 2026 if month == 12 else 2027
-        nxt = h.shift(nxt, start=f'{year}-{month:02}-{day:02}T08:00:00+03:00',
-            end=f'{year}-{month:02}-{day:02}T12:00:00+03:00', people=[person])['workspace']
+        nxt = h.shift(nxt, start=f'{year}-{month:02}-{day:02}T08:00:00+02:00',
+            end=f'{year}-{month:02}-{day:02}T12:00:00+02:00', people=[person])['workspace']
     reports = [r for r in evaluate(h.snapshot(nxt))['goals'] if r['policy_id'] == saved['id']]
     assert [(r['period_start'], r['people'][0]['prior'], r['people'][0]['planned']) for r in reports] == [
         ('2026-12-01', 1, 1), ('2027-01-01', 0, 1)]

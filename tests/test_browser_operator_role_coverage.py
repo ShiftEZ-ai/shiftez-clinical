@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from packages.contracts.schemas import EXPLICIT_ROLES, ROLE_NAMES
 from apps.api import models as m
 from apps.api.db import transaction
-from .governance_support import identity
+from .governance_support import add_current_rank, identity
 from .test_browser import SMOKE_PATHS, expect_loaded, browser, live_server, sign_in, navigate, save_dialog, pick, holding  # noqa: F401
 from .test_browser import whole_list
 
@@ -24,7 +24,7 @@ PAGES = {
     'home': 'Home', 'schedule': 'Schedule',
     'requests': 'Requests', 'people': 'People', 'programmes': 'Programmes', 'insights': 'Insights',
     'rules': 'Rules', 'configuration': 'Configuration', 'access': 'Access & approvals', 'system': 'System',
-    'inbox': 'Inbox',
+    'inbox': 'Inbox', 'feedback': 'My feedback',
 }
 # Pages each role may open (the route boundary). The sidebar shows the same pages except NAV_HIDDEN.
 ROLE_PAGES = {
@@ -39,9 +39,10 @@ ROLE_PAGES = {
     'auditor': set('home schedule requests people insights access system inbox'.split()),
     'programme_lead': set('home schedule requests people programmes insights access system inbox'.split()),  # System › Bulk editor
 }
+ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
 # Staff keep four pages in the sidebar (Insights is a link on Home); a coordinator's Configuration holds only the setup
-# guide and leaves the sidebar once setup is complete, so its sidebar entry depends on the department's data.
-NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')}
+# guide and leaves the sidebar once setup is complete. My feedback is on the account menu for every role.
+NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
     'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor']},
@@ -123,8 +124,8 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
                     expect(sections).to_have_count(len(permitted))
                     assert set(sections.evaluate_all('ns => ns.map(n => n.dataset.section)')) == permitted
                     page.evaluate("location.hash='configuration/department'")
-                    expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'integrations')
-                    expect(page).to_have_url(re.compile(r'#configuration/integrations$'))
+                    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+                    expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
                     expect(page.locator('#main .config-pane[data-kind=department]')).to_have_count(0)
                 if key in ROLE_TABS.get(role, {}):
                     # A tab may carry a count beside its name (Access & approvals: People & roles · N).
@@ -210,10 +211,12 @@ def test_permitted_person_create_persists_and_does_not_grant_authority(browser, 
         form.get_by_label('Job title', exact=True).fill('Coverage verification')
         save_dialog(form)
         saved = h.get('credentialer', '/api/catalogues')
-        person = next(p for p in saved['people'] if p['display_name'] == 'Fictional created coverage person')
+        managed = h.get(role, '/api/catalogues?people_scope=department')
+        person = next(p for p in managed['people'] if p['display_name'] == 'Fictional created coverage person')
         assert person['title'] == 'Coverage verification'
+        assert not any(p['id'] == person['id'] for p in saved['people'])
         assert saved['eligibilities'] == before['eligibilities'] and saved['grants'] == before['grants']
-        assert not any(r['person_id'] == person['id'] for r in saved['memberships'])
+        assert not any(r['person_id'] == person['id'] for r in managed['memberships'])
         reload_view(page, 'people')
         # A created person opens in the detail dock too; the list row is the persisted record.
         expect(page.get_by_label('people table').get_by_text(person['display_name'], exact=True)).to_be_visible()
@@ -223,6 +226,7 @@ def test_permitted_person_create_persists_and_does_not_grant_authority(browser, 
 
 def test_credentialer_authorises_one_service_and_reload_keeps_exact_dates(browser, live_server, h):
     person = h.configure('people', {'display_name': 'Fictional eligibility coverage person'})['record']
+    add_current_rank(h, person['id'])
     service = h.get('credentialer', '/api/catalogues')['services'][0]
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
@@ -251,6 +255,7 @@ def test_an_undo_that_keeps_a_record_changed_since_says_so_not_undone(browser, l
     """Review maintenance (credential Undo): a skill's Undo comes back "0 removed; 1 changed since and kept" when the grant
     changed after it was made. The message says so as a problem, never "the previous values are back"."""
     person = h.configure('people', {'display_name': 'Fictional undo kept person'})['record']  # holds no skill yet
+    add_current_rank(h, person['id'])
     skill = h.get('credentialer', '/api/catalogues')['capabilities'][0]
     before = {g['id'] for g in h.get('credentialer', '/api/catalogues')['grants']}
     context, page = sign_in(browser, live_server, 'credentialer')
@@ -306,7 +311,7 @@ def test_programme_lead_creates_programme_without_person_or_clinical_authority(b
 
 def test_approver_decides_request_without_automatic_cover_or_publication(browser, live_server, h):
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Fictional role-coverage meeting'})['record']
     context, page = sign_in(browser, live_server, 'approver')
     try:

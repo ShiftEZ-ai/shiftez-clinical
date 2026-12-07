@@ -1,6 +1,7 @@
 """Exact-impact oracles and deterministic work guards for catalogue previews."""
+from collections import Counter
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 
@@ -195,7 +196,12 @@ def test_phase_batched_inputs_match_fresh_snapshots_and_reduce_catalogue_queries
 
     def compare(prepared):
         result = real_evaluate(prepared)
-        assert result == explained_oracle(prepared)
+        original = explained_oracle(prepared)
+        if operation == 'archive':
+            assert result['published_impact']['count'] == int(published)
+            assert result['draft_impact']['count'] == 0
+            original.update({key: result[key] for key in ('published_impact', 'draft_impact')})
+        assert result == original
         return result
 
     monkeypatch.setattr(preview_service, 'snapshot_inputs', inputs)
@@ -262,7 +268,7 @@ def test_hours_reuse_keeps_counted_and_focal_intervals_distinct():
 def test_create_impact_reuses_workload_calculations_at_department_scale(scale_harness, monkeypatch, backend):
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
     h = scale_harness(backend)
-    read_department(h)
+    read_department(h, quota=True)
     h.client('admin')
     evaluate_preview = preview_service.evaluate_preview
     workload_actual = validation.workload_actual
@@ -308,7 +314,7 @@ def test_create_impact_reuses_workload_calculations_at_department_scale(scale_ha
 def spread_department(h):
     """The standard department with its duty rows spread across forty forward rotas."""
     engine = h.app.state.engine
-    source = read_department(h)
+    source = read_department(h, quota=True)
     with transaction(engine, write=True) as db:
         first = db.get(m.Workspace, source['id'])
         workspaces = [m.Workspace(department_id=first.department_id, name=f'Impact rota {i:02}',
@@ -323,7 +329,7 @@ def spread_department(h):
         people = db.scalar(select(func.count()).select_from(m.Membership)
                            .where(m.Membership.department_id == first.department_id))
         rules = db.scalar(select(func.count()).select_from(m.Policy).where(m.Policy.department_id == first.department_id))
-        assert (people, len(shifts), rules, len(workspaces)) == (163, 768, 1004, 40)
+        assert (people, len(shifts), rules, len(workspaces)) == (163, 768, 1005, 40)
         return first.id
 
 
@@ -355,6 +361,7 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
 
     freeze_clock(monkeypatch, datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
     h = scale_harness(backend)
+    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
     first = spread_department(h)
     engine = h.app.state.engine
     identity = h.seed['identities']['admin']
@@ -362,7 +369,6 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
                   frozenset({'admin', 'coordinator'}), None, 'synthetic')
     programme = h.configure('programmes', {'name': 'Scale programme', 'starts_on': '2020-01-01'})['record']
     other = h.configure('programmes', {'name': 'Other programme', 'starts_on': '2020-01-01'})['record']
-    tag = h.configure('tags', {'name': 'Scale audience', 'labels': ['people']})['record']
     old_person, new_person = h.seed['people'][:2]
     membership = h.configure('programme_memberships', {'programme_id': other['id'], 'person_id': old_person,
         'starts_on': '2027-01-01', 'ends_on': '2027-03-01'})['record']
@@ -440,3 +446,40 @@ def test_trial_source_snapshot_bytes_at_department_scale(scale_harness, monkeypa
             assert old_person in expected[first, True][1]
         # A superseded publication must not masquerade as an unissued settled rota and close these wish days.
         assert expected[first, True][2] > 0
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_credential_withdrawal_reads_assignments_in_batches_at_department_scale(scale_harness, monkeypatch, backend):
+    from .test_backend_scale import scale_department
+    from .test_catalogue_preview import lifecycle_preview_command
+
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, 12, tzinfo=timezone.utc))
+    h = scale_harness(backend)
+    workspace, data, additions, _ = scale_department(h, assigned=True)
+    # Snapshot order can put a four-duty weekly assignee first.
+    assignments_per_person = Counter(row['participant']['person_id'] for row in additions)
+    person_id, _ = assignments_per_person.most_common(1)[0]
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        credential = db.scalars(select(m.Eligibility).where(m.Eligibility.person_id == person_id,
+            m.Eligibility.service_id == h.seed['services'][0])).first()
+        credential.starts_on = date(2026, 10, 4)
+        target = {'id': credential.id, 'revision': credential.revision}
+        expected = set(db.scalars(select(m.Assignment.shift_id).join(m.Shift)
+            .where(m.Shift.workspace_id == workspace['id'], m.Assignment.person_id == person_id)))
+    assert len(data['people']) == 163 and len(data['focus_ids']) == 768 and len(expected) > 20
+    h.client('credentialer')
+    reads = []
+
+    def count_sql(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT') and 'FROM shifts JOIN assignments' in statement:
+            reads.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', count_sql)
+    try:
+        result = preview(h, lifecycle_preview_command('eligibility.withdraw', target), role='credentialer')
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_sql)
+    assert result['draft_impact']['count'] == len(expected)
+    assert {row['shift_id'] for row in result['draft_impact']['sessions']} == expected
+    assert 0 < len(reads) <= 5

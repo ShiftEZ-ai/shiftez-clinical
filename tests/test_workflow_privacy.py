@@ -33,9 +33,13 @@ class WorkflowPrivacyTests(unittest.TestCase):
         guard=yaml.load((root/'working-policy.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(guard['on']),{'pull_request','merge_group'})
         self.assertEqual(guard['permissions'],{'contents':'read'})
-        checkout=next(step['with'] for step in guard['jobs']['policy']['steps'] if step.get('uses','').startswith('actions/checkout@'))
-        self.assertEqual(checkout['ref'],'refs/heads/${{ github.event.repository.default_branch }}')
-        self.assertEqual(checkout['persist-credentials'],'false')
+        steps = guard['jobs']['policy']['steps']
+        bootstrap = next(index for index, step in enumerate(steps) if step.get('id') == 'bootstrap')
+        checkout, = [step for step in steps[:bootstrap] if step.get('uses', '').startswith('actions/checkout@')
+                     and not step['with'].get('path')]
+        self.assertNotIn('if', checkout)
+        self.assertEqual(checkout['with']['ref'],'refs/heads/${{ github.event.repository.default_branch }}')
+        self.assertEqual(checkout['with']['persist-credentials'],'false')
 
     def test_all_workflows_match_privacy_policy(self):
         root = HELPERS if (HELPERS / "ci.yml").is_file() else HELPERS.parent / "workflows"
@@ -172,7 +176,8 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(ci["on"]["merge_group"], {"types": ["checks_requested"]})
         self.assertNotIn("paths", ci["on"]["pull_request"])
         self.assertNotIn("paths-ignore", ci["on"]["pull_request"])
-        self.assertIn("needs.checks.outputs.browser_count != '0'", ci["jobs"]["browser"]["if"])
+        for suite in ("unit", "browser"):
+            self.assertIn(f"needs.checks.outputs.{suite}_count != '0'", ci["jobs"][suite]["if"])
         self.assertNotIn("browser_count", ci["jobs"]["unit"]["if"])
         for job in ("unit", "browser"):
             self.assertEqual(ci["jobs"][job]["uses"], "./.github/workflows/ci-tests.yml")
@@ -261,7 +266,7 @@ class DefaultBranchTests(unittest.TestCase):
         self.assertEqual(handoff["if"], (
             "github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && contains(github.ref_name, '-rc.')"
         ))
-        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read"})
+        self.assertEqual(handoff["permissions"], {"contents": "write", "actions": "read", "security-events": "read"})
         self.assertEqual(handoff["steps"][0], workflow_privacy.HOSTED_STEP)
         self.assertEqual(handoff["steps"][1]["env"], {
             "GH_TOKEN": "${{ github.token }}",
@@ -306,11 +311,14 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
         "DEFAULT_BRANCH": "main", "DIGEST": digest, "IMAGE_REPOSITORY": image, "RUNNER_TEMP": str(tmp_path),
     }
-    ci = {"id": 51, "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
+    ci = {"id": 51, "event": "push", "run_attempt": 3, "head_sha": commit, "head_branch": "release/v1.2.3",
           "head_repository": {"full_name": repository}, "created_at": "2026-01-01T00:00:00Z",
           "status": "completed", "conclusion": "success"}
     gate = {"id": 61, "name": "ci-gate", "run_id": 51, "run_attempt": 3, "head_sha": commit,
-            "status": "completed", "conclusion": "success"}
+            "status": "completed", "conclusion": "success", "steps": [
+                {"name": "Verify reused merge-group reports", "conclusion": "skipped"},
+                {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "success"},
+            ]}
 
     def run_handoff(*, current_gate=gate, previous=None, prior_status="success", draft=False,
                     ci_runs=(ci,), build_attempt="2", tag_name=tag, view_error="release not found"):
@@ -326,13 +334,20 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
             if tool == "api":
                 prefix = f"repos/{repository}/"
                 assert endpoint.startswith(prefix)
+                analysis = {"tool": {"name": "CodeQL"}, "commit_sha": commit, "category": "python", "error": ""}
                 return json.dumps({
                     f"git/ref/tags/{tag_name}": {"object": {"type": "tag", "sha": annotated}},
                     f"git/tags/{annotated}": {"object": {"type": "commit", "sha": commit}},
-                    f"actions/workflows/ci.yml/runs?event=push&head_sha={commit}&per_page=100": [
+                    f"actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100": [
                         {"workflow_runs": ci_runs}],
                     "actions/runs/51/attempts/3/jobs?per_page=100": [{"jobs": [current_gate]}],
                     "actions/runs/21/attempts/1": {"status": "completed", "conclusion": prior_status},
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100&page=1": [
+                        analysis, {**analysis, "commit_sha": annotated},
+                    ],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Frelease%2Fv1.2.3&per_page=100": [[]],
+                    "code-scanning/analyses?tool_name=CodeQL&ref=refs%2Fheads%2Fmain&per_page=100&page=1": [analysis],
+                    "code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100": [[]],
                 }[endpoint.removeprefix(prefix)])
             if endpoint == "download":
                 assert previous is not None
@@ -361,7 +376,8 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     assert "ci-gate did not complete successfully" in result
     assert writes == [] and views == 0 and not asset.exists()
 
-    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}}):
+    for excluded in ({"head_branch": "feature"}, {"head_repository": {"full_name": "fork/repo"}},
+                     {"event": "pull_request"}):
         assert run_handoff(ci_runs=({**ci, **excluded},)) == (
             "No protected branch CI run for the peeled tag commit", [], 0,
         )
@@ -369,6 +385,16 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
     for status, conclusion in (("completed", "failure"), ("in_progress", None)):
         newer = {**ci, "id": 52, "created_at": "2026-01-01T00:01:00Z", "status": status, "conclusion": conclusion}
         assert run_handoff(ci_runs=(ci, newer)) == ("CI run 52 did not complete successfully", [], 0)
+
+    main_push = {**ci, "head_branch": "main"}
+    reused = {**gate, "steps": [
+        {"name": "Verify reused merge-group reports", "conclusion": "success"},
+        {"name": "Trusted source/node/canary/allowance verdict", "conclusion": "skipped"},
+    ]}
+    for incomplete_gate in (reused, {**gate, "steps": []}):
+        result, writes, views = run_handoff(ci_runs=(main_push,), current_gate=incomplete_gate)
+        assert "full-suite CI run at the exact tag commit" in result
+        assert writes == [] and views == 0 and not asset.exists()
 
     assert run_handoff(build_attempt="1") == (
         "The image was attested in an earlier attempt. Rerun all jobs.", [], 0,
@@ -386,6 +412,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "upload", tag, str(asset)),
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ]
+    assert run_handoff(ci_runs=({**main_push, "event": "workflow_dispatch"},), draft=True)[0] == 0
     record = json.loads(asset.read_text())
     assert record["created_at"].endswith("+00:00")
     assert {key: value for key, value in record.items() if key != "created_at"} == {
@@ -393,7 +420,10 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         "source_repository": repository, "workflow_path": ".github/workflows/image.yml",
         "workflow_ref": f"{signer}@{ref}", "run_id": 21, "run_attempt": 2,
         "attestation": {"signer_workflow": signer, "signer_ref": ref},
-        "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3},
+        "gate": {
+            "job_id": 61, "run_id": 51, "run_attempt": 3,
+            "code_scanning": {"ref": "refs/heads/main", "analyses": 1, "open_high_or_critical": 0},
+        },
     }
 
     assert run_handoff(draft=True) == (0, [
@@ -401,7 +431,7 @@ def test_staging_handoff_binds_gate_attempt_and_preserves_immutable_asset(tmp_pa
         ("release", "edit", tag, "--draft=false", "--prerelease"),
     ], 1)
 
-    previous = {**record, "run_attempt": 1}
+    previous = {**record, "run_attempt": 1, "gate": {"job_id": 61, "run_id": 51, "run_attempt": 3}}
     assert run_handoff(previous=previous) == (0, [], 1)
     assert run_handoff(previous=previous, draft=True) == (0, [
         ("release", "upload", tag, str(asset), "--clobber"),

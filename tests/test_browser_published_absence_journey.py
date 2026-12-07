@@ -10,9 +10,9 @@ from playwright.sync_api import expect
 
 from .browser_acceptance_support import shot
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded  # noqa: F401
-from .test_browser import fix_pill
+from .test_browser import draft_chip, fix_pill
 from .test_browser_fairness_dashboard import october, section
-from .test_published_operational import absence, attention, frozen
+from .test_published_operational import absence, attention, frozen, two_person_duty_amendment
 
 pytestmark = pytest.mark.browser
 
@@ -46,7 +46,7 @@ def published_absence_case(h, request):
     kind = getattr(request, 'param', 'leave')
     assert kind in ('leave', 'pattern')
     own, other = h.seed['people'][:2]
-    start, end = '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'
+    start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     created = h.shift(h.workspace('Fictional issued absence journey'), start, end, people=[own])
     own_shift = created['shift_id']
     created = h.shift(created['workspace'], start, end, people=[other], location=1)
@@ -56,7 +56,7 @@ def published_absence_case(h, request):
     assert attention(h) == []
     absence(h, kind)
     h.command('coordinator', 'availability.record', {'person_id': other, 'kind': 'actual_absence',
-        'start': '2026-10-06T09:00:00+03:00', 'end': '2026-10-06T10:00:00+03:00',
+        'start': '2026-10-06T09:00:00+02:00', 'end': '2026-10-06T10:00:00+02:00',
         'private_reason': 'PRIVATE_OTHER_ISSUED_ABSENCE'})
     team, = attention(h)
     # Cover is the coordinator's work (maintenance, SW3-C-01): staff Home has no row; they read their own warning on Schedule.
@@ -220,5 +220,175 @@ def test_staff_own_published_warning_is_private_readonly_on_phone(
             assert case['other_person_id'] not in body
         shot(page, f'published-own-schedule-warning-390-{scheme}', full_page=False)
         assert frozen(h, case['publication_id']) == case['issued']
+    finally:
+        context.close()
+
+
+def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(browser, live_server, h):
+    _, amendment = two_person_duty_amendment(h)
+    [duty] = h.detail(amendment)['shifts']
+    person = h.seed['people'][0]
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
+        expect_loaded(page, 'schedule')
+        expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_visible()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
+        card = page.get_by_role('tooltip')
+        expect(card).to_contain_text('1 broken rule')
+        expect(card).not_to_contain_text('Rules: all pass')
+    finally:
+        context.close()
+
+
+def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, live_server, h):
+    _, amendment = two_person_duty_amendment(h)
+    [duty] = h.detail(amendment)['shifts']
+    person = h.seed['people'][0]
+    absence(h, 'leave', start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00')
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={amendment['id']}")
+        expect_loaded(page, 'schedule')
+        page.get_by_role('radiogroup', name='Calendar layout').get_by_role('radio', name='Grid').click()
+        expect(page.get_by_role('columnheader', name=re.compile(r'1 of 2 places filled'))).to_be_in_viewport()
+        page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']").hover()
+        card = page.get_by_role('tooltip').filter(has_text='1 broken rule')
+        expect(card).to_be_in_viewport()
+        expect(card).not_to_contain_text('Rules: all pass')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport,scheme', [
+    pytest.param({'width': 1440, 'height': 900}, 'light', id='desktop-light'),
+    pytest.param({'width': 390, 'height': 844}, 'dark', id='phone-dark'),
+])
+def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass(
+        browser, live_server, h, published_absence_case, viewport, scheme):
+    """Issue 2823: staff coverage withholds planner findings, so opening an affected published duty
+    keeps the leave warning and never claims the duty passes every check."""
+    case = published_absence_case
+    own_name = case['names'][case['person_id']]
+    other_name = case['names'][case['other_person_id']]
+    staff_live = h.get('staff', '/api/publications/' + case['publication_id'] + '/coverage')['evaluation']
+    team_live = h.get('coordinator', '/api/publications/' + case['publication_id'] + '/coverage')['evaluation']
+    assert staff_live['findings'] == []
+    assert any(f['shift_id'] == case['shift_id'] and f['severity'] == 'error' for f in team_live['findings'])
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport, color_scheme=scheme)
+    try:
+        navigate(page, 'schedule/week/2026-10-06')
+        grid = page.locator('#schedule-view[data-live-checked]')
+        expect(grid).to_be_attached()
+        if viewport['width'] >= 1024:
+            duty = grid.locator(f'button.pchip[data-assignment][data-shift="{case["shift_id"]}"]').first
+            expect(duty).to_be_visible()
+            duty.hover()
+            card = page.get_by_role('tooltip')
+            expect(card).to_be_visible()
+            expect(card).to_contain_text(own_name)
+            expect(card).not_to_contain_text('Rules: all pass')
+            expect(card).not_to_contain_text('Rules: not checked yet')
+            duty.click()
+        else:
+            duty = grid.locator(f'button.ag-item[data-session="{case["shift_id"]}"]').first
+            expect(duty).to_be_visible()
+            duty.click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        expect(panel.locator('.clash-note')).to_be_visible()
+        expect(panel.locator('.clash-note')).to_contain_text('Someone on this session is away.')
+        expect(panel.locator('.clash-note')).to_contain_text(own_name)
+        expect(panel).not_to_contain_text('Passes every check')
+        expect(panel).not_to_contain_text('Not checked yet')
+        expect(panel.get_by_role('heading', name='Checks', exact=True)).to_have_count(0)
+        expect(panel).not_to_contain_text(other_name)
+        expect(panel).not_to_contain_text('PRIVATE_OTHER_ISSUED_ABSENCE')
+    finally:
+        context.close()
+    if viewport['width'] >= 1024:
+        # Coordinator checks stay intact on the same affected published duty.
+        context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport, color_scheme=scheme)
+        try:
+            navigate(page, 'schedule/week/2026-10-06?edit=none')
+            grid = page.locator('#schedule-view[data-live-checked]')
+            expect(grid).to_be_attached()
+            grid.locator(f'button.pchip[data-assignment][data-shift="{case["shift_id"]}"]').first.click()
+            panel = page.locator('.dock-panel')
+            expect(panel).to_be_visible()
+            expect(panel.locator('.clash-note')).to_contain_text('Someone on this session is away.')
+            expect(panel.get_by_role('heading', name='Checks', exact=True)).to_be_visible()
+            expect(panel.locator('.iss-row.error').first).to_be_visible()
+            expect(panel).not_to_contain_text('Passes every check')
+        finally:
+            context.close()
+
+
+def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
+    leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
+    pub, amendment = two_person_duty_amendment(h, end=duty_end)
+    [draft_duty] = h.detail(amendment)['shifts']
+    [issued_duty] = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    absence(h, 'leave', start=leave_start, end=duty_end)
+
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900},
+                            color_scheme='light')
+    try:
+        person = h.seed['people'][0]
+        for edit, duty in ((amendment['id'], draft_duty), ('none', issued_duty)):
+            navigate(page, f'schedule/week/2026-10-04?edit={edit}')
+            chip = page.locator(f"{draft_chip(person)}[data-shift='{duty['id']}']")
+            expect(chip).to_be_visible()
+            expect(chip).to_have_accessible_name(re.compile(r', absent, breaks a rule:'))
+    finally:
+        context.close()
+
+
+def test_home_replace_opens_duty_day_and_assignment_across_month_end_without_amendment(browser, live_server, h):
+    """Issue #2753: Replace from Home on a duty crossing midnight/month-end with leave starting in the next month
+    opens the duty's own local day and preselects that assignment for replacement, with or without an amendment."""
+    from zoneinfo import ZoneInfo
+    from packages.domain.time import aware
+
+    own = h.seed['people'][0]
+    w = h.workspace('October month-end duty', '2026-10-25', '2026-11-08')
+    created = h.shift(w, '2026-10-31T22:00:00+03:00', '2026-11-01T06:00:00+03:00', people=[own])
+    pub = h.publish(created['workspace'])['publication_id']
+    absence(h, 'leave', start='2026-11-01T00:00:00+03:00', end='2026-11-02T00:00:00+03:00')
+
+    team, = attention(h, 'admin')
+    assert team['count'] == 1
+    assert aware(team['sample'][0]['start']).astimezone(ZoneInfo('Asia/Riyadh')).date().isoformat() == '2026-11-01'
+    assert team['action']['date'] == '2026-10-31'
+    assert team['action']['publication_id'] == pub
+    assert team['action']['amendment_workspace_id'] is None
+    assert team['sample'][0]['assignment_id']
+
+    names = {p['id']: p['display_name'] for p in h.get('admin', '/api/catalogues')['people']}
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 1000}, color_scheme='light')
+    try:
+        navigate(page, 'home')
+        row = page.locator('[data-need=published_absence_conflicts]')
+        expect(row).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                                  and (r.request.post_data_json or {}).get('kind') == 'publication.changes.prepare') as prepared:
+            row.get_by_role('button', name='Replace', exact=True).click()
+        assert prepared.value.ok, prepared.value.text()
+        expect_loaded(page, 'schedule')
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        expect(page.get_by_role('grid', name=re.compile(r'Sun 25 Oct to Sat 31 Oct'))).to_be_visible()
+        expect(page.get_by_role('columnheader', name=re.compile(r'^31 Oct 2026'))).to_be_visible()
+        expect(page.locator('.dock-panel').get_by_role('heading', name=f"Replace {names[own]}", exact=True)).to_be_visible()
+        expect(page.locator('.dock-panel .wk-cands')).to_contain_text('Can take over')
+        expect(page.locator('.toast').filter(has_text=re.compile(r'not shown|not on this week'))).to_have_count(0)
+
+        # Once the amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        updated, = attention(h, 'admin')
+        amendment = h.get('admin', '/api/workspaces/' + updated['action']['amendment_workspace_id'])['workspace']
+        navigate(page, 'home')
+        row.get_by_role('button', name='Open amendment', exact=True).click()
+        expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
+        assert_amendment_session(page, updated['action'], amendment, h, names)
     finally:
         context.close()

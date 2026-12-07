@@ -18,10 +18,12 @@ from .common import scoped, expected
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_generation_resume, generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
-                                generation_resume_days, generation_admitted)
+                                generation_resume_days, generation_admitted, generation_search_receipt,
+                                requeue_conflicted_generation)
 from packages.domain.generation import assignment_fixed, can_promote_usual_assignee, keep_assignment
+from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
-from apps.api.workspace_baselines import baseline_reference, generation_manifest
+from apps.api.workspace_baselines import baseline_reference, generation_manifest, retain_terminal_generation_manifest
 from .generation_scope import require_generation_sessions_in_scope
 
 
@@ -187,30 +189,35 @@ def _job_request(db, actor, command):
     return value, workspace
 
 
+def resolve_generation_options(defaults, requested_options):
+    override = requested_options.model_dump(exclude_unset=True) if requested_options else {}
+    requested = override.get('scoring') or {}
+    governed = defaults.scoring.model_dump()
+    # Older full payloads remain valid when they agree with current department policy.
+    changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
+                      'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
+                      if key in requested and requested[key] != governed[key]]
+    changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
+                       if amount != governed['weights'][key]]
+    if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
+        changed_fields.append('max_search_minutes')
+    require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
+            'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
+            [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
+             for field in changed_fields])
+    # Resolve run preferences before loading their canonical wish weights and fairness history.
+    options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
+    preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
+    if preset_weights is not None:
+        options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+    return options
+
+
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
-        override = value.generation_options.model_dump(exclude_unset=True) if value.generation_options else {}
-        requested = override.get('scoring') or {}
-        governed = defaults.scoring.model_dump()
-        # Older full payloads remain valid when they agree with current department policy.
-        changed_fields = [f'scoring.{key}' for key in ('wish_budget_points', 'wish_period',
-                          'wish_priority_decay', 'wish_granted_credit', 'wish_history_periods')
-                          if key in requested and requested[key] != governed[key]]
-        changed_fields += [f'scoring.weights.{key}' for key, amount in (requested.get('weights') or {}).items()
-                           if amount != governed['weights'][key]]
-        if 'max_search_minutes' in override and override['max_search_minutes'] != defaults.max_search_minutes:
-            changed_fields.append('max_search_minutes')
-        require(not changed_fields, 'DEPARTMENT_OPTIONS_ONLY',
-                'Change department limits, score weights, preference points and renewal in Configuration, not a single run', 422,
-                [{'field': 'generation_options.' + field, 'message': 'Use department Auto-schedule & scoring settings'}
-                 for field in changed_fields])
-        # Resolve run preferences before loading their canonical wish weights and fairness history.
-        options = s.GenerationOptions.model_validate(merged(defaults.model_dump(), override))
-        preset_weights = s.GENERATION_WEIGHT_PRESETS[options.weight_preset]['weights']
-        if preset_weights is not None:
-            options.scoring.weights = s.ScoreWeights.model_validate(preset_weights)
+        options = resolve_generation_options(defaults, value.generation_options)
         require(not value.automatic, 'INVALID_OPTIONS', 'Only rota checks may run automatically')
         identity = None
         if value.generation_scope is not None:
@@ -285,6 +292,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     from .policies import check_policy
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
+    safety_ids = set()
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -295,6 +303,8 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         candidate = {**record(policy), 'definition': definition, 'status': 'active'}
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields})
         overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(policy.id)
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -305,9 +315,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         require(fact.status in {'proposed', 'active'}, 'WORKFLOW_STATE', 'Check a proposed or active scheduling fact')
         require(fact.migration_proposal_id is None, 'CONVERSION_CHILD', 'Check converted facts through the department conversion', 409)
         candidate = {**record(fact), 'status': 'active'}
-        checked = check_policy(db, actor, fact_policy(candidate)['definition'], preview=False)
+        definition = fact_policy(candidate)['definition']
+        checked = check_policy(db, actor, definition, preview=False)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
+        if s.safety_rule(definition):
+            safety_ids.add(fact.id)
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -317,6 +330,12 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
+    if safety_ids:
+        from apps.api.workspace_baselines import safety_selector_currency
+        selector_currency = safety_selector_currency(db, actor)
+        for binding in bindings:
+            if binding['policy_id'] in safety_ids:
+                binding['safety_selector_currency'] = selector_currency
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
@@ -591,6 +610,9 @@ def continue_generation(db, actor, command, settings):
     require_latest_run(db, previous)
     from .planning_groups import guard_generation, guard_job_control
     guard_job_control(db, actor, previous)
+    from .generation_sequence import BINDING
+    require(not previous.input_snapshot.get(BINDING), 'SEQUENCE_ONLY',
+            'A linked scheduling step cannot be continued on its own', 409)
     checkpoint_candidate = has_generation_checkpoint(previous)
     resumable_result = (previous.result or {}).get('status') in RESUMABLE_GENERATION_RESULTS
     require(previous.kind == 'generation' and previous.status in {'succeeded', 'failed', 'cancelled'}
@@ -615,9 +637,10 @@ def continue_generation(db, actor, command, settings):
             'STALE_SCHEDULER', 'The scheduler changed; start a fresh run', 409)
     baseline_defaults, _ = baseline_generation_context(db, workspace)
     options = s.GenerationOptions.model_validate(snapshot.get('generation_options') or {})
-    from packages.domain.solver_resume import resume_key
+    from packages.domain.solver_resume import checkpoint_strict_conflict, resume_key
     current_snapshot = {**snapshot, 'generation_defaults': baseline_defaults.model_dump(mode='json')}
-    require(resume_key(snapshot, options, False, False) == resume_key(current_snapshot, options, False, False),
+    key = resume_key(snapshot, options, False, False)
+    require(key == resume_key(current_snapshot, options, False, False),
             'STALE_INPUTS', 'The draft scheduling inputs changed; start a fresh run', 409)
     minutes = value.minutes if value.minutes is not None else options.search_minutes
     require(minutes <= baseline_defaults.max_search_minutes, 'SEARCH_MINUTES_LIMIT',
@@ -626,7 +649,9 @@ def continue_generation(db, actor, command, settings):
         'max_search_minutes': baseline_defaults.max_search_minutes}
     if value.minutes is not None:
         snapshot['generation_options']['search_minutes'] = value.minutes
-    if (previous.result or {}).get('status') == 'requirements_conflict' and has_generation_checkpoint(previous):
+    conflict_with_checkpoint = (previous.result or {}).get('status') == 'requirements_conflict' and checkpoint_candidate
+    requeued = conflict_with_checkpoint and previous.status == 'succeeded' and options.on_conflict == 'report'
+    if conflict_with_checkpoint:
         # This is the explicit "Continue anyway" transition: retain the
         # prepared model and tell the worker to enter least-breaks mode.
         snapshot['diagnostic_proposal'] = True
@@ -635,11 +660,13 @@ def continue_generation(db, actor, command, settings):
     snapshot['generation_defaults'] = baseline_defaults.model_dump(mode='json')
     if value.minutes is not None:
         snapshot['generation_options_overridden'] = True
-    previous_continuation = (snapshot.get('continuation') or {}).get('total_search_seconds', 0)
-    if not isinstance(previous_continuation, (int, float)) or previous_continuation < 0:
-        previous_continuation = 0
-    previous_spent = max(previous_continuation, (previous.search_control or {}).get('spent_seconds', 0) or 0)
-    snapshot['continuation'] = {'from_job_id': previous.id,
+    previous_spent, previous_continuation = generation_search_receipt(
+        snapshot, previous.result, (previous.search_control or {}).get('spent_seconds'))
+    if previous_continuation is not None:
+        previous_spent = previous_continuation['total_search_seconds']
+    predecessor = previous_continuation['from_job_id'] if requeued and previous_continuation else previous.id
+    snapshot.pop('generation_manifest', None)
+    snapshot['continuation'] = {'from_job_id': predecessor,
                                 'previous_search_seconds': previous_spent,
                                 'search_seconds': 0,
                                 'total_search_seconds': previous_spent}
@@ -654,17 +681,32 @@ def continue_generation(db, actor, command, settings):
     if scope.get('_generation_authority_pending'):
         snapshot['_generation_authority_pending'] = True
     expired = resume_expired(previous, settings.generation_resume_days)
-    job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
-        kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
-        resume_state=None if expired else previous.resume_state,
-        resume_checkpoint=None if expired else previous.resume_checkpoint,
-        search_control={'minutes': minutes, 'stop': False, 'spent_seconds': 0},
-        created_at=generation_created_at(db, workspace.id), supersedes=[])
-    if not snapshot.get('_generation_authority_pending'):
-        clear_generation_resume(db, workspace_id=workspace.id)
-    db.add(job)
+    prepared = None if expired else previous.resume_state
+    checkpoint = None if expired else previous.resume_checkpoint
+    if checkpoint is not None:
+        # The checkpoint can guide the next run; elapsed search time belongs to the preceding run.
+        checkpoint = {name: item for name, item in checkpoint.items() if name != 'search_elapsed_seconds'}
+    if checkpoint and 'strict_conflict' in checkpoint and (
+            (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
+        checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
+    search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
+    if requeued:
+        job = previous
+        requeue_conflicted_generation(job, snapshot, search_control, prepared=prepared, checkpoint=checkpoint)
+    else:
+        job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
+            kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
+            resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,
+            created_at=generation_created_at(db, workspace.id), supersedes=[])
+        if not snapshot.get('_generation_authority_pending'):
+            clear_generation_resume(db, workspace_id=workspace.id)
+        db.add(job)
     db.flush()
-    if not snapshot.get('_generation_authority_pending'):
+    if snapshot.get('baseline'):
+        from apps.api.workspace_baselines import verify_generation_snapshot
+        baseline = verify_generation_snapshot(db, workspace, snapshot)
+        job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}
+    if not requeued and not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)
     return {'job': job_record(job), 'preparation_expired': expired}
 
@@ -673,6 +715,8 @@ def cancel_job(db, actor, command):
     require_role(actor, *s.PERMISSIONS["job.cancel"])
     value = s.JobCancelInput.model_validate(command.payload)
     job = scoped(db, m.Job, command.target_id, actor)
+    from .generation_sequence import KIND as SEQUENCE_KIND
+    require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
     if value.only_if_queued:
@@ -694,11 +738,14 @@ def cancel_job(db, actor, command):
         job.status, job.completed_at = "cancelled", m.now()
         job.progress = job_progress_record(job.progress)
     if job.kind == 'generation':
+        if unvalidated_checkpoint(job.result):
+            job.result = None
         if not generation_resume_available(db, job, days=generation_resume_days(db),
                                            error=None,
                                            expired=expired_before_cancel,
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
+        retain_terminal_generation_manifest(job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")
@@ -722,6 +769,10 @@ def apply_generation(db, actor, command):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == "generation" and job.status == "succeeded",
             "JOB_STATE", "Select a completed generation job for this workspace", 409)
+    from .generation_sequence import BINDING
+    require(job.input_snapshot.get(BINDING) == db.info.get(BINDING),
+            'SEQUENCE_ONLY', 'This proposal can only be applied by its scheduling sequence', 409)
+    require(not unvalidated_checkpoint(job.result), 'NO_CANDIDATE', 'This job did not produce an applicable proposal')
     require(plan['actor_id'] == actor.identity_id and plan['department_id'] == actor.department_id
             and plan['workspace_id'] == workspace.id, 'RECONCILIATION_CONTEXT', 'Reconcile in the current department', 409)
     receipt = plan['receipt']
@@ -740,7 +791,8 @@ def apply_generation(db, actor, command):
     unchanged = (workspace.content_revision == receipt['content_revision'] and current == receipt['current_fingerprint']
                  and currency_match(plan['currency_hint'], currency_hint(db, workspace))
                  and proposal_guard_matches(job.result or {}, version, plan['result_guard']))
-    if not unchanged or not (receipt['addition_indexes'] or receipt['removal_indexes']):
+    if not unchanged or receipt['status'] == 'allocation_quality_held' or not (
+            receipt['addition_indexes'] or receipt['removal_indexes']):
         if not unchanged:
             from apps.api.input_changes import changed_facts
             facts = changed_facts(db, job.input_snapshot, current_data, actor.department_id,
@@ -749,6 +801,7 @@ def apply_generation(db, actor, command):
                        'current_fingerprint': current, 'validation_current': False,
                        'addition_indexes': [], 'removal_indexes': [],
                        'changed_facts': facts, 'changed_fact_count': len(facts)}
+            receipt.pop('allocation_quality', None)
             receipt['id'] = snapshot_hash({k: v for k, v in receipt.items() if k != 'id'})
         retain_job_reconciliation(job, receipt, result=job_result_with_reconciliation(job, job.result))
         job.revision += 1
@@ -774,9 +827,11 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
-    from packages.domain.recurrence import inactive, series_candidate_allowed
+    from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
+    existing_people = {sid: {p['person_id'] for p in original_shifts[sid]['participants']}
+                       for sid in shift_ids if sid in original_shifts}
     shifts = {row.id: row for chunk in chunks(sorted(shift_ids)) for row in db.scalars(
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
@@ -805,7 +860,8 @@ def apply_generation(db, actor, command):
                 'This proposal has no complete frozen inputs; run auto-schedule again', 409)
         p = addition["participant"]
         require(not inactive(proposed_shifts[shift.id])
-                and series_candidate_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id']),
+                and series_placement_allowed(job.input_snapshot, original_shifts[shift.id], p['person_id'],
+                                             existing_people=existing_people[shift.id]),
                 'STALE_INPUTS', 'This recurring session does not permit the proposed replacement', 409)
         if p.get('id') in promoted:
             continue
@@ -843,6 +899,7 @@ def apply_generation(db, actor, command):
 def application_toolchain_error(job, *, snapshot=None, result=None):
     """Return the scheduler-staleness message, or ``None`` when application is safe to attempt."""
     from packages.domain.generation import ALGORITHM_VERSION
+    from packages.domain.generation_outcome import coupled_witness
     from packages.domain.solver_rules import COMPILER_VERSION
     from packages.domain.input_manifest import digest, toolchain
     provided_snapshot = snapshot is not None
@@ -871,6 +928,8 @@ def application_toolchain_error(job, *, snapshot=None, result=None):
         if not (result.get('planning_population') == snapshot.get('planning_population')
                 and result.get('planning_group_version_id') == snapshot.get('planning_group_version_id')):
             return 'This worker does not support group scheduling; request a fresh run'
+        if snapshot.get('lookahead') == 'coupled' and not coupled_witness(result, snapshot['fingerprint']):
+            return 'The joint scheduling witness is unavailable; request a fresh run'
     if snapshot.get('generation_scope') is not None:
         identity = catalogue_proof_identity()
         if not (identity is not None and identity['source_digest'] == snapshot.get('generation_scope_source')

@@ -1,4 +1,4 @@
-import {el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
+import {probeValidity,el,field,select,check,button,armed,tabs,icon,plural,sparkline,duration,durationField,type DurationField} from './dom.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -21,6 +21,15 @@ const group=(legend:string,help:string,...children:Node[])=>el('fieldset',{class
 type Weights=Record<string,number>;
 export const PRESETS=Object.entries(GENERATION_WEIGHT_PRESETS).map(([key,p])=>({key,label:p.label,weights:p.weights as Weights|null}));
 export const DEFAULT_PRESET=PRESETS[0].key;
+/** Configuration and draft comparison use the same names for stored choices. */
+export const GENERATION_CHOICES={
+  mode:[{value:'rebalance',label:'Rebalance unlocked assignments'},{value:'fill_gaps',label:'Keep assignments and fill gaps'}],
+  balance_measure:[{value:'reserved_hours',label:'Reserved hours'},{value:'duties',label:'Number of duties'}],
+  allocation_order:[{value:'weighted',label:'Ranked places only'},{value:'tiered',label:'Ranked and unranked places'}],
+  'scoring.wish_period':[{value:'week',label:'Week'},{value:'month',label:'Month'},{value:'quarter',label:'Quarter'}],
+  on_conflict:Object.entries(GENERATION_CONFLICT_CHOICES).map(([value,label])=>({value,label})),
+  weight_preset:PRESETS.map(({key,label})=>({value:key,label})),
+};
 /** A preset this browser remembered that the contracts no longer offer falls back to the department default. */
 export const knownPreset=(key:string)=>PRESETS.some(p=>p.key===key)?key:DEFAULT_PRESET;
 /** The options a run sends: the department's, plus the preset by name (the server resolves its weights). */
@@ -58,7 +67,7 @@ export function stopFields(initial:Partial<StopOptions>,now?:()=>string){
     return hint(field(f.title,'number',initial[k]??'',{required:false,min:f.min,max:f.max,step:f.integer?1:'any'}),f.help);};
   const stall=timeField('stop_without_improvement_seconds',initial.stop_without_improvement_seconds),gap=num('target_gap_percent'),score=num('target_score');
   const clock=now?hint(field(F.stop_by.title,'time',initial.stop_by??''),F.stop_by.help):null;
-  const conflict=hint(select(F.on_conflict.title,Object.entries(GENERATION_CONFLICT_CHOICES).map(([value,label])=>({value,label})),initial.on_conflict||F.on_conflict.default),F.on_conflict.help);
+  const conflict=hint(select(F.on_conflict.title,GENERATION_CHOICES.on_conflict,initial.on_conflict||F.on_conflict.default),F.on_conflict.help);
   conflict.wrap.classList.add('auto-wide');
   const opt=(f:{input:HTMLInputElement})=>f.input.value===''?null:Number(f.input.value);
   const read=():StopOptions=>({stop_without_improvement_seconds:stall.value(),target_gap_percent:opt(gap),target_score:opt(score),
@@ -70,7 +79,7 @@ export function stopFields(initial:Partial<StopOptions>,now?:()=>string){
     if(f)f.input.value=v==null?'':String(v);clock?.input.setCustomValidity('');sync();};
   const inputs=[stall,gap,score,...(clock?[clock]:[]),conflict];
   clock?.input.addEventListener('input',sync);clock?.input.addEventListener('change',sync);sync();
-  return {stall,gap,score,clock,conflict,inputs,read,set,valid:()=>inputs.every(f=>f.input.checkValidity())};
+  return {stall,gap,score,clock,conflict,inputs,read,set,valid:()=>inputs.every(f=>probeValidity(f.input))};
 }
 /** Whether a run's stop conditions all equal the department's (unset optional ones are equal). */
 export const stopsDefault=(o:Partial<StopOptions>,d:Partial<StopOptions>)=>{const v=(x:Partial<StopOptions>,k:typeof STOP_KEYS[number])=>x[k]??GENERATION_STOP_FIELDS[k].default??null;
@@ -91,8 +100,8 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
     Object.fromEntries(pairs.map(([key,label])=>[key,field(label+suffix,'number',(values as Record<string,number>|undefined)?.[key]??0,{required:true,min,max,step})]));
   // How a run decides: fixed steps first, then everything else weighed together by the score weights (the weights' "?").
   const decides='Must rules and safety are never broken, and required places are filled before anything else. Allocation order is applied before the remaining choices are weighed by the schedule score (0–100). Anything that must be fixed caps the score. Run presets in the planner change the weights for one run.';
-  const balance=select('Balance workload by',[{value:'reserved_hours',label:'Reserved hours'},{value:'duties',label:'Number of duties'}],initial.balance_measure);
-  const fillOrder=hint(select('Fill priorities',[{value:'weighted',label:'Ranked places only'},{value:'tiered',label:'Ranked and unranked places'}],initial.allocation_order||'weighted'),
+  const balance=select('Balance workload by',GENERATION_CHOICES.balance_measure,initial.balance_measure);
+  const fillOrder=hint(select('Fill priorities',GENERATION_CHOICES.allocation_order,initial.allocation_order||'weighted'),
     'Both options follow Allocation order before scoring. The second option also prioritises fill for unranked places before scoring.');
   fillOrder.wrap.classList.add('auto-wide');  // its choices are long (C-09)
   const overtime=hint(field('Avoid overtime weight','number',initial.overtime_penalty,{required:true,min:1,max:MAX_SCORE_INPUT,step:1}),'Higher makes permitted overtime less attractive.');
@@ -109,7 +118,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
   const prefMean=field('Mean preference weight','number',s.preferences_mean_weight??7,{required:true,min:0,max:MAX_SCORE_INPUT,step:1});
   const prefWorst=hint(field('Worst preference weight','number',s.preferences_worst_weight??3,{required:true,min:0,max:MAX_SCORE_INPUT,step:1}),
     'Blends everyone’s average preference result with the least satisfied person’s.');
-  const mode=select('Default for each run',[{value:'rebalance',label:'Rebalance unlocked assignments'},{value:'fill_gaps',label:'Keep assignments and fill gaps'}],initial.mode);
+  const mode=select('Default for each run',GENERATION_CHOICES.mode,initial.mode);
   mode.wrap.classList.add('auto-wide');  // its choices are long: two columns wide where there is room
   const maximum=timeField('max_search_minutes',initial.max_search_minutes);
   const budget=timeField('search_minutes',initial.search_minutes,{max:initial.max_search_minutes});
@@ -123,7 +132,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
     'A larger department may need more; a run stops and says so when a pair limit needs more.');
   const diagnostics=timeField('diagnostic_seconds',initial.diagnostic_seconds);
   const points=hint(field('Wish points per person (0 = wishes off)','number',s.wish_budget_points??10,{required:true,min:0,max:MAX_WISH_POINTS,step:1}),'Everyone gets the same points to spend.');
-  const period=select('Wish points renew each',[{value:'week',label:'Week'},{value:'month',label:'Month'},{value:'quarter',label:'Quarter'}],s.wish_period||'month');
+  const period=select('Wish points renew each',GENERATION_CHOICES['scoring.wish_period'],s.wish_period||'month');
   const cap=hint(field('Catch-up for declined wishes (up to ×)','number',s.wish_debt_cap??3,{required:true,min:1,max:MAX_SCORE_INPUT,step:'any'}),'Declined wishes weigh more next time.');
   // F-C1 (maintenance): how wish priority builds up; words, defaults and bounds are the contract's (WISH_PRIORITY_FIELDS).
   const wishField=(k:keyof typeof WISH_PRIORITY_FIELDS)=>{const f=WISH_PRIORITY_FIELDS[k] as {title:string;help:string;default:number;min:number|null;max:number|null;integer:boolean};
@@ -206,7 +215,7 @@ export function generationOptionsFields(initial:GenerationOptions,onChange:(valu
     // The tabs and Reset share one row (Reset applies to both tabs).
     sections.prepend(el('div',{class:'auto-options-head'},sections.querySelector('[role=tablist]')!,reset||''));return el('div',{class:'auto-options'},sections);};
   // A wrong number on a tab not shown: open its tab so the browser can point at it.
-  const valid=()=>{const bad=numbers.find(f=>!f.input.checkValidity())?.input||preferences.querySelector<HTMLInputElement>('input:invalid');
+  const valid=()=>{const bad=numbers.find(f=>!probeValidity(f.input))?.input||preferences.querySelector<HTMLInputElement>('input:invalid');
     if(bad&&!bad.isConnected)sections?.querySelector<HTMLElement>(`[role=tab][id$="-${preferences.contains(bad)?'preferences':advanced.contains(bad)?'advanced':timing.contains(bad)?'timing':'decides'}-tab"]`)?.click();
     return !bad||bad.reportValidity();};
   return {root,tabbed,read,set,valid,timing};
@@ -279,7 +288,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   const hybrid=group('Big moves','',rows.wrap,swaps.wrap,fills.wrap,cross.wrap,big.wrap,small.wrap);
   const numbers=[rows,flights,rate,speed];
   // The preview plays what is typed while it is valid; the saved settings otherwise.
-  const shown=()=>numbers.every(f=>f.input.checkValidity())?value():initial;
+  const shown=()=>numbers.every(f=>probeValidity(f.input))?value():initial;
   const stage=el('div',{class:'asl-preview-stage'});let replay:(()=>void)|null=null,wait=0;
   const play=()=>{if(replay)replay();else void import('./autoschedule_live.js').then(m=>{replay=m.preview(stage,shown);});};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
@@ -292,7 +301,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
     el('section',{class:'asl-preview','aria-label':'Preview'},el('div',{class:'asl-preview-head'},el('strong',{},'Preview'),button('Play preview',play,'secondary small')),stage));
   // It plays once when first shown (its tab is drawn when opened), then after each change and on Play preview.
   const seen=new IntersectionObserver(e=>{if(e.some(x=>x.isIntersecting)){seen.disconnect();play();}});seen.observe(stage);
-  const valid=()=>{const bad=numbers.find(f=>!f.input.checkValidity());return !bad||bad.input.reportValidity();};
+  const valid=()=>{const bad=numbers.find(f=>!probeValidity(f.input));return !bad||bad.input.reportValidity();};
   return {root,value,valid,play};
 }
 

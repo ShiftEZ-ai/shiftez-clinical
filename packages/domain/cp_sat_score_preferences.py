@@ -15,7 +15,8 @@ from .time import aware
 from .validation import policy_applies
 
 
-def add_score_preferences(model, data, choices, participants, pairings, overtime_choices, by_person, strengths, *, leads=None):
+def add_score_preferences(model, data, choices, participants, pairings, overtime_choices, by_person, strengths, *,
+                          leads=None, lead_objectives=None, place_items=()):
     check = data.get('_check_budget', lambda: None)
     q = ScoreModel(model, (data.get('generation_options') or {}).get('scoring'))
     focus = set(data['focus_ids'])
@@ -30,7 +31,8 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
             if sid in focus:
                 focused[pid].append((shifts[sid], participants[sid, pid], choice))
     own = defaultdict(list)  # person -> (strength, loss ticks, applicable)
-    for item in allocation_score_items(data, choices, participants, pairings, overtime_choices, leads=leads, math=q, strengths=strengths):
+    for item in allocation_score_items(data, choices, participants, pairings, overtime_choices, leads=leads, math=q,
+                                       strengths=strengths, lead_objectives=lead_objectives):
         own[item['person_id']].append((item['weight'], item['loss'], item['active']))
 
     # Wishes count all known work on the wished day, including protected history outside the focus.
@@ -104,7 +106,7 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
         broken = q.any(breached.get((key, pid), []))
         own[pid].append((weight, SCORE_SCALE * broken, q.any([applicable, broken])))
 
-    if not own:
+    if not own and not place_items:
         return 0, 0
     losses, present = [], []
     for pid, items in sorted(own.items()):
@@ -125,7 +127,13 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
         numerator = q.var(sum(weight * loss for weight, (_, loss, _) in zip(weights, items)))
         losses.append(q.divide(numerator, denominator))
         present.append(q.positive(denominator))
+    personal = q.any(present)
     mean = q.divide(sum(losses), sum(present))
-    loss = q.preferences_loss(mean, q.maximum(losses))
+    loss = q.preferences_loss(mean, q.maximum(losses)) if losses else 0
+    if place_items:
+        medium = strengths['medium']
+        total = medium * personal + sum(weight * active for weight, _, active in place_items)
+        loss = q.divide(medium * loss + sum(weight * cost for weight, cost, _ in place_items), total)
+        personal = q.positive(total)
     any_assignment = q.any(choice for (sid, _), choice in choices.items() if sid in focus)
-    return loss, q.minimum([any_assignment, q.any(present)], 1)
+    return loss, q.minimum([any_assignment, personal], 1)

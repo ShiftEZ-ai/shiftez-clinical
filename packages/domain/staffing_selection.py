@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from .conditions import change_points, cover_trigger_ids, scope_matches_throughout
+from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .recurrence import inactive, series_candidate_allowed
 from .time import aware, local_midnight, overlaps
 
@@ -31,6 +31,10 @@ def _opportunities(data, policy, shift, a, b):
     return found
 
 
+def first_tier(groups, matches):
+    return next((index for index, group in enumerate(groups) if matches(group)), -1)
+
+
 def selected_tier(data, policy, shift, a, b):
     """First nonempty configured tier, or -1. Assignments, rest and quotas never change this pool.
 
@@ -41,6 +45,7 @@ def selected_tier(data, policy, shift, a, b):
                              effective_type_definition, is_trainee, participation_for)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     order = rule.get('selection_order') or []
+    scope_data = safety_scope_inputs(data, rule)
     cache = data.get('_staffing_selection_cache')
     zone = data['organisation']['timezone']
     if rule.get('selection_period', 'duty') == 'week':
@@ -56,8 +61,7 @@ def selected_tier(data, policy, shift, a, b):
     opportunities = _opportunities(data, policy, shift, a, b)
     triggers = {} if paired else {peer['id']: cover_trigger_ids(data, rule, peer, data['people'])
                                   for peer, _, _ in opportunities}
-    selected = -1
-    for index, conditions in enumerate(order):
+    def has_candidate(conditions):
         for peer, start, end in opportunities:
             typ = data['types'][peer['assignment_type_id']]
             definition = effective_type_definition(data, peer)
@@ -67,11 +71,11 @@ def selected_tier(data, policy, shift, a, b):
             for pid in data['people']:
                 if pid in triggers.get(peer['id'], ()) or not series_candidate_allowed(data, peer, pid):
                     continue
-                points = change_points(data, pid, start, end)
+                points = change_points(scope_data, pid, start, end)
                 for lo, hi in zip(points, points[1:] + [end]):
                     if (valid_dates(typ, lo, hi, zone)
                             and scope_matches_throughout(data, scope, pid, peer, lo, hi)
-                            and scope_matches_throughout(data, {'conditions': conditions}, pid, peer, lo, hi)
+                            and scope_matches_throughout(scope_data, {'conditions': conditions}, pid, peer, lo, hi)
                             and qualified(data, pid, peer, definition, lo, hi)
                             and (not paired or is_trainee(data, supervision, {
                                 'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi)}, lo, hi))
@@ -79,14 +83,10 @@ def selected_tier(data, policy, shift, a, b):
                             and not any(overlaps(lo, hi, aware(row['start']), aware(row['end']))
                                         for row in person_rows(data, 'availability', pid))
                             and not restriction_blocks(data, pid, peer, lo, hi)):
-                        selected = index
-                        break
-                if selected >= 0:
-                    break
-            if selected >= 0:
-                break
-        if selected >= 0:
-            break
+                        return True
+        return False
+
+    selected = first_tier(order, has_candidate)
     if cache is not None:
         cache[key] = policy, selected
     return selected

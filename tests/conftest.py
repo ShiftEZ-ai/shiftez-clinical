@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from textwrap import indent
 import pytest
 pytest_plugins = ["tests.quarantine"]
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
@@ -16,10 +17,10 @@ os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe);
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).
 from packages.domain.time import pin_clock
-TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T06:00:00+00:00")
+TEST_NOW = os.getenv("ROTA_TEST_NOW", "2026-10-03T07:00:00+00:00")
 pin_clock(TEST_NOW)
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from apps.api.main import create_app
 from apps.api.settings import Settings
 from apps.api.services.planning import MANUAL_PLACEMENT_BLOCKERS
@@ -68,11 +69,24 @@ def public_oidc_dns(monkeypatch):
 @pytest.fixture(scope="session")
 def client_modules(tmp_path_factory):
     """CI shares a source-bound build; consumers only read it in fresh Node processes."""
-    from scripts.compiled_client import prepare, shared_modules
+    from scripts.compiled_client import CLIENT_MODULES_ENV, prepare, shared_modules
     root = Path(__file__).resolve().parents[1]
-    if os.environ.get('FMUC_CLIENT_MODULES'):
+    if os.environ.get(CLIENT_MODULES_ENV):
         return shared_modules(root)
     return prepare(tmp_path_factory.mktemp('compiled-client'), root)
+
+
+TEST_ZONE = "Etc/GMT-2"
+
+
+def seed_demo(db, passwords):
+    # Apply the fixture zone before the demo seed derives calendars from it.
+    def pin_organisation_zone(session, _context, _instances):
+        organisation, = (row for row in session.new if isinstance(row, m.Organisation))
+        organisation.timezone = TEST_ZONE
+
+    event.listen(db, "before_flush", pin_organisation_zone, once=True)
+    return demo_data(db, passwords)
 
 
 @pytest.fixture(scope="session")
@@ -82,7 +96,7 @@ def database_template(tmp_path_factory):
     migrate(url)
     engine = make_engine(url)
     with transaction(engine, write=True) as db:
-        seed = demo_data(db, {role: TEST_PASSWORD for role in ROLES})
+        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLES})
     engine.dispose()
     return path, seed
 
@@ -191,7 +205,7 @@ class Harness:
     def detail(self, workspace):
         return self.get("coordinator", "/api/workspaces/" + (workspace if isinstance(workspace,str) else workspace["id"]))
 
-    def shift(self, w, start="2026-10-04T08:00:00+03:00", end="2026-10-04T12:00:00+03:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
+    def shift(self, w, start="2026-10-04T08:00:00+02:00", end="2026-10-04T12:00:00+02:00", people=None, service=0, location=0, typ=None, attributes=None, status=200, role="coordinator", *, seed_restricted=False):
         """Strict shift.create unless seed_restricted opts into retaining a person a manual reason cannot place:
         restriction, non-admissible unavailability or away rotation.
 
@@ -229,9 +243,10 @@ class Harness:
         preview = self.command(role, "workspace.baseline.refresh.preview", {}, draft["id"], draft["revision"])
         applied = self.command(role, "workspace.baseline.refresh.apply", {
             "expected_baseline_hash": preview["baseline"]["snapshot_hash"],
+            "expected_comparison_hash": preview["comparison_hash"],
             "decisions": {source: "use_department" for source in preview["conflicts"]},
             "reason": "Refresh the draft baseline for reviewed fixture inputs",
-        }, draft["id"], draft["revision"])
+        }, draft["id"], preview["revision"])
         return applied["workspace"]
 
     def publish(self, w):
@@ -337,8 +352,11 @@ def pytest_generate_tests(metafunc):
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
-    """Mark PostgreSQL dependencies before pytest applies either marker spelling."""
+    """Mark browser files and PostgreSQL dependencies before pytest applies marker filters."""
     for item in items:
+        # Hosted CI assigns browser files by this prefix.
+        if item.path.name.startswith('test_browser') and item.get_closest_marker('browser') is None:
+            item.add_marker(pytest.mark.browser)
         callspec = getattr(item, 'callspec', None)
         parameters = getattr(callspec, 'params', {})
         if (any(item.get_closest_marker(name) is not None for name in ('postgres', 'postgresql'))
@@ -383,7 +401,7 @@ def golden_case(tmp_path_factory, database_template):
     specs = {spec['id']: spec for spec in load_pack()}
 
     @cache
-    def run(scenario_id):
+    def run(scenario_id, check=check_scenario):
         spec = specs[scenario_id]
         fixture = sqlite_harness(tmp_path_factory.mktemp('golden-' + spec['id']), database_template)
         harness = next(fixture)
@@ -401,23 +419,18 @@ def golden_case(tmp_path_factory, database_template):
                 **department_settings(harness), 'generation_defaults': compiled['generation_options']},
                 me['department']['id'], me['organisation']['revision'])
             draft = harness.detail(compiled['workspace'])['workspace']
+            if 'captured_opening' in spec['expect']:
+                spec = {**spec, '_before_refresh': harness.snapshot(draft)}
             if spec['inputs'].get('refresh_baseline', True):
                 draft = harness.refresh_draft_baseline(draft)
             data = harness.snapshot(draft)
-            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication'}:
+            if spec['expect'].keys() & {'staleness', 'context_draft', 'publication', 'proposal_review'}:
                 # These assertions also read or edit a related rota through the API.
                 spec = {**spec, '_harness': harness}
-            return check_scenario(data, compiled['ids'], spec)
+            return check(data, compiled['ids'], spec)
         finally:
             next(fixture, None)
     return run
-
-
-@pytest.fixture(scope="session")
-def golden_receipts(golden_case):
-    from scripts.golden_scenarios import load_pack
-
-    return {spec['id']: golden_case(spec['id']) for spec in load_pack()}
 
 
 @pytest.fixture(scope='session')
@@ -473,14 +486,57 @@ def scale_harness(tmp_path_factory, database_template, request):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Keep each phase's report on the test item for failure diagnostics."""
+    """Keep phase reports on the item and retain captured subprocess output in JUnit."""
     report = yield
+    error = call.excinfo.value if report.failed and call.excinfo is not None else None
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)) and (error.stderr or error.stdout):
+        status = (f"Timed out after {error.timeout} seconds" if isinstance(error, subprocess.TimeoutExpired)
+                  else f"Exit code: {error.returncode}")
+        lines = [status]
+        for stream, output in (("stderr", error.stderr), ("stdout", error.stdout)):
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            # CI uses unindented pytest exception lines for failure classification.
+            tail = indent((output or "")[-4000:] or "(empty)", "  ")
+            lines.append(f"{stream} tail:\n{tail}")
+        details = "\n".join(lines)
+        if hasattr(report.longrepr, "addsection"):
+            report.longrepr.addsection("Subprocess output", details)
+        else:
+            report.longrepr = f"{report.longreprtext}\n\nSubprocess output\n{details}"
     setattr(item, "rep_" + report.when, report)
     return report
 
 
 # --disable-dev-shm-usage: container runners give /dev/shm Docker's 64 MiB default, too small for Chromium's shared memory.
 CHROMIUM_ARGS=["--no-sandbox","--disable-dev-shm-usage"]
+BROWSER_CLEANUP_SECONDS = 5
+
+
+def browser_cleanup_call(method, /, *args, **kwargs):
+    """Bound a Playwright command on its own dispatcher, including commands with no API timeout."""
+    import asyncio
+    from playwright._impl._sync_base import SyncBase
+
+    owner = getattr(method, "__self__", None)
+    if not isinstance(owner, SyncBase):
+        return method(*args, **kwargs)
+
+    async def bounded():
+        # shortcut: the public sync API exposes no enclosing deadline; re-check this bridge on a Playwright upgrade.
+        if "full_page" in kwargs:
+            kwargs["fullPage"] = kwargs.pop("full_page")
+        command = getattr(owner._impl_obj, method.__name__)(*args, **kwargs)
+        task = asyncio.create_task(command)
+        done, _ = await asyncio.wait({task}, timeout=BROWSER_CLEANUP_SECONDS)
+        if not done:
+            # The driver's cancellation acknowledgement can hang too. Let context/browser close interrupt it.
+            task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+            task.cancel()
+            raise TimeoutError(f"Browser cleanup timed out in {method.__name__} after {BROWSER_CLEANUP_SECONDS}s")
+        return task.result()
+
+    return owner._sync(bounded())
 
 
 class BrowserSession:
@@ -512,10 +568,28 @@ class BrowserSession:
 
     def close(self):
         browser,playwright,self.browser,self.playwright=self.browser,self.playwright,None,None
-        for stop in (browser and browser.close,playwright and playwright.stop):
-            if stop is None:continue
-            try:stop()
-            except Exception:pass  # already dead; stopping the driver closes its Chromium too
+        if browser is not None:
+            try:
+                browser_cleanup_call(browser.close)
+            except Exception as exc:
+                print(f"Browser close failed, stopping its Playwright driver ({type(exc).__name__})")
+        if playwright is not None:
+            # The driver normally closes Chromium on pipe EOF. Bound its own shutdown too.
+            process = playwright._impl_obj._connection._transport._proc
+            def stop_driver():
+                try:
+                    process.kill()
+                    print("Browser cleanup deadline expired, killed the Playwright driver")
+                except ProcessLookupError:
+                    pass
+            deadline = playwright._loop.call_later(BROWSER_CLEANUP_SECONDS, stop_driver)
+            try:
+                playwright.stop()
+            except Exception as exc:
+                print(f"Playwright driver stop failed ({type(exc).__name__})")
+                stop_driver()
+            finally:
+                deadline.cancel()
 
 
 @pytest.fixture(scope="session")
@@ -592,7 +666,7 @@ def postgres_template(postgres_worker_url):
         migrate(scoped_url)
         engine=make_engine(scoped_url)
         try:
-            with transaction(engine,write=True) as db:seed=demo_data(db,{role:TEST_PASSWORD for role in ROLES})
+            with transaction(engine,write=True) as db:seed=seed_demo(db,{role:TEST_PASSWORD for role in ROLES})
         finally:
             engine.dispose()
         yield scoped_url,seed

@@ -4,12 +4,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding
 from apps.api.main import create_app
 from apps.worker.main import process_one
-from packages.contracts.schemas import GENERATION_WEIGHT_PRESETS
+from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
+from .test_be18_command_latency import worker_up
 from .test_browser_rule_catalogue import shot as _shot
 from .test_browser_rule_checks import adds_label, no_new_label
+from .test_browser_kept_reads import FRAMES
 
 # The Results dialog's Apply for every change: 'Apply the change' or 'Apply all N changes'.
 APPLY_ALL = re.compile(r'^Apply (the change|all \d+ changes)$')
@@ -134,6 +136,89 @@ def test_planner_configures_generates_and_applies_cp_sat(browser, cp_server, h):
     assert h.detail(workspace)['shifts'][0]['participants']
     assert h.get('coordinator', '/api/publications')['publications'] == []
     context.close()
+
+
+def test_all_checks_show_current_findings_when_the_applied_draft_check_finishes(browser, cp_server, h):
+    duty_name = 'Advisory cover check'
+    typ = h.configure('assignment_types', {'name': duty_name, 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'target': len(h.seed['people']) + 1}]}})['record']['id']
+    workspace = h.shift(h.workspace('Apply and check'), typ=typ, people=[])['workspace']
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                    revision=workspace['revision'])['job']
+    h.process_jobs()
+    assert h.get('coordinator', f"/api/jobs/{job['id']}")['job']['result']['additions']
+
+    context, page = sign_in(browser, cp_server, 'coordinator')
+    try:
+        # The status response drives settlement while an earlier detail read is still on its way.
+        page.route(re.compile(r'/api/events(?:\?.*)?$'), lambda route: route.abort())
+        open_rota(page, workspace['id'])
+        open_scheduling(page)
+        page.locator('#auto-panel').get_by_role('button', name='Review latest result', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
+        worker_up(h)
+        status_pattern = re.compile(r'/api/jobs/[^/?]+/status$')
+        with holding(page) as held:
+            held.hold(status_pattern)
+            held.hold('**/api/pulse')  # keep the periodic live refresh from winning the race
+            with page.expect_response(lambda r: r.url.endswith('/api/commands')
+                    and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as applied:
+                dialog.get_by_role('button', name=APPLY_ALL).click()
+            assert applied.value.ok
+            revision = applied.value.json()['workspace']['revision']
+            check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
+                         if j['kind'] == 'validation' and j['status'] == 'queued')
+            status_url = f"{cp_server}/api/jobs/{check['id']}/status"
+            wait_until(page, lambda: any(r.request.url == status_url for r in held[status_pattern]),
+                       'the planner never joined the queued check')
+            navigate(page, f"schedule/issues?draft={workspace['id']}&view=checks")
+            counts = page.locator('.issues-counts')
+            expect(counts).to_contain_text('needs checking')
+            expect(page.get_by_role('button', name='Check rota', exact=True)).to_be_visible()
+            expect(page.locator('.issues-list').get_by_role('checkbox')).to_have_count(0)
+
+            detail_url = f"{cp_server}/api/workspaces/{workspace['id']}?view=schedule"
+            older = []
+
+            def hold_old_detail(route):
+                if older:
+                    route.continue_()
+                else:
+                    older.append((route, route_fetch(route)))
+
+            page.route(lambda url: url == detail_url, hold_old_detail)
+            page.evaluate("window.dispatchEvent(new CustomEvent('rota-recheck'))")
+            wait_held(page, older)
+            old_route, old_reply = older[0]
+            old_check = old_reply.json()
+            assert old_check['workspace']['revision'] == revision
+            assert old_check['workspace']['validation']['scope'] == 'command_changes'
+
+            assert process_one(h.app.state.engine, settings=h.settings)
+            current = h.detail(workspace)
+            validation = current['workspace']['validation']
+            assert current['workspace']['revision'] == revision
+            assert validation['fingerprint'] == current['current_fingerprint']
+            assert any(f['code'] == 'COVERAGE_TARGET' for f in validation['findings'])
+            with page.expect_response(lambda r: r.url == status_url) as status:
+                held.release(status_pattern)
+            delta = status.value.json()['job']['delta']
+            assert (delta['workspace_id'], delta['revision'], delta['stale'], delta['partial']) == (
+                workspace['id'], revision, False, False)
+
+            current_counts = f"{len(validation['findings'])} open · 0 resolved"
+            finding = page.locator('.issues-list tbody tr[data-row^="COVERAGE_TARGET|"]').filter(has_text=duty_name)
+            expect(counts).to_have_text(current_counts)
+            expect(finding.get_by_role('checkbox')).to_be_visible()
+            expect(page.get_by_role('button', name='Check rota', exact=True)).to_have_count(0)
+            with page.expect_response(lambda r: r.url == detail_url) as delayed:
+                old_route.fulfill(response=old_reply)
+            delayed.value.finished()
+            page.evaluate(FRAMES)
+            expect(counts).to_have_text(current_counts)
+            expect(finding.get_by_role('checkbox')).to_be_visible()
+    finally:
+        context.close()
 
 
 @pytest.fixture
@@ -336,7 +421,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible(timeout=15000)
     if not blocks:
         assert result['no_new_problems']
-        workspace = h.shift(workspace, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
         page.get_by_role('button', name='Refresh checks', exact=True).click()
         expect(page.get_by_role('cell', name='Inputs changed — check again', exact=True)).to_be_visible()
         page.get_by_role('button', name='Check rota', exact=True).click()
@@ -479,7 +564,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     day and time, the count says checks (not people), and leave and rotations read as dates, never ids or ISO stamps."""
     alex, jordan, _ = h.seed['people']
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Family event'})
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Family event'})
     programme = h.configure('programmes', {'name': 'FM residency', 'starts_on': '2026-01-01'})['record']
     cohort = h.configure('cohorts', {'name': 'Residents', 'programme_id': programme['id'], 'starts_on': '2026-01-01', 'ends_on': '2027-01-01'})['record']
     away = h.configure('rotation_types', {'name': 'External ICU', 'starts_on': '2026-01-01'}, role='coordinator')['record']
@@ -488,7 +573,7 @@ def test_whole_run_candidates_say_each_session_and_readable_dates(browser, cp_se
     h.configure('rotations', {'person_id': jordan, 'cohort_id': cohort['id'], 'rotation_type_id': away['id'], 'starts_on': '2026-10-04',
                               'ends_on': '2026-10-11', 'department_available': False}, role='coordinator')
     w = h.shift(h.workspace('FM candidates evidence'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     open_rota(page, w['id'])
     open_scheduling(page)
@@ -514,7 +599,7 @@ def test_auto_schedule_shows_staged_progress_then_what_the_proposal_achieves(bro
     from apps.worker.main import claim_job, heartbeat_job, finish_job, prepare_deferred_generation
     from packages.domain.cp_sat import generate
     workspace = h.shift(h.workspace('FM progress journey'), people=[])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     navigate(page, 'planner')
     open_scheduling(page)
@@ -559,14 +644,14 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
     # Advisory cover is separate only when mandatory cover is met; headcount gaps group their derived target.
     advisory_type = h.configure('assignment_types', {'name': 'Desired cover review', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'target': 4}]}})['record']['id']
-    w = h.shift(w, typ=advisory_type, start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=advisory_type, start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport=viewport)
     if viewport['width'] == 390:
         state = context.storage_state()
         context.close()
         context = browser.new_context(storage_state=state, has_touch=True, viewport=viewport,
-                                      locale='en-GB', timezone_id='Asia/Riyadh')
+                                      locale='en-GB', timezone_id='Etc/GMT-2')
         page = context.new_page()
         page.goto(cp_server)
         expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=30000)
@@ -845,8 +930,7 @@ def _joins(page):
 
 
 def _check_after_apply(page, h, workspace_id, joined):
-    """The worker's part after Apply: when a complete check is queued, wait until the page has joined it (so it sees it
-    finish, instead of later queueing a second one nobody runs here), then let the worker take every queued job."""
+    """After Apply or Undo queues a complete check, let the page join it before the worker finishes the queued work."""
     check = next((j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace_id)['jobs']
                   if j['kind'] == 'validation' and j['status'] == 'queued'), None)
     if check:
@@ -929,21 +1013,19 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
     pair = h.configure('assignment_types', {'name': 'FM pair clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
     w = h.shift(h.workspace('FM one-click fixes'), typ=typ, people=[])['workspace']
-    w = h.shift(w, typ=pair, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, typ=pair, start='2026-10-05T13:00:00+03:00', end='2026-10-05T17:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=pair, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, typ=pair, start='2026-10-05T13:00:00+02:00', end='2026-10-05T17:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator')
     try:
         navigate(page, 'planner')
         open_scheduling(page)
         open_rota(page, w['id'])
         review = _review(page, h, w)
-        labels = {'autoschedule_scoped': 'Auto-schedule these', 'clash': 'See the clash', 'open_line': 'Change the rule…',
-                  'review_targets': 'Review targets', 'rebalance': 'Rebalance', 'choose_cover': 'Choose cover',
-                  'adjust_rota': 'Allow for this rota…', 'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it'}
         must = [c for c in _job(h, w)['result']['fix_list_after']['causes'] if c['level'] == 'must']
         assert must
         _expect_still(review, must)  # D76: the top cause is the one next step, with its one action
-        expect(_still(review).get_by_role('button', name=labels[must[0]['action']['kind']], exact=True)).to_be_visible()
+        action_label = FIX_ACTION_LABELS[must[0]['action']['kind']]
+        expect(_still(review).get_by_role('button', name=action_label, exact=True)).to_be_visible()
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
@@ -998,7 +1080,7 @@ def test_auto_schedule_review_in_dark_mode(browser, cp_server, h):
 def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h, width, scheme):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('Unchanged advisory comparison'))['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
@@ -1052,8 +1134,8 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         'definition': {'requirements': [{'minimum': 4, 'maximum': 4}]}})['record']['id']
     w = h.workspace('Capped proposal score')
     for day in range(4, 8):
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-            end=f'2026-10-{day:02}T12:00:00+03:00', people=h.seed['people'] if day < 7 else [])['workspace']
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+            end=f'2026-10-{day:02}T12:00:00+02:00', people=h.seed['people'] if day < 7 else [])['workspace']
     before_score = h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']
     before = before_score['uncapped_score']
     assert before_score['score'] == 59 < before
@@ -1084,8 +1166,10 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
         # Owner, 7 Nov 2026: the score shows while anything must be fixed too, capped (the must-fix pill gives the count).
         expect(footer.locator('.score-pill .score-blocking')).to_have_text('· capped')
+        joined = _joins(page)
         toast.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
+        _check_after_apply(page, h, w['id'], joined)
         assert h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']['uncapped_score'] == before
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
     finally:

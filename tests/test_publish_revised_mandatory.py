@@ -13,7 +13,7 @@ from tests.test_rule_catalogue_api import approve, line, person as person_scope,
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def captured(request, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     h = request.getfixturevalue(request.param)
     duty_type = extra_type(h)
     person = h.seed['people'][0]
@@ -96,7 +96,7 @@ def test_a_cap_revised_to_advisory_does_not_refuse_review(captured):
 
 @pytest.mark.parametrize('change', ['revision', 'approved_person_line'])
 def test_relaxed_mandatory_cap_supplies_evidence_through_publication(h, monkeypatch, change):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
@@ -147,7 +147,7 @@ def test_relaxed_mandatory_cap_supplies_evidence_through_publication(h, monkeypa
 
 
 def test_loosened_safety_revision_keeps_the_captured_minimum(h, monkeypatch):
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     minimum = h.policy({'kind': 'minimum_cover', 'minimum': 2})
     draft = h.shift(h.workspace())['workspace']
     revise(h, minimum, 1, field='minimum')

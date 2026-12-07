@@ -4,17 +4,19 @@ import copy
 import uuid
 
 import pytest
+from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import job_outcome, job_result_metadata
+from apps.api.serialization import job_outcome, job_result_metadata, record
 from apps.api.snapshots import domain_snapshot
 from packages.contracts.schemas import TypeDefinition
 from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import allocation_settings, generate as greedy_generate
 from packages.domain.rota_summary import rota_summary
-from tests.legacy_lead import historical_type
+from packages.domain.solver_control import SolverControl
+from tests.legacy_lead import version_historical_lead
 from packages.domain.validation import evaluate, finding_observations
 
 
@@ -28,7 +30,15 @@ def extra_type(h, unfilled='open', **definition):
         'name': 'Synthetic extra-cover duty', 'starts_on': '2020-01-01',
         'definition': {'extra_cover': True, 'extra_cover_unfilled': unfilled,
                        'requirements': [{'minimum': 1, 'maximum': 1}], **definition}}
-    return historical_type(h, value) if definition.get('lead') else h.configure('assignment_types', value)['record']
+    lead = value['definition'].pop('lead', None)
+    duty_type = h.configure('assignment_types', value)['record']
+    if lead is None:
+        return duty_type
+    # Exercise the duty floor without creating a separate lead-turn fairness rule.
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.AssignmentType, duty_type['id'])
+        version_historical_lead(db, row, lead, h.seed['identities']['admin'])
+        return record(row)
 
 
 
@@ -40,6 +50,44 @@ def test_contract_defaults_and_supported_unfilled_choices():
         assert TypeDefinition(extra_cover=True, extra_cover_unfilled=choice).extra_cover_unfilled == choice
     with pytest.raises(ValidationError):
         TypeDefinition(extra_cover_unfilled='ignore')
+
+
+@pytest.mark.parametrize('recovering_checkpoint', [False, True], ids=['repair', 'lease-retry'])
+def test_saved_staffing_reports_actual_shortfalls_when_wider_search_times_out(h, monkeypatch, recovering_checkpoint):
+    typ = extra_type(h, requirements=[{'minimum': 1, 'target': 2, 'maximum': 2}])['id']
+    person = h.seed['people'][0]
+    h.policy({'kind': 'allocation_overtime'}, {'person_id': person, 'assignment_type_id': typ}, severity='advisory')
+    data = h.snapshot(h.shift(h.workspace(), typ=typ, people=[])['workspace'])
+    [shift] = data['shifts']
+    saved = {'checkpoint_assignments': [[shift['id'], person]]}
+    run, seed_tiers, timed_out = SolverControl.solve, [], []
+
+    def solve(control, solver, model, tier):
+        if tier in ('repair', None):
+            seed_tiers.append(tier)
+            pressure = model.clone()
+            counters = [pressure.get_int_var_from_proto_index(index)
+                        for index, variable in enumerate(pressure.proto.variables)
+                        if variable.name in {'unfilled_coverage', 'desired_cover'} and list(variable.domain)[-1] > 0]
+            assert len(counters) == 2
+            # Ask for maximal slack so this test catches any counter that still admits an inflated value.
+            pressure.maximize(sum(counters))
+            assert run(control, solver, pressure, tier) == cp_model.OPTIMAL
+            return cp_model.FEASIBLE
+        timed_out.append(control.context['objective_names'][tier])
+        return cp_model.UNKNOWN
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    result = cp_sat_generate(data, 5, deterministic=True, resume_state=saved,
+                             _recovering_checkpoint=recovering_checkpoint)
+    assert seed_tiers == [None if recovering_checkpoint else 'repair']
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+    assert [row['participant']['person_id'] for row in result['additions']] == [person]
+    rows = {row['name']: row for row in result['objectives']}
+    assert rows['coverage']['value'] == 0 and not rows['coverage'].get('solver_inconsistency')
+    assert 'desired_coverage' in timed_out
+    assert rows['desired_coverage']['search_status'] == 'UNKNOWN'
+    assert rows['desired_coverage']['value'] == 240 and not rows['desired_coverage']['proven_optimal']
 
 
 def test_duty_type_settings_round_trip_through_catalogue_and_session(h):
@@ -91,8 +139,8 @@ def test_manual_regular_placement_stays_possible_with_a_plain_advisory(h, overti
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     result = h.shift(h.workspace(), typ=duty_type['id'], people=[{
-        'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': overtime,
+        'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': overtime,
     }])
     findings = [f for f in result['validation']['findings'] if f['code'] == 'EXTRA_COVER_NOT_OVERTIME']
     assert len(findings) == int(not overtime)
@@ -108,12 +156,12 @@ def test_optional_headcount_respects_requirement_intervals(h):
     duty_type = extra_type(h, requirements=[{'minimum': 1, 'to_minute': 120},
                                           {'minimum': 2, 'from_minute': 120}])
     result = h.shift(h.workspace(), typ=duty_type['id'], people=[{
-        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': True,
+        'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': True,
     }])
     finding, = [f for f in result['validation']['findings'] if f['code'] == 'OPEN_EXTRA_COVER']
-    assert finding['start'] == '2026-10-04T07:00:00+00:00'
-    assert finding['end'] == '2026-10-04T09:00:00+00:00'
+    assert finding['start'] == '2026-10-04T08:00:00+00:00'
+    assert finding['end'] == '2026-10-04T10:00:00+00:00'
     assert finding['detail']['required'] == 2 and finding['detail']['available'] == 1
     summary = rota_summary(result['validation'])
     assert summary['places_needed'] == 2 and summary['places_filled'] == 1
@@ -192,8 +240,8 @@ def test_extra_cover_overtime_does_not_bypass_safety_or_qualifications(h, genera
             {'person_id': person})
     elif safeguard == 'rest':
         h.policy({'kind': 'min_rest', 'hours': 24})
-        workspace = h.shift(workspace, start='2026-10-04T00:00:00+03:00',
-            end='2026-10-04T04:00:00+03:00', people=[person])['workspace']
+        workspace = h.shift(workspace, start='2026-10-04T00:00:00+02:00',
+            end='2026-10-04T04:00:00+02:00', people=[person])['workspace']
     workspace = h.shift(workspace, typ=duty_type['id'], people=[])['workspace']
     data = _draft_check_snapshot(h, workspace)
     data['people'] = {person: data['people'][person]}
@@ -225,7 +273,7 @@ def test_validator_reports_late_overtime_only_maximum_on_extra_cover(h):
 
 
 def place_extra_cover(h, draft, duty_type, person, day, status=200):
-    duty = {'start': f'{day}T08:00:00+03:00', 'end': f'{day}T12:00:00+03:00'}
+    duty = {'start': f'{day}T08:00:00+02:00', 'end': f'{day}T12:00:00+02:00'}
     return h.command('coordinator', 'shift.create', {'workspace_id': draft['id'],
         'assignment_type_id': duty_type['id'], 'location_id': h.seed['locations'][0],
         'service_ids': [h.seed['services'][0]], **duty,
@@ -293,7 +341,7 @@ def _approved_extra_cover_person_quota(h, monkeypatch, default_maximum):
     from tests.clock_support import freeze_clock
     from tests.test_rule_catalogue_v2_api import proposed as propose_conversion
 
-    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+03:00'))
+    freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
     duty_type = extra_type(h)
     allowed, capped = h.seed['people'][:2]
     for person in (allowed, capped):
@@ -303,8 +351,8 @@ def _approved_extra_cover_person_quota(h, monkeypatch, default_maximum):
               conversion['id'], conversion['revision'])
     draft = h.workspace()
     for day in (4, 5, 6):
-        draft = h.shift(draft, typ=duty_type['id'], people=[], start=f'2026-10-{day:02}T08:00:00+03:00',
-                        end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        draft = h.shift(draft, typ=duty_type['id'], people=[], start=f'2026-10-{day:02}T08:00:00+02:00',
+                        end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     settings = {'block_quota': {'metric': 'duties', 'overtime': 'only',
                                  'starts_on': draft['starts_on'], 'ends_on': draft['ends_on']}}
     # Master ruling 19 Nov: for non-safety maxima the most specific approved line wins
@@ -411,8 +459,8 @@ def test_staffed_open_extra_cover_type_floors_stay_mandatory(h, generate, floor)
     duty_type = extra_type(h, **type_floor_definition(h, floor))
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    participants = [{'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-                     'end': '2026-10-04T12:00:00+03:00', 'overtime': True}]
+    participants = [{'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+                     'end': '2026-10-04T12:00:00+02:00', 'overtime': True}]
     workspace = h.workspace()
     result = (retained_staffing(h, workspace, typ=duty_type['id'], people=participants) if floor == 'lead'
               else h.shift(workspace, typ=duty_type['id'], people=participants))
@@ -468,16 +516,16 @@ def test_staffed_open_extra_cover_keeps_type_floors_in_unoccupied_intervals(h, g
     duty_type = extra_type(h, **definition)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
-    participants = [{'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': True, 'team_lead': floor == 'lead',
-        'segments': [{'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T09:00:00+03:00'},
-                     {'start': '2026-10-04T11:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}]}]
+    participants = [{'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': True, 'team_lead': floor == 'lead',
+        'segments': [{'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T09:00:00+02:00'},
+                     {'start': '2026-10-04T11:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}]}]
     workspace = h.workspace()
     result = (retained_staffing(h, workspace, typ=duty_type['id'], people=participants) if floor == 'lead'
               else h.shift(workspace, typ=duty_type['id'], people=participants))
     assert not result['validation']['valid']
     assert any(f['code'] == ('LEAD_GAP' if floor == 'lead' else 'CAPABILITY_GAP')
-               and f['severity'] == 'error' and f['start'] == '2026-10-04T06:00:00+00:00'
+               and f['severity'] == 'error' and f['start'] == '2026-10-04T07:00:00+00:00'
                for f in finding_observations(result['validation']))
     data = h.snapshot(result['workspace'])
     data['people'] = {person: data['people'][person]}
@@ -506,8 +554,8 @@ def test_open_extra_cover_never_relaxes_supervision(h, generate):
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')
     result = retained_staffing(h, h.workspace(), typ=duty_type['id'], people=[{
-        'person_id': person, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'overtime': True, 'participation': 'trainee',
+        'person_id': person, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'overtime': True, 'participation': 'trainee',
     }])
     workspace = result['workspace']
     assert not result['validation']['valid']

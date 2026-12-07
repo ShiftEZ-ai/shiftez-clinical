@@ -125,14 +125,15 @@ def test_feedback_sends_ten_previous_visits_without_query_changes_or_current_pag
         previous = page.evaluate("""async () => {
             const {clearFeedbackContext, recentRoutes} = await window.importBundle('feedback_context.js');
             const {FEEDBACK_LIMITS} = await window.importBundle('generated.js');
+            const {writeAddress} = await window.importBundle('routes.js');
             clearFeedbackContext();
             const visits = Array.from({length: FEEDBACK_LIMITS.recent_routes + 2}, (_, i) =>
                 i % 2 ? '#requests' : '#people');
             for (const route of visits) {
-                history.pushState(null, '', route + '?private=first');
-                history.replaceState(null, '', route + '?private=last');
+                writeAddress(route + '?private=first', {push: true});
+                writeAddress(route + '?private=last');
             }
-            history.replaceState(null, '', '#home');
+            writeAddress('#home');
             return {captured: recentRoutes(), expected: visits.slice(-FEEDBACK_LIMITS.recent_routes)};
         }""")
         assert previous['captured'] == [route + '?private=last' for route in previous['expected']] + ['#home']
@@ -401,6 +402,24 @@ def test_staff_send_feedback_from_the_account_menu_on_a_phone(browser, live_serv
         context.close()
 
 
+def test_phone_my_feedback_empty_state_names_phone_control_not_footer_or_shortcut(browser, live_server, h):
+    """S-12: on a phone, My feedback empty state points to the account menu, never the desktop footer or Ctrl Shift F."""
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        page.goto(live_server + '/#feedback')
+        expect(page.locator('#main[data-loaded-view=feedback]')).to_be_visible()
+        expect(page.get_by_role('heading', name='No feedback yet', exact=True)).to_be_visible()
+        empty = page.locator('#main .empty-state')
+        expect(empty).to_contain_text('account menu')
+        expect(empty).not_to_contain_text('footer')
+        expect(empty).not_to_contain_text('Ctrl Shift F')
+        send = page.locator('.topbar').get_by_role('button', name='Send feedback', exact=True)
+        expect(send).to_be_visible()
+        assert send.get_attribute('data-tip') is None
+    finally:
+        context.close()
+
+
 @pytest.fixture
 def department_scale_capture(browser, live_server, h):
     # 160 people, a month as one row per person (about 5,000 day cells) and today's sessions: the heaviest page.
@@ -444,8 +463,8 @@ def test_a_long_table_is_copied_row_by_row_only_where_it_is_in_view(browser, liv
     alex, kind = h.seed['people'][0], h.get('admin', '/api/catalogues')['leave_types'][0]['id']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Long list'},
-              'items': [{'payload': {'start': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T08:00:00+03:00',
-                                     'end': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T09:00:00+03:00'}} for n in range(200)]})
+              'items': [{'payload': {'start': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T08:00:00+02:00',
+                                     'end': f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}T09:00:00+02:00'}} for n in range(200)]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         navigate(page, 'people')
@@ -471,3 +490,31 @@ def test_department_scale_capture_cpu_budget(department_scale_capture):
     scale = 3 if os.getenv('CI') else 1
     assert took < 1500 * scale, f'capture took {took} ms ({copied} of {total} elements copied)'
     assert key_ms < 150 * scale, f'the shortcut held the key press for {key_ms:.0f} ms'
+
+
+def test_feedback_distinguishes_empty_from_filtered_empty_with_clear_filters(browser, live_server, h):
+    """With zero reports total, Feedback shows its plain empty state rather than 'No matching reports'; when filters
+    hide existing reports, 'No matching reports' offers Clear filters in place to show them all."""
+    context, page = sign_in(browser, live_server, developer(h), viewport=DESKTOP)
+    try:
+        page.goto(live_server + '/#system/feedback')
+        expect(page.locator('#main[data-loaded-tab=feedback]')).to_be_visible()
+        state = page.locator('#main .empty-state')
+        expect(state.get_by_role('heading', name='No feedback yet', exact=True)).to_be_visible()
+        expect(state).not_to_contain_text('No matching reports')
+        expect(state.get_by_role('button', name='Clear filters')).to_have_count(0)
+
+        # Add one report and mark it Fixed so the default Open view hides it.
+        report_id = send_as(h, 'staff', 'Synthetic fixed feedback report')
+        row = h.get('operator', f'/api/feedback/{report_id}')
+        h.command('operator', 'feedback.update', {'id': report_id, 'revision': row['revision'], 'status': 'fixed'})
+
+        page.reload()
+        expect(page.locator('#main[data-loaded-tab=feedback]')).to_be_visible()
+        expect(state.get_by_role('heading', name='No matching reports', exact=True)).to_be_visible()
+        clear = state.get_by_role('button', name='Clear filters', exact=True)
+        expect(clear).to_be_visible()
+        clear.click()
+        expect(page.locator('#main .dt [data-row]').filter(has_text='Synthetic fixed feedback report')).to_be_visible()
+    finally:
+        context.close()

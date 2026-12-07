@@ -9,11 +9,39 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding  # noqa: F401
+from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
+
+
+def watch_people_renders(page):
+    """Count loaded People toolbars after reload, since the browser clock does not record performance measures."""
+    page.add_init_script("""
+        const drawn = new Set();
+        new MutationObserver(records => {
+            for (const {target} of records) {
+                if (!target.matches('#main[data-loaded-view="people"]')) continue;
+                const toolbar = target.querySelector('.dt-toolbar');
+                if (toolbar) drawn.add(toolbar);
+            }
+        }).observe(document, {subtree: true, attributes: true, attributeFilter: ['data-loaded-view']});
+        window.peopleRenderCount = () => drawn.size;
+    """)
+
+
+def people_renders(page):
+    return page.evaluate("() => window.peopleRenderCount()")
+
+
+def remembered_dated_view(h, page):
+    """A saved People view on 1 January 2021, chosen on this device (so the list remembers it): its name."""
+    h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                                                   'definition': {'as_of': '2021-01-01'}})
+    navigate(page, 'people')
+    toolbar(page.locator('#main'), 'Saved views').get_by_role('menuitemradio', name=re.compile('^On 1 January 2021')).click()
+    return 'On 1 January 2021'
 
 
 def bar(page):
@@ -40,9 +68,13 @@ def choose(select, label):
     select.select_option(label=next(w for w in words if label.search(w)))
 
 
-def submit(page):
+def submit(page, *, direct=False):
     """The Change form's button: "Apply N changes" when a clean result applies at once, else "Preview →"."""
-    panel(page).locator('.bulk-form .bulk-foot .button.primary').click()
+    button = panel(page).locator('.bulk-form .bulk-foot .button.primary')
+    if direct:
+        # Wait for settings() to load bulk_direct_max and switch the button from "Preview →" to "Apply N changes".
+        expect(button).to_have_text(re.compile(r'^Apply \d+ changes?$'))
+    button.click()
 
 
 def change_row(page, what, how=None):
@@ -169,10 +201,7 @@ def test_held_back_rows_open_results_and_resolve_reopens_just_them(browser, live
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     errors = errors_of(page)
     try:
-        navigate(page, 'people')
-        page.get_by_role('checkbox', name='Select all people shown').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        open_their_permissions(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Ends|Last day|Until'), 'Set to')
@@ -218,7 +247,7 @@ def test_services_by_tag_condition_change_light_path_and_switch_off_armed(browse
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, 'Description', 'Set to')
         row.locator('input').fill('Walk-in, no appointment')
-        submit(page)
+        submit(page, direct=True)
         toast = page.locator('.toast', has_text='changed')
         expect(toast).to_be_visible()
         expect(panel(page)).to_have_count(0)  # the light path: no panel left open
@@ -253,7 +282,7 @@ def test_imported_leave_records_retyped_together(browser, live_server, h):
     people = h.seed['people']
     for n in range(35):
         h.command('coordinator', 'availability.record', {'person_id': people[n % 3], 'kind': 'recorded_leave', 'leave_type_id': first['id'],
-                  'start': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T00:00:00+03:00', 'end': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T23:00:00+03:00',
+                  'start': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T00:00:00+02:00', 'end': f'2027-0{1 + n // 28}-{1 + n % 28:02d}T23:00:00+02:00',
                   'private_reason': 'Imported record'})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
@@ -318,15 +347,12 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     other = h.get('admin', '/api/catalogues')['leave_types'][1]
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
-        navigate(page, 'people')
-        page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
+        their_leave_of(page, 'Staff 01(test)')
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         close_popover(page)
@@ -359,7 +385,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         # page that brings Show more back (a new list instance used to start again at 200).
         with page.expect_response(reread) as again:
             h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind,
-                      'private_reason': 'Paged record', 'start': '2027-12-01T08:00:00+03:00', 'end': '2027-12-01T09:00:00+03:00'})
+                      'private_reason': 'Paged record', 'start': '2027-12-01T08:00:00+02:00', 'end': '2027-12-01T09:00:00+02:00'})
             page.clock.run_for(61_000)
         assert again.value.json()['count'] == 211 and len(again.value.json()['rows']) == 211
         expect(more).to_be_empty()
@@ -368,7 +394,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             held.hold('**/api/leave-types*')
             with page.expect_request('**/api/leave-types*'):
                 h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind,
-                          'private_reason': 'Paged record', 'start': '2027-12-02T08:00:00+03:00', 'end': '2027-12-02T09:00:00+03:00'})
+                          'private_reason': 'Paged record', 'start': '2027-12-02T08:00:00+02:00', 'end': '2027-12-02T09:00:00+02:00'})
                 page.clock.run_for(61_000)
             toolbar(page.locator('#main'), 'Filter')
             # The sidebar counts are read in the same step as the open-popover check (refreshOnce): once that request
@@ -397,7 +423,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -418,7 +444,7 @@ def test_their_leave_keeps_rows_shown_with_show_more_after_a_save(browser, live_
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast', has_text='changed')).to_be_visible()
         expect(more).to_be_empty()
         for route in held:
@@ -653,7 +679,10 @@ def test_preview_failure_keeps_the_form_with_try_again(browser, live_server, h):
 
 
 def test_child_list_empty_and_filtered_empty(browser, live_server, h):
+    from .governance_support import add_current_rank
+
     newcomer = h.configure('people', {'display_name': 'Newcomer Without Clinics', 'active': True})['record']
+    add_current_rank(h, newcomer['id'])
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
     try:
         navigate(page, 'people')
@@ -836,12 +865,12 @@ def test_bulk_record_leave_keeps_whole_days_on_tab(browser, live_server, h):
             expect(field).to_have_value('Wed 10 Mar 2027')
         expect(row.get_by_label('From time', exact=True)).to_have_attribute('placeholder', 'All day')
         row.get_by_label('Private note', exact=True).fill('Recorded for the whole day')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if r['person_id'] == person_id]
         assert len(made) == 1
-        assert made[0]['start'].startswith('2027-03-09T21:00')
-        assert made[0]['end'].startswith('2027-03-10T21:00')
+        assert made[0]['start'].startswith('2027-03-09T22:00')
+        assert made[0]['end'].startswith('2027-03-10T22:00')
     finally:
         context.close()
 
@@ -853,7 +882,7 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
-              'items': [{'payload': {'start': '2027-02-01T08:00:00+03:00', 'end': '2027-02-01T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -866,10 +895,10 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row.get_by_label('Until', exact=True).fill('10/03/2027')
         row.get_by_label('Until time', exact=True).fill('13:30')
         row.get_by_label('Private note', exact=True).fill('Recorded in bulk')
-        submit(page)  # clean and small: applied at once (the light path)
+        submit(page, direct=True)  # clean and small: applied at once (the light path)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         made = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-03-10')]
-        assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T06:00') and made[0]['end'].startswith('2027-03-10T10:30'), made  # +03:00
+        assert len(made) == 1 and made[0]['start'].startswith('2027-03-10T07:00') and made[0]['end'].startswith('2027-03-10T11:30'), made  # +02:00
         # The leave list: move a record's start to another time of the same day.
         their_leave(page)
         page.locator('#main tr', has_text='1 Feb 2027').locator('.bulk-check').check()  # in the department's time
@@ -877,10 +906,10 @@ def test_leave_dates_and_record_leave_take_a_date_and_a_time(browser, live_serve
         row = change_row(page, 'From', 'Set to')
         row.get_by_label('From', exact=True).fill('01/02/2027')
         row.get_by_label('From time', exact=True).fill('10:15')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 leave & availability changed')).to_be_visible()
         moved = [r for r in leave_rows(h) if str(r.get('start', '')).startswith('2027-02-01')]
-        assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T07:15'), moved
+        assert len(moved) == 1 and moved[0]['start'].startswith('2027-02-01T08:15'), moved
         assert not errors, errors
     finally:
         context.close()
@@ -894,7 +923,7 @@ def test_condition_and_paste_select_every_match_beyond_the_loaded_page(browser, 
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -934,7 +963,7 @@ def test_a_server_selection_with_no_loaded_rows_still_offers_its_actions(browser
     def record(person, days):
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     record(alex, [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)])
     record(jordan, ['2028-01-03', '2028-01-04', '2028-01-05'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
@@ -976,6 +1005,7 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
     """Review #18: a saved view stores its As of day and brings it back when the list is opened again."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
+        watch_people_renders(page)
         navigate(page, 'people')
         main = page.locator('#main')
         pop = toolbar(main, 'Filter')
@@ -991,13 +1021,362 @@ def test_a_saved_view_keeps_its_as_of_day_after_a_reload(browser, live_server, h
         expect(dialog).not_to_be_visible()
         saved = h.get('coordinator', '/api/table-views?table=people')['views']
         assert next(v for v in saved if v['name'] == 'On 1 September')['definition']['as_of'] == '2026-09-01'
-        page.reload()
-        navigate(page, 'people')
-        # The saved view's As of is back (the Filter count) before the popover is opened.
-        expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_contain_text('1')
-        pop = toolbar(page.locator('#main'), 'Filter')
+        # A list remembering a named view draws once, for that view's day: until the views arrive People shows its loading
+        # state, never a usable page that the dated draw would then replace under a click (issue 2414). The reload lands
+        # on People. A Filter count was no proof the day was back: "1" also matched "1 Sep" in the dated label.
+        views = re.compile(r'/api/table-views\?table=people')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            wait_held(page, held[views])
+            expect(page.locator('#main .loading.page-sk[aria-busy="true"]')).to_be_attached()
+            expect(page.locator('#main')).not_to_have_attribute('data-loaded-view', 'people')
+            expect(page.locator('#main').get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+            # The one polite status says what People waits for (the Design Lead's words), not "Loading People…".
+            expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
+            held.release(views)
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Sep 2026'))).to_be_visible()
+        # One People page after the reload: the old code drew it at once and again for the view's day.
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+        pop = toolbar(main, 'Filter')
         expect(pop).to_contain_text(re.compile('1 Sep 2026'))
         expect(pop.locator('.dt-as-of input')).to_have_value(re.compile('1 Sep 2026'))
+    finally:
+        context.close()
+
+
+def test_a_filtered_link_opens_people_on_its_own_day_with_a_dated_view_remembered(browser, live_server, h):
+    """Issue 2414: Home's "without a rank" opens People filtered, for today, whatever named view the list remembers. On
+    the first People visit after a reload the page read ranks on the remembered view's day while the list (its view
+    cleared by the link) showed today: the rows, the Filter and the list now use one day."""
+    ranked = h.configure('people', {'display_name': 'Fictional Ranked Since 2022'})['record']
+    h.command('coordinator', 'membership.create', {'person_id': ranked['id'], 'category_id': h.seed['category'],
+                                                   'starts_on': '2022-01-01'})
+    h.configure('people', {'display_name': 'Fictional Never Ranked'})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        navigate(page, 'home')
+        page.reload()
+        expect_loaded(page, 'home')
+        page.locator('.home-needs-list li', has_text=re.compile('without a rank')).get_by_role('button', name='Show').click()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.locator('tr', has_text='Fictional Never Ranked')).to_have_count(1)
+        # No rank on the remembered view's day, a rank today: not among today's people without a rank.
+        expect(main.locator('tr', has_text='Fictional Ranked Since 2022')).to_have_count(0)
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        pop = toolbar(main, 'Filter')
+        expect(pop.locator('.dt-as-of input')).not_to_have_value(re.compile('1 Jan 2021'))
+    finally:
+        context.close()
+
+
+def test_a_default_view_unlike_the_remembered_one_draws_people_once(browser, live_server, h):
+    """Issue 2414: a list remembering a dated named view whose chosen default is another view opens on the default. The
+    page waited for the remembered view's day, then the default redrew the whole page; it now waits for the view the list
+    opens on, and draws once."""
+    everyone = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'Everyone today',
+                                                              'definition': {}})['view']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        watch_people_renders(page)
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                            'view_id': everyone['id'], 'clear': False})
+        page.reload()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.get_by_role('button', name=re.compile(r'^Saved views: Everyone today'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+    finally:
+        context.close()
+
+
+def test_a_late_people_default_keeps_the_day_chosen_in_filter(browser, live_server, h):
+    """A first People visit stays usable while its undated default loads, and the date chosen there takes precedence."""
+    person = h.configure('people', {'display_name': 'Example Person With Dated Eligibility'})['record']
+    clinic = h.configure('services', {'name': 'Mid-November clinic', 'starts_on': '2020-01-01'})['record']
+    h.command('credentialer', 'eligibility.create', {'person_id': person['id'], 'service_id': clinic['id'],
+              'starts_on': '2026-11-10', 'ends_on': '2026-12-01'})
+    default = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'Everyone today',
+                                                             'definition': {}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                        'view_id': default['id']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        views = re.compile(r'/api/table-views\?table=people$')
+        main = page.locator('#main')
+        row = main.locator('tbody tr[data-row]', has_text=person['display_name'])
+        eligibility = row.get_by_text(clinic['name'], exact=True)
+        with holding(page) as held:
+            held.hold(views)
+            navigate(page, 'people')
+            wait_held(page, held[views])
+            expect(row.get_by_text('No current eligibility', exact=True)).to_be_visible()
+            toolbar(main, 'Filter').get_by_label('As of', exact=True).fill('15/11/2026')
+            page.keyboard.press('Tab')
+            close_popover(page)
+            expect(eligibility).to_be_visible()
+            held.release(views)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^Everyone today'))).to_have_attribute('aria-checked', 'false')
+        close_popover(page)
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+        expect(eligibility).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_where_is_everyone_with_a_dated_view_draws_after_a_reload(browser, live_server, h):
+    """Issue 2414: on a phone People is the pinned Where is everyone, with its own state. Remembering a dated named view,
+    it stayed on its loading skeleton after a reload (the page compared the desktop list's day and drew nothing); the
+    page now reads the pinned list's day and draws once."""
+    # The phone pins its timeline and has no Saved views picker. Use its personal default through the API.
+    dated = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                      'definition': {'layout': 'timeline', 'as_of': '2021-01-01', 'timeline': {'one_line': True}}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+              'screen': 'phone', 'view_id': dated['id']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE, phone_notice=True)
+    try:
+        watch_people_renders(page)
+        navigate(page, 'people')
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()
+        assert page.evaluate("""id => Object.keys(localStorage).some(k => k.endsWith('people.where-is-everyone')
+            && JSON.parse(localStorage.getItem(k)).viewId === id)""", dated['id']), (
+            'the pinned Where is everyone does not remember the view'
+        )
+        page.reload()
+        expect_loaded(page, 'people')
+        body = main.locator('.dt-body')
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(body).not_to_be_empty()
+        expect(main.get_by_role('region', name='People timeline')).to_be_visible()
+        expect(dated_filter).to_be_visible()
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+
+        table_view = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 April 2022',
+                               'definition': {'layout': 'table', 'as_of': '2022-04-01'}})['view']
+        h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                  'screen': 'phone', 'view_id': table_view['id']})
+        page.reload()
+        expect_loaded(page, 'people')
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(main.get_by_role('region', name='People timeline')).to_be_visible()
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('1 Apr 2022'))
+        assert people_renders(page) == 1, 'People drew more than once when the table default replaced the remembered view'
+    finally:
+        context.close()
+
+
+def test_saved_views_that_do_not_load_cost_people_one_wait(browser, live_server, h):
+    """Issue 2414: when the saved views do not load, People draws for today after that one read, says so, and its list
+    does not ask (and wait) again. The read is start-up's: here it fails before People opens (start-up waits on its
+    pulse until then), the order that cost a second read and wait when start-up forgot the failure."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        watch_people_renders(page)
+        remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        views, pulse, asked = re.compile(r'/api/table-views\?table=people'), re.compile(r'/api/pulse'), []
+        page.route(views, lambda route: (route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}),
+                                         asked.append(route.request.url)))
+        with holding(page) as held:
+            held.hold(pulse)
+            page.reload()
+            wait_held(page, held[pulse])
+            wait_until(page, lambda: asked, 'start-up never asked for the saved views')
+            held.release(pulse)
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        expect(main.get_by_text('Couldn’t load saved views.')).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert len(asked) == 1, asked
+        assert people_renders(page) == 1, 'People drew more than once after the reload'
+    finally:
+        context.close()
+
+
+def test_a_list_waiting_for_its_saved_views_shows_its_toolbar_disabled_and_its_page_header_works(browser, live_server, h):
+    """Issue 2414 (the Design Lead's decision): a list opening on a remembered saved view waits for the views before its
+    first draw. Its toolbar is drawn but disabled, "Loading saved views…" says why, the rows are a skeleton and the page
+    header stays usable. The views read starts at start-up and the list joins it: one request."""
+    h.command('admin', 'table_view.create', {'table_key': 'catalogue-services', 'name': 'Services by name', 'definition': {}})
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+    try:
+        navigate(page, 'configuration/services')
+        main = page.locator('#main')
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Services by name')).click()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_visible()
+        navigate(page, 'home')
+        views = re.compile(r'/api/table-views\?table=catalogue-services')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            expect_loaded(page, 'home')
+            wait_held(page, held[views])  # asked at start-up, before the list is opened
+            navigate(page, 'configuration/services')
+            tools, body = main.locator('.dt-toolbar'), main.locator('.dt-body')
+            expect(tools).to_be_visible()
+            expect(tools.locator('button.dt-saved')).to_be_disabled()
+            expect(tools.locator('button, input, select')).not_to_have_count(0)
+            expect(tools.locator('button:not(:disabled), input:not(:disabled), select:not(:disabled)')).to_have_count(0)
+            # The house disabled look: the not-allowed cursor, and an icon muted with its words (an active tool's accent icon too).
+            assert page.evaluate("""() => [...document.querySelectorAll('#main .dt-toolbar .dt-tool:disabled')].every(b => {
+                const i = b.querySelector(':scope > .icon'), s = getComputedStyle(b);
+                return s.cursor === 'not-allowed' && (!i || getComputedStyle(i).color === s.color);})"""), 'a disabled tool looks usable'
+            expect(body).to_have_attribute('aria-busy', 'true')
+            expect(body).to_contain_text('Loading saved views…')
+            main.get_by_role('button', name='New service', exact=True).click()
+            dialog = page.get_by_role('dialog', name='New service', exact=True)
+            expect(dialog).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            assert len(held[views]) == 1, 'the list asked for its saved views again'
+            held.release(views)
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Services by name'))).to_be_enabled()
+        expect(body).to_have_attribute('aria-busy', 'false')
+        expect(body).not_to_contain_text('Loading saved views…')
+    finally:
+        context.close()
+
+
+def test_saved_views_that_do_not_load_draw_today_with_retry_and_a_retry_redraws_nothing(browser, live_server, h):
+    """Issue 2414: a views read that fails ends the wait: People draws for today with "Couldn’t load saved views." in the
+    warning style and Retry, its toolbar alive. Views a Retry brings fill the Saved views menu only: the list stays on
+    today, drawn once, until the person picks a view."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        watch_people_renders(page)
+        name = remembered_dated_view(h, page)
+        expect(page.locator('#main').get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))).to_be_visible()
+        views, failing = re.compile(r'/api/table-views\?table=people'), {'on': True}
+        page.route(views, lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}})
+                   if failing['on'] else route.continue_())
+        page.reload()
+        expect_loaded(page, 'people')
+        main = page.locator('#main')
+        notice = main.locator('.notice.warning', has_text='Couldn’t load saved views.')
+        expect(notice).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        expect(main.locator('button.dt-saved')).to_be_enabled()
+        failing['on'] = False
+        notice.get_by_role('button', name='Retry', exact=True).click()
+        expect(notice).to_have_count(0)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^' + name))).to_be_visible()
+        close_popover(page)
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert people_renders(page) == 1, 'the views a Retry brought redrew People'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('kept', [True, False], ids=['view-kept', 'view-deleted'])
+def test_views_a_retry_brings_offer_the_remembered_view_in_one_press(browser, live_server, h, kept):
+    """Issue 2414 (the Design Lead, round 5): views a Retry brings redraw nothing on their own. When the list has a
+    remembered or default view, the warning becomes "Saved views are back." in the info style with "Open <view name>",
+    which opens that view in one draw, for its day. With neither (the remembered view deleted meanwhile), the notice
+    clears. A keyboard Retry keeps its place: focus moves to "Open <view name>", else to the Saved views control, and
+    "Saved views are back." is said in the polite status."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        watch_people_renders(page)
+        name = remembered_dated_view(h, page)
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()
+        views = re.compile(r'/api/table-views\?table=people')
+        page.route(views, lambda route: route.fulfill(status=404, json={'error': {'code': 'NOT_FOUND', 'message': 'Not found'}}))
+        page.reload()
+        expect_loaded(page, 'people')
+        notice = main.locator('.notice.warning', has_text='Couldn’t load saved views.')
+        expect(notice).to_be_visible()
+        if not kept:
+            view = next(v for v in h.get('coordinator', '/api/table-views?table=people')['views'] if v['name'] == name)
+            h.command('coordinator', 'table_view.delete', {}, view['id'], view['revision'])
+        with holding(page) as held:
+            held.hold(views)  # the last route added answers first: the Retry's read is held, then let through
+            notice.get_by_role('button', name='Retry', exact=True).focus()
+            page.keyboard.press('Enter')  # from the keyboard: focus must follow the notice
+            wait_held(page, held[views])
+            expect(notice).to_be_visible()
+            held.release(views)
+        expect(notice).to_have_count(0)
+        back = main.locator('.notice.info', has_text='Saved views are back.')
+        expect(dated_filter).to_have_count(0)
+        expect(page.locator('#loading-live')).to_have_text('Saved views are back.')
+        assert people_renders(page) == 1, 'the views a Retry brought redrew People'
+        if not kept:
+            expect(back).to_have_count(0)
+            expect(main.locator('button.dt-saved')).to_be_focused()
+            return
+        expect(back).to_be_visible()
+        expect(back.get_by_role('button', name='Open ' + name, exact=True)).to_be_focused()
+        back.get_by_role('button', name='Open ' + name, exact=True).click()
+        expect(dated_filter).to_be_visible()
+        expect(back).to_have_count(0)
+        draws = people_renders(page)
+        assert draws == 2, f'Open {name} drew People {draws - 1} times'
+    finally:
+        context.close()
+
+
+def test_a_dated_default_view_seen_once_makes_the_next_first_open_wait_and_draw_once(browser, live_server, h):
+    """Issue 2414: whenever saved views arrive the device keeps, per list, only whether its default view has a day of its
+    own. On a later first open in a session, a list whose default has one waits for the views and draws once, on that
+    day; a list without one draws at once. (The first open ever on a device has no hint yet: a recorded gap.)"""
+    dated = h.command('coordinator', 'table_view.create', {'table_key': 'people', 'name': 'On 1 January 2021',
+                                                           'definition': {'as_of': '2021-01-01'}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': 'people', 'scope': 'personal',
+                                                        'view_id': dated['id'], 'clear': False})
+    tag_name = 'Example tag'
+    h.configure('tags', {'name': tag_name, 'labels': ['people']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        watch_people_renders(page)
+        navigate(page, 'people')
+        main = page.locator('#main')
+        dated_filter = main.get_by_role('button', name=re.compile(r'^Filter: as of .*1 Jan 2021'))
+        expect(dated_filter).to_be_visible()  # the default, taken after a first draw (the gap)
+        # Back on the built-in view: the device then remembers no named view for People, only the hint.
+        toolbar(main, 'Saved views').get_by_role('menuitemradio', name=re.compile('^Default view')).click()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: as of'))).to_have_count(0)
+        assert page.evaluate("""() => Object.keys(localStorage).filter(k => k.endsWith('.people#dated'))
+            .map(k => localStorage.getItem(k)).join() === '1'"""), 'no hint (or more than a flag) for People'
+        assert page.evaluate("""() => Object.keys(localStorage).filter(k => k.endsWith('.people'))
+            .every(k => !JSON.parse(localStorage.getItem(k)).viewId)"""), 'People still remembers a named view'
+        navigate(page, 'home')
+        people = re.compile(r'/api/table-views\?table=people$')
+        tags = re.compile(r'/api/table-views\?table=catalogue-tags$')
+        with holding(page) as held:
+            held.hold(people)
+            held.hold(tags)
+            page.reload()
+            expect_loaded(page, 'home')
+            wait_held(page, held[people])  # asked at start-up: the hint says People's default has a day
+            # Tags has no hint: it draws at once while its views are on their way.
+            navigate(page, 'configuration/tags')
+            wait_held(page, held[tags])
+            expect(main.locator('.dt-body tr[data-row]', has_text=tag_name)).to_be_visible()
+            expect(main.locator('button.dt-saved')).to_be_enabled()
+            page.evaluate("location.hash = '#people'")
+            expect(main.locator('.loading.page-sk[aria-busy="true"]')).to_be_attached()
+            expect(main).not_to_have_attribute('data-loaded-view', 'people')
+            held.release(people)
+            expect_loaded(page, 'people')
+        expect(dated_filter).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Saved views: On 1 January 2021'))).to_be_visible()
+        assert people_renders(page) == 1, 'People drew more than once on its first open'
     finally:
         context.close()
 
@@ -1037,7 +1416,7 @@ def test_add_to_programme_sends_the_registry_action_and_its_inputs(browser, live
         row.get_by_label('Programme', exact=True).select_option(label='Bulk form programme')
         row.get_by_label('From', exact=True).fill('01/01/2027')
         row.get_by_label('Last day', exact=True).fill('31/03/2027')
-        submit(page)
+        submit(page, direct=True)
         expect(page.locator('.toast').filter(has_text='1 person changed')).to_be_visible()
         changes = sent[0]['payload']['changes']
         assert changes == [{'item_kind': 'catalogue.create', 'payload': {'programme_id': programme['id'], 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}}], changes
@@ -1271,7 +1650,7 @@ def test_a_child_list_condition_is_evaluated_on_the_server_beyond_the_first_page
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1377,7 +1756,7 @@ def test_select_by_condition_stays_within_the_lists_own_conditions(browser, live
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)] + ['2026-01-05']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
         their_leave(page)
@@ -1438,10 +1817,7 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
     sent = []
     page.on('request', lambda r: sent.append(r.post_data_json) if r.method == 'POST' and '/api/bulk/rows' in r.url else None)
     try:
-        navigate(page, 'people')
-        page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
-        bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Leave')).click()
+        their_leave_of(page, 'Staff 01(test)')
         current_only(page)
         more = page.locator('.bulk-more')
         expect(more).to_contain_text('Showing 200 of 205')
@@ -1485,7 +1861,7 @@ def test_ticks_and_unticks_after_select_by_condition_overlay_the_server_selectio
         days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(count)]
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': person, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1623,7 +1999,7 @@ def test_a_server_selection_holds_after_show_more_loads_the_last_page(browser, l
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -1737,7 +2113,7 @@ def leave_210(h, alex):
     days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(210)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     return kinds
 
 
@@ -2017,7 +2393,7 @@ def two_peoples_leave(h):
         days = [f'2027-{1 + n // 28:02d}-{1 + n % 28:02d}' for n in range(count)]
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     return alex, jordan, kinds
 
 
@@ -2113,8 +2489,49 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
 
 
 def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_server, h):
-    """Pre-review #8: People on a saved view of 1 Jan 2030, reloaded; the saved views are slow to arrive and 15 Nov 2026
-    is chosen meanwhile: when they arrive, 15 Nov stays."""
+    """A dated Clinic permissions link stays usable while views load. A day chosen there wins over a late default."""
+    person = h.seed['people'][0]
+    clinic = h.configure('services', {'name': 'November clinic', 'starts_on': '2020-01-01'})['record']
+    h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic['id'],
+              'starts_on': '2026-11-10', 'ends_on': '2026-12-01'})
+    table = 'related-eligibilities'
+    saved = h.command('coordinator', 'table_view.create', {'table_key': table, 'name': 'In 2030',
+                      'definition': {'as_of': '2030-01-01'}})['view']
+    h.command('coordinator', 'table_view.set_default', {'table_key': table, 'scope': 'personal', 'view_id': saved['id']})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    try:
+        views = re.compile(r'/api/table-views\?table=related-eligibilities$')
+        main = page.locator('#main')
+        row = main.locator('tbody tr', has_text='November clinic')
+        with holding(page) as held:
+            held.hold(views)
+            navigate(page, f'people/related/eligibilities?parent=people&of={person}&as_of=2026-11-01')
+            wait_held(page, held[views])
+            day = toolbar(main, 'Filter').get_by_label('As of', exact=True)
+            expect(day).to_have_value(re.compile('1 Nov 2026'))
+            expect(row.get_by_role('cell', name='Future', exact=True)).to_be_visible()
+            day.fill('15/11/2026')
+            page.keyboard.press('Tab')
+            close_popover(page)
+            expect(row).to_be_visible()
+            expect(row.get_by_role('cell', name='Current', exact=True)).to_be_visible()
+            expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+            close_popover(page)
+            held.release(views)
+        menu = toolbar(main, 'Saved views')
+        expect(menu.get_by_role('menuitemradio', name=re.compile('^In 2030'))).to_have_attribute('aria-checked', 'false')
+        close_popover(page)
+        expect(toolbar(main, 'Filter').get_by_label('As of', exact=True)).to_have_value(re.compile('15 Nov 2026'))
+        expect(row).to_be_visible()
+        expect(row.get_by_role('cell', name='Current', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser, live_server, h):
+    """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
+    to arrive, waits for them (no Filter meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026 chosen after
+    that stays."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -2130,15 +2547,17 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
         expect(dialog).not_to_be_visible()
         page.route('**/api/table-views*', lambda route: held.append(route) if route.request.method == 'GET' else route.continue_())
         page.reload()
-        navigate(page, 'people')
+        wait_held(page, held)
         main = page.locator('#main')
-        toolbar(main, 'Filter').locator('.dt-as-of input').fill('15/11/2026')
-        page.keyboard.press('Tab')
-        close_popover(page)
-        assert held, 'the saved views were read'
+        expect(main.get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
         for route in held:
             route.continue_()
         page.unroute('**/api/table-views*')
+        expect_loaded(page, 'people')
+        expect(toolbar(main, 'Filter').locator('.dt-as-of input')).to_have_value(re.compile('1 Jan 2030'))
+        toolbar(main, 'Filter').locator('.dt-as-of input').fill('15/11/2026')
+        page.keyboard.press('Tab')
+        close_popover(page)
         page.wait_for_load_state('networkidle')
         expect(toolbar(main, 'Filter').locator('.dt-as-of input')).to_have_value(re.compile('15 Nov 2026'))
     finally:
@@ -2163,14 +2582,14 @@ def test_a_link_with_another_day_opens_the_child_list_on_that_day(browser, live_
 
 
 def test_preview_shows_times_in_the_department_timezone(browser, live_server, h):
-    """Pre-review #10: a leave from 08:00 Riyadh time moved to 10:15 reads 08:00 to 10:15 in Preview (not UTC 05:00)."""
+    """Preview shows both clocks in the configured scheduling timezone."""
     from .test_browser_bulk_sheet import no_light_path
     no_light_path(h)
     alex = h.seed['people'][0]
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Dated record'},
-              'items': [{'payload': {'start': '2027-02-01T08:00:00+03:00', 'end': '2027-02-01T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-02-01T08:00:00+02:00', 'end': '2027-02-01T17:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -2184,7 +2603,7 @@ def test_preview_shows_times_in_the_department_timezone(browser, live_server, h)
         change = panel(page).locator('.ba').first
         expect(change).to_contain_text('08:00')
         expect(change).to_contain_text('10:15')
-        expect(change).not_to_contain_text('05:00')
+        expect(change).not_to_contain_text('06:00')
         assert not errors, errors
     finally:
         context.close()
@@ -2199,7 +2618,7 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
     kinds = leave_210(h, alex)
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': jordan, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged record'},
-              'items': [{'payload': {'start': f'2027-03-{d:02d}T08:00:00+03:00', 'end': f'2027-03-{d:02d}T09:00:00+03:00'}} for d in range(1, 6)]})
+              'items': [{'payload': {'start': f'2027-03-{d:02d}T08:00:00+02:00', 'end': f'2027-03-{d:02d}T09:00:00+02:00'}} for d in range(1, 6)]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -2226,6 +2645,14 @@ def test_select_all_matching_keeps_the_records_selected_before(browser, live_ser
 
 
 
+def held_choice(route):
+    """A held re-check's one group choice ('skip', another 'fix', or None once undone) and whether it sent `only`."""
+    payload = route.request.post_data_json['payload']
+    chosen = list(payload['resolutions'].values())
+    assert len(chosen) <= 1, payload['resolutions']
+    return (('skip' if chosen[0] == 'skip' else 'fix') if chosen else None), 'only' in payload
+
+
 def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_server, h):
     """Pre-review 2 #6: the overlap's best fix, then Skip all, while the first re-check is slow: Apply waits for the
     re-checks, and when their replies arrive in reverse order the newer choice (Skip) is what Preview shows."""
@@ -2242,7 +2669,7 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        show_their_permissions(page)
         current_only(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -2253,12 +2680,14 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.locator('.bulk-split .button').first.click()
         expect(apply).to_be_disabled()  # waits for the re-check
         group.get_by_role('button', name='Skip all').click()
         expect(apply).to_be_disabled()
         assert len(held) == 2, len(held)
+        # A shortened end reaches published cover: each re-check is the full preview (no `only`), carrying the choice made.
+        assert [held_choice(r) for r in held] == [('fix', False), ('skip', False)], [r.request.post_data_json for r in held]
         for route in (held[1], held[0]):  # the newer reply first, then the older
             with page.expect_response(lambda r: '/api/commands/preview' in r.url):
                 route.continue_()
@@ -2275,8 +2704,11 @@ def test_an_older_fix_recheck_never_overwrites_a_newer_choice(browser, live_serv
 def test_pasting_a_shared_name_in_a_child_list_selects_the_chosen_persons_records(browser, live_server, h):
     """Pre-review 3 #7: two people named Twin, each with a clinic permission; Paste names "Twin" in their permissions and
     choose the second Twin: that Twin's permission is selected (the choice is a person, read as their records)."""
+    from .governance_support import add_current_rank
+
     service = h.configure('services', {'name': 'Twin clinic', 'starts_on': '2020-01-01'})['record']
     twins = [h.configure('people', {'display_name': 'Twin', 'short_code': code})['record'] for code in ('TW1', 'TW2')]
+    add_current_rank(h, *(person['id'] for person in twins))
     permits = [h.command('credentialer', 'eligibility.create', {'person_id': t['id'], 'service_id': service['id'],
                          'starts_on': '2026-10-01', 'ends_on': '2026-12-01'})['record'] for t in twins]
     context, page = sign_in(browser, live_server, 'credentialer', viewport=DESKTOP)
@@ -2321,7 +2753,7 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         navigate(page, 'people')
         page.locator('#main tr', has_text='Staff 01(test)').locator('.bulk-check').check()
         bar(page).get_by_role('button', name='Show their…').click()
-        page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
+        show_their_permissions(page)
         current_only(page)
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         bar(page).get_by_role('button', name='Change…').click()
@@ -2332,16 +2764,18 @@ def test_an_older_preview_reply_never_replaces_a_newer_one(browser, live_server,
         group = panel(page).locator('.dt-group', has=page.locator('.bulk-group-fix'))
         expect(group).to_have_count(1)
         apply = panel(page).locator('.bulk-foot .button.primary')
-        page.route('**/api/commands/preview', lambda route: held.append(route) if 'only' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
+        page.route('**/api/commands/preview', lambda route: held.append(route) if 'resolutions' in (route.request.post_data_json or {}).get('payload', {}) else route.continue_())
         group.get_by_role('button', name='Skip all').click()   # A: skip
         group.locator('.bulk-split .button').first.click()      # B: the best fix
         assert len(held) == 2, len(held)
+        assert [held_choice(r) for r in held] == [('skip', False), ('fix', False)], [r.request.post_data_json for r in held]
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[1].continue_()                                 # B's reply
         expect(panel(page).locator('.badge', has_text='Fixed').first).to_be_visible()
         expect(apply).to_be_enabled()
         panel(page).get_by_role('button', name='Undo fix').first.click()   # C
         assert len(held) == 3, len(held)
+        assert held_choice(held[2]) == (None, False), held[2].request.post_data_json
         expect(apply).to_be_disabled()
         with page.expect_response(lambda r: '/api/commands/preview' in r.url):
             held[0].continue_()                                 # A's (older) reply
@@ -2544,7 +2978,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
     for who, day in ((alex, '2027-04-01'), (jordan, '2027-04-02')):
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Narrowed'},
-                  'items': [{'payload': {'start': f'{day}T08:00:00+03:00', 'end': f'{day}T09:00:00+03:00'}}]})
+                  'items': [{'payload': {'start': f'{day}T08:00:00+02:00', 'end': f'{day}T09:00:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     sent = []
@@ -2568,7 +3002,7 @@ def test_narrowing_a_child_lists_parents_keeps_only_their_selected_rows(browser,
         bar(page).get_by_role('button', name='Change…').click()
         row = change_row(page, re.compile('Leave type', re.I), 'Set to')
         row.locator('.bulk-value select').select_option(label=kinds[1]['name'])
-        submit(page)
+        submit(page, direct=True)
         settled(page)
         assert [i['target_id'] for i in sent[-1]['payload']['items']] == [ids[jordan]], sent[-1]
         assert not errors, errors
@@ -2586,7 +3020,7 @@ def test_narrowing_parents_keeps_a_selected_row_beyond_the_first_page(browser, l
     for who, dates in days.items():
         h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
                   'common': {'person_id': who, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Paged'},
-                  'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in dates]})
+                  'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in dates]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     try:
@@ -3107,7 +3541,7 @@ def test_select_all_matching_under_show_changed_takes_only_the_changed_rows(brow
     days = [f'2027-05-{d:02d}' for d in range(1, 22)]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kinds[0]['id'], 'private_reason': 'Changed view'},
-              'items': [{'payload': {'start': f'{d}T08:00:00+03:00', 'end': f'{d}T09:00:00+03:00'}} for d in days]})
+              'items': [{'payload': {'start': f'{d}T08:00:00+02:00', 'end': f'{d}T09:00:00+02:00'}} for d in days]})
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     errors = errors_of(page)
     sent = []

@@ -5,12 +5,12 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,MARKS,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
+import {select,plural,phoneQuery,typeColour,rankColour,legend,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar} from './dom.js';
 import {get,request,command,onSessionReset,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,rangeWords,absentFrom} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
-import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
@@ -34,6 +34,7 @@ import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
+import {plannerPutBack,scrollPlannerTo} from './dom.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 const nameOf=(c:Row)=>String(c.display_name||'');
 const say=(f:Row)=>f.leave?leaveText(f.leave):FINDING_WORDS[f.code]||f.message;
@@ -97,12 +98,16 @@ export interface WeekHooks {
   unlinked?:boolean;
   /** Only the reader's own duties are shown (staff's published read, or My duties on): an empty view says so (maintenance). */
   mine?:boolean;
+  /** Filtered to one person's schedule (colleague link or single-person filter): empty days read as no duties (S-42). */
+  personOnly?:boolean;
   /** Turns My duties off (readers who may see everyone's duties); the empty view's Show everyone. */
   onShowEveryone?:()=>void;
   /** The reader's next duty (label and where it opens): an empty view of your own duties offers it (L18). */
   nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
   tallies?:boolean;
+  /** false: planner check findings are withheld from this reader (e.g. staff published duties). */
+  checks?:boolean;
   /** The draft drawn from its window (its whole rota read on demand): no rota-wide hours or rest on a name's card. */
   windowOnly?:boolean;
   /** Schedule: a published session shown around (or under) the draft opens read-only with this. */
@@ -249,7 +254,8 @@ export function openAssignment(shift:Row,assignment:string):boolean{
 export const spells=(code:string,name:string)=>{const words=new Set(name.toLowerCase().split(/[^\p{L}\p{N}]+/u)),own=code.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>1);
   return own.length>0&&own.every(w=>words.has(w));};
 export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;name:(id:string)=>string;code?:(id:string)=>string;refresh:()=>unknown;fresh?:boolean;kept?:boolean;person?:(p:Row)=>Node|null;
-  /** false: the panel around it already says the double bookings. */clash?:boolean}){
+  /** false: the panel around it already says the double bookings. */clash?:boolean;
+  /** false: planner check findings are withheld from this reader (e.g. staff published duties). */checks?:boolean}){
   const box=el('div',{class:'wk-session'}),zone=ctx.me.organisation.timezone;
   const marks=[isClosed(shift)?statusChip('Closed'):'',shift.locked?statusChip('Locked'):''].filter(Boolean);
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
@@ -259,13 +265,13 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
-  const errs=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
+  const errs=o.checks===false?[]:((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id&&f.severity==='error');
   // The panel's own key (the shared legend): its pills' duty hue and its team boxes, as drawn (every mark has one).
   const key=legend('Key');
   hostLegend(box,key);  // and the rule map's exception marks drawn in it
   box.append(el('h3',{class:'wk-h3'},'People'),people.length?teamList(ctx,shift,people,o.name,pid=>errs.filter(f=>f.person_id===pid),key,(p,boxed)=>{
     // In a team box the box says who supervises (badge, indent, rank, and a named supervisor who is not here).
-    const facts=[boxed?'':p.participation==='trainee'?MARKS.tr[1]:p.participation==='supervisor'?MARKS.sup[1]:'',p.team_lead?MARKS.lead[1]:'',p.overtime?MARKS.ot[1]:''].filter(Boolean);
+    const facts=[boxed?'':p.participation==='trainee'?legendMark('tr').label:p.participation==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
     const span=(a:string,b:string)=>formatTime(a,zone)+'–'+formatTime(b,zone);
     const partial=p.segments?.length?(p.segments as Row[]).map(x=>span(x.start,x.end)).join(', '):p.start&&p.end&&(p.start!==shift.start||p.end!==shift.end)?span(p.start,p.end):'';
     // The one person pill (D78), its name opening their card; the session's code, facts and times beside it.
@@ -273,12 +279,14 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
       'c:t:'+shift.assignment_type_id,'duty-'+dutyColour(shift),shift.type_snapshot.name,0);
     return [el('div',{},pill,o.code&&!spells(o.code(p.person_id),o.name(p.person_id))?el('span',{class:'code-chip wk-code'},o.code(p.person_id)):'',facts.length?el('span',{class:'tag-row'},...facts.map(f=>statusChip(f))):'',
         partial?el('small',{class:'muted'},partial):''),...[o.person?.(p)].filter((n):n is Node=>!!n)];}):emptyLine('No people assigned'),key.root);
-  // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
-  const found=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id);
-  // While only the window is in (kept), the last check's findings show as such: nothing changed, the rest is loading.
-  box.append(el('h3',{class:'wk-h3'},'Checks'),!o.validation?el('p',{class:'muted'},'Not checked yet'):o.kept?el('div',{},el('p',{class:'muted'},'From the last check'),
-      found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
-    found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):el('p',{class:'muted'},'Passes every check'));
+  if(o.checks!==false){
+    // Its checks inline (not behind a disclosure): the findings of the rota's last check on this session.
+    const found=((o.validation?.findings||[]) as Row[]).filter(f=>f.shift_id===shift.id);
+    // While only the window is in (kept), the last check's findings show as such: nothing changed, the rest is loading.
+    box.append(el('h3',{class:'wk-h3'},'Checks'),!o.validation?el('p',{class:'muted'},'Not checked yet'):o.kept?el('div',{},el('p',{class:'muted'},'From the last check'),
+        found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):''):o.fresh===false?el('p',{class:'muted'},'The rota changed since the last check.'):
+      found.length?issueList(found.map(f=>findingIssue(f,f.person_id?o.name(f.person_id):'')),{limit:12}):el('p',{class:'muted'},'Passes every check'));
+  }
   return box;
 }
 const statusChip=(text:string)=>el('span',{class:'tag'},text);
@@ -314,7 +322,7 @@ function highlightFocus(root:HTMLElement,workspace:string){
   for(const n of current)n.setAttribute('aria-current','true');
   // Brought into view once each time the panel's subject changes, not on every redraw.
   const key=on?[panel!.shift,panel!.tab,panel!.why?.mode,person].join('|'):'';
-  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>nodes[0].isConnected&&nodes[0].scrollIntoView({block:'nearest',inline:'nearest'}));}
+  if(key!==scrolledFor){scrolledFor=key;if(nodes[0])requestAnimationFrame(()=>scrollPlannerTo(nodes[0],{block:'nearest',inline:'nearest'}));}
 }
 export function toggleHelp(workspace:string,onOpen?:()=>void){panel=panel?.kind==='help'?null:{workspace,kind:'help'};if(panel)onOpen?.();redrawCurrent?.(undefined,true);}
 export const helpOpen=()=>panel?.kind==='help';
@@ -473,6 +481,8 @@ export function weekLayoutSwitch(redraw:()=>void){
  *  session (the one session panel where a planner view has one). `data`: the draft or published rota, with its check. */
 export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
+  // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
+  const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
   const cover=o.data?coverOf(o.data):new Map<string,Cover>();
   const broken=new Set((o.data?.workspace.validation?.findings||[]).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   // A session's rule problems on its item (D78): the issue marker's icon and count, its words read out with the item.
@@ -488,39 +498,39 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
   const words=new Set([...ITEM_DRAWS.agenda].filter(k=>!['label','supervisor','rule','lead','people'].includes(k))),HEAD=new Set<PropKey>(['code','duty']);
   return (s:Row,day:string):HTMLElement=>{
       const own=s.participants.some((p:Row)=>p.person_id===me);
-      const nameOf=(id:string)=>id===me?'You':hooks.name(people.get(id))||'named supervisor';
-      // My duties: your own name goes (the scope says it), but a trainee keeps who supervises them ("(with …)").
+      const nameOf=(id:string)=>id===you?'You':hooks.name(people.get(id))||'named supervisor';
+      // My duties on screen: your own name goes (the scope says it), but a trainee keeps who supervises them ("(with …)").
       // Each supervisor once with their trainees (planner_teams.ts) and the shared TL mark.
-      const tl=(p:Row)=>on('lead')&&p.team_lead?' '+MARKS.lead[0]:'';
+      const leadMark=legendMark('lead'),tl=(p:Row)=>on('lead')&&leadMark.on&&p.team_lead?' '+leadMark.short:'';
       // Teams (and a trainee with a pairing problem) are drawn as team boxes; everyone else stays in the line of names.
       const errs=(pid:string)=>(ofShift.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
       const teams=on('people')&&showPairs('agenda')?teamGroups(s.participants as Row[]).map(t=>({t,problem:teamProblem(t,s.participants as Row[],errs)})).filter(x=>x.t.length>1||x.problem):[];
       const inBox=new Set(teams.flatMap(x=>x.t.map(e=>e.p))),rest=(s.participants as Row[]).filter(p=>!inBox.has(p));
       // Said once: a box that states a supervision or capacity shortfall keeps it; the badge says only the rest.
       const open=isClosed(s)?0:openBeside(cover.get(s.id),teams.some(x=>statesShortfall(x.problem)));
-      const rank=(id:string)=>rankOn(ctx.catalogues,id,day),fullName=(id:string)=>id===me?'You':people.has(id)?fullNameOf(people.get(id)):'Named supervisor';
-      const short=(id:string)=>id===me?'You':people.has(id)?hooks.name(people.get(id)):'Named supervisor';
+      const rank=(id:string)=>rankOn(ctx.catalogues,id,day),fullName=(id:string)=>id===you?'You':people.has(id)?fullNameOf(people.get(id)):'Named supervisor';
+      const short=(id:string)=>id===you?'You':people.has(id)?hooks.name(people.get(id)):'Named supervisor';
       // The session's rule problems all said by a team box: its "Needs a skill or supervisor" badge would repeat them.
       const sessionErrs=(ofShift.get(s.id)||[]).filter(f=>f.severity==='error');
       const told=teams.some(x=>x.problem)&&sessionErrs.length>0&&sessionErrs.every(f=>BOX_CODES.has(String(f.code)));
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),
         // Coded names: the item's own full line already says everyone in words.
         namesHidden()?null:el('span',{class:'sr-only'},teams.map(x=>teamLabel(x.t,fullName,rank,x.problem)).join('; '))):null;
-      const who=!on('people')?[]:onlyMine?rest.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
+      const who=!on('people')?[]:dropOwn?rest.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
           return p.person_id===me?(sup?'(with '+nameOf(sup)+')':''):nameOf(p.person_id)+(sup?' (with '+nameOf(sup)+')':'');}).filter(Boolean)
         :showPairs('agenda')?[teamText(rest,nameOf,tl,s.participants as Row[])].filter(Boolean):s.participants.map((p:Row)=>nameOf(p.person_id)+tl(p));
       // The TL in the line of names: that line is its mark (the names are words, TL the shared tag).
-      const led=!onlyMine&&on('lead')&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
+      const led=!dropOwn&&on('lead')&&leadMark.on&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
       // Open places, rule issues and closures are written on the item; the key explains only colours and marks.
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time');
       const head=parts.filter(x=>HEAD.has(x.key)),line=itemNodes(parts.filter(x=>x!==time&&!HEAD.has(x.key)),key,()=>'ag-part');
       const at=props.findIndex(p=>p.key==='people'),whoAt=parts.filter(x=>x!==time&&!HEAD.has(x.key)&&props.findIndex(p=>p.key===x.key)<at).length;
       // Coded names never get a key of people (legends explain symbols only): their full names are in the item's
       // tooltip and accessible name, and the item opens the session with everyone in full.
-      const all=s.participants.length?teamText(s.participants as Row[],id=>id===me?'You':fullNameOf(people.get(id))):'';
+      const all=s.participants.length?teamText(s.participants as Row[],id=>id===you?'You':fullNameOf(people.get(id))):'';
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
-      const named=who.length?who.join(', '):onlyMine||boxes||!on('people')?'':'No one yet';
-      if(named)line.splice(whoAt,0,(n=>led?key.mark(n,'tag:lead',markTag('lead'),MARKS.lead[1]):n)(el('span',{class:'ag-part','data-part':'people'},named)));
+      const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
+      if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
         // What the session is, for a screen reader, when the view hides its time or duty name.
@@ -540,6 +550,11 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       if(o.data)tag(b,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
     return b;};
 }
+/** Empty-day wording for the phone agenda (S-42): a personal schedule (your own or one person's duties) never implies
+ *  the whole department has no sessions when colleagues are still working. */
+export const agendaEmptyWords=(days:number,personal:boolean)=>personal
+  ?(days>1?`${days} days without duties`:'No duties')
+  :(days>1?`${days} days without sessions`:'No sessions');
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks,planner:{data:WorkspaceData;add?:(day:string)=>void}):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>,planner?:{data:WorkspaceData;add?:(day:string)=>void}){
@@ -551,7 +566,8 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=toLocal(new Date().toISOString(),zone).slice(0,10);
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
-  const onlyMine=!!me&&(!planner||(hooks as WeekHooks).tallies===false);
+  const onlyMine=!!me&&('mine' in hooks?!!(hooks as WeekHooks).mine:(!planner||(hooks as WeekHooks).tallies===false));
+  const personal=!!(hooks as WeekHooks).mine||!!(hooks as WeekHooks).personOnly;
   const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine});
   const inDay=byDayOf(visible,dayOf),shiftDay=new Map(visible.map(s=>[s.id,dayOf(s)]));
   // Each day's findings, in the findings' order: one pass, not every finding per day.
@@ -568,7 +584,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
         dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
         mine&&!onlyMine?el('span',{class:'ag-mine-count'},mine===1?'Your duty':`${mine} of your duties`):el('span',{class:'muted'},items.length?String(items.length):''),
         planner?.add?(()=>{const b=el('button',{type:'button',class:'icon-button ag-add','aria-label':'Add session on '+formatDate(day,zone),'data-tip':'Add session'},icon('plus'));b.addEventListener('click',()=>planner.add!(day));return b;})():null)),
-      items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine('No sessions',null,'ag-none'));
+      items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing
   // it shows those days (each with its Add session).
@@ -579,7 +595,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     // The whole period empty: the one empty state (its title says the period; the navigator already shows the dates).
     if(i===0&&j===dayNodes.length){const h=hooks as WeekHooks;days.push(scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'}));break;}
     const run=dayNodes.slice(i,j),f=(d:string)=>formatDay(d,'UTC');
-    const open=el('button',{type:'button',class:'ag-gap'},el('span',{},run.length>1?`${run.length} days without sessions`:'No sessions'),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
+    const open=el('button',{type:'button',class:'ag-gap'},el('span',{},agendaEmptyWords(run.length,personal)),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
     open.addEventListener('click',()=>{open.replaceWith(...run);run[0].tabIndex=-1;run[0].focus();});
     days.push(open);i=j;
   }
@@ -743,7 +759,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
   return {hue,seen,seenChip,heldTags,codeMark};
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
-  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation;
+  const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -770,9 +786,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // all M in Fix list" (a draft's Fix list; a published or read-only grid has none, so it says how many more).
   const fixList=hooks.editable&&!hooks.open&&w.status!=='published'?()=>{if(!hooks.fixList?.())ctx.navigate(routeHash('schedule',['issues'],{draft:w.id}).slice(1));}:undefined;
   function rollUp(shifts:readonly Row[],title:string,where:(s:Row)=>string):HTMLElement|null{
-    const xs:MarkIssue[]=[];
-    for(const s of shifts)for(const f of byKey.get(s.id)||[])if(f.severity==='error'||showAdvisory()&&f.severity==='warning')
-      xs.push(findingIssue(f,[where(s),f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · ')));
+    // The view's setting once per roll-up and a session's place words once per session, not once per finding (issue 846).
+    const xs:MarkIssue[]=[],advisory=showAdvisory();
+    for(const s of shifts){let at:string|undefined;for(const f of byKey.get(s.id)||[])if(f.severity==='error'||advisory&&f.severity==='warning')
+      xs.push(findingIssue(f,[at??=where(s),f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · ')));}
     xs.sort((a,b)=>Number(b.severity==='error')-Number(a.severity==='error'));
     return issueMarker(xs,{title,act:fixList,all:fixList,key});
   }
@@ -798,7 +815,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function drawnMarks<T>(build:()=>T,drawn:(t:T)=>readonly Element[]):T{
     const was=sink,held:[Element,string,string|HTMLElement,string,number|undefined][]=[];
     const hold=<E extends Element>(n:E,k:string,sw:string|HTMLElement,t:string,o?:number):E=>{held.push([n,k,sw,t,o]);return n;};
-    sink={...was,mark:hold,tag:k=>hold(markTag(k),'tag:'+k,markTag(k),MARKS[k][1])};
+    sink={...was,mark:hold,tag:k=>{const m=legendMark(k),n=markTag(k),sw=markTag(k);return m.on&&n&&sw?hold(n,'tag:'+k,sw,m.label,markOrder(m)):null;}};
     let t:T;try{t=build();}finally{sink=was;}
     const kept=drawn(t);for(const [n,...a] of held)if(kept.some(x=>x.contains(n)))was.mark(n,...a);
     return t;
@@ -912,7 +929,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   shownGroups.length=0;if(weekView.groupBy!=='none')for(const g of ordered){shownGroups.push(g.name);if(thenBy)for(const r of g.rows.values())if(!shownGroups.includes(`${g.name} › ${r.sub}`))shownGroups.push(`${g.name} › ${r.sub}`);}
   const nav=periodNav(periodTitle(period),unit,period,onPage,
     `${inWeek.length} session${inWeek.length===1?'':'s'} this ${unit} · ${ordered.length} ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'group'} as Record<string,string>)[weekView.groupBy]}${ordered.length===1?'':'s'}`);
-  const layout=el('div',{class:'wk-layout'});
+  const layout=el('planner-scroll-box',{class:'wk-layout'});
   const {root,redraw,openPanel,rulesFor}=plannerPanels(ctx,data,period,hooks,nav,layout,()=>weekGrid(ctx,data,visible,period,onPage,hooks));
 
   // Longer ranges are the same grid with narrower day columns (scrolls sideways; duty names and dates stay pinned).
@@ -923,7 +940,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  and tags; in the Week time, place, service and hours are the row's (rowFacts), a Month pill says them too. */
   const PILL=new Set<PropKey>(['code','lead','overtime','tags',...(bands?['time','location','service','duty','hours'] as PropKey[]:[])]);
   const pillParts=(s:Row,pid:string)=>itemNodes(itemParts(ctx,s,pid,zone,props,{only:PILL}),key,()=>'pchip-meta',{codeKey:true});
-  const grid=el('div',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
+  const grid=el('planner-scroll-box',{class:'wk-grid'+(weekView.compact?' compact':'')+(bands?' mo':days.length>7?' long':''),role:'grid','aria-label':`Sessions grouped by ${({service:'service',type:'duty type',location:'location',time:'duty time',none:'session'} as Record<string,string>)[weekView.groupBy]}, ${dayLabel(days[0])} to ${dayLabel(days.at(-1)!)}`});
   grid.style.setProperty('--days',String(days.length));
   cellEvents(grid);hostLegend(grid,key);  // the rule map's exception marks in this grid are this key's entries
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
@@ -936,8 +953,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},bands?'Week':({service:'Service',type:'Duty type',location:'Location',time:'Duty time',none:'Session'} as Record<string,string>)[weekView.groupBy]));
   const weekendMark=<E extends Element>(n:E)=>markWeekend(key,n);
   /** A day's numbers and bar, entered in the key while they count something (a day without sessions says "—"). */
-  const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov'},checked?'3/4':'3'),
-    (checked?'Day numbers: places filled / needed (bar red when short)':'Day numbers: sessions')+(filtered?' (filtered sessions)':''),3);
+  const dayNumbers=(n:HTMLElement,sessions:number)=>!sessions?n:key.mark(n,'days',el('span',{class:'lg-mark wk-cov lg-sample','aria-hidden':'true'},checked?'e.g. 3/4':'e.g. 3'),
+    (checked?'Day numbers (example): places filled / needed, bar red when short':'Day numbers (example): sessions')+(filtered?' (filtered sessions)':''),3);
   /** A day's column header: filled / needed, the bar, wishes, its hover card and menu. */
   function dayHead(day:string){
     const t=tally(onDay(day));
@@ -945,26 +962,26 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const pub=inForce(day);
     // A published day hides its bar (CSS): only a draft day's numbers and bar are entered in the key.
     const bar=tallies?dayNumbers(el('span',{class:'wk-bar'+(short?' short':''),'aria-hidden':'true'},el('span',{})),outside(day)?0:t.sessions):'';if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',pct+'%');
-    const label=(checked?`${t.have} of ${t.need} places filled`:plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
+    const label=(checked&&checks?`${t.have} of ${t.need} places filled`:plural(t.sessions,'session')+(w.status==='published'?'':' · not checked yet'))+(filtered?' · filtered':'');
     const named=data.date_set_markers?.[day];
     const cell=el('div',{class:'wk-day'+(short?' short':'')+dayCls(day),role:'columnheader',tabindex:0,'aria-label':`${formatDate(day,zone)}${named?.length?' · '+dateMarkWords(named):''} · ${outside(day)?(pub?'published, read-only':'outside this rota'):label}${data.context&&day===w.starts_on?' · the draft starts':''}`},
       el('div',{class:'wk-day-top'},el('strong',{},dayName(day)),el('span',{},String(Number(day.slice(8)))),rollUp(onDay(day),dayLabel(day),s=>`${s.type_snapshot.name} ${time(s)}`),...(tallies&&!outside(day)?[dayNumbers(el('span',{class:'wk-cov'},!t.sessions?'—':checked?`${t.have}/${t.need}`:String(t.sessions)),t.sessions)]:[])),bar,dateMarks(named));
     const dayIds=onDay(day).map(s=>s.id);
     if(outside(day)){outsideMark(cell);if(pub)ctxMark(cell);}
-    tag(cell,{kind:'day',label:dayTitle(day),sub:checked?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
+    tag(cell,{kind:'day',label:dayTitle(day),sub:checked&&checks?label:`${t.sessions} sessions`,day,days:[day],shifts:dayIds},{own:true,pin:true});
     // Staff wishes on this day: a quiet count; the day's hover card lists them.
     const wished=(data.wishes||[]).filter(x=>x.first_day<=day&&day<=x.last_day);
     if(wished.length)cell.querySelector('.wk-day-top')!.append(key.mark(el('span',{class:'wk-wish','aria-label':`${wished.length} staff wish${wished.length>1?'es':''}`},String(wished.length)),
       'wish',el('span',{class:'wk-wish lg-mark','aria-hidden':'true'},'2'),'Staff wishes on the day'));
     hoverCard(cell,()=>{
       const dayShifts=onDay(day),ids=new Set(dayShifts.map(s=>s.id));
-      const errs=findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)),warns=findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id));
+      const errs=checks?findings.filter(f=>f.severity==='error'&&f.shift_id&&ids.has(f.shift_id)):[],warns=checks?findings.filter(f=>f.severity!=='error'&&f.shift_id&&ids.has(f.shift_id)):[];
       const byRule=new Map<string,number>();for(const f of errs)byRule.set(f.message,(byRule.get(f.message)||0)+1);
-      const lines=[!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.open?line('warn','Session staffing',`${t.open} place${t.open>1?'s':''} still open`):line('ok','Session staffing','Every session meets its minimum'),
+      const lines=[!checks?null:!checked?(hooks.checking?line('na','Checking…','Open places and issues show when the check finishes'):line('na','Not checked yet','Run a rota check to see staffing and rules')):t.open?line('warn','Session staffing',`${t.open} place${t.open>1?'s':''} still open`):line('ok','Session staffing','Every session meets its minimum'),
         ...[...byRule.entries()].slice(0,4).map(([m,n])=>line('err',m,n>1?`${n} times on this day`:'Once on this day')),
         warns.length?line('info',`${warns.length} suggestion${warns.length>1?'s':''}`,'Optional preferences and targets'):null,
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
-      return [hcHead(dayName(day),formatDate(day,zone),checked?label+` · ${t.sessions} sessions`:label),el('ul',{class:'hc-lines'},...lines),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
+      return [hcHead(dayName(day),formatDate(day,zone),checked&&checks?label+` · ${t.sessions} sessions`:label),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
     },400);
     return withMenu(cell,{day,shifts:onDay(day).filter(s=>!isClosed(s))},'Actions for '+formatDate(day,zone));
   }
@@ -982,7 +999,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // watch the corner cell and each group head (added below, once the groups are drawn).
   const corner=head.querySelector<HTMLElement>(':scope>.wk-corner');
   // observeSize runs in the next frame and lets a removed box go; several boxes reporting in one frame stick once.
-  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;stickTops();});};
+  let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
   sizes?.observe(corner!);
@@ -1100,7 +1117,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const busy=ordered.filter(g=>inside.some(d=>lanes.get(g)!.byDay.has(d))),idle=ordered.length-busy.length;
       grid.append(el('div',{class:'wk-row mo-wk',role:'row'},el('div',{class:'wk-corner',role:'rowheader'},weekRowLabel(week),
         idle&&busy.length?el('small',{class:'mo-idle'},`${idleWords(idle)} without sessions`):null),...week.map(d=>shown.has(d)?dayHead(d):out(d))));
-      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},'No sessions this week')));
+      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},hooks.mine||hooks.personOnly?'No duties this week':'No sessions this week')));
       for(const group of busy){
         const {all,byDay}=lanes.get(group)!;
         const row=el('div',{class:'wk-row',role:'row'},headHue(el('div',{class:`wk-rowhead duty-${groupHue(group.name,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:group.name},group.name),
@@ -1190,17 +1207,18 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A name's card (SI-03): who, why here, what else today and their hours first, the rules in one line; nothing is read
    *  from the server to show it. Short, so it never covers the grid (SI-02). */
   function nameCard(s:Row,p:Row):Node[]{
-    const person=people.get(p.person_id),errs=errorsFor(s.id,p.person_id),warns=warningsFor(s.id,p.person_id);
+    const person=people.get(p.person_id),errs=checks?errorsFor(s.id,p.person_id):[],warns=checks?warningsFor(s.id,p.person_id):[];
     const tagText=((person?.tags||[]) as string[]).join(' · ');
-    const rules=errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
+    const rules=!checks?null:errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
       :!checked?line('na',hooks.checking?'Rules: checking…':'Rules: not checked yet')
       :hooks.kept?line('na',warns.length?`${warns.length} warning${warns.length>1?'s':''} · from the last check`:'Rules: from the last check')
       :warns.length?line('warn',`Rules pass · ${warns.length} warning${warns.length>1?'s':''}`,warns[0].message):line('ok','Rules: all pass');
     // A double booking leads (both sides say it, S-07): rule checks of this one session cannot show it.
     const booked=clashesOf(s,p.person_id).map(c=>line('err','Double-booked',`also in ${c.other_session_name}`));
+    const lines=[...booked,...(hooks.open?[]:personFacts(s,p.person_id)),...(rules?[rules]:[])];
     const drag=hooks.editable&&!hooks.open&&!s.locked;
     return [hcHead(hooks.code(person),fullNameOf(person),`${s.type_snapshot.name} · ${dayLabel(dayOf(s))} · ${time(s)}${tagText?' · '+tagText:''}`,`duty-${hue(s)}`),
-      el('ul',{class:'hc-lines'},...booked,...(hooks.open?[]:personFacts(s,p.person_id)),rules),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
+      ...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
       el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to exchange':''}`)];
   }
   /** Open places on a session as drawn (with a proposal shown, as it would leave them). */
@@ -1217,7 +1235,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   }
   function roleCard(s:Row):Node[]{
     const c=cover.get(s.id),role=roleGap(cur,s.id,c) as 'lead'|'role'|null;if(!role||!c)return [];const words=ROLE_GAP_WORDS[role];
-    return [hcHead(role==='lead'?MARKS.lead[0]:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
+    return [hcHead(role==='lead'?legendMark('lead').short:'!',s.type_snapshot.name+' · '+words.toLowerCase(),`${dayLabel(dayOf(s))} · ${time(s)} · ${placeName(s,serviceName(s))}`,'gap'),
       el('ul',{class:'hc-lines'},line('ok','Places filled',`${c.available} of ${c.required}`),line('warn',words,role==='lead'?'Name a qualified person already on this session as team lead':'Someone with the required skill or a named supervisor is missing')),
       el('div',{class:'hc-foot'},hooks.editable?'Click to fix':'Read-only')];
   }
@@ -1306,7 +1324,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
-        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>MARKS[t][1].toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${issue?', breaks a rule: '+errs[0].message:away?', absent':''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
+        'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>legendMark(t).label.toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${away?', absent':''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;
       // The one person pill (person_pill.ts): this chip's own name and listeners, the pill's look and issue marker.
       // My duties (a read-only grid with only you on it): the chip says when and where, not your own name (S-12).
@@ -1346,9 +1364,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
       const role=roleGap(data,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
       const g=tag(el('button',{type:'button',class:'pchip gap role-gap','data-open':'fill','data-shift':s.id,'aria-label':`${words} on ${sessionWords(s)}; every place is filled. ${hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details'}.`},
-        el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?MARKS.lead[0]+'?':'Choose team lead'):words)),
+        el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?legendMark('lead').short+'?':'Choose team lead'):words)),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
-      markRoleGap(key,g,role,el('span',{class:'pchip gap role-gap lg-mark','aria-hidden':'true'},role==='lead'&&prop('open').form==='count'?MARKS.lead[0]+'?':'!'));
+      markRoleGap(key,g,role,el('span',{class:'pchip gap role-gap lg-mark','aria-hidden':'true'},role==='lead'&&prop('open').form==='count'?legendMark('lead').short+'?':'!'));
       out.push(g);
     }else if(!s.participants.length&&!adds.length){
       // An empty session with no minimum is still a target (SI-17): it opens the fill panel, read-only grids its details.
@@ -1381,7 +1399,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // name or open place in that direction; Home/End to the first/last in its row, Ctrl+Home/End to the grid's first and
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
-  const scroller=el('div',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the
@@ -1432,7 +1450,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
-  const reveal=(n:HTMLElement)=>n.scrollIntoView({block:'nearest',inline:'nearest'});
+  const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});
   grid.addEventListener('focusin',e=>{
     const t=e.target as HTMLElement;if(t.closest('.wk-more')||grip(t))return;
     // Tab can return to a cell covered by a sticky heading. A redraw restoring focus keeps its scroll position.
@@ -1469,7 +1487,7 @@ function helpPanel(close:()=>void){
     ['People, Coverage and List','People groups duties by person. Coverage compares places filled with places needed. List shows each session as a row, card or board item.'],
     ['Fill open places','Select an open place in Grid, a short Coverage cell, or Fill open place in a List row menu. Resolve works through open places and what must be fixed, one by one.'],
     ['Keyboard','The grid is one Tab stop. Arrow keys move between day headers, rows, names and open places; Home and End go along a row, Ctrl+Home to the first heading; Enter opens one; Shift+F10 opens its menu. Tab from a heading reaches its resize grip, which ← → resize. In a fill panel, type to find a person. Esc closes the panel.'],
-    ['Names and tags',`Grid chips identify people. Small tags mark trainees (${MARKS.tr[0]}), supervisors (${MARKS.sup[0]}), ${MARKS.lead[1].toLowerCase()}s (${MARKS.lead[0]}) and overtime (${MARKS.ot[0]}). A trainee's chip follows their supervisor's, marked ↳. A red ! means a rule is broken. Grid colour follows your View setting.`],
+    ['Names and tags',`Grid chips identify people. Small tags mark trainees (${legendMark('tr').short}), supervisors (${legendMark('sup').short}), ${legendMark('lead').label.toLowerCase()}s (${legendMark('lead').short}) and overtime (${legendMark('ot').short}). A trainee's chip follows their supervisor's, marked ↳. A red ! means a rule is broken. Grid colour follows your View setting.`],
     ['Why someone can or cannot work','Open a session and choose Why: everyone, grouped as assigned, could work here, blocked by a rule, unavailable or not eligible, with the reason. A person shows one person across the sessions in view. Rules lists the rules for the session.'],
     ['Change things from here','Open session details to edit a draft. Grid and People shortcuts can add sessions, record leave or propose rules and exceptions. They use the same forms as Configuration.'],
     ['Your views',`Press ${SCHED_VIEWS.slice(0,-1).map(v=>v.letter).join(', ')} or ${SCHED_VIEWS.at(-1)!.letter} to switch views; Saved views keep a view with its filters. ‹ Today › moves through time across every rota.`]];
@@ -1499,7 +1517,7 @@ function leadPicker(ctx:Context,data:WorkspaceData,shift:Row,hooks:WeekHooks,peo
       const why=me&&!me.can_lead?[...new Set(me.failures.map(f=>LEAD_FAILURE[f.code]||f.code))].join(' · '):'';
       const pick=me?.can_lead&&!leads&&hooks.editable&&!shift.locked?button('Make team lead',()=>void choose(pid,who,pick!,need.maximum),'primary small'):null;
       return el('li',{class:'wk-cand '+(me?.can_lead?'ok':'warn')},el('div',{class:'wk-cand-top'},avatar(who,'duty'),el('strong',{},who),
-        leads?el('abbr',{class:'wk-tag lead','data-tip':MARKS.lead[1]},MARKS.lead[0]):'',pick||''),
+        leads?markTag('lead'):'',pick||''),
         why||!me?el('p',{class:'wk-why'},why||'Not checked'):leads?el('p',{class:'wk-why'},'Leads now · does not meet who may lead'):'');});
     body.replaceChildren(
       el('p',{class:'wk-intro'},need.wholeDuty?'One person leads the whole duty.':'A lead is needed throughout the duty.',' ',need.maximum===1?'Choosing someone replaces any current lead.':''),
@@ -1634,7 +1652,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
       acts&&hooks.sessionsHeld?el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')):null));
   const target:RuleTarget={kind:'session',shift:shift.id,label:shift.type_snapshot.name,sub:`${info.day} · ${info.time}`};
   // The Rules tab's own key: its rows' state and issue marks (every mark has one).
-  const rulesPane=el('div',{class:'wk-tab'}),rulesKey=legend('Key'),drawRules=()=>{rulesKey.clear();rulesPane.replaceChildren(sessionRules(target,drawRules,rulesKey),rulesKey.root);};
+  const rulesPane=el('div',{class:'wk-tab'}),rulesKey=legend('Key'),drawRules=()=>{rulesKey.clear();rulesPane.replaceChildren(sessionRules(target,drawRules,rulesKey),rulesKey.root);endStalePreview();};
   const whyHooks={editable:(s:Row)=>hooks.editable&&!s.locked&&!isClosed(s),code:hooks.code,rules:hooks.why,redraw:()=>redrawCurrent?.(undefined,true),
     open:(s:Row)=>info.open({kind:'fill',shift:s.id,tab:'why'}),
     assign:async(s:Row,r:Row)=>{await assignCandidate(data.workspace,s,r,{slot:{start:s.start,end:s.end,participation:'staff',overtime:false,segments:[]},replace_assignment_id:null} as unknown as Row);await hooks.refresh();},
@@ -1694,7 +1712,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
       // The same rule rows as the planner's rules panel: which rule wins, their number, and ways to change it.
       // A rule change redraws only a panel still on screen; the first draw does not wait for it: a cached result can
       // arrive while the view is still mounting this tree (one frame or several), and a skipped draw would leave it loading.
-      const fill=()=>{whyKey.clear();const list=assignmentRules(result,shift,p.person_id,draw,whyKey);list.classList.add('wk-rk');rules.replaceChildren(...list.childNodes);};
+      const fill=()=>{whyKey.clear();const list=assignmentRules(result,shift,p.person_id,draw,whyKey);list.classList.add('wk-rk');rules.replaceChildren(...list.childNodes);endStalePreview();};
       const draw=()=>{if(alive(rules))fill();};
       fill();
       // Only a draft is checked again; a rota in review or published shows the results it was checked with.
@@ -1751,7 +1769,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const askBody=(finding:string,supervisor='')=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(state.replace?{replace_assignment_id:state.replace}:{}),...(finding?{finding_key:finding}:{}),...(supervisor?{supervisor_person_id:supervisor}:{})});
   const held=asks.held('panel',key,f=>askBody(f),findingKey);
   const list=el('div',{class:'wk-cands','aria-live':'polite'},elapsed('Finding who can work it',held.started));
-  const search=el('input',{type:'search',class:'wk-search','aria-label':'Find a person',placeholder:'Find a person or code',value:state.q||''}) as HTMLInputElement;
+  const search=el('input',{type:'search',class:'wk-search','aria-label':'Find a person',placeholder:'Search',value:state.q||''}) as HTMLInputElement;
   body.append(search,list);
   // While this panel saves, a press on its held controls does nothing (capture: before their own handlers).
   list.addEventListener('click',e=>{if(list.getAttribute('aria-busy')==='true'&&(e.target as Element).closest('button')){e.preventDefault();e.stopPropagation();}},true);

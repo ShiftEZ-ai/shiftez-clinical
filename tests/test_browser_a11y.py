@@ -26,7 +26,7 @@ def unnamed_controls(page):
 
 def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
     w = h.shift(h.workspace('Named controls'), people=h.seed['people'][:2])['workspace']
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
     pages = {'admin': ['overview', 'people', 'configuration', 'access'], 'coordinator': ['planner', 'calendar', 'availability', 'rules'], 'staff': ['published', 'swaps']}
     for role, views in pages.items():
         for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -472,10 +472,16 @@ def test_phone_collection_row_target_and_separate_select_all_menu(browser, live_
             expect(row).to_be_checked(checked=not bool(index % 2))
             expect(neighbour).not_to_be_checked()
             expect(page.locator('.dock-panel:visible')).to_have_count(0)
+        # A tap keeps its label pressed (:active, which a label lends its box) for up to 150 ms after the click. Chromium
+        # clicks a checkbox on Space's keyup only while it is pressed, so a Space whose keyup lands as that press ends
+        # does nothing, as for any native control. No person types that fast after a tap: the keys start after it ends.
+        expect(page.locator('#main .dt-check-hit:active')).to_have_count(0)
         row.focus()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).to_be_checked()
         expect(neighbour).not_to_be_checked()
+        expect(row).to_be_focused()
         page.keyboard.press('Space')
         expect(row).not_to_be_checked()
 
@@ -509,7 +515,7 @@ def test_phone_schedule_legend_overflow_has_a_44px_target_on_one_line(browser, l
     for day in range(4, 8):
         duty = h.configure('assignment_types', {'name': f'Fictional duty {day} with a long title',
                                                 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00',
                     people=[], typ=duty)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, has_touch=True)
     try:
@@ -826,5 +832,104 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
         footer = page.locator('.app-footer')
         for status in (footer.locator('#connection'), footer.locator('#save-state'), footer.locator('.env-badge')):
             expect(status).to_have_js_property('tabIndex', -1)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}])
+def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, live_server, viewport):
+    """WCAG 2.4.3: dialogs opened from async buttons or menus, and docked panels/sheets opened from popovers, return
+    focus to their triggering control on close instead of dropping to body or #main."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    try:
+        navigate(page, 'people')
+        page.evaluate("""async () => {
+          const {el, button, menu, showDialog} = await window.importBundle('dom.js');
+          const {dockPanel} = await window.importBundle('side_panel.js');
+          const host = el('div', {id: 'focus-return-fixture'});
+          const asyncBtn = button('Open async dialog', async () => {
+            await new Promise(r => setTimeout(r, 40));
+            showDialog('Async focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Note'})));
+          });
+          asyncBtn.id = 'async-opener';
+          const menuBtn = button('Open dialog menu', () => menu(menuBtn, 'Dialog menu', [
+            {label: 'Open menu dialog', icon: 'edit', run: () => showDialog('Menu focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Item'})))},
+          ]));
+          menuBtn.id = 'menu-opener';
+          const sheetBtn = button('Open panel menu', () => menu(sheetBtn, 'Panel menu', [
+            {label: 'Open docked sheet', icon: 'people', run: () => dockPanel({key: 'focus-test-sheet', title: 'Focus test sheet', build: ({body}) => body.append(el('p', {}, 'Details'))})},
+          ]));
+          sheetBtn.id = 'sheet-opener';
+          host.append(asyncBtn, menuBtn, sheetBtn);
+          document.querySelector('#main').prepend(host);
+        }""")
+
+        # 1. Async button disables while awaiting, then opens dialog; Escape returns focus to that button.
+        async_btn = page.locator('#async-opener')
+        async_btn.click()
+        dialog = page.get_by_role('dialog', name='Async focus dialog', exact=True)
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(async_btn).to_be_focused()
+
+        # 2. Menu item opens dialog; Escape returns focus to the menu trigger button.
+        menu_btn = page.locator('#menu-opener')
+        menu_btn.click()
+        page.get_by_role('menuitem', name='Open menu dialog', exact=True).click()
+        menu_dialog = page.get_by_role('dialog', name='Menu focus dialog', exact=True)
+        expect(menu_dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu_dialog).to_have_count(0)
+        expect(menu_btn).to_be_focused()
+
+        # 3. Menu item opens a docked panel (sheet on phone); closing returns focus to the menu trigger button.
+        sheet_btn = page.locator('#sheet-opener')
+        sheet_btn.click()
+        page.get_by_role('menuitem', name='Open docked sheet', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        expect(sheet_btn).to_be_focused()
+    finally:
+        context.close()
+
+
+MORE_ICON_CONTRAST = r"""() => {
+  const rgb = c => c.match(/[\d.]+/g).map(Number).slice(0, 3);
+  const lum = c => { const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+                     return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => p - q); return (y + 0.05) / (x + 0.05); };
+  const under = n => { for (let e = n; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor;
+                       if (!/rgba\(.*,\s*0\)$/.test(c) && c !== 'transparent') return c; } return getComputedStyle(document.body).backgroundColor; };
+  const out = [];
+  for (const svg of document.querySelectorAll('button.icon-button svg[data-icon=dots]')) {
+    const btn = svg.closest('button');
+    const r = btn.getBoundingClientRect();
+    if (!r.width || !r.height || getComputedStyle(btn).visibility === 'hidden') continue;
+    const style = getComputedStyle(svg);
+    out.push({
+      label: btn.getAttribute('aria-label') || btn.className,
+      ratio: ratio(style.stroke === 'none' ? getComputedStyle(btn).color : style.stroke, under(btn)),
+      strokeWidth: parseFloat(style.strokeWidth),
+    });
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize('scheme', ['light', 'dark'])
+def test_more_icon_buttons_meet_3_to_1_contrast_in_light_and_dark(browser, live_server, h, scheme):
+    """S-13 (WCAG 2.2 SC 1.4.11): visible More (⋯) icon buttons meet >= 3:1 contrast and render solid dots in both themes."""
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        page.emulate_media(color_scheme=scheme, reduced_motion='reduce')
+        navigate(page, 'people')
+        expect(page.locator('button.dt-more').first).to_be_visible()
+        measured = page.evaluate(MORE_ICON_CONTRAST)
+        assert measured, 'expected at least one visible More icon button'
+        low = [m for m in measured if m['ratio'] < 3.0 or m['strokeWidth'] < 3.0]
+        assert not low, f'{scheme}: {low}'
     finally:
         context.close()

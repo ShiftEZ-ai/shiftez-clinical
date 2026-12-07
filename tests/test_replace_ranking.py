@@ -80,15 +80,75 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
     ref_index = staffing.people_index(source)
-    from packages.domain.validation import PERSON_ROWS
+    from packages.domain.validation import NOT_PERSON_RULES, PERSON_ROWS
     rows_of = {name: {} for name in PERSON_ROWS}
     for name in PERSON_ROWS:
         for row in source.get(name, []):
             rows_of[name].setdefault(row['person_id'], []).append(row)
 
     new_findings = staffing._new_candidate_findings
+    is_quota = staffing._quota_finding
+    outgoing = {replaced['person_id']} if replaced else set()
+    full = ref_index['fast']
+    saved = evaluate(full, explain_findings=False)
+    baseline = {'_plain_findings': True, 'findings': [f for f in finding_observations(saved) if not is_quota(f)]}
+    has_balance_goals = any(p['definition']['rule']['kind'] == 'balance_goal'
+                            and p['definition']['rule']['metric'] != 'workload' for p in full['policies'])
 
-    baseline = evaluate(ref_index['fast'], explain_findings=False)
+    outgoing_delta = []
+    if replaced and len({row['id'] for row, _ in duties.get(replaced['person_id'], ())}) > 1 and any(
+            rule['definition']['rule']['kind'] not in NOT_PERSON_RULES for rule in full['_counted_policies']):
+        def personal_findings(shifts):
+            checked = evaluate({**full, 'shifts': shifts, '_partial': {'shifts': set(), 'people': outgoing},
+                                'quota_subjects': ()}, explain_findings=False)
+            return {'findings': [f for f in checked['person_findings'] if f['person_id'] in outgoing]}
+
+        without_seat = [dict(row, participants=kept) if row['id'] == shift['id'] else row for row in full['shifts']]
+        outgoing_delta = new_findings(personal_findings(full['shifts']), personal_findings(without_seat))
+
+    def standalone_goal(finding):
+        return finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and not is_quota(finding)
+
+    def quota_key(finding):
+        from packages.domain.quotas import quota_deviation_direction
+        detail = finding.get('detail') or {}
+        stable = {k: v for k, v in detail.items() if k not in {'actual', 'difference', 'display', 'planned', 'rule_tier'}}
+        return (tuple(finding.get(k) for k in ('code', 'rule_id', 'person_id', 'start', 'end', 'severity')),
+                json.dumps(stable, sort_keys=True), quota_deviation_direction(finding))
+
+    def deficit(row):
+        detail = row.get('detail') or {}
+        return abs(detail['difference'] if 'difference' in detail else detail.get('expected', 0) - detail.get('actual', 0))
+
+    def delta_quota(before, after):
+        existing = {}
+        for row in finding_observations(before):
+            if is_quota(row):
+                existing.setdefault(quota_key(row), []).append(deficit(row))
+        for amounts in existing.values():
+            amounts.sort()
+        for row in finding_observations(after):
+            if not is_quota(row):
+                yield row
+                continue
+            measured = deficit(row)
+            matches = existing.get(quota_key(row), [])
+            for i, old in enumerate(matches):
+                if measured <= old:
+                    matches.pop(i)
+                    break
+            else:
+                yield row
+
+    def quota_baseline(subjects):
+        return evaluate({**full, 'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
+                        quota_only=True, quota_goals=True, explain_findings=False)
+
+    def reason(finding, pid):
+        row = {key: finding.get(key) for key in ('code', 'severity', 'rule_id', 'message', 'detail', 'start', 'end')}
+        if finding.get('person_id') != pid or is_quota(finding) or standalone_goal(finding):
+            row.update(person_id=finding.get('person_id'), shift_id=finding.get('shift_id'))
+        return {**row, 'kind': REASON_KIND.get(finding['code'], 'RULE')}
 
     def check(pid, mine, week, hours):
         person = source['people'][pid]
@@ -112,50 +172,63 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
         candidate = {**slot, 'person_id': pid, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False,
                      'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        subjects = {pid} | outgoing
         # Keep ranking and reduced checks naive; named pairing belongs to the shared manual-supervision owner.
-        planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info,
-                                            require_proposal=best)
+        planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info, require_proposal=best,
+                                            quota_scope={'quota_subjects': subjects, 'quota_dates': (quota_lo, quota_hi)},
+                                            check_quota_baseline=quota_baseline)
         if planned is not None:
             return planned
-        reduced = {**ref_index['fast'], 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': {pid}, 'person_rule_subjects': {pid}, 'skip_coverage': True,
+        reduced = {**full, 'focus_ids': [shift['id'], *before, *after], 'quota_subjects': subjects,
+                   'person_rule_subjects': {pid}, 'skip_coverage': True,
                    'quota_dates': (quota_lo, quota_hi),
                    '_person_dates_cache': {}, '_fair_share_eligibility_policies': ref_index['fast']['policies'],
                    **{name: [row for person in sorted(people) for row in rows_of[name].get(person, ())]
                       for name in PERSON_ROWS if name in source}}
         if ref_index['personal'] is not None:
-            reduced['policies'] = [rule for rule, named in ref_index['personal'] if named is None or pid in named]
+            reduced['policies'] = [rule for rule, named in ref_index['personal'] if named is None or pid in named
+                                   or rule['definition']['rule']['kind'] == 'block_quota' and outgoing & named]
         reduced.update(_active_policies=reduced['policies'], _counted_policies=counting_views(reduced, reduced['policies']),
                        _person_rows=index_person_rows(reduced),
                        _policy_group_tiers=policy_group_tiers(reduced['policies']),
                        _workload_normalization_cache={}, _distribution_cache={}, _allocation_match_cache={}, _policy_applies_cache={},
                        _staffing_selection_cache={})
-        trial = evaluate({**reduced, 'shifts': [dict(row, participants=kept + [candidate]) if row['id'] == shift['id'] else row for row in keep]},
-                         explain_findings=False)
-        new = new_findings(baseline, trial)
-        reasons = [{'code': f['code'], 'kind': REASON_KIND.get(f['code'], 'RULE'), 'severity': f['severity'],
-                    'rule_id': f['rule_id'], 'message': f['message'], 'detail': f.get('detail'),
-                    'start': f['start'], 'end': f['end'], **({'person_id': None, 'shift_id': f.get('shift_id')}
-                    if f.get('person_id') is None else {})} for f in new]
+        # Use the complete before/after duty lists and dated facts, with no assignment or contribution index.
+        base_quota = quota_baseline(subjects)
+        proposal = dict(shift, participants=kept + [candidate])
+        quota_source = {**{name: full[name] for name in PERSON_ROWS if name in full}, '_person_rows': full['_person_rows'],
+                        'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
+        trial = evaluate({**reduced, 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
+                         quota_source=quota_source, explain_findings=False)
+        if has_balance_goals:
+            exact = evaluate({**full, 'shifts': quota_source['shifts']}, explain_findings=False)
+            trial = {**trial, '_plain_findings': True, 'findings': [
+                *(f for f in finding_observations(trial) if not standalone_goal(f)),
+                *(f for f in finding_observations(exact) if standalone_goal(f))]}
+        unresolved = {quota_key(f): f for check in (trial, base_quota)
+                      if not (check.get('quota_report') or {}).get('complete', True)
+                      for f in finding_observations(check)
+                      if f['severity'] == 'error' and is_quota(f) and f['code'] not in {
+                          'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'}}
+        new = new_findings(baseline, {'findings': list(delta_quota(base_quota, trial)), '_plain_findings': True})
+        new.extend(f for f in outgoing_delta if f not in new)
+        new = [*unresolved.values(), *(f for f in new if not is_quota(f) or quota_key(f) not in unresolved)]
+        reasons = [reason(f, pid) for f in new]
         status = 'blocked' if any(f['severity'] == 'error' for f in new) else 'warn' if new else 'ok'
         fills = False
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and bool(set(supervision.get('trainee_category_ids', [])) & categories_for(source, pid, start, end))
         if status != 'blocked' or trainee:
             # Session cover and supervision need peers' eligibility rules as well as the candidate's own.
-            full = {'policies': ref_index['fast']['policies'], '_active_policies': ref_index['fast']['policies'],
-                    '_counted_policies': ref_index['fast']['_counted_policies'],
-                    '_policy_group_tiers': ref_index['fast']['_policy_group_tiers']}
-            covered = evaluate({**reduced, **full, 'skip_coverage': False, 'focus_ids': [shift['id']],
-                                'shifts': [dict(row, participants=kept + [candidate]) if row['id'] == shift['id'] else row for row in keep]},
+            all_rules = {key: full[key] for key in ('policies', '_active_policies', '_counted_policies', '_policy_group_tiers')}
+            covered = evaluate({**reduced, **all_rules, 'skip_coverage': False, 'focus_ids': [shift['id']],
+                                '_skip_staffing_quota': True,
+                                'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
                                explain_findings=False)
-            fills = not any(r['status'] == 'gap' for r in covered['coverage'] if r['shift_id'] == shift['id'])
-            extra = [f for f in new_findings(baseline, covered) if f.get('severity') == 'error']
-            if extra:
-                reasons += [{'code': f['code'], 'kind': REASON_KIND.get(f['code'], 'RULE'), 'severity': f['severity'],
-                             'rule_id': f['rule_id'], 'message': f['message'], 'detail': f.get('detail'),
-                             'start': f['start'], 'end': f['end'], **({'person_id': None, 'shift_id': f.get('shift_id')}
-                             if f.get('person_id') is None else {})} for f in extra]
-                status = 'blocked' if any(f['severity'] == 'error' for f in extra) else 'warn'
+            extra = [reason(f, pid) for f in new_findings(baseline, covered)]
+            reasons.extend(f for f in extra if f not in reasons)
+            status = 'blocked' if any(f['severity'] == 'error' for f in reasons) else 'warn' if reasons else 'ok'
+            fills = status != 'blocked' and not any(r.get('places_open', 0) > 0 for r in covered['coverage'])
         return {**info, 'status': status, 'fills': fills, 'findings': reasons[:12]}
 
     def load(pid):
@@ -250,7 +323,7 @@ def test_replace_equal_loads_use_per_session_shuffle(h, names):
 
 def test_weekend_run_identity_keeps_the_window_and_count_when_its_cited_session_changes():
     old = {'code': 'CONSECUTIVE_WEEKENDS', 'rule_id': 'weekends', 'person_id': 'person', 'shift_id': 'old-duty',
-           'severity': 'error', 'start': '2026-10-09T00:00:00+03:00', 'end': '2026-10-18T00:00:00+03:00',
+           'severity': 'error', 'start': '2026-10-09T00:00:00+02:00', 'end': '2026-10-18T00:00:00+02:00',
            'detail': {'weekends': 2, 'maximum': 1}}
     recited = {**old, 'shift_id': 'new-duty'}
     assert staffing._new_candidate_findings({'findings': [old]}, {'findings': [recited]}) == []
@@ -310,18 +383,34 @@ def test_best_trainee_without_a_supervisor_needs_no_validator_trial(h, monkeypat
     assert rows == []
 
 
-@pytest.mark.parametrize('blocked', [False, True])
-def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h, monkeypatch, blocked):
+@pytest.mark.parametrize(('blocked', 'disjoint_quota'), [
+    pytest.param(False, False, id='False'),
+    pytest.param(True, False, id='True'),
+    pytest.param(False, True, id='disjoint-quota'),
+    pytest.param(True, True, id='disjoint-quota-capacity-block'),
+])
+def test_best_unique_pairing_uses_one_complete_trial_and_still_checks_capacity(h, monkeypatch, blocked, disjoint_quota):
     from tests.test_manual_supervision_staffing import world
     w, _, _, trainee, supervisor, _ = world(h)
     if blocked:
         h.policy({'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 0})
+    if disjoint_quota:
+        h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+                  'starts_on': '2026-10-08', 'ends_on': '2026-10-11'})
     source = h.snapshot(w)
     shift = source['shifts'][0]
-    calls, real = [], staffing.evaluate
-    monkeypatch.setattr(staffing, 'evaluate', lambda data, **kwargs: calls.append(data.get('_partial')) or real(data, **kwargs))
+    calls, quota_calls, real = [], [], staffing.evaluate
+
+    def counted(data, **kwargs):
+        calls.append(data.get('_partial'))
+        if kwargs.get('quota_only'):
+            quota_calls.append(data['quota_subjects'])
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', counted)
     rows, _ = staffing.check_people(source, shift, None, {trainee}, best=True)
     assert len(calls) == 2 and calls == [None, None], 'One whole-rota baseline and one complete named-pair trial'
+    assert quota_calls == []
     if blocked:
         assert rows == []
     else:
@@ -336,8 +425,8 @@ def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, n
     candidate = h.seed['people'][2]
     published = h.workspace(start='2026-10-03', end='2026-10-04')
     for start, end in [('08', '12'), ('16', '20')]:
-        published = h.shift(published, start=f'2026-10-03T{start}:00:00+03:00',
-                            end=f'2026-10-03T{end}:00:00+03:00', people=[candidate])['workspace']
+        published = h.shift(published, start=f'2026-10-03T{start}:00:00+02:00',
+                            end=f'2026-10-03T{end}:00:00+02:00', people=[candidate])['workspace']
     h.publish(published)
     w, _, _, trainee, _, _ = world(h)
     h.policy({'kind': 'min_rest', 'hours': 12})
@@ -350,7 +439,7 @@ def test_supervision_scan_keeps_existing_rest_findings_in_published_context(h, n
     seat = {**supervisor, 'id': 'replaced-seat', 'person_id': old}
     shift['participants'].append(seat)
     if new_breach:
-        shift['start'], shift['end'] = '2026-10-04T04:00:00+03:00', '2026-10-04T08:00:00+03:00'
+        shift['start'], shift['end'] = '2026-10-04T04:00:00+02:00', '2026-10-04T08:00:00+02:00'
         for participant in shift['participants']:
             participant.update(start=shift['start'], end=shift['end'])
     external = [row for row in source['shifts'] if row['id'] not in source['focus_ids']]
@@ -397,8 +486,8 @@ def test_replace_quota_baseline_follows_each_pairs_eligible_subjects(h):
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
     w = h.shift(h.workspace(), service=0, people=[second])['workspace']
     for day in (5, 6):
-        w = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])['workspace']
+        w = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['person_id'] == second
                for f in finding_observations(evaluate(source)))
@@ -417,8 +506,8 @@ def test_move_seat_invalidates_quota_baseline_before_a_breach_is_reintroduced(h)
                  {'field': 'service_ids', 'op': 'any', 'values': h.seed['services'][:1]}]}})
     w = h.shift(h.workspace(), service=0, people=[candidate])['workspace']
     for day, service in ((5, 1), (6, 0)):
-        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])['workspace']
+        w = h.shift(w, service=service, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])['workspace']
     source = h.snapshot(w)
     original, warm, target = sorted(source['shifts'], key=lambda row: row['start'])
     index = staffing.people_index(source)
@@ -439,15 +528,15 @@ def test_best_replacement_ignores_old_other_session_findings_but_blocks_new_brea
         h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
     w = h.shift(h.workspace(), people=[candidate])['workspace']
     if new_breach == 'min_rest':
-        w = h.shift(w, start='2026-10-05T22:00:00+03:00', end='2026-10-06T04:00:00+03:00',
+        w = h.shift(w, start='2026-10-05T22:00:00+02:00', end='2026-10-06T04:00:00+02:00',
                     people=[candidate])['workspace']
     if new_breach == 'worse_max_duties':
-        w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[candidate])['workspace']
+        w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[candidate])['workspace']
     day = '05' if new_breach == 'worse_max_duties' else '06'
-    created = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00', end=f'2026-10-{day}T12:00:00+03:00', people=[old])
+    created = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     source['availability'].append({'id': 'existing-other-session-leave', 'person_id': candidate,
-        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'})
+        'kind': 'recorded_leave', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
     shift = next(row for row in source['shifts'] if row['id'] == created['shift_id'])
     before = evaluate(source)
     assert any(f['code'] == 'UNAVAILABLE' and f['shift_id'] != shift['id'] for f in finding_observations(before))
@@ -469,11 +558,11 @@ def test_existing_window_or_duty_pair_survives_a_changed_focused_citation(h, cod
     w = h.workspace()
     periods = [(6, '08', '10'), (6, '10', '12'), (6, '12', '14')] if code == 'MAX_DUTIES' else [(6, '08', '12'), (6, '16', '20')]
     for day, start, end in periods:
-        w = h.shift(w, service=0, start=f'2026-10-{day:02}T{start}:00:00+03:00',
-                    end=f'2026-10-{day:02}T{end}:00:00+03:00', people=[candidate])['workspace']
+        w = h.shift(w, service=0, start=f'2026-10-{day:02}T{start}:00:00+02:00',
+                    end=f'2026-10-{day:02}T{end}:00:00+02:00', people=[candidate])['workspace']
     day = 7 if code == 'MAX_DUTIES' else 4
-    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+03:00',
-                      end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])
+    created = h.shift(w, service=1, start=f'2026-10-{day:02}T08:00:00+02:00',
+                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     if code == 'MIN_REST':
         h.policy({'kind': 'min_rest', 'hours': 12})
     source = h.snapshot(created['workspace'])
@@ -493,10 +582,10 @@ def test_best_weekend_precheck_ignores_existing_windows_but_blocks_a_new_one(h, 
     h.policy({'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 2})
     w = h.workspace(end='2026-11-01')
     for existing in (9, 16):
-        w = h.shift(w, start=f'2026-10-{existing:02}T08:00:00+03:00',
-                    end=f'2026-10-{existing:02}T12:00:00+03:00', people=[candidate])['workspace']
-    created = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00',
-                      end=f'2026-10-{day:02}T12:00:00+03:00', people=[old])
+        w = h.shift(w, start=f'2026-10-{existing:02}T08:00:00+02:00',
+                    end=f'2026-10-{existing:02}T12:00:00+02:00', people=[candidate])['workspace']
+    created = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00',
+                      end=f'2026-10-{day:02}T12:00:00+02:00', people=[old])
     source = h.snapshot(created['workspace'])
     shift = next(row for row in source['shifts'] if row['id'] == created['shift_id'])
     before = evaluate(source)
@@ -564,7 +653,7 @@ def test_peer_restrictions_still_determine_fair_share_audience_in_reduced_checks
     h.policy({'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'},
              {'person_id': alex})
     w = h.shift(h.workspace(), people=[alex], seed_restricted=True)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[jordan])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[jordan])['workspace']
     data = h.snapshot(w)
     shift = next(s for s in data['shifts'] if s['start'].startswith('2026-10-04'))
     targets = {(shift['id'], alex): ['leave']}
@@ -667,12 +756,15 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
         filled = sum(r['replacement_id'] is not None for r in rows)
         assert filled == sum(r['replacement_id'] is not None for r in expected) > 40
         assert indexes == [1], 'the rota is indexed once per preview, not once per place'
-        assert 0 < sizes.count('baseline') <= targets, \
+        ordinary, supervised = sizes.count('baseline'), sizes.count('supervision_baseline')
+        assert 0 < ordinary <= targets, \
             'the reduced safety baseline runs at most once per pair that reaches a trial'
         assert sizes.count('covered_baseline') <= targets, \
             'the covered safety baseline never runs more than once per pair'
-        assert 0 < sizes.count('quota_baseline') <= sizes.count('baseline'), \
-            'quota baselines are current for each assignment state and candidate set'
+        assert supervised <= targets, \
+            'named supervision uses at most one whole-rota safety baseline per pair'
+        assert 0 < sizes.count('quota_baseline') <= min(targets, ordinary + supervised), \
+            'quota baselines are current for each pair that reaches an ordinary or named supervision trial'
 
 
 @pytest.mark.cpu_budget

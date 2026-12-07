@@ -251,6 +251,17 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
+def apply_deficit_issue(entry, slots):
+    if entry['id'] == 'allocation_order':
+        return ('apply_max_deficit',), 'A maximum apply deficit for allocation order or trainee places requires the shared round count.'
+    if not slots or any(slot['kind'] != 'block_quota' for _, slot, _ in slots):
+        return ('apply_max_deficit',), 'A maximum apply deficit requires an advisory quota bound or target with a person and period count.'
+    for key, slot, level in slots:
+        if level not in ADVISORY and not (level is None and slot['advisory']):
+            return ('numbers', key, 'level'), 'This number must be advisory when an Apply deficit limit is set. Clear the limit to use this strength.'
+    return None
+
+
 def safety_slot_policy(entry, key, rule, line):
     """Resolve a catalogue number to its contract-declared safety merge policy."""
     from .schemas import safety_merge_policy
@@ -266,8 +277,10 @@ def _line_settings(entry):
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
-        if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
+        if kind == 'allocation_preference':
             taken.add('first_trainee_places')
+        if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
+            taken.update(('trainee_place', 'count'))
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -279,14 +292,17 @@ for _e in RULE_CATALOGUE:
     _e['safety'] = any(k in NEVER_OVERRIDDEN for k in entry_kinds(_e))
     _e['line_settings'] = _line_settings(_e)
     if _e['id'] == 'team_leads':
-        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders'}
-        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.'}
+        _e['setting_labels'] = {'continuity': 'Continuity', 'count_scope': 'Count leaders',
+                                'selection_order': 'Eligible groups in order'}
+        _e['setting_help'] = {'count_scope': 'Count leaders per duty, or across these concurrent duties together.',
+                              'selection_order': 'Only the first group with someone eligible on the duty may lead. Put the fallback last.'}
         _e['setting_option_labels'] = {'count_scope': {
             'duty': 'Per duty', 'concurrent_duties': 'Across these concurrent duties together'}}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
-        _e['setting_option_labels'] = {'comparison': {
-            'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'}}
+        _e['setting_option_labels'] = {
+            'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
+            'aim': {'least_used_lead': 'Prefer the lead with fewer turns'}}
     if _e['id'] == 'companion_cover':
         _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
         _e['setting_option_labels'] = {'companion_count': {
@@ -319,9 +335,13 @@ _V2_ENTRIES['allocation_order'].update(
     description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
-_V2_ENTRIES['allocation_order']['setting_labels'] = {'first_trainee_places': 'Fill first trainee places'}
+_V2_ENTRIES['allocation_order']['setting_labels'] = {
+    'trainee_place': 'Trainee place with each supervisor', 'count': 'Count trainee placements'}
 _V2_ENTRIES['allocation_order']['setting_help'] = {
-    'first_trainee_places': 'At the same session rank, fill the first trainee place per supervisor before filling a second.'}
+    'trainee_place': 'Choose 1 for the first trainee place, 2 for the second, or leave it blank to rank the whole session.',
+    'count': 'Count the selected places or count each trainee once per line in the configured week.'}
+_V2_ENTRIES['allocation_order']['setting_option_labels'] = {
+    'count': {'places': 'Places', 'distinct_trainees': 'Distinct trainees each week'}}
 _V2_ENTRIES['spread_evenly'] = _entry(
     'spread_evenly', 'staffing', 'Spread evenly',
     'Distribute selected members evenly across supported holders within a bounded period.', None,

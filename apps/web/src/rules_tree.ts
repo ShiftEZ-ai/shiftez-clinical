@@ -11,11 +11,11 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,appliesWord,measureText,periodText,countingEndText} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
-import {issueGlyph} from './issue_marker.js';
+import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
 import {simplifyButton} from './rule_simplify.js';
@@ -82,17 +82,19 @@ export function restoreRulesViews(done:Undone){
 }
 const ISSUE_COLS=[{key:'issue-rule',label:'Rule'},{key:'issue-lines',label:'Lines'},{key:'issue-what',label:'What happens'},{key:'issue-recommendation',label:'Recommendation'}];
 /** Issue kinds, in the order the server sorts them, with their words. */
-export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string}>={
-  inherits:{label:'Inherits a conflict',tone:'err',about:'a blank number taken from a broader line contradicts the line’s own'},
-  shadowed:{label:'Applies to no one',tone:'warn',about:'more specific lines replace every number it sets, for all its people today'},
-  both:{label:'Both apply',tone:'warn',about:'equally specific lines both count; the stricter number binds'},
-  duplicate:{label:'Duplicate',tone:'err',about:'the same who, where and days twice'},
-  ending:{label:'Ending soon',tone:'info',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
-  counting_ends:{label:'Counting ends early',tone:'warn',about:'a counting period ends before the line stops applying'},
-  nobody:{label:'Reaches nobody',tone:'',about:'no active person matches today'},
-  blocks:{label:'Blocks a draft',tone:'err',about:'a mandatory line causes schedule issues'}};
+/** `level`: the Fix list level each kind counts as (the footer's words). An issue carries facts only, no level of its own
+ *  (rule_lines.attention), so this map is its one source; the tone only colours the badge. */
+export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level:'must'|'could'}>={
+  inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
+  shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
+  both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
+  duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
+  ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
+  counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
+  nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
+  blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
-const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:''};
+const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** Older-kind proposals are rows of Waiting for approval: their one property is that they wait, so they show when the
  *  Filter asks for waiting rules and nothing else in it excludes them; a search matches their name. */
 export const olderShown=(older:Row[],t:Conditions|null,name?:(text:string)=>boolean):Row[]=>
@@ -130,6 +132,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const openTag=captured?undefined:o.openTag;
   const ruleView=(e:Entry)=>captured?{on:isOn(e),lines:linesOf(e)}:draftView(e);
   const ruleChanges=(e:Entry)=>captured?0:changesOf(e);
+  const appliedOf=(e:Entry)=>captured||ruleChanges(e)?undefined:e.applied_strengths;
   const store=`${STORE}.${ctx.me.identity_id}.${ctx.me.department.id}`;
   if(treeSession!==sessionKey()||treeStore!==store){state=null;viewId='';treePosition=null;applied.clear();treeSession=sessionKey();treeStore=store;}
   if(!state){const {viewId:id='',...kept}=read<State&{viewId?:string}>(store,{...DEFAULT,filters:{}});
@@ -158,14 +161,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // Line facets stay in Filter and line sorts in Sort.
   const everyDay=daysText({numbers:{}} as unknown as RuleLine);  // a line on every day, all day: no When words
   const g=groupings(ctx,names,data.day);
-  const LINE_FACETS:Record<string,[string,(l:RuleLine)=>string|string[]]>={who:['Who',l=>g.kind(l)],
-    where:['Where',l=>g.of(l.where,['service_ids','location_ids','assignment_type_ids'],'All clinics')],numbers:['Numbers',l=>levelOf(l)],
+  const LINE_FACETS:Record<string,[string,(l:RuleLine,e:Entry)=>string|string[]]>={who:['Who',l=>g.kind(l)],
+    where:['Where',l=>g.of(l.where,['service_ids','location_ids','assignment_type_ids'],'All clinics')],numbers:['Numbers',(l,e)=>levelOf(l,appliedOf(e)?.[l.id])],
     days:['Days',l=>daysText(l)],valid:['Valid',l=>validFacets(l,data.day,effective(l))],
     ...(v2?{measure:['Measure',l=>measureText(l)||'No measure'],period:['Period',l=>periodText(l)||'No period']} as Record<string,[string,(l:RuleLine)=>string]>:{})};
   const LINE_SORT_LABELS:[string,string][]=[['where','Where'],...(v2?[['measure','Measure'],['period','Period']] as [string,string][]:[]),['numbers','Numbers'],['days','Days'],['valid','Valid']];
   const LINE_SORT:Record<string,(e:Entry,l:RuleLine)=>string>={name:(_,l)=>treeText(l.who,names,'Everyone'),where:(_,l)=>treeText(l.where,names,'All clinics'),
-    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
-  const facetValues=(k:string)=>[...new Set(all.flatMap(e=>lines(e).flatMap(l=>[LINE_FACETS[k][1](l)].flat())))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+    numbers:(e,l)=>numbersText(l,e.inherited?.[l.id],appliesWord(e),'',appliedOf(e)?.[l.id]),days:(_,l)=>(l.weekdays||[0,1,2,3,4,5,6]).join(),valid:(_,l)=>l.ends_on||'9999',measure:(_,l)=>measureText(l),period:(_,l)=>periodText(l)};
+  const facetValues=(k:string)=>[...new Set(all.flatMap(e=>lines(e).flatMap(l=>[LINE_FACETS[k][1](l,e)].flat())))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   /** The Rules collection's properties, defined once (keys: the contract's `rule-tree` table): [name, values, group].
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
    *  own values, and each line's for the Lines ones (a rule shows with the lines that match). */
@@ -274,7 +277,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         items:close=>savedViewItems<Saved>({key:'rule-tree',noun:'rules',saved,activeId:viewId,current:definition,dirty,
           builtins:builtins(),close,apply:v=>{viewId=v?.id||'';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewId=id;save();t.sync();},reset:()=>{Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
       // Drawn once typing pauses (one letter used to draw nearly every line); Enter searches at once.
-      search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic, person or #tag',wait:200,onInput:q=>{s.q=q;},apply:()=>{draw();toolbar.sync();},
+      search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic or #tag',wait:200,onInput:q=>{s.q=q;},apply:()=>{draw();toolbar.sync();},
         // Own text: a rule's name and its lines' numbers, days and notes; related: the people, programmes, tags and
         // clinics its lines name (a picked one by id). Never who a rule binds: Which rule applies answers that.
         options:{value:()=>s.search_options,set:o=>{s.search_options=o;save();},can:LINE_SEARCH}},
@@ -365,7 +368,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines'].includes(k));
     for(const e of all){
       if(!current(e)&&!widen)continue;
-      const f=facetsOf(e) as Record<string,string[]>,have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l)].flat():[]:f[k]||[];
+      const f=facetsOf(e) as Record<string,string[]>,have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l,e)].flat():[]:f[k]||[];
       // Filtered by a line's values: the rule shows (open) with its matching lines.
       let ls=lines(e).map((line,n)=>({line,n})).filter(x=>!ended(x.line)||endedToo);
       if(t&&keys.length){ls=ls.filter(x=>holds(t,have(x.line),choice));if(!ls.length&&(lines(e).length||!holds(t,have(),choice)))continue;}
@@ -436,7 +439,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
-  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines);
+  // The live read's applied strengths describe the rule in force: a changed draft reads as before until it is checked.
+  const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e));
   /** One rule: its catalogue name with what changes what happens (safety, strength, Off, waiting, changes,
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
@@ -513,13 +517,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':appliesWord(e)));
-    // 11: the number and its measure are one unbroken phrase; a strength follows the measure words, and only when the
-    // rule's lines differ in strength (an inherited strength says nothing).
+    const ranksOnly=allowedRanksApply(e)&&'apply' in (l.numbers||{})&&l.numbers.max?.value==null&&e.inherited?.[l.id]?.max?.value==null;
+    const reached=e.reach[l.id],applied=reached===0?undefined:appliedOf(e)?.[l.id];
+    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied);
+    // Put strength after the measure in a mixed-strength rule. Candidate strengths for a line that reaches nobody
+    // stay available on its rule page and in the pack.
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
-    const unit=e.measures&&l.numbers.apply||mode?'':unitText(e,l,settingsOf(e))||unitWords(e,l);if(unit)num.append(el('small',{class:'muted'},' '+unit));
+    const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);if(unit)num.append(el('small',{class:'muted'},' '+unit));
     // 12 + C1: a safety line (no duties, …) carries its lock.
     const lock=noDuties||e.mixed_safety&&setsSafety(e,l)?[safetyLock(),' ']:[];
     marks.numbers(num);
@@ -530,7 +536,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // every condition the resolver applies (a restriction's days, hours, window around leave) reads here.
     const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',l.starts_on||l.ends_on?validNode(l):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
-    const reached=e.reach[l.id];
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
       canEdit?box(`Select line ${n+1} of ${e.name}`,['l:'+l.id],!editable(e)):el('span',{}),
       el('span',{class:'rt-n','aria-label':`Line ${n+1}`},String(n+1)),
@@ -641,7 +646,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         el('td',{colspan:'4'},badge(`${kindOf(g.kind).label} ${g.items.length}`,kindOf(g.kind).tone,'',{tip:cap(kindOf(g.kind).about)}))));  // each row says what happens
       for(const x of g.items)tbody.append(issueRow(x,pick));
     }
-    count.textContent=plural(list.length,'issue')+(sourceLabel?` · ${sourceLabel}`:'');toolbar.shown(list.length,shown.length,['issue','issues']);
+    // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
+    const must=list.filter(x=>kindOf(x.kind).level==='must').length;
+    count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
     body.replaceChildren(list.length?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Issues'},el('table',{class:'dt-table rt-table rt-issues'},
       el('thead',{},el('tr',{},el('th',{class:'dt-check'},canEdit?pick('Select every issue shown',list.map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
         const button=columnHeader({label:c.label,wrap:{on:s.wrap.includes(c.key),set:on=>setWrapped(c.key,on)},wrapAll:{on:allWrapped(),set:setWrapAll},
@@ -714,7 +721,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best,...rest]=x.fixes;
     const lineCell=el('div',{class:'rt-ilines'},...x.lines.map(n=>live[n]?el('div',{class:'rt-iline'},el('span',{class:'rt-n'},String(n+1)),pills(ctx,live[n].who,names,'Everyone',openTag,'Who',1,marks),pills(ctx,live[n].where,names,'All clinics',openTag,'Where',1,marks),
-      numbersNode(live[n],e?.inherited?.[live[n].id],sourceWords(()=>live,names),undefined,marks)):''));
+      numbersNode(live[n],e?.inherited?.[live[n].id],sourceWords(()=>live,names),e?appliesWord(e):undefined,marks)):''));
     const can=canEdit&&!!e&&(best.kind==='resolve'||editable(e)),a=x.acknowledged,description=what(x);
     return el('tr',{class:'rt-issue','data-issue':x.id},el('td',{class:'dt-check'},canEdit?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
       el('td',{'data-col':'issue-rule',class:wrapped('issue-rule').trim()},e?
@@ -758,7 +765,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       if(d.on&&!d.lines.length){notify(`${e.name}: a rule that is on needs at least one line.`,'warning');return;}
       if(d.lines.some(l=>!Object.keys(l.numbers||{}).length)){notify(`${e.name}: every line needs a number (or Applies).`,'warning');return;}
       const missing=missingNeeds(e,d.settings,d.lines);if(d.on&&missing.length){notify(`${e.name}: choose ${missing.join(', ')} in its Settings first.`,'warning');return;}}
-    const checks=await checkBeforeProposing(rules.map(e=>({e,body:draftOf(e)})),proposeAll);if(!checks)return;
+    const checks=await checkBeforeProposing(rules.map(e=>({e,body:{...draftOf(e),day:data.day}})),proposeAll);if(!checks)return;
     const said=(e:Entry)=>checkWords(e,()=>draftOf(e).lines,names);
     const stop=checks.flatMap((c,i)=>[...c.duplicates.map(d=>`${rules[i].name}: ${said(rules[i]).same(d)}.`),...c.issues.map(x=>`${rules[i].name}: ${x.message}`)]);
     if(stop.length){notify(stop.join(' '),'error');return;}

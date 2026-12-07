@@ -11,12 +11,18 @@ from ortools.sat.python import cp_model
 from .solver_rules import COMPILER_VERSION
 
 
-PREPARATION_FORMAT = 16
+PREPARATION_FORMAT = 19
+JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
-    '_allocation_strengths', '_catalogue_v2_materialized', '_catalogue_sources',
+    '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
+    '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
+    '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
+    '_scoped_cover_key',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_lead_count_sources', '_live_zero', '_live_zero_line_ids', '_live_mandatory_recheck',
+    '_duty_capabilities', '_duty_categories',
+    '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
+    '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
     '_quota_line_indices', '_quota_template_people', '_zero_max_projection',
     '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
@@ -26,6 +32,8 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions',
 })
+# Cover compiler and validator compatibility composes with the general format version.
+_PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
 
 
 def compress_state(state):
@@ -56,10 +64,23 @@ def decompress_state(state, *, check=None):
             raise ValueError('Prepared-state envelope does not match its contents')
     if check is not None:
         check()
-    return {**restored, **state['checkpoint']} if state.get('checkpoint') else restored
+    checkpoint = state.get('checkpoint')
+    if not checkpoint or ('key' in checkpoint and checkpoint['key'] != restored.get('key')):
+        return restored
+    immutable = {'model', 'prepared', 'key'}
+    if 'key' not in checkpoint:
+        immutable.update({'strict_conflict', 'provisional', 'confirmed'})
+    merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
+    if (merged.get('hint') != restored.get('hint') and ('key' not in checkpoint or 'provisional' not in checkpoint)
+            and merged.get('hint')):
+        merged['provisional'] = True
+        # A changed legacy hint does not carry the old hint's translated edits.
+        if 'result' not in checkpoint:
+            merged.pop('result', None)
+    return merged
 
 
-def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
+def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, legacy=False):
     from packages.contracts.schemas import GENERATION_RUNTIME_ALIASES, GENERATION_RUNTIME_OPTIONS
     semantic = options.model_dump(mode='json')
     runtime = GENERATION_RUNTIME_OPTIONS | GENERATION_RUNTIME_ALIASES.keys() | {'search_seconds'}
@@ -69,35 +90,61 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal):
               if not name.startswith('_') and name not in {
                   'generation_options', 'generation_defaults', 'generation_options_overridden', 'diagnostic_proposal',
                   'continuation', 'generation_manifest'}}
+    if not legacy:
+        # Currency hints trigger re-reading inputs. They are not inputs to the prepared model.
+        for field, hints in (
+            ('organisation', {'input_revision', 'availability_revision'}),
+            ('department', {'catalogue_revision'}),
+            ('input_manifest', {'dirty_hint'}),
+        ):
+            if field in inputs:
+                inputs[field] = {name: value for name, value in inputs[field].items() if name not in hints}
+        if 'departments' in inputs:
+            inputs['departments'] = {
+                ident: {name: value for name, value in row.items() if name != 'catalogue_revision'}
+                for ident, row in inputs['departments'].items()
+            }
     defaults = {name: value for name, value in snapshot.get('generation_defaults', {}).items() if name not in runtime}
     return hashlib.sha256(json.dumps({
         'format': PREPARATION_FORMAT, 'inputs': inputs, 'defaults': defaults,
         'fingerprint': snapshot['fingerprint'], 'compiler': COMPILER_VERSION,
         'solver': solver_version, 'options': semantic,
         'feasibility_only': feasibility_only,
+        **_PREPARATION_SEMANTICS,
     }, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def checkpoint_strict_conflict(checkpoint, key, fingerprint):
+    if checkpoint.get('key') != key:
+        return None
+    conflict = checkpoint.get('strict_conflict')
+    # `proven` describes the named explanation. The strict solve can prove infeasibility without finding a core.
+    if (isinstance(conflict, dict) and conflict.get('strict_status') == 'INFEASIBLE'
+            and conflict.get('implementation_error') is False and conflict.get('input_fingerprint') == fingerprint):
+        return conflict
+    return None
 
 
 def pack(value):
     """Encode only data and linear expressions; never persist executable Python objects."""
-    if type(value) in (str, int, float, bool, type(None)):
+    if type(value) in JSON_SCALAR_TYPES:
         return value
+    if isinstance(value, dict):
+        # The common string map can be encoded without copying its entries into pairs first.
+        if all(isinstance(key, str) for key in value):
+            return {'mapping': {key: pack(item) for key, item in value.items()
+                                if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}}
+        return {'mapping': [[pack(key), pack(item)] for key, item in value.items()
+                            if not isinstance(key, str) or not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS]}
+    if isinstance(value, list):
+        return [pack(item) for item in value]
     if isinstance(value, cp_model.IntVar):
         return {'variable': value.index}
     if isinstance(value, cp_model.LinearExpr):
         flat = cp_model.FlatIntExpr(value)
         return {'expression': [[variable.index for variable in flat.vars], list(flat.coeffs), flat.offset]}
-    if isinstance(value, dict):
-        items = [(key, item) for key, item in value.items()
-                 if not isinstance(key, str) or not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS]
-        if all(isinstance(key, str) for key, _ in items):
-            # JSON objects avoid per-entry lists and let the decoder share repeated property names.
-            return {'mapping': {key: pack(item) for key, item in items}}
-        return {'mapping': [[pack(key), pack(item)] for key, item in items]}
     if isinstance(value, (tuple, set)):
         return {'tuple' if isinstance(value, tuple) else 'set': [pack(item) for item in value]}
-    if isinstance(value, list):
-        return [pack(item) for item in value]
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')

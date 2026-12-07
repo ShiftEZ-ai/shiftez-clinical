@@ -9,12 +9,16 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import update
 
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
-from apps.worker.main import claim_job, finish_job, heartbeat_job, prepare_deferred_generation, process_one
+from apps.api.serialization import JOB_RESULT_VISIBILITY
+from apps.worker.main import (checkpoint_job, claim_job, finish_job, heartbeat_job, needs_more_time,
+                              prepare_deferred_generation, process_one)
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
+from packages.domain import cp_sat
 from packages.domain.rota_summary import generation_fix_lists
 from .test_browser import auto_setup, open_rota, open_scheduling, sign_in, wait_run_created, browser, live_server  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
@@ -39,16 +43,49 @@ def _stored(h, w, make, checkpoint=False):
         job_id = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]['id']
         with transaction(h.app.state.engine, write=True) as db:
             row = db.get(m.Job, job_id)
-            row.resume_state = {'hint': [0]}
-            row.resume_checkpoint = {'key': 'private-checkpoint', 'hint': [0], 'has_solution': True}
-            row.result = {**row.result, 'resume_available': True, 'checkpointed': True}
+            indexed = {key: value for key, value in row.read_metadata.items() if key != JOB_RESULT_VISIBILITY}
+            db.execute(update(m.Job).where(m.Job.id == job_id).values(
+                result={**row.result, 'resume_available': True, 'checkpointed': True},
+                resume_state={'hint': [0]},
+                resume_checkpoint={'key': 'private-checkpoint', 'hint': [0], 'has_solution': True},
+                read_metadata=indexed, revision=m.Job.revision + 1))
     return h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
 
 
-def _stopped(reason, **extra):
-    """A best-so-far schedule kept with a checkpoint after the search stopped for `reason` (not itself reviewable)."""
-    return lambda snapshot: {'status': 'candidate_with_gaps', 'resume_available': True, 'stop_reason': reason,
-                             'search_stop': {'reason': reason, 'search_seconds': 42, 'detail': ''}, **extra}
+def _claim_generation(h, w):
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation',
+        'generation_options': {'on_conflict': 'report'}}, revision=h.detail(w)['workspace']['revision'])['job']
+    engine = h.app.state.engine
+    claim = retry_write(engine, claim_job)
+    assert claim['id'] == job['id']
+    prepare_deferred_generation(engine, claim, h.settings)
+    return engine, claim
+
+
+def _stopped(h, w, reason):
+    engine, claim = _claim_generation(h, w)
+
+    class CheckpointSaved(Exception):
+        pass
+
+    def save(state):
+        assert retry_write(engine, lambda db: checkpoint_job(db, claim, state))
+        compact = state.get('result') or {}
+        if state.get('provisional') is False and compact.get('checkpointed') and compact.get('additions'):
+            raise CheckpointSaved
+
+    with pytest.raises(CheckpointSaved):
+        cp_sat.generate(claim['input'], 3, deterministic=True, checkpoint=save)
+    with transaction(engine) as db:
+        row = db.get(m.Job, claim['id'])
+        assert row.result is None and row.resume_checkpoint['result']['checkpointed']
+        terminal = {**needs_more_time(row), 'stop_reason': reason, 'search_elapsed_seconds': 42,
+                    'search_stop': {'reason': reason, 'search_seconds': 42, 'detail': ''}}
+    assert retry_write(engine, lambda db: finish_job(db, claim, terminal, None))
+    job = h.get('coordinator', '/api/jobs/' + claim['id'])['job']
+    assert job['result']['resume_available'] and job['result']['validation']['valid']
+    assert job['result']['additions'] and not job['result']['score_completed']
+    return job
 
 
 def _clean(h, w):
@@ -192,7 +229,7 @@ def test_stop_when_is_one_line_until_changed_and_a_run_sends_only_a_change(brows
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browser, cp_server, h, view, scheme):
     w = h.shift(h.workspace(f"Resume {view['width']} {scheme}"), people=[])['workspace']
-    job = _stored(h, w, _stopped('operator_stop'), checkpoint=True)
+    job = _stopped(h, w, 'operator_stop')
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         card = panel.get_by_role('region', name='Best found before it stopped')
@@ -202,17 +239,23 @@ def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browse
         more = card.get_by_role('textbox', name='More search time', exact=True)
         more.fill('4')
         go = panel.get_by_role('button', name='Continue for 4 min', exact=True)
-        expect(go).to_have_class(re.compile(r'\bprimary\b'))  # not reviewable here: Continue is the footer's move
+        expect(go).to_have_class(re.compile(r'\bsecondary\b'))  # Apply stays primary for a validated proposal
         go.click()
         dialog = page.get_by_role('dialog', name='Continue auto-schedule', exact=True)
         dialog.get_by_label('Reason', exact=True).fill('More time for the stopped run')
         with _commands(page, 'job.continue') as sent:
             dialog.get_by_role('button', name='Continue', exact=True).click()
-        # The run that stopped, with the minutes chosen (this stored result has no real checkpoint: the server's answer
-        # is the API tests'; here, what the card sends).
+        # The command must continue the run with its saved preparation and the minutes chosen.
         assert sent.value.post_data_json['target_id'] == job['id']
         assert sent.value.post_data_json['payload']['minutes'] == 4
         assert sent.value.post_data_json['payload']['reason'] == 'More time for the stopped run'
+        wait_run_created(page)
+        next_job = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
+        assert next_job['continuation']['from_job_id'] == job['id'] and next_job['search_control']['minutes'] == 4
+        with transaction(h.app.state.engine) as db:
+            continued = db.get(m.Job, next_job['id'])
+            assert continued.resume_state and continued.resume_checkpoint['provisional'] is False
+            assert continued.resume_checkpoint['result']['checkpointed']
     finally:
         context.close()
         _clean(h, w)
@@ -220,18 +263,20 @@ def test_a_stopped_run_with_a_checkpoint_continues_for_the_minutes_chosen(browse
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, h, view, scheme):
-    """Every reason a resumable stop can have (a proven best is said by its proposal; cancelled and conflict runs keep
-    no best-so-far card)."""
+    """An older run keeps its reason and Continue even when its proposed edits are private."""
     w = h.shift(h.workspace(f"Stop reasons {view['width']} {scheme}"), people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         # A proven model cannot improve with more search, so it offers no best-so-far card (#34).
         for reason in sorted(set(GENERATION_STOP_REASONS) - {'optimal', 'model_proven', 'cancelled', 'conflict'}):
-            _stored(h, w, _stopped(reason), checkpoint=True)
+            _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'stop_reason': reason,
+                'search_stop': {'reason': reason, 'search_seconds': 42, 'detail': ''}}, checkpoint=True)
             page.reload()
             open_scheduling(page)
             open_rota(page, w['id'])
-            expect(panel.get_by_role('region', name='Best found before it stopped')).to_be_visible()
+            expect(panel.get_by_role('region', name='Best found before it stopped')).to_have_count(0)
+            expect(panel.get_by_role('button', name='Show proposal on grid', exact=True)).to_have_count(0)
+            expect(panel.get_by_role('button', name=re.compile('^Continue for '))).to_have_class(re.compile(r'\bprimary\b'))
             expect(panel.locator('.solver-receipt')).to_have_count(1)  # said once
             expect(panel.locator('.solver-receipt')).to_contain_text('Stop reason: ' + GENERATION_STOP_REASONS[reason])
     finally:
@@ -241,12 +286,15 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
     """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
-    proven stage; no worker count."""
+    proven stage; no worker count; a run that placed nothing lists no stage."""
     w = h.shift(h.workspace(f"Stage receipt {view['width']} {scheme}"), people=[])['workspace']
     stage = {'value': 0, 'stopped_without_improvement': False}
-    _stored(h, w, _stopped('time_limit', workers=8, objectives=[
-        {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
-        {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]), checkpoint=True)
+    _stored(h, w, lambda _: {'status': 'candidate_with_gaps', 'solver_status': 'FEASIBLE', 'solver_workers': 8,
+        'validation': {'valid': False, 'error_count': 1},
+        'stop_reason': 'time_limit', 'search_stop': {'reason': 'time_limit', 'search_seconds': 42, 'detail': ''},
+        'objectives': [
+            {**stage, 'tier': 0, 'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+            {**stage, 'tier': 1, 'name': 'weighted', 'proven_optimal': False, 'search_status': 'FEASIBLE'}]}, checkpoint=True)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         receipt = panel.locator('.solver-receipt')
@@ -260,6 +308,20 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
         expect(rows.nth(1)).not_to_contain_text('Best proven')
         expect(receipt).not_to_contain_text('worker')
         expect(receipt.locator('.badge').first).to_have_text(re.compile('^(OPTIMAL|FEASIBLE|INFEASIBLE|UNKNOWN)$'))
+        # Issue 2469: a run that placed nothing measured no stage, so no score row and no "A better one may exist".
+        _stored(h, w, lambda snapshot: {'status': 'requirements_conflict', 'solver_status': 'INFEASIBLE', 'on_conflict': 'report',
+            'stop_reason': 'conflict', 'search_stop': {'reason': 'conflict', 'search_seconds': 3, 'detail': ''},
+            'summary': {'open_places_count': 1, 'sessions_affected': 1}, 'objectives': [
+                {**stage, 'tier': 1, 'name': 'weighted', 'value': None, 'proven_optimal': False, 'search_status': 'NOT_RUN'}]})
+        page.reload()
+        open_scheduling(page)
+        open_rota(page, w['id'])
+        expect(receipt).to_have_count(1)
+        expect(receipt).to_contain_text('INFEASIBLE')
+        expect(receipt).to_contain_text('no score: nothing placed')
+        expect(receipt.locator('.stage-receipt')).to_have_count(0)
+        expect(receipt).not_to_contain_text('Schedule score')
+        expect(receipt).not_to_contain_text('A better one may exist')
     finally:
         context.close()
 
@@ -275,7 +337,7 @@ def test_a_run_continued_past_a_conflict_says_its_breaks(browser, cp_server, h, 
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         review = panel.get_by_role('region', name='Review')
-        expect(review.locator('.auto-breaks')).to_have_text('Continued with 2 must fix · each blocks publishing until fixed')
+        expect(review.locator('.auto-breaks')).to_have_text('Continued past 2 rule conflicts · each blocks publishing until fixed')
         expect(panel.locator('.solver-receipt')).to_have_count(1)  # the run card's, not again in its review
         expect(panel.locator('.solver-receipt')).to_contain_text('Stop reason: ' + GENERATION_STOP_REASONS['plateau'])
     finally:
@@ -289,7 +351,7 @@ def test_a_rules_conflict_offers_each_cause_its_smallest_fix_and_two_choices(bro
     rest = h.policy({'kind': 'min_rest', 'hours': 11})['id']
     person = h.seed['people'][0]
     w = h.shift(h.workspace(f"Conflict {view['width']} {scheme}"), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     first, second = shifts[0], shifts[1]
     day = lambda s: s['start'][:10]

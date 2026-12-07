@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import DEFAULT_CONTACT_TYPES
-from .governance_support import add_department_people, developer, identity
+from .governance_support import add_current_rank, add_department_people, developer, identity
 from .test_browser import browser, live_server, sign_in, navigate, planner_filter, view_settings, close_popover  # noqa: F401
 from .test_workspace_search import workspace_row
 
@@ -21,7 +21,10 @@ EXTENSION_ROLES = set(next(t for t in DEFAULT_CONTACT_TYPES if t["legacy_field"]
 def search(page, query):
     page.keyboard.press("Control+k")
     menu = page.get_by_role("dialog", name="Command menu")
-    menu.get_by_role("combobox").fill(query)
+    expect(menu).to_be_visible()
+    field = menu.get_by_role("combobox")
+    expect(field).to_be_visible()
+    field.fill(query)
     return menu
 
 
@@ -108,6 +111,7 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
         person = h.configure("people", {"display_name": "Dr. Olivia Quinn", "title": "Registrar",
                                         "directory_section": section, "work_extension": "6543" if section.startswith("Beta") else "1234",
                                         "staff_number": "PRIVATE-BETA" if section.startswith("Beta") else "PRIVATE-ALPHA"})["record"]
+        add_current_rank(h, person['id'])
     context, page = sign_in(browser, live_server, role, viewport={"width": width, "height": 900})
     try:
         page.emulate_media(color_scheme=scheme)
@@ -119,8 +123,9 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
         expect(page).to_have_url(re.compile(r"#people\?open=" + person["id"] + "$"))
         panel = page.get_by_role("region", name=person["display_name"], exact=True)
         expect(panel).to_be_visible()
+        expect(panel.locator(".pc .view-legend")).to_be_attached()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
-        expect(panel.locator(".pc-more")).to_have_count(1)  # The card has loaded, not "Loading…".
+        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0 if role == "credentialer" else 1)
         if role in EXTENSION_ROLES:
             expect(panel).to_contain_text("6543")
         else:
@@ -133,8 +138,9 @@ def test_person_results_open_exact_duplicates_from_home_and_survive_reload(brows
             expect(panel.get_by_role("button", name=re.compile("^Edit"))).to_have_count(0)
         page.reload()
         expect(panel).to_be_visible()
+        expect(panel.locator(".pc .view-legend")).to_be_attached()  # Drawn only after the card read succeeds.
         expect(panel).to_contain_text("Beta section")
-        expect(panel.locator(".pc-more")).to_have_count(1)  # The card has loaded, not "Loading…".
+        expect(panel.get_by_role("button", name="More", exact=True)).to_have_count(0 if role == "credentialer" else 1)
         if role in EXTENSION_ROLES:
             expect(panel).to_contain_text("6543")
         else:
@@ -202,33 +208,46 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
         expect(page).to_have_url(re.compile("edit=" + draft_id))
         # The finite publications list may omit an older version. Its exact authorized source remains readable.
         page.route(re.compile(r"/api/publications$"), lambda route: route.fulfill(json={"publications": []}))
+        bar = page.locator('.planner-toolbar')
         for name, publication_id, wording in (("Original searched publication", old_pub, "superseded and read-only"),
                                                ("Current searched publication", current_pub, "published and read-only")):
             menu = search(page, name)
             menu.get_by_role("option").filter(has_text=name).click()
             expect(page).to_have_url(re.compile(r"#schedule/week/2026-10-04\?edit=none&source=" + publication_id + "$"))
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
             expect(page.locator("#main")).to_contain_text(wording)
+            expect(bar).to_contain_text("4 Oct")
             expect(page.get_by_role("button", name="New session", exact=True)).to_have_count(0)
             page.reload()
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
             expect(page.locator("#main")).to_contain_text(wording)
-            bar = page.locator('.planner-toolbar')
+            expect(bar).to_contain_text("4 Oct")
             bar.get_by_role('button', name='Next week', exact=True).click()
             later = re.compile(r'#schedule/week/2026-10-11\?edit=none&source=' + publication_id + '$')
             expect(page).to_have_url(later)
+            expect(bar).to_contain_text("11 Oct")
             page.reload()
             expect(page).to_have_url(later)
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator('#main')).to_contain_text(name)
+            expect(bar).to_contain_text("11 Oct")
             bar.get_by_role('button', name='Previous week', exact=True).click()
             expect(page).to_have_url(re.compile(r'/2026-10-04\?edit=none&source=' + publication_id + '$'))
+            expect(bar).to_contain_text("4 Oct")
             dates = page.evaluate("""() => {
-                const day=new Date(),format=d=>d.toLocaleDateString('en-CA',{timeZone:'Asia/Riyadh'});
+                const day=new Date(),format=d=>d.toLocaleDateString('en-CA',{timeZone:'Etc/GMT-2'});
                 const today=format(day);day.setDate(day.getDate()+28);return {today,away:format(day)};
             }""")
             navigate(page, 'schedule/week/' + dates['away'] + '?edit=none&source=' + publication_id)
-            bar.get_by_role('button', name='Go to today', exact=True).click()
+            today_button = bar.get_by_role('button', name='Go to today', exact=True)
+            expect(today_button).to_be_enabled()
+            today_button.click()
             expect(page).to_have_url(re.compile('/' + dates['today'] + r'\?edit=none&source=' + publication_id + '$'))
+            expect(today_button).to_be_disabled()
+            expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+            expect(page.locator("#main")).to_contain_text(name)
         # Stale publication links report a read failure rather than showing an unrelated draft.
         page.evaluate("id=>location.hash='schedule/week/2026-10-04?edit=none&source='+id", str(uuid.uuid4()))
         expect(page.locator("#main [role=alert]")).to_contain_text("Couldn’t load the schedule.")
@@ -347,7 +366,7 @@ def test_page_section_and_action_results_keep_their_exact_destinations(browser, 
 def test_missing_or_changed_workspace_never_substitutes_another_draft(browser, live_server, h):
     h.workspace("Unrelated draft must not replace a search result")
     changing = h.shift(h.workspace("Draft changing after search", "2026-10-11", "2026-10-18"),
-                       start="2026-10-11T08:00:00+03:00", end="2026-10-11T12:00:00+03:00")["workspace"]
+                       start="2026-10-11T08:00:00+02:00", end="2026-10-11T12:00:00+02:00")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, changing["id"]).created_at = workspace_row(h, "older timestamp", 1000).created_at
         db.add_all([workspace_row(h, f"Newer unrelated rota {n}", n) for n in range(60)])

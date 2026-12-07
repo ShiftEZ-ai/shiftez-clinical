@@ -435,8 +435,8 @@ def test_rule_denominator_is_fixed_before_first_assignment_and_empty_rota_scores
 def covered_advisory_snapshot(h):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00')['workspace']
     return h.snapshot(workspace)
 
 
@@ -518,12 +518,12 @@ def test_rule_opportunities_include_dated_partial_participation_before_anyone_is
                     {'category_ids': [category]}, severity='advisory')
     typ = h.configure('assignment_types', {'name': 'Optional overnight opportunity', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 0}]}})['record']['id']
-    workspace = h.shift(h.workspace(), typ=typ, start='2026-10-04T23:00:00+03:00',
-                        end='2026-10-05T01:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(h.workspace(), typ=typ, start='2026-10-04T23:00:00+02:00',
+                        end='2026-10-05T01:00:00+02:00', people=[])['workspace']
     snapshot = h.snapshot(workspace)
     session, = snapshot['shifts']
     participant = {'id': 'partial', 'shift_id': session['id'], 'person_id': first,
-                   'start': '2026-10-05T00:00:00+03:00', 'end': session['end'],
+                   'start': '2026-10-05T00:00:00+02:00', 'end': session['end'],
                    'participation': 'staff', 'overtime': False}
     assert not scope_matches_throughout(snapshot, rule['definition']['scope'], first, session,
                                         aware(session['start']), aware(session['end']))
@@ -571,6 +571,7 @@ def test_stability_empty_baseline_is_satisfied_and_filling_costs_nothing():
 @pytest.mark.parametrize('amount', [0, 0.25, 2])
 def test_optional_quota_rule_loss_matches_score_before_and_after_assignment(h, comparison, amount):
     from packages.domain.cp_sat_quotas import add_quotas
+    from packages.domain.quotas import quota_row_deficit
     from packages.domain.score import settings_of
 
     person = h.seed['people'][0]
@@ -583,8 +584,8 @@ def test_optional_quota_rule_loss_matches_score_before_and_after_assignment(h, c
         'definition': {'requirements': []}})['record']['id']
     workspace = h.workspace()
     for day in (4, 5, 6):
-        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
+        workspace = h.shift(workspace, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
     snapshot = h.snapshot(workspace)
     snapshot['people'] = {person: snapshot['people'][person]}
     options = {'scoring': {'weights': {'coverage': 0, 'rules': 1, 'fairness': 0, 'preferences': 0, 'stability': 0}}}
@@ -608,7 +609,10 @@ def test_optional_quota_rule_loss_matches_score_before_and_after_assignment(h, c
         deviation = (abs(actual - amount) if comparison == 'target' else
                      max(0, amount - actual) if comparison == 'minimum' else max(0, actual - amount))
         expected_loss = min(1, deviation / max(amount, 1)) / 2  # one quota row and one satisfied rule opportunity
-        scored = schedule_score(snapshot, evaluate(snapshot), options, baseline={})
+        validation = evaluate(snapshot)
+        [row] = validation['quota_report']['rows']
+        assert quota_row_deficit(row) == pytest.approx(deviation)
+        scored = schedule_score(snapshot, validation, options, baseline={})
         assert solver.value(present) == 1
         assert solver.value(loss) / SCORE_SCALE == pytest.approx(expected_loss, abs=0.000001)
         assert scored['components']['rules']['value'] == round(1 - expected_loss, 4)
@@ -667,8 +671,8 @@ def test_workload_normalization_reuses_only_unchanged_trial_inputs(h, monkeypatc
     from packages.domain import candidate_evidence
     a, b, c = h.seed['people']
     workspace = h.shift(h.workspace(), people=[a])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[b])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[b])['workspace']
     source = h.snapshot(workspace)
     original = deepcopy(source)
     context = {**source, '_workload_normalization_cache': {}}
@@ -702,8 +706,8 @@ def test_workload_normalization_reuses_only_unchanged_trial_inputs(h, monkeypatc
         'start': source['shifts'][0]['start'], 'end': source['shifts'][0]['end'], 'kind': 'recorded_leave'}],
         '_workload_normalization_cache': {}}
     assert set(workload_normalization(leave, 'duties')[0]) == {b, c}
-    retimed = {**leave, 'shifts': [{**source['shifts'][0], 'start': '2026-10-06T08:00:00+03:00',
-                                  'end': '2026-10-06T12:00:00+03:00'}], '_workload_normalization_cache': {}}
+    retimed = {**leave, 'shifts': [{**source['shifts'][0], 'start': '2026-10-06T08:00:00+02:00',
+                                  'end': '2026-10-06T12:00:00+02:00'}], '_workload_normalization_cache': {}}
     assert set(workload_normalization(retimed, 'duties')[0]) == {a, b, c}
     for view in (trial, filtered, narrowed, changed, ineligible, leave, retimed):
         uncached = {key: value for key, value in view.items() if key != '_workload_normalization_cache'}

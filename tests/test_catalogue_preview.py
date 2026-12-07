@@ -50,6 +50,35 @@ def test_preview_uses_proposed_capacity_but_rolls_back_everything(h):
     assert not h.lifecycle(w,'validate')['validation']['valid']
 
 
+def test_calendar_preview_compares_current_openings_without_advancing_the_draft(h):
+    opening = calendar(h)
+    attach(h, opening)
+    saved = h.shift(h.workspace())
+    draft = saved['workspace']
+    original = h.detail(draft)
+    definition = opening['definition']
+    command = {'kind': 'catalogue.update', 'target_id': opening['id'], 'expected_revision': opening['revision'],
+               'payload': {'catalogue': 'operating_calendars', 'reason': 'Review synthetic opening hours',
+                           'value': {'name': opening['name'], 'starts_on': opening['starts_on'],
+                                     'definition': {**definition, 'week': []}}}}
+    before = state(h)
+    result = preview(h, command)
+    impact, = result['impacts']
+    closed, = impact['introduced']
+    assert (closed['code'], closed['shift_id']) == ('CALENDAR_CLOSED', saved['shift_id'])
+    assert impact['resolved'] == [] and impact['saved_draft_validation']['valid']
+    assert state(h) == before and h.detail(draft) == original
+
+    committed = apply(h, command, result['source_fingerprint'])['record']
+    reopen = {**command, 'expected_revision': committed['revision'],
+              'payload': {**command['payload'], 'value': {**command['payload']['value'], 'definition': definition}}}
+    before = state(h)
+    impact, = preview(h, reopen)['impacts']
+    assert impact['resolved'] == [closed] and impact['introduced'] == []
+    assert impact['saved_draft_validation']['valid'] and state(h) == before
+    assert h.detail(draft)['workspace']['baseline'] == original['workspace']['baseline']
+
+
 def rank_cover_fixture(h):
     person, unaffected = h.seed['people'][:2]
     with transaction(h.app.state.engine, write=True) as db:
@@ -60,8 +89,8 @@ def rank_cover_fixture(h):
     for kind, start, end, day in [('published', '2026-10-04', '2026-10-11', '2026-10-06'),
                                   ('draft', '2026-10-11', '2026-10-18', '2026-10-12')]:
         rota = h.workspace(f'Synthetic {kind} cover', start, end)
-        rota = h.shift(rota, f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00', people=[person])['workspace']
-        rota = h.shift(rota, f'{day}T13:00:00+03:00', f'{day}T17:00:00+03:00', people=[unaffected])['workspace']
+        rota = h.shift(rota, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person])['workspace']
+        rota = h.shift(rota, f'{day}T13:00:00+02:00', f'{day}T17:00:00+02:00', people=[unaffected])['workspace']
         duties[kind] = next(shift['id'] for shift in h.detail(rota)['shifts']
                             if any(item['person_id'] == person for item in shift['participants']))
         if kind == 'published':
@@ -167,9 +196,9 @@ def test_exact_proposed_content_and_reason_must_match(h,mutate):
 def test_current_input_and_draft_changes_invalidate_configuration_preview(h,mutate):
     r=pool(h);w=h.shift(h.workspace())['workspace'];cmd=change(r,capacity=2);p=preview(h,cmd)
     if mutate=='new_workspace':h.workspace('A new active draft')
-    elif mutate=='edit_workspace':h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')
+    elif mutate=='edit_workspace':h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')
     elif mutate=='availability':h.command('coordinator','availability.record',{'person_id':h.seed['people'][0],
-        'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T09:00:00+03:00','kind':'actual_absence','private_reason':'A secret never displayed'})
+        'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T09:00:00+02:00','kind':'actual_absence','private_reason':'A secret never displayed'})
     else:pool(h,name='Another configured pool')
     assert apply(h,cmd,p['source_fingerprint'],409)['error']['code']=='STALE_PREVIEW'
 
@@ -202,7 +231,7 @@ def test_failed_schema_preview_rolls_back_without_bumping_inputs(h):
 
 def test_new_catalogue_preview_and_apply_do_not_create_duplicate_records(h):
     cmd={'kind':'catalogue.create','payload':{'catalogue':'operating_calendars','value':{
-        'name':'Preview not a real row','starts_on':'2020-01-01','definition':{'timezone':'Asia/Riyadh'}},
+        'name':'Preview not a real row','starts_on':'2020-01-01','definition':{'timezone':'Etc/GMT-2'}},
         'reason':'Create bounded weekly opening'}}
     h.client('admin')  # Establish the audited sign-in before measuring preview side effects.
     before=state(h);p=preview(h,cmd)
@@ -219,7 +248,7 @@ def test_current_publications_included_without_rewriting_frozen_snapshot(h):
     old=h.get('coordinator','/api/publications/'+pub['publication_id'])['snapshot']
     cmd={'kind':'catalogue.update','target_id':cal['id'],'expected_revision':cal['revision'],
         'payload':{'catalogue':'operating_calendars','value':{'name':cal['name'],'starts_on':cal['starts_on'],
-            'definition':{'timezone':'Asia/Riyadh','week':[]}},'reason':'Propose closed opening'}}
+            'definition':{'timezone':'Etc/GMT-2','week':[]}},'reason':'Propose closed opening'}}
     p=preview(h,cmd);assert p['impacts'][0]['status']=='published'
     assert 'CALENDAR_CLOSED' in {f['code'] for f in p['impacts'][0]['introduced']}
     apply(h,cmd,p['source_fingerprint'])
@@ -269,8 +298,8 @@ def test_preview_bound_counts_only_upcoming_sessions(h, monkeypatch):
     from apps.api.services import catalogue_preview
     r=pool(h)
     w=h.workspace('Spans today','2026-10-01','2026-10-11')
-    w=h.shift(w,start='2026-10-02T08:00:00+03:00',end='2026-10-02T12:00:00+03:00')['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00')['workspace']
+    w=h.shift(w,start='2026-10-02T08:00:00+02:00',end='2026-10-02T12:00:00+02:00')['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00')['workspace']
     monkeypatch.setattr(catalogue_preview, 'limits', lambda db: (40, 1))
     result=preview(h,change(r,capacity=2))
     assert not result['partial'] and result['session_count']==1
@@ -298,7 +327,7 @@ def test_programme_impact_is_operational_but_does_not_commit(h):
 def test_completed_periods_do_not_accumulate_against_forward_operational_preview(h):
     r=pool(h)
     old=h.workspace('Completed historical period','2025-01-06','2025-01-13')
-    old=h.shift(old,start='2025-01-06T08:00:00+03:00',end='2025-01-06T12:00:00+03:00')['workspace']
+    old=h.shift(old,start='2025-01-06T08:00:00+02:00',end='2025-01-06T12:00:00+02:00')['workspace']
     issued=h.publish(old);snapshot=h.get('coordinator','/api/publications/'+issued['publication_id'])['snapshot']
     current=h.shift(h.workspace())['workspace']
     value=preview(h,change(r,capacity=2))
@@ -350,3 +379,183 @@ def test_organisation_local_date_rollover_invalidates_forward_scope_preview(h,mo
     original=catalogue_preview.operational_day
     monkeypatch.setattr(catalogue_preview,'operational_day',lambda db,actor:original(db,actor)+timedelta(days=1))
     assert apply(h,cmd,value['source_fingerprint'],409)['error']['code']=='STALE_PREVIEW'
+
+
+def lifecycle_preview_command(kind, row, **payload):
+    return {'kind': kind, 'target_id': row['id'], 'expected_revision': row['revision'],
+            'payload': {'reason': 'Review synthetic forward cover', **payload}}
+
+
+def lifecycle_preview_apply(h, cmd, result, role, status=200):
+    response = h.client(role).post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())},
+        json={**cmd, 'expected_fingerprint': result['source_fingerprint']})
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def lifecycle_duties(h, *, typ=None, people=None):
+    duties = {}
+    for kind, first, last, day in (('published', 4, 11, 6), ('draft', 11, 18, 12)):
+        w = h.workspace(f'Synthetic {kind} lifecycle', f'2026-10-{first:02}', f'2026-10-{last:02}')
+        a, b = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        placed = h.shift(w, a, b, typ=typ, people=people(a, b) if callable(people) else people)
+        duties[kind] = placed['shift_id']
+        if kind == 'published':
+            h.publish(placed['workspace'])
+    return duties
+
+
+def assert_lifecycle_duties(result, duties):
+    assert not result.get('partial') and not result['committed']
+    for kind, duty in duties.items():
+        group = result[f'{kind}_impact']
+        assert group['count'] == 1
+        assert [row['shift_id'] for row in group['sessions']] == [duty]
+
+
+@pytest.mark.parametrize('action', ['end', 'withdraw', 'update_dates'])
+def test_clinic_lifecycle_previews_only_newly_lost_cover(h, action):
+    from apps.api.serialization import record
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.scalar(select(m.Eligibility).where(m.Eligibility.person_id == h.seed['people'][0],
+            m.Eligibility.service_id == h.seed['services'][0]))
+        row.starts_on = date(2026, 10, 4)
+        row.ends_on = date(2026, 10, 18)
+        credential = record(row)
+    duties = lifecycle_duties(h)
+    # An already broken draft duty cannot enter the removal report.
+    other = h.workspace('Synthetic already uncovered', '2026-10-18', '2026-10-25')
+    placed = h.shift(other, '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00', people=[])
+    with transaction(h.app.state.engine, write=True) as db:
+        shift = db.get(m.Shift, placed['shift_id'])
+        db.add(m.Assignment(shift_id=shift.id, person_id=h.seed['people'][0], start=shift.start, end=shift.end))
+    cmd = lifecycle_preview_command('eligibility.' + action, credential,
+        **({'ends_on': '2026-10-05'} if action != 'withdraw' else {}))
+    h.client('credentialer')  # Keep the first sign-in audit outside the preview's state comparison.
+    before = state(h)
+    result = preview(h, cmd, role='credentialer')
+    assert_lifecycle_duties(result, duties)
+    assert state(h) == before
+    changed = {**cmd, 'payload': {**cmd['payload'], 'reason': 'Different reviewed content'}}
+    assert lifecycle_preview_apply(h, changed, result, 'credentialer', 409)['error']['code'] == 'STALE_PREVIEW'
+    saved = lifecycle_preview_apply(h, cmd, result, 'credentialer')['record']
+    if action == 'withdraw':
+        assert saved['withdrawn']
+    else:
+        assert saved['ends_on'] == '2026-10-05'
+
+
+def test_rank_date_shortening_uses_the_same_preview(h):
+    ident, revision, duties = rank_cover_fixture(h)
+    cmd = lifecycle_preview_command('membership.update_dates', {'id': ident, 'revision': revision}, ends_on='2026-10-05')
+    assert_lifecycle_duties(preview(h, cmd, role='coordinator'), duties)
+
+
+@pytest.mark.parametrize('action', ['revoke', 'update_dates'])
+def test_losing_a_grant_previews_the_named_supervision_gap_without_expanding_read_access(h, action):
+    from apps.api.serialization import record
+    from .governance_support import identity
+    from .test_attachments import setup
+
+    trainee, _, supervisor, typ = setup(h)
+    with transaction(h.app.state.engine) as db:
+        grant = record(db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == supervisor,
+            m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])).one())
+    def pair(a, b):
+        return [{'person_id': trainee, 'start': a, 'end': b, 'participation': 'trainee', 'supervisor_person_id': supervisor},
+                {'person_id': supervisor, 'start': a, 'end': b, 'participation': 'supervisor'},
+                {'person_id': h.seed['people'][1], 'start': a, 'end': b, 'participation': 'supervisor'}]
+
+    duties = lifecycle_duties(h, typ=typ, people=pair)
+    identity(h, 'cover-review', ['credentialer', 'coordinator'])
+    cmd = lifecycle_preview_command('grant.' + action, grant, ends_on='2026-10-05')
+    assert_lifecycle_duties(preview(h, cmd, role='cover-review'), duties)
+    limited = preview(h, cmd, role='credentialer')
+    assert limited['cover_limited'] and 'workspace_count' not in limited and 'session_count' not in limited
+    assert limited['published_impact'] == limited['draft_impact'] == {'count': 0, 'sessions': []}
+    assert all(duty not in str(limited) for duty in duties.values())
+    preview(h, cmd, role='staff', status=403)
+
+
+@pytest.mark.parametrize('kind', ['programme_membership.withdraw', 'rotation.remove'])
+def test_ending_a_training_record_previews_scoped_cover(h, kind):
+    from .test_alpha_calendar import programme
+
+    programme_row, member, cohort = programme(h)
+    if kind == 'programme_membership.withdraw':
+        member = h.configure('programme_memberships', {'person_id': member['person_id'], 'programme_id': programme_row['id'],
+            'starts_on': '2026-10-04', 'ends_on': '2026-11-01'}, member['id'], member['revision'], role='coordinator')['record']
+        scope = {'programme_id': programme_row['id']}
+        cmd = lifecycle_preview_command(kind, member)
+    else:
+        typ = h.configure('rotation_types', {'name': 'Synthetic cover rotation', 'starts_on': '2020-01-01'})['record']
+        rotation = h.configure('rotations', {'rotation_type_id': typ['id'], 'person_id': member['person_id'],
+            'cohort_id': cohort['id'], 'starts_on': '2026-10-04', 'ends_on': '2026-11-01'}, role='coordinator')['record']
+        scope = {'rotation_type_id': typ['id']}
+        cmd = {'kind': kind, 'payload': {'items': [{'id': rotation['id'], 'revision': rotation['revision']}],
+                                       'reason': 'Review synthetic rotation withdrawal'}}
+    h.policy({'kind': 'minimum_cover', 'minimum': 1}, scope)
+    duties = lifecycle_duties(h)
+    before = state(h)
+    result = preview(h, cmd, role='coordinator')
+    assert_lifecycle_duties(result, duties)
+    assert state(h) == before
+    lifecycle_preview_apply(h, cmd, result, 'coordinator')
+
+
+@pytest.mark.parametrize('bulk', [False, True])
+def test_switching_off_a_person_previews_assigned_duties(h, bulk):
+    from .test_contact_preview_perf import change as person_change, person
+
+    duties = lifecycle_duties(h)
+    row = person(h)
+    cmd = ({'kind': 'catalogue.bulk_update', 'payload': {'catalogue': 'people', 'active': False,
+        'items': [{'id': row['id'], 'revision': row['revision']}], 'reason': 'Review synthetic deactivation'}}
+        if bulk else person_change(row, active=False))
+    h.client('admin')
+    before = state(h)
+    result = preview(h, cmd)
+    assert_lifecycle_duties(result, duties)
+    assert state(h) == before
+    saved = lifecycle_preview_apply(h, cmd, result, 'admin')
+    assert (saved['records'][0] if bulk else saved['record'])['active'] is False
+
+
+def test_bulk_shortening_binds_the_combined_duty_preview(h):
+    ident, revision, duties = rank_cover_fixture(h)
+    item = lifecycle_preview_command('membership.update_dates', {'id': ident, 'revision': revision}, ends_on='2026-10-05')
+    body = {'kind': 'bulk.apply', 'payload': {'reason': 'Review synthetic bulk shortening',
+        'items': [{'item_kind': item['kind'], 'target_id': ident, 'expected_revision': revision, 'payload': item['payload']}],
+        'resolutions': {'0': 'shorten_anyway'}}}
+    before = state(h)
+    response = h.client('coordinator').post('/api/commands/preview', json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert state(h) == before
+    assert result['published_impact']['sessions'][0]['shift_id'] == duties['published']
+    assert result['draft_impact']['sessions'][0]['shift_id'] == duties['draft']
+    h.shift(h.workspace('Changed after preview', '2026-10-18', '2026-10-25'),
+            '2026-10-19T08:00:00+03:00', '2026-10-19T12:00:00+03:00')
+    assert lifecycle_preview_apply(h, body, result, 'coordinator', 409)['error']['code'] == 'STALE_PREVIEW'
+
+
+@pytest.mark.parametrize('family', ['person.workload', 'person.overtime'])
+def test_retiring_an_approved_fact_is_previewed_without_changing_the_live_fact(h, family):
+    from .test_scheduling_facts_api import decide, workload
+
+    if family == 'person.workload':
+        payload = workload(h)
+    else:
+        payload = {'kind': 'overtime_offer', 'person_id': h.seed['people'][0], 'catalogue_id': 'overtime_offers',
+            'line': {'id': str(uuid.uuid4()), 'starts_on': '2026-10-04', 'ends_on': '2026-10-18',
+                     'numbers': {'apply': {'level': 'medium'}}},
+            'reason': 'Synthetic overtime allowance'}
+    row = h.command('coordinator', family + '.propose', payload)['fact']
+    row = decide(h, row)['fact']
+    cmd = lifecycle_preview_command(family + '.retire', row)
+    before = state(h)
+    result = preview(h, cmd, role='approver')
+    assert result['cover_preview'] and not result['committed'] and state(h) == before
+    assert result['published_impact'] == result['draft_impact'] == {'count': 0, 'sessions': []}
+    assert lifecycle_preview_apply(h, cmd, result, 'approver')['fact']['status'] == 'retired'

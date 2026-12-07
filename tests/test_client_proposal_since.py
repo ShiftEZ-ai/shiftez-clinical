@@ -7,7 +7,7 @@ import subprocess
 
 CURRENT = 'fp-now'
 ERROR = {'code': 'MAX_DUTIES', 'severity': 'error', 'rule_id': 'r1', 'shift_id': None, 'person_id': 'p1',
-         'start': '2026-09-01T00:00:00+03:00', 'detail': {'actual': 6, 'maximum': 5}}
+         'start': '2026-09-01T00:00:00+02:00', 'detail': {'actual': 6, 'maximum': 5}}
 CHECK = {'fingerprint': CURRENT, 'findings': [ERROR],
          'coverage': [{'shift_id': 's1', 'status': 'gap', 'required': 2, 'available_eligible': 1}]}
 

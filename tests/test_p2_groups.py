@@ -257,8 +257,8 @@ def test_private_experiment_does_not_make_creator_a_shared_contributor(h):
 
 def test_group_projection_is_one_partition_and_coupling_blocks_both(h):
     a, b = h.seed['people'][:2]
-    workspace, shift, first = integrated(h, people=[a, {'person_id': b, 'start': '2026-10-04T08:00:00+03:00',
-        'end': '2026-10-04T12:00:00+03:00', 'supervisor_person_id': a}])
+    workspace, shift, first = integrated(h, people=[a, {'person_id': b, 'start': '2026-10-04T08:00:00+02:00',
+        'end': '2026-10-04T12:00:00+02:00', 'supervisor_person_id': a}])
     second = group(h, people=[b], owner='admin', name='Other configurable population')
     data = h.snapshot(workspace)
     check = evaluate(data); check['fix_list_context'] = fix_list_context(data)
@@ -295,20 +295,31 @@ def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
     result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
     print({'group_solve_seconds': perf_counter() - started, 'completion': result['completion']['status']})
     assert result['completion']['status'] in {'OPTIMAL', 'FEASIBLE'}
-    assert all(a['participant']['person_id'] == h.seed['people'][0] for a in result['additions'])
+    assert result['completion']['witness_hash']
+    assert result['additions'] and all(a['participant']['person_id'] == h.seed['people'][0] for a in result['additions'])
     assert all(r['person_id'] == h.seed['people'][0] for r in result['removals'])
     assert result['optimality_proven'] is False  # joint optimum is never an actual-only optimum
     with transaction(h.app.state.engine) as db:
         prepared = db.get(m.Job, job['id']).input_snapshot
     assert result['planning_population'] == prepared['planning_population']
+    assert result['completion']['input_fingerprint'] == prepared['fingerprint']
     for view in (h.get('coordinator', '/api/jobs/' + job['id'] + '/status')['job'],
                  next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'] if j['id'] == job['id'])):
         assert view['completion'] == result['completion'] and view['planning_group_version_id'] == first['id']
     with transaction(h.app.state.engine) as db:
         progress = db.get(m.Job, job['id']).progress
         assert not progress.get('events') and not progress.get('solution') and progress.get('best_score') is None
-    applied = h.command('coordinator', 'generation.apply', {'workspace_id':workspace['id'], 'job_id':job['id'],
-        'reason':REASON}, revision=workspace['revision'])['workspace']
+    payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': REASON}
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        original_result = row.result
+        row.result = {**row.result, 'completion': {**row.result['completion'], 'witness_hash': None}}
+    assert h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'],
+                     status=409)['error']['code'] == 'STALE_SCHEDULER'
+    assert not h.detail(workspace)['shifts'][0]['participants']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job['id']).result = original_result
+    applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])['workspace']
     assert {p['person_id'] for row in h.detail(applied)['shifts'] for p in row['participants']} == {h.seed['people'][0]}
 
 
@@ -387,10 +398,10 @@ def test_scoped_adjustment_merge_preserves_justification_and_rejection_returns_w
 
 def test_merge_person_move_is_one_bundle_and_safety_failure_cannot_offset_improvement():
     def row(sid, people):
-        return {'id': sid, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+        return {'id': sid, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
             'participants': people, 'type_snapshot': {}, 'service_ids': []}
     pid, one, two = str(uuid4()), str(uuid4()), str(uuid4())
-    p = {'person_id': pid, 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}
+    p = {'person_id': pid, 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
     base = {'workspace': {}, 'shifts': [row(one,[p]), row(two,[])]}
     source = {'workspace': {}, 'shifts': [row(one,[]), row(two,[p])]}
     bundles = plan(str(uuid4()), base, base, source, base, {one:one,two:two},
@@ -406,17 +417,63 @@ def test_group_joint_status_does_not_invent_feasibility_on_unknown_or_infeasible
         planning_population={data['shifts'][0]['id']: [h.seed['people'][0]]},
         generation_scope={'conditions': first['definition']['membership'], 'protection': 'keep_existing'})
     for status, expected in (('requirements_conflict', 'INFEASIBLE'), ('needs_more_time','UNKNOWN')):
-        result = joint(data, lambda _: {'status': status, 'additions': [], 'removals': [], 'optimality_proven': False,
-            'validation': {'valid': True}, 'summary': {'filled_places': 999}})
+        result = joint(data, lambda _: ({'status': status, 'additions': [], 'removals': [], 'optimality_proven': False,
+            'validation': {'valid': True}, 'summary': {'filled_places': 999}}, None))
         assert result['completion']['status'] == expected and not result['additions']
-        assert result['validation']['valid'] is False and result['summary']['filled_places'] == 0
+        assert result['completion']['witness_hash'] is None and 'validation' not in result and 'summary' not in result
+        assert result['status'] == status
+
+
+@pytest.mark.parametrize('status', ['needs_more_time', 'model_invalid', 'translation_error'])
+def test_coupled_without_a_joint_candidate_stays_unapplicable_on_every_read(h, monkeypatch, status):
+    from apps.worker.main import process_one
+    from packages.domain import cp_sat
+    from .test_solver_diagnostic_continuation import generation_views
+
+    h.settings = replace(h.settings, generation_engine='cp_sat')
+    h.app = create_app(h.settings)
+    h.clients.clear()
+    workspace, shift, first = integrated(h, people=[h.seed['people'][0]])
+    assert evaluate(h.snapshot(workspace))['valid']
+    diagnostic = status != 'needs_more_time'
+    job = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation',
+        'planning_group_version_id': first['id'], 'diagnostic_proposal': diagnostic},
+        revision=workspace['revision'])['job']
+
+    def terminal(snapshot, time_budget_seconds, workers, control, *args):
+        assert snapshot.get('_group_witness_population') is not None
+        if diagnostic:
+            control.stopped, control.stop_deadline = True, 0
+        return {'status': status, 'algorithm_version': cp_sat.COMPILER_VERSION,
+                'input_fingerprint': snapshot['fingerprint'], 'diagnostic_proposal': diagnostic,
+                'additions': [], 'removals': [], 'solver_status': 'UNKNOWN'}, None
+
+    monkeypatch.setattr(cp_sat, '_generate', terminal)
+    assert process_one(h.app.state.engine)
+    for view in generation_views(h, workspace['id'], job['id']):
+        result = view['result']
+        assert result['status'] == status
+        assert result['generation_outcome']['candidate'] == 'none'
+        assert view['outcome'] == ('failed' if diagnostic else 'needs_more_time')
+        assert view['completion']['status'] == 'UNKNOWN' and view['completion']['witness_hash'] is None
+        assert view.get('score') is None and view['solver_status'] == 'UNKNOWN'
+        assert not result.get('additions') and not result.get('removals') and 'validation' not in result
+    home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+    assert 'proposal' not in next(row for row in home if row['id'] == workspace['id'])
+    blocked = h.command('coordinator', 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
+        'reason': REASON}, revision=workspace['revision'], status=422)
+    assert blocked['error']['code'] == 'NO_CANDIDATE'
+    assert [p['id'] for p in h.detail(workspace)['shifts'][0]['participants']] == [p['id'] for p in shift['participants']]
+    if diagnostic:
+        refused = h.command('coordinator', 'job.continue', {'reason': REASON}, job['id'], status=409)
+        assert refused['error']['code'] == 'JOB_STATE'
 
 
 @pytest.mark.parametrize('protection', ['fixed', 'locked', 'supervisor'])
 @pytest.mark.parametrize('protected_first', [True, False])
 def test_atomic_merge_protection_survives_other_session_definition_conflicts(protection, protected_first):
     pid, dependent = str(uuid4()), str(uuid4())
-    person = {'person_id':pid, 'start':'2026-10-04T08:00:00+03:00', 'end':'2026-10-04T12:00:00+03:00'}
+    person = {'person_id':pid, 'start':'2026-10-04T08:00:00+02:00', 'end':'2026-10-04T12:00:00+02:00'}
     protected, other = ('a', 'b') if protected_first else ('b', 'a')
     base = {'workspace':{}, 'shifts':[
         {'id':sid, 'type_revision':1, 'participants':[dict(person)]} for sid in (protected, other)]}
@@ -484,12 +541,12 @@ def test_coupled_generation_never_offers_a_witness_only_supervisor_as_actual(h):
             'additions':[{'shift_id':sid,'participant':{'person_id':pid, 'start':data['shifts'][0]['start'],
                 'end':data['shifts'][0]['end'], **({'supervisor_person_id':outsider} if pid == own else {})}}
                 for pid in (own, outsider)], 'removals':[]}
-    result = joint(data, witness)
-    assert result['completion']['status'] == 'UNKNOWN' and not result['additions']
-    assert result['completion']['witness_hash'] is None
-    assert result['summary']['filled_places'] == 0
-    assert result['generation_outcome'] == {'status': 'UNKNOWN', 'candidate': 'with_gaps',
-                                            'strict_status': None, 'optimality_proven': False}
+    receipt = {**witness(data), 'input_fingerprint': data['fingerprint']}
+    for witnessed in (receipt, {**receipt, 'additions': receipt['additions'][:1]}):
+        result = joint(data, lambda _: (receipt, witnessed))
+        assert result['completion']['status'] == 'UNKNOWN' and not result['additions']
+        assert result['completion']['witness_hash'] is None
+        assert result['status'] == 'needs_more_time' and 'validation' not in result and 'summary' not in result
 
 
 def test_supervisor_partial_move_and_fixed_flag_require_current_authority(h):
@@ -501,11 +558,11 @@ def test_supervisor_partial_move_and_fixed_flag_require_current_authority(h):
     group(h, people=[own])
     settings(h)
     created = h.shift(h.workspace(), typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},created['workspace']['id'],created['workspace']['revision'])['workspace']
     shift = h.detail(workspace)['shifts'][0]
-    shorter = [{**p,'end':'2026-10-04T10:00:00+03:00'} if p['person_id']==own else p for p in shift['participants']]
+    shorter = [{**p,'end':'2026-10-04T10:00:00+02:00'} if p['person_id']==own else p for p in shift['participants']]
     assert edit(h,workspace,shift,shorter,status=422)['error']['code']=='FULL_ASSIGNMENT_REQUIRED'
     assert edit(h,workspace,shift,[p for p in shift['participants'] if p['person_id'] != own],
         status=409)['error']['code']=='GROUP_DEPENDENCY_PROTECTED'
@@ -633,7 +690,7 @@ def test_supervisor_partial_move_requires_group_authority_before_d65(h):
     group(h, people=[own], owner='admin')
     settings(h)
     created = h.shift(h.workspace(), typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},created['workspace']['id'],created['workspace']['revision'])['workspace']
     shift = h.detail(workspace)['shifts'][0]
@@ -653,7 +710,7 @@ def test_supervisor_swap_requires_group_authority_before_d65(h, preview):
     settings(h)
     draft = h.workspace()
     first = h.shift(draft, typ=configured['id'], role='admin', people=[own, {'person_id':trainee,
-        'participation':'trainee', 'start':'2026-10-04T08:00:00+03:00','end':'2026-10-04T12:00:00+03:00',
+        'participation':'trainee', 'start':'2026-10-04T08:00:00+02:00','end':'2026-10-04T12:00:00+02:00',
         'supervisor_person_id':own}])
     second = h.shift(first['workspace'], typ=configured['id'], role='admin', people=[outsider])
     workspace = h.command('admin','workspace.designate',{'reason':REASON},second['workspace']['id'],
@@ -749,7 +806,7 @@ def test_move_requires_group_authority_before_baseline_findings(h, monkeypatch, 
     group(h, people=[own], owner='admin')
     first = h.shift(h.workspace(), people=[own], role='admin')
     second = h.shift(first['workspace'], people=[], role='admin',
-        start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')
+        start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
     workspace = h.command('admin', 'workspace.designate', {'reason': REASON}, second['workspace']['id'],
         second['workspace']['revision'])['workspace']
     original = h.detail(workspace)

@@ -13,7 +13,11 @@ from packages.domain.time import UTC, now
 from packages.domain.validation import evaluate, qualification_failures
 from tests.clock_support import freeze_clock
 from tests.test_schedule_score import data, shift
-from tests.test_bulk_catalogue import rows
+
+
+def _managed_person(h, person_id):
+    people = h.get('admin', '/api/catalogues?include=people&people_scope=department')['people']
+    return next(person for person in people if person['id'] == person_id)
 
 
 def _duty(sid, day, people=('a',)):
@@ -101,8 +105,8 @@ def test_inactive_from_is_an_input_manifest_field():
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_snapshot_overlay_applies_dated_state_per_duty_date(h):
     draft = h.workspace('Dated person overlay', '2026-10-04', '2026-10-08')
-    draft = h.shift(draft, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[])['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine) as db:
         workspace = db.get(m.Workspace, draft['id'])
@@ -126,8 +130,8 @@ def test_greedy_and_cp_sat_candidate_paths_use_the_dated_domain_decision(h):
     person_id = h.seed['people'][0]
     h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'person_id': person_id})
     draft = h.workspace('Dated solver paths', '2026-10-04', '2026-10-08')
-    draft = h.shift(draft, '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[])['workspace']
-    draft = h.shift(draft, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[])['workspace']
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(draft)
     data['people'] = {person_id: {**data['people'][person_id], 'active': False, 'inactive_from': '2026-10-06'}}
     greedy = generation.generate(data, 5)
@@ -185,7 +189,7 @@ def test_reactivation_undo_restores_past_inactive_date_and_future_duty_block(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_published_recheck_uses_dated_person_state(h):
     draft = h.shift(h.workspace('Published dated person', '2026-10-04', '2026-10-08'),
-                    '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')['workspace']
+                    '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')['workspace']
     published = h.publish(draft)
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
@@ -243,7 +247,7 @@ def test_departing_person_keeps_short_code_and_import_match(h, monkeypatch):
     sheet = csv_of(row(display_name=person['display_name'], staff_number='SYN-501', short_code='DEPART'))
     for instant, active in ((before, True), (after, False)):
         freeze_clock(monkeypatch, instant)
-        assert rows(h, 'people', [person['id']])[0]['active'] is active
+        assert _managed_person(h, person['id'])['active'] is active
         refused = h.configure('people', {'display_name': 'Synthetic new person', 'short_code': 'DEPART'}, status=409)
         assert refused['error']['code'] == 'SHORT_CODE_TAKEN'
         matched, = preview(h, sheet)['rows']
@@ -310,13 +314,13 @@ def test_bulk_people_deactivation_dates_use_local_day_and_clear_on_reactivation(
     from apps.api.auth import _local_today
     from apps.api.db import transaction
 
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     item = {'id': person['id'], 'revision': person['revision']}
     with transaction(h.app.state.engine) as db:
         expected = _local_today(db, h.seed['department_id']).isoformat()
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people', 'items': [item],
                'active': False, 'reason': 'Deactivate one person'})
-    inactive = rows(h, 'people', [person['id']])[0]
+    inactive = _managed_person(h, person['id'])
     assert inactive['inactive_from'] == expected
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
                'items': [{'id': inactive['id'], 'revision': inactive['revision']}],
@@ -330,25 +334,25 @@ def test_bulk_active_person_clears_stale_inactive_date_before_deactivation(h):
     from apps.api.auth import _local_today
     from apps.api.db import transaction
 
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     past = '2026-09-20'
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
                'items': [{'id': person['id'], 'revision': person['revision']}],
                'set': {'inactive_from': past}, 'reason': 'Clear stale date on active person'})
-    active = rows(h, 'people', [person['id']])[0]
+    active = _managed_person(h, person['id'])
     assert active['active'] is True and active['inactive_from'] is None
     with transaction(h.app.state.engine) as db:
         expected = _local_today(db, h.seed['department_id']).isoformat()
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
                'items': [{'id': active['id'], 'revision': active['revision']}],
                'active': False, 'reason': 'Deactivate after stale date'})
-    inactive = rows(h, 'people', [person['id']])[0]
+    inactive = _managed_person(h, person['id'])
     assert inactive['inactive_from'] == expected and inactive['inactive_from'] != past
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_bulk_future_date_is_preserved_and_stale_active_date_is_ignored(h):
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Person, person['id']).inactive_from = date(2026, 9, 20)
     from apps.api.auth import _local_today
@@ -358,13 +362,13 @@ def test_bulk_future_date_is_preserved_and_stale_active_date_is_ignored(h):
                   'items': [{'id': person['id'], 'revision': person['revision']}],
                   'active': False, 'reason': 'Deactivate with no explicit date'})
     assert reply['records'][0]['effective_active'] is False
-    inactive = rows(h, 'people', [person['id']])[0]
+    inactive = _managed_person(h, person['id'])
     assert inactive['inactive_from'] == today.isoformat()
     future = (today + timedelta(days=10)).isoformat()
     h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
               'items': [{'id': inactive['id'], 'revision': inactive['revision']}],
               'set': {'inactive_from': future}, 'reason': 'Schedule inactivity'})
-    dated = rows(h, 'people', [person['id']])[0]
+    dated = _managed_person(h, person['id'])
     assert dated['configured_active'] is False and dated['inactive_from'] == future
     assert dated['active'] is True
     reply = h.command('admin', 'catalogue.bulk_update', {'catalogue': 'people',
@@ -373,7 +377,7 @@ def test_bulk_future_date_is_preserved_and_stale_active_date_is_ignored(h):
     saved = reply['records'][0]
     assert saved['active'] is False and saved['effective_active'] is True
     assert saved['short_code'] == 'DATE' and saved['revision'] > dated['revision']
-    assert rows(h, 'people', [person['id']])[0]['inactive_from'] == future
+    assert _managed_person(h, person['id'])['inactive_from'] == future
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -389,7 +393,7 @@ def test_undo_imported_person_sets_dated_inactive_state_and_history(h):
         expected = _local_today(db, h.seed['department_id']).isoformat()
     undone = h.command('coordinator', 'staff_import.undo', {'reason': 'Undo dated import'},
                       batch['id'], batch['revision'])
-    person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == person_id)
+    person = next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == person_id)
     assert person['active'] is False and person['inactive_from'] == expected
     with transaction(h.app.state.engine) as db:
         history = db.scalar(select(m.DefinitionHistory).where(
@@ -449,9 +453,9 @@ def test_undated_inactive_person_is_never_seated_and_published_finding_remains(h
     from packages.domain.cp_sat import generate
 
     published = h.publish(h.shift(h.workspace('Retained inactive finding', '2026-10-01', '2026-10-05'),
-                          '2026-10-02T08:00:00+03:00', '2026-10-02T12:00:00+03:00')['workspace'])
+                          '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00')['workspace'])
     draft = h.shift(h.workspace('Undated inactive candidate', '2026-10-01', '2026-10-05'),
-                    '2026-10-02T08:00:00+03:00', '2026-10-02T12:00:00+03:00', people=[])['workspace']
+                    '2026-10-02T08:00:00+02:00', '2026-10-02T12:00:00+02:00', people=[])['workspace']
     person_id = h.seed['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         person = db.get(m.Person, person_id)
@@ -476,8 +480,8 @@ def test_inactive_date_edit_reaches_an_open_draft_without_refresh_or_baseline_dr
 
     draft = h.workspace('Live dated person change', '2026-10-04', '2026-10-08')
     for day in ('04', '06'):
-        draft = h.shift(draft, f'2026-10-{day}T08:00:00+03:00',
-                        f'2026-10-{day}T12:00:00+03:00', people=[])['workspace']
+        draft = h.shift(draft, f'2026-10-{day}T08:00:00+02:00',
+                        f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
     before = h.snapshot(draft)
     person_id = h.seed['people'][0]
     person = before['people'][person_id]
@@ -504,7 +508,7 @@ def test_inactive_date_edit_reaches_an_open_draft_without_refresh_or_baseline_dr
         assert (baseline.id, baseline.payload_hash) == (baseline_id, payload_hash)
         assert verify(baseline)['people'][person_id]['active'] is True
         current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
-        assert not any(change['source'] == 'people' for change in _diff(baseline, workspace, current)[2])
+        assert not any(change['source'] == 'people' for change in _diff(baseline, workspace, current)[1])
 
 
 @pytest.fixture
@@ -529,7 +533,7 @@ def test_people_reads_and_counts_change_at_department_midnight(h, dated_people, 
     cutoff = local_midnight(date(2026, 10, 6), zone)
     workspace = h.workspace()
     summary_path = f'/api/workspaces/{workspace["id"]}/summary'
-    path = '/api/catalogues?include=people'
+    path = '/api/catalogues?include=people&people_scope=department'
     previous, summary_etag = None, None
     for instant, active in ((cutoff - timedelta(seconds=1), True), (cutoff, False)):
         freeze_clock(monkeypatch, instant)
@@ -617,7 +621,7 @@ def test_person_score_uses_the_rota_window_for_freshness_and_opportunities(h, da
     before = h.workspace(start='2026-10-04', end='2026-10-06')
     after = h.workspace(start='2026-10-06', end='2026-10-08')
     h.shift(before, people=[])
-    h.shift(after, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])
+    h.shift(after, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
 
     def score(person, workspace):
         path = f'/api/people/{person}/score?workspace_id={workspace["id"]}&open_limit=20'
@@ -649,10 +653,10 @@ def test_form_dated_deactivation_round_trips_and_undo_restores_each_step(h):
     with transaction(h.app.state.engine) as db:
         today = _local_today(db, h.seed['department_id'])
     first, moved = (today + timedelta(days=30)).isoformat(), (today + timedelta(days=45)).isoformat()
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     reply = h.configure('people', _person_form_value(person, active=False, inactive_from=first),
                         person['id'], person['revision'], role='coordinator')
-    saved = rows(h, 'people', [person['id']])[0]
+    saved = _managed_person(h, person['id'])
     # Saved inactive from a later date: active in people reads until that date begins.
     assert saved['configured_active'] is False and saved['active'] is True and saved['inactive_from'] == first
     # Undo (the form's catalogue.update with the server's previous value) makes the person active again with no date.
@@ -673,16 +677,16 @@ def test_form_dated_deactivation_round_trips_and_undo_restores_each_step(h):
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('bad', ['2026-02-30', '30/10/2026', 'next month'])
 def test_form_refuses_an_inactive_date_that_is_not_a_date(h, bad):
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     h.configure('people', _person_form_value(person, active=False, inactive_from=bad),
                 person['id'], person['revision'], role='coordinator', status=422)
-    assert rows(h, 'people', [person['id']])[0]['active'] is True
+    assert _managed_person(h, person['id'])['active'] is True
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_form_accepts_a_past_inactive_date(h):
     """The API keeps a past date as given (history before it still counts), so the form allows one too."""
-    person = rows(h, 'people', h.seed['people'][:1])[0]
+    person = _managed_person(h, h.seed['people'][0])
     saved = h.configure('people', _person_form_value(person, active=False, inactive_from='2026-09-20'),
                         person['id'], person['revision'], role='coordinator')['record']
     assert saved['active'] is False and saved['inactive_from'] == '2026-09-20'

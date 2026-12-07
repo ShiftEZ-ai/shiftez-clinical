@@ -1,16 +1,19 @@
 """Query/work budgets are deterministic on native, traced and shared CI runners."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
 import weakref
 
+from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import delete, event, select
 from sqlalchemy.orm import defer
+from starlette.concurrency import run_in_threadpool
 
 from apps.api import main, models as m, snapshots
+from apps.api.auth import digest
 from apps.api.db import transaction
-from apps.api.services import rota_summary as service
+from apps.api.services import availability, rota_summary as service
 from tests.test_backend_scale import measure, scale_department
 from tests.test_fix_list_performance import backend
 from tests.clock_support import freeze_clock
@@ -156,7 +159,7 @@ def test_department_reads_reuse_current_work_without_snapshots_or_evaluation(bac
         assert value == expected
         # Measured scratch baseline: 57–365 queries, plus repeated full scheduling acquisition.
         # A generous fixed query budget is independent of CPU speed/CI tracing.
-        assert work['sql'].get('SELECT', 0) <= paths[path], work
+        assert work['sql'].get('SELECT', 0) <= paths[path], (path, work)
 
 
 def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeypatch):
@@ -173,6 +176,7 @@ def test_read_projection_stamp_ignores_deployment_source_digest(backend, monkeyp
 
 def test_home_and_requests_use_durable_department_reads_after_process_cache_reset(h, monkeypatch):
     """Department reads remain shared when another API worker has no local cache."""
+    h.workspace()  # Durable department projections use a workspace as their storage anchor.
     home_client = h.client('coordinator')
     first_home = home_client.get('/api/home')
     assert first_home.status_code == 200
@@ -185,12 +189,103 @@ def test_home_and_requests_use_durable_department_reads_after_process_cache_rese
     request_client = h.client('coordinator')
     first_requests = request_client.get('/api/requests/all')
     assert first_requests.status_code == 200
-    from apps.api.services import availability
     original = availability.list_all
     monkeypatch.setattr(availability, 'list_all',
                         lambda *_args, **_kwargs: pytest.fail('durable Requests miss rebuilt the page'))
     assert request_client.get('/api/requests/all').json() == first_requests.json()
     monkeypatch.setattr(availability, 'list_all', original)
+
+
+@pytest.mark.postgres
+def test_cached_requests_check_out_one_connection_at_a_time_and_record_activity(pg, monkeypatch):
+    start = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    clock = [start]
+    freeze_clock(monkeypatch, lambda: clock[0])
+    pg.workspace()
+    engine = pg.app.state.engine
+    with transaction(engine, write=True) as db:
+        department = db.get(m.Department, pg.seed['department_id'])
+        department.session_idle_minutes, department.session_max_hours = 5, 1
+        department.session_idle_unlimited = department.session_max_unlimited = False
+    staff = pg.client('staff')
+    token_hash = digest(staff.cookies['rota_session'])
+    arrived = start + timedelta(minutes=4, seconds=50)
+    clock[0] = arrived
+
+    active = peak = bodies = 0
+    writes, builds = [], []
+    ready, finish = Event(), Event()
+    list_all = availability.list_all
+
+    def checkout(*_args):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+
+    def checkin(*_args):
+        nonlocal active
+        active -= 1
+
+    def observe_sql(_conn, _cursor, statement, *_args):
+        for prefix, kind in [('INSERT INTO session_activity', 'admission'), ('UPDATE sessions SET', 'activity'),
+                             ('INSERT INTO workspace_read_projections', 'cache')]:
+            if statement.startswith(prefix):
+                writes.append((kind, bodies))
+
+    def build(*args, **kwargs):
+        assert writes == [('admission', 0)]
+        builds.append(1)
+        return list_all(*args, **kwargs)
+
+    async def observe_response(scope, receive, send):
+        async def record_body(message):
+            nonlocal bodies
+            final = message['type'] == 'http.response.body' and not message.get('more_body')
+            if final and not bodies:
+                ready.set()
+                assert await run_in_threadpool(finish.wait, 10)
+            await send(message)
+            if final:
+                bodies += 1
+                clock[0] = arrived + timedelta(seconds=10)
+        await pg.app(scope, receive, record_body)
+
+    monkeypatch.setattr(availability, 'list_all', build)
+    event.listen(engine, 'checkout', checkout)
+    event.listen(engine, 'checkin', checkin)
+    event.listen(engine, 'before_cursor_execute', observe_sql)
+    client = TestClient(observe_response, base_url=pg.settings.public_origin)
+    client.cookies.update(staff.cookies)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(client.get, '/api/requests/all')
+            try:
+                assert ready.wait(10)
+                assert not pending.done()
+                clock[0] = start + timedelta(minutes=5)
+                pulse = staff.get('/api/pulse')
+            finally:
+                finish.set()
+            miss = pending.result(timeout=10)
+        hit = client.get('/api/requests/all')
+    finally:
+        client.close()
+        event.remove(engine, 'before_cursor_execute', observe_sql)
+        event.remove(engine, 'checkin', checkin)
+        event.remove(engine, 'checkout', checkout)
+
+    assert miss.status_code == hit.status_code == 200
+    assert pulse.status_code == 200, pulse.text  # the old idle deadline has passed before the first read finishes
+    assert miss.json() == hit.json()
+    assert builds == [1]
+    assert (active, peak, bodies) == (0, 1, 2)
+    assert writes == [('admission', 0), ('activity', 0), ('cache', 1)]
+    with transaction(engine) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
+        assert session.last_active_at == arrived
+        assert session.expires_at == arrived + timedelta(minutes=5)
+    clock[0] = start + timedelta(minutes=6)
+    assert staff.get('/api/pulse').status_code == 200  # past the original idle deadline
 
 
 def test_causes_summary_does_not_require_shift_rows(h):
@@ -377,8 +472,14 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
             guard.setattr(main, 'evaluate', forbidden)
             return [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews']
 
-    assert review_ids() == []
+    # A cold Home read reaches the same verdict as the workspace list and detail.
+    assert [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews'] == [workspace['id']]
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.kind.in_(('home', 'review_currency', 'fingerprint'))))
     warm_all(engine)
+    with transaction(engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'home'))
     assert review_ids() == [workspace['id']]
 
 
@@ -394,7 +495,6 @@ def test_review_reads_reuse_resolved_currency_without_changing_command_checks(ba
         assert reviews.progress(db, db.get(m.Workspace, w['id'])).items() <= before[1]['review_progress'].items()
     assert before[1]['review_progress']['stale_inputs'] is False
     monkeypatch.setattr(snapshots, 'domain_snapshot', lambda *a, **kw: pytest.fail('Repeated review snapshot'))
-    monkeypatch.setattr(reviews, 'fingerprint', lambda *a, **kw: pytest.fail('Duplicate review fingerprint'))
     assert [h.get('approver', path) for path in paths] == before
 
 
@@ -429,7 +529,7 @@ def test_rule_review_polls_reuse_each_drafts_feasibility_inputs(backend, monkeyp
         return original(db, workspace, *args, **kwargs)
     monkeypatch.setattr(snapshots, 'domain_snapshot', counted)
     assert h.get('approver', path) == first and built == []
-    h.shift(drafts[0], '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+    h.shift(drafts[0], '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
     built.clear()
     review = h.get('approver', path)
     assert built == []

@@ -28,7 +28,6 @@ def checked_approval(h, **fields):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = propose(h, 'duties_per_week', [line(numbers={'max': {'value': 5}}, **fields)])['record']
     use_checked_activation(h)
-    h.clients.clear()
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
         revision=workspace['revision'])['job']
@@ -46,7 +45,7 @@ def test_review_ready_receipt_remains_activatable_after_unrelated_changes(approv
     elif change != 'none':
         other = h.workspace('Unrelated historical rota', start='2025-01-05', end='2025-01-12')
         if change == 'other_rota_shift':
-            h.shift(other, start='2025-01-06T08:00:00+03:00', end='2025-01-06T12:00:00+03:00', people=[])
+            h.shift(other, start='2025-01-06T08:00:00+02:00', end='2025-01-06T12:00:00+02:00', people=[])
         if change == 'archive':
             h.lifecycle(other, 'archive')
     with transaction(h.app.state.engine) as db:
@@ -66,8 +65,8 @@ def test_review_ready_receipt_remains_activatable_after_unrelated_changes(approv
 
 def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_receipt):
     h, workspace, policy, job = approval_receipt
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     with transaction(h.app.state.engine) as db:
         current = db.get(m.Workspace, workspace['id'])
         receipt = db.get(m.Job, job['id'])
@@ -96,6 +95,28 @@ def test_reviewed_rota_edit_requires_a_fresh_receipt_before_activation(approval_
     assert activated['context_check_evidence'][0]['check_job_id'] == fresh['id']
 
 
+def test_previous_compiler_receipt_is_rejected_on_unchanged_inputs(approval_receipt):
+    h, workspace, policy, job = approval_receipt
+    path = f"/api/policies/{policy['id']}/review"
+    before = h.get('approver', path)
+    effect, = before['effect']
+    assert before['ready'] and effect['status'] == 'ready' and effect['job_id'] == job['id']
+    with transaction(h.app.state.engine, write=True) as db:
+        current = db.get(m.Workspace, workspace['id'])
+        receipt = db.get(m.Job, job['id'])
+        assert receipt.input_fingerprint == feasibility_fingerprints(db, [current])[current.id]
+        # Keep workspace currency and policy bindings current to isolate the compiler guard.
+        receipt.result = {**full_job_result(db, receipt), 'compiler_version': 'cp-sat-44'}
+
+    review = h.get('approver', path)
+    effect, = review['effect']
+    assert not review['ready'] and effect['status'] == 'not_checked'
+    refused = h.command('approver', 'policy.activate', {
+        'reason': 'Independent review of a stale compiler receipt', 'check_job_ids': [job['id']],
+    }, policy['id'], policy['revision'], status=409)
+    assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
+
+
 def test_temporary_binding_is_rejected_by_review_and_activation(approval_receipt):
     h, _, policy, job = approval_receipt
     with transaction(h.app.state.engine, write=True) as db:
@@ -120,13 +141,12 @@ def test_review_and_activation_share_completeness_and_safety(backend, monkeypatc
     policy = propose(h, 'people_per_session' if safety else 'duties_per_week',
         [line(numbers={'max': {'value': 5}})])['record']
     use_checked_activation(h)
-    h.clients.clear()
     generate = feasibility.generate
     def solve(*args, **kwargs):
         result = generate(*args, **kwargs)
         assert result['status'] == 'candidate_feasible'
         if not complete:
-            result['status'] = 'unknown_time_limit'
+            result.update(status='unknown_time_limit', solver_status='UNKNOWN')
         return result
     monkeypatch.setattr(feasibility, 'generate', solve)
     job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',
@@ -179,7 +199,6 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
     workspace = h.shift(h.workspace(), people=[])['workspace']
     policy = propose(h, 'people_per_session', [line(numbers={'min': {'value': 1}})])['record']
     use_checked_activation(h)
-    h.clients.clear()
     ids = []
     if with_receipt:
         job = h.command('approver', 'job.create', {'workspace_id': workspace['id'], 'kind': 'feasibility',

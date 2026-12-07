@@ -1,5 +1,5 @@
 """Bounded read projections and deterministic query/payload budgets."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 import json
 import time
@@ -29,7 +29,7 @@ def test_home_strip_projects_large_workspace_and_pages(h):
     assert response.status_code == 200
     assert len(full) > 500_000 and len(response.content) < 4_000
     rows = response.json()['workspaces']
-    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health'}
+    assert set(rows[0]) == {'id', 'name', 'status', 'starts_on', 'ends_on', 'base_publication_id', 'health', 'outdated'}
     assert next(r for r in rows if r['id'] == w['id'])['health']['summary']['places_open'] == 500
     page = h.get('coordinator', path + '&limit=1')
     last = h.get('coordinator', path + '&limit=1&offset=1')
@@ -89,7 +89,10 @@ def test_people_projection_cannot_reuse_manager_contacts(h):
         seeded['id'], seeded['revision'])['record']
     missing = h.configure('people', {'display_name': 'No employee number', 'staff_number': ''})['record']
     def read(role, target=person):
-        return next(p for p in h.get(role, '/api/catalogues?include=people')['people'] if p['id'] == target['id'])
+        path = '/api/catalogues?include=people'
+        if target == missing:
+            path += '&people_scope=department'
+        return next(p for p in h.get(role, path)['people'] if p['id'] == target['id'])
     assert read('coordinator')['staff_number'] == 'staff-secret'
     assert read('credentialer')['current_category_ids'] == [h.seed['category']]
     assert any(r['person_id'] == person['id'] for r in
@@ -110,7 +113,8 @@ def test_people_projection_cannot_reuse_manager_contacts(h):
         assert {'id', 'display_name', 'current_category_ids', 'tags'} <= row.keys()
         assert 'directory_section' not in row
         assert row['employee_number_redacted'] is True
-        assert read(role, missing)['employee_number_redacted'] is True
+        # A person with no rank yet is not a current member, so roles outside people management never see them.
+        assert all(p['id'] != missing['id'] for p in h.get(role, '/api/catalogues?include=people')['people'])
     assert read('coordinator')['staff_number'] == 'staff-secret'
 
 
@@ -124,7 +128,7 @@ def test_audit_keyset_paging_and_actor_picker_use_bounded_queries(h):
     assert first['events'][0]['id'] != next_page['events'][0]['id']
     assert next_page['events'] == h.get('auditor', '/api/audit?offset=1&limit=1')['events']
     offset_cursor = {**cursor, 'before_at': datetime.fromisoformat(cursor['before_at']).astimezone(
-        timezone(timedelta(hours=3))).isoformat()}
+        timezone(timedelta(hours=2))).isoformat()}
     assert h.get('auditor', '/api/audit?limit=1&' + urlencode(offset_cursor))['events'] == next_page['events']
     h.get('auditor', '/api/audit?before_id=' + first['events'][0]['id'], status=422)
 
@@ -146,8 +150,10 @@ def test_jobs_list_pages_without_loading_proposals(h):
 @pytest.mark.cpu_budget
 def test_warm_projected_catalogue_cpu_budget(h):
     with transaction(h.app.state.engine, write=True) as db:
-        add_department_people(h, db, (m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Person {i}")
-                                    for i in range(150)))
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Person {i}') for i in range(150)]
+        add_department_people(h, db, people)
+        db.add_all(m.Membership(department_id=h.seed['department_id'], person_id=p.id,
+            category_id=h.seed['category'], starts_on=date(2020, 1, 1)) for p in people)
     client = h.client('coordinator')
     client.get('/api/catalogues?include=people')
     started = time.process_time()

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from time import perf_counter
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import MetaData, Table, event, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, effective_roles
@@ -337,17 +337,18 @@ def test_seeded_pager_name_upgrade_preserves_edits_and_is_idempotent(session_lim
             organisation = m.Organisation(name='Synthetic organisation', timezone='UTC')
             db.add(organisation)
             db.flush()
+            departments = Table('departments', MetaData(), autoload_with=db.connection())
             department_ids = []
             for name, row_revision in (('Seeded label', 1), ('Custom label', 2), ('Pager', 1)):
-                department = m.Department(organisation_id=organisation.id, name='Synthetic department')
-                db.add(department)
+                department_id = m.uid()
+                db.execute(departments.insert().values(id=department_id, revision=1, created_at=m.now(),
+                    organisation_id=organisation.id, name='Synthetic department', generation_defaults={}))
+                contacts.seed(db, department_id)
                 db.flush()
-                contacts.seed(db, department.id)
-                db.flush()
-                pager = db.get(m.ContactType, (department.id, pager_id))
+                pager = db.get(m.ContactType, (department_id, pager_id))
                 pager.name = name
                 pager.revision = row_revision
-                department_ids.append(department.id)
+                department_ids.append(department_id)
 
         untouched, edited, current = department_ids
         before = {untouched: ('Seeded label', 1), edited: ('Custom label', 2), current: ('Pager', 1)}
@@ -369,7 +370,7 @@ def test_person_card_published_team_and_draft_boundary(pg):
         'definition': {'supervision': {'trainee_category_ids': [pg.seed['trainee_category']],
             'capability_id': pg.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
     workspace = pg.workspace(start='2026-10-03', end='2026-10-11')
-    start, end = '2026-10-03T08:00:00+03:00', '2026-10-03T12:00:00+03:00'
+    start, end = '2026-10-03T08:00:00+02:00', '2026-10-03T12:00:00+02:00'
     workspace = pg.shift(workspace, start, end, typ=typ['id'], people=[
         {'person_id': target, 'start': start, 'end': end, 'supervisor_person_id': supervisor},
         {'person_id': supervisor, 'start': start, 'end': end},

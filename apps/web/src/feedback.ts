@@ -51,6 +51,10 @@ export function installFeedback(h:FeedbackHost){
   });
 }
 export const SHORTCUT='Ctrl Shift F';
+/** Empty-state guidance for My feedback: phones name a control that exists on a phone (no footer button or shortcut). */
+export function myFeedbackEmptyCopy(phone=phoneQuery.matches):string{
+  return phone?'Send feedback from any page in the account menu.':`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`;
+}
 
 // ---- What a report carries ----
 /** Only navigation: which page and tab, the page's list view (filters, grouping, sort, layout, saved view), whether a
@@ -332,11 +336,11 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
   const count=el('span',{class:'muted'});
   const openRow=(r:FeedbackRow,position?:PanelPosition)=>reportPanel(r,{triage:o.triage,github:o.github,mine:o.mine,position,update,redraw});
   function redraw(){
-    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,
+    list.replaceChildren(dataTable<FeedbackRow>({id:tableId,noun:['report','reports'],rows,rowId:r=>r.id,columns,serverPaged:true,serverTotal:()=>data.total,
       searchLabel:'Search feedback',searchPlaceholder:'Message, note or page',searchIn:'feedback',onSearch:(text,options)=>{q=text;so=options;page=1;return load(1,q,so).then(next=>{if(next){data=next;rows=next.rows;redraw();}},e=>{reportError(e);return false;});},
       defaults:{sort:['sent','desc'],hidden:o.mine?['occurrences','version','reporter']:[]},
       views:o.triage?()=>[{label:'Open',filters:{status:['New','Triaged','In progress']}},{label:'New',filters:{status:['New']}},{label:'All reports',filters:{status:[]}}]:undefined,
-      empty:o.mine?['No feedback yet',`Send feedback from any page: the account menu, the footer, or ${SHORTCUT}.`]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
+      empty:o.mine?['No feedback yet',myFeedbackEmptyCopy()]:['No feedback yet',`Reports people send from inside ${brand().short_name} appear here.`],
       onOpen:openRow,
       card:r=>({title:firstLine(r),line:el('span',{class:'fb-card-line'},kindBadge(r.kind),statusOf(r.status),el('span',{class:'muted'},when(r)))}),
     }).root);
@@ -345,7 +349,7 @@ export async function feedbackPage(target:HTMLElement,o:{mine:boolean;query:URLS
       const next=await load(page+1,q,so);if(!next)return;page++;data=next;rows=[...rows,...next.rows.filter(n=>!rows.some(r=>r.id===n.id))];redraw();},'secondary small')]:[]));
   }
   redraw();
-  target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',{'data-tip':SHORTCUT})):'',
+  target.append(o.mine?sectionHead('My feedback','',button('Send feedback',()=>openFeedback(),'primary',phoneQuery.matches?{}:{'data-tip':SHORTCUT})):'',
     el('section',{class:'panel fb-panel'},list,more));
   const open=o.query.get('open');
   if(open){const r=rows.find(x=>x.id===open)||await get<FeedbackRow>('/api/feedback/'+encodeURIComponent(open)).catch(()=>null);if(r)openRow(r);}

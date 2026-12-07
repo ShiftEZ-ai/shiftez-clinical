@@ -10,16 +10,16 @@ from copy import deepcopy
 from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import load_only
 from apps.api import models as m
-from apps.api.auth import department_person
+from apps.api.auth import department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import cheap_fingerprints, inactive_series_shift_ids
 from packages.contracts.schemas import PERMISSIONS
 from packages.domain.time import aware
 from packages.domain.finding_causes import DUTIES_DURING_APPROVED_LEAVE
-from . import availability, independence, reviews, schedule, scheduling_facts, published_operational
+from . import audit_log, availability, independence, reviews, schedule, scheduling_facts, published_operational
 from .independence import person_key, my_actions, active_permissions
 from .common import neutral_rota_name, rota_names
 from apps.api.settings import Settings
@@ -28,7 +28,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 5
+_HOME_PROJECTION_VERSION = 10
 
 
 def _home_stamp(db, actor, now):
@@ -47,30 +47,21 @@ def _home_stamp(db, actor, now):
     from .rota_summary import validation_job_stamp
     # Dated grants start and expire at the department's midnight.
     today = now.astimezone(ZoneInfo(row.timezone)).date()
-    # A worker can confirm a submitted rota for any date without an audit or job change.
-    review_stamps = ()
     delegation_edge = review_refresh_at = None
-    if actor.permits("coordinator", "approver", "programme_lead"):
-        from .read_projections import CANONICAL_AUDIENCE
-        W, C = m.Workspace, m.WorkspaceReadProjection
-        review_stamps = tuple((wid, stamp) for wid, stamp in db.execute(
-            select(W.id, C.stamp).join(C, C.workspace_id == W.id)
-            .where(W.department_id == actor.department_id, W.status == 'submitted', W.archived_at.is_(None),
-                   C.kind == 'fingerprint', C.audience == CANONICAL_AUDIENCE).order_by(W.id)))
-        if actor.roles & reviews.REVIEW_ROLES:
-            G, D = m.ReviewDelegation, m.ReviewDecision
-            used = select(D.delegation_id).join(W, and_(W.id == D.workspace_id,
-                W.content_revision == D.content_revision)).where(W.department_id == actor.department_id,
-                W.status == 'submitted', W.archived_at.is_(None), D.delegation_id.is_not(None))
-            # A completed interval has a different stamp from the time before it started.
-            edge = case((G.expires_at <= now, G.expires_at), (G.starts_at <= now, G.starts_at))
-            # Viewers may know their own grant times. Other used grants only invalidate the cache here.
-            future = case((G.delegate_id != actor.identity_id, None),
-                          (G.starts_at > now, G.starts_at), (G.expires_at > now, G.expires_at))
-            delegation_edge, review_refresh_at = db.execute(
-                select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
-                    G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, today, review_stamps, delegation_edge, review_refresh_at,
+    if actor.roles & reviews.REVIEW_ROLES:
+        W, G, D = m.Workspace, m.ReviewDelegation, m.ReviewDecision
+        used = select(D.delegation_id).join(W, and_(W.id == D.workspace_id,
+            W.content_revision == D.content_revision)).where(W.department_id == actor.department_id,
+            W.status == 'submitted', W.archived_at.is_(None), D.delegation_id.is_not(None))
+        # A completed interval has a different stamp from the time before it started.
+        edge = case((G.expires_at <= now, G.expires_at), (G.starts_at <= now, G.starts_at))
+        # Viewers may know their own grant times. Other used grants only invalidate the cache here.
+        future = case((G.delegate_id != actor.identity_id, None),
+                      (G.starts_at > now, G.starts_at), (G.expires_at > now, G.expires_at))
+        delegation_edge, review_refresh_at = db.execute(
+            select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
+                G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
+    stamp = (*row, latest_audit, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at
 
@@ -83,7 +74,7 @@ def rota_strip(db, actor, start, end, limit, offset):
     require(0 < (end - start).days <= 366, 'INVALID_RANGE', 'Choose a period of at most one year')
     W = m.Workspace
     rows = list(db.scalars(select(W).options(load_only(W.id, W.name, W.status, W.starts_on, W.ends_on,
-        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues)).where(
+        W.revision, W.content_revision, W.base_publication_id, W.department_id, W.accepted_issues, W.submitted_fingerprint)).where(
         W.department_id == actor.department_id, W.archived_at.is_(None),
         W.status.in_((*schedule.LIVE, 'published')), W.starts_on < end, W.ends_on > start)
         .order_by(W.starts_on, W.id).offset(offset).limit(limit + 1)))
@@ -92,7 +83,8 @@ def rota_strip(db, actor, start, end, limit, offset):
     proposal_by_workspace = proposals(db, actor, rows[:limit])
     from .workspace_reads import stored_checks
     checks = stored_checks(db, rows[:limit])
-    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks)
+    current_inputs = cheap_fingerprints(db, rows[:limit], checks=checks, confirm_catalogue_changes=True)
+    _, outdated = reviews.read_input_status(db, rows[:limit], checks=checks)
     from .rota_summary import checking_workspaces
     checking = checking_workspaces(db, [row.id for row in rows[:limit]])
     names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in rows[:limit]})
@@ -110,9 +102,36 @@ def rota_strip(db, actor, start, end, limit, offset):
                 'other_gaps', 'issues', 'repair_counts', 'fix_list')}}
         value['fresh'] = bool(checks[row.id]['checked'] and checks[row.id]['fingerprint'] == current_inputs.get(row.id))
         workspaces.append({**{key: getattr(row, key) for key in ('id', 'status', 'starts_on', 'ends_on', 'base_publication_id')},
-                           'name': names[row.id],
+                           'name': names[row.id], 'outdated': row.id in outdated,
                            'health': value, **({'proposal': proposal_by_workspace[row.id]} if row.id in proposal_by_workspace else {})})
     return {'workspaces': workspaces, 'limit': limit, 'offset': offset, 'has_more': len(rows) > limit}
+
+def expiring_credentials(db, actor):
+    """The Home card needs the nearest groups and the exact count for its 30-day window."""
+    require_role(actor, 'credentialer')
+    org = db.get(m.Organisation, actor.organisation_id)
+    today = m.now().astimezone(ZoneInfo(org.timezone)).date()
+    after = today + timedelta(days=31)  # ends_on is exclusive
+    E, G = m.Eligibility, m.CapabilityGrant
+    candidates = union_all(*(
+        select(literal(kind).label('kind'), item.label('item_id'), model.ends_on, model.id, model.person_id)
+        .where(model.department_id == actor.department_id, model.ends_on > today, model.ends_on <= after, live)
+        for kind, model, item, live in (
+            ('clinic', E, E.service_id, E.withdrawn.is_(False)),
+            ('skill', G, G.capability_id, G.revoked.is_(False)),
+        )
+    )).subquery().c
+    count = func.count()
+    # The window sum counts all matches before the group limit.
+    rows = db.execute(select(candidates.kind, candidates.item_id, candidates.ends_on, count,
+                             func.min(candidates.person_id), func.sum(count).over())
+                      .group_by(candidates.kind, candidates.item_id, candidates.ends_on)
+                      .order_by(candidates.ends_on, candidates.kind, func.min(candidates.id)).limit(6)).all()
+    return {'count': int(rows[0][5]) if rows else 0,
+            'groups': [{'kind': kind, 'item_id': item_id, 'last_day': end - timedelta(days=1),
+                        'count': size, 'person_id': person_id if size == 1 else None}
+                       for kind, item_id, end, size, person_id, _ in rows]}
+
 
 def _home_uncached(db, actor, *, max_days, now=None):
     org = db.get(m.Organisation, actor.organisation_id)
@@ -144,31 +163,31 @@ def _home_uncached(db, actor, *, max_days, now=None):
             W.revision, W.content_revision, W.base_publication_id, W.submitted_fingerprint, W.submitted_at, W.review_snapshot,
             W.return_note,
             W.archived_at, W.department_id, W.accepted_issues)).where(W.department_id == dept, W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE), or_(W.status.in_(('submitted', 'approved')),
+            W.status.in_(schedule.LIVE), ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+            or_(W.status.in_(('submitted', 'approved')),
                                               and_(W.ends_on > near_since, W.starts_on < near_until)))
             .order_by(W.starts_on, W.id)))
         drafts = [w for w in live if w.status == "draft"]
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
-        from .rota_summary import checking_workspaces
+        from .rota_summary import checking_workspaces, summary_check
         checking = checking_workspaces(db, [w.id for w in live])
         from .workspace_reads import stored_checks
         checks = stored_checks(db, live)
-        # Home reads saved currency. Unknown submitted rotas get no review offer.
-        current_inputs = cheap_fingerprints(db, live, checks=checks)
-        if can("coordinator", "approver", "programme_lead"):
-            unconfirmed = [w for w in live if w.status == 'submitted' and w.id not in current_inputs]
-            if unconfirmed:
-                from apps.api.snapshots import fingerprints
-                current_inputs.update(fingerprints(db, unconfirmed, checks=checks, reload=False,
-                                                   rebuild=lambda _w: False))
-        outdated = {w.id for w in live if w.status != "draft" and (
-            not current_inputs.get(w.id) or w.submitted_fingerprint != current_inputs[w.id])}
+        current_inputs = cheap_fingerprints(db, drafts, checks=checks, confirm_catalogue_changes=True)
+        _, outdated = reviews.read_input_status(db, live, checks=checks)
         fresh = {w.id for w in drafts if checks[w.id]['checked'] and checks[w.id]['fingerprint'] == current_inputs.get(w.id)}
 
         summaries = {}
 
         def health(w):
             stored = checks[w.id]
+            if w.base_publication_id and w.id not in fresh:
+                from .planning import health as checked_health
+                current, validation, _, checked_at = summary_check(db, w, include_shifts=False)
+                stored = checks[w.id] = {**stored, 'health': checked_health(w, validation=validation),
+                                         'evaluated_at': checked_at}
+                if validation.get('fingerprint') == current:
+                    fresh.add(w.id)
             summary = stored.get('health', {}).get('summary')
             if not summary:
                 return False, 0, 0, False
@@ -196,8 +215,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
         if can("coordinator"):
             checked = {w.id: health(w) for w in drafts}
-            # Stored blocking counts are actionable only while their check is
-            # current; stale drafts belong in the explicit unchecked bucket.
+            # Blocking counts are actionable only while their check is current.
             blocking = [w for w in drafts if checked[w.id][0] and checked[w.id][1]]
             for w in blocking:
                 add(10, "blocking", checked[w.id][1], **first([w]))
@@ -245,7 +263,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
             for w in live:
                 if w.status != 'submitted' or w.id in outdated:
                     continue
-                progress = reviews.viewer_progress(db, actor, w, current_fingerprint=current_inputs[w.id], context=context)
+                progress = reviews.viewer_progress(db, actor, w, stale_inputs=False, context=context)
                 if progress['can_decide']:
                     mine.append(w)
                     used_delegations.update(reviewer['delegation_id'] for step in progress['steps']
@@ -349,11 +367,14 @@ def _home_uncached(db, actor, *, max_days, now=None):
 
     current = lambda cls: and_(cls.department_id == dept, cls.starts_on <= today, or_(cls.ends_on.is_(None), cls.ends_on > today))
     if can("admin", "credentialer"):
-        from .people import active_people_on
+        from .people import active_people_on, current_department_member
+        management = can(*PERMISSIONS["membership.create"])
+        visible_people = active_people_on(today) if management else current_department_member(dept, today)
         people = select(func.count()).select_from(m.Person).where(
-            department_person(actor.organisation_id, dept), active_people_on(today))
+            department_person(actor.organisation_id, dept), visible_people)
         E = m.Eligibility
-        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(select(E.person_id).where(current(E))))) or 0)
+        eligible = select(E.person_id).where(current(E), E.withdrawn.is_(False))
+        add(55, "no_eligibility", db.scalar(people.where(~m.Person.id.in_(eligible))) or 0)
     if can("admin", "coordinator"):
         from .people import current_people_counts
         add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])
@@ -382,7 +403,7 @@ def _home_uncached(db, actor, *, max_days, now=None):
         grouped = select(E.id,
             func.count().over(partition_by=group).label("count"),
             func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_like('auth.%'),
+            .where(E.department_id == dept, E.action.not_like('auth.%'), audit_log.authentication_read_scope(actor),
                    or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
         recent = [{**record(e, exclude=("detail",)), "actor_display_name": name, "count": count,
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
@@ -439,12 +460,13 @@ def home(db, actor, *, settings=None):
             data['review_refresh_in_ms'] = max(0, ceil((deadline - m.now()).total_seconds() * 1000))
         return data
 
-    from .read_projections import cached_department
-    if db is not None:
+    from .read_projections import cached_department, department_anchor, department_audience
+    audience = department_audience(db, actor, ('home', max_days))
+    if (anchor := department_anchor(db, actor.department_id)) is not None:
         return response(cached_department(db, actor, 'home', digest([stamp, max_days]),
                                           lambda: _home_uncached(db, actor, max_days=max_days, now=now),
-                                          audience_values=('home', max_days)))
-    key = (actor.department_id, actor.identity_id, tuple(sorted(actor.roles)), max_days, stamp)
+                                          anchor=anchor, audience=audience))
+    key = (actor.department_id, audience, stamp)
     with _HOME_CACHE_LOCK:
         cached = _HOME_CACHE.get(key)
         if cached is not None:

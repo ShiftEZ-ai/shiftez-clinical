@@ -10,6 +10,7 @@ import uuid
 from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
+from apps.api import live
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import browser, live_server, route_fetch
@@ -52,8 +53,8 @@ def _inject(page, extra):
 
 
 def _workspace(h, name):
-    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    return h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace(name), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
 
 
 def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model(browser, live_server, h):
@@ -65,7 +66,8 @@ def test_receipt_labels_the_incomplete_proposal_separately_from_the_solved_model
             generation_outcome={'status': 'UNKNOWN', 'candidate': 'with_gaps', 'optimality_proven': False}))
         _run(page, h, panel)
         receipt = panel.locator('.solver-receipt')
-        expect(receipt).to_contain_text('Proposal status: UNKNOWN')
+        expect(receipt).to_contain_text('Solver status: UNKNOWN')
+        expect(receipt).not_to_contain_text('Proposal status:')
         expect(receipt).to_contain_text('Stop reason: search finished, then the checks changed the proposal')
         expect(receipt).not_to_contain_text('proven best')
         expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(
@@ -170,6 +172,11 @@ def test_a_clash_relaxes_the_cap_for_this_rota_inline_with_its_effect(browser, l
         clash = review.get_by_role('region', name='Clash')
         expect(clash.locator('.clash-rule')).to_have_count(2)
         expect(clash.locator('.clash-rule').first).to_contain_text('line 7')  # zero-based line 6, said as people count
+        # Each date stays whole inside its card, wrapping only between dates (#2270; WCAG 2.2 SC 1.4.10).
+        expect(clash.locator('.clash-dates').first).to_have_text('Fri 4 Dec 2026 – Sat 19 Dec 2026')
+        cut = clash.evaluate("""c=>[...c.querySelectorAll('.clash-dates>span')].filter(d=>{const r=d.getBoundingClientRect(),
+            card=d.closest('.clash-rule').getBoundingClientRect();return r.right>card.right+0.5||r.left<card.left-0.5;}).length""")
+        assert cut == 0
         expect(clash).to_contain_text('24 places needed, 23 possible.')
         relax = clash.locator('li.relax')
         expect(relax).to_have_count(1)  # the non-safety maximum only (D7): never the safety rule
@@ -245,20 +252,28 @@ def test_inputs_changed_during_the_run_applies_what_still_fits(browser, live_ser
         context.close()
 
 
+# The inbox signal must cross from the test process to the live server process.
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browser, live_server, h):
     w, other = _workspace(h, 'Run message rota'), _workspace(h, 'Run message other rota')
     recipient = h.get('coordinator', '/api/me')['identity_id']
-    title = 'Auto-schedule found conflicting requirements'
+    same_rota_title = 'Conflicting requirements for the open rota'
+    other_rota_title = 'Auto-schedule found conflicting requirements'
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'dark')
     try:
+        # Opening the inbox sets the unread baseline even if the stream's first pulse has not arrived.
+        bell = page.locator('.topbar .bell')
+        bell.click()
+        menu = page.locator('.note-pop')
+        expect(menu.get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
+        bell.click()
+        expect(menu).to_be_hidden()
         expect(panel).to_be_visible()
-        # The minute's check: the first only records the unread count; a message is said only for a rise after it.
-        with page.expect_request_finished(lambda r: urlsplit(r.url).path == '/api/pulse', timeout=15000):
-            page.clock.run_for(60_000)
-        toasts = page.locator('#toast-tray .toast', has_text=title)
-        for workspace, said in ((w, 0), (other, 1)):
-            # The rise's own read of the newest message (the badge's reads carry a limit).
-            with page.expect_response(lambda r: urlsplit(r.url).path == '/api/notifications' and not urlsplit(r.url).query):
+        toasts = page.locator('#toast-tray .toast')
+        for workspace, title, said in ((w, same_rota_title, 0), (other, other_rota_title, 1)):
+            # Wait for the rise's full notification read (the badge's reads carry a query) before testing for an absent toast.
+            with page.expect_request_finished(
+                    lambda r: urlsplit(r.url).path == '/api/notifications' and not urlsplit(r.url).query) as read:
                 with transaction(h.app.state.engine, write=True) as db:
                     event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='generation_finished',
                                      payload={'job_id': str(uuid.uuid4()), 'workspace_id': workspace['id'], 'outcome': 'infeasible'},
@@ -267,11 +282,14 @@ def test_a_finished_runs_message_is_skipped_while_its_rotas_panel_is_open(browse
                     db.flush()
                     db.add(m.Notification(outbox_id=event.id, identity_id=recipient, title=title,
                                           message='Open Auto-schedule to review the run.'))
-                page.clock.run_for(60_000)
+                    live.signal(db, event.department_id, scope='inbox', id=event.id)
+            reply = read.value.response()
+            assert reply and reply.ok
+            assert reply.json()['notifications'][0]['link']['workspace_id'] == workspace['id']
             page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-            # This rota's run is on screen in its open panel: no message. Another rota's run still says so, with Open inbox.
-            expect(toasts).to_have_count(said)
-        expect(toasts.get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
+            expect(toasts.filter(has_text=title)).to_have_count(said)
+        expect(toasts.filter(has_text=other_rota_title).get_by_role('button', name='Open inbox', exact=True)).to_be_visible()
+        expect(toasts.filter(has_text=same_rota_title)).to_have_count(0)
         expect(panel).to_be_visible()
     finally:
         context.close()

@@ -140,7 +140,8 @@ def test_tightening_applies_and_a_mixed_reduction_waits_as_one_version(h):
     assert h.get('admin', PENDING)['proposals'][0]['may_approve'] is False
     refused = save(h, tightened, requested, status=409)
     assert refused['error']['code'] == 'PROPOSAL_WAITING'
-    assert decide(h, proposal, 'admin', status=403)['error']['code'] == 'FORBIDDEN'
+    assert decide(h, proposal, 'coordinator', status=403)['error']['code'] == 'FORBIDDEN'
+    assert decide(h, proposal, 'admin', status=403)['error']['code'] == 'SELF_APPROVAL'
     active = decide(h, proposal)['record']
     assert active['revision'] == tightened['revision'] + 1 and current(h, duty) == active
     assert active['name'] == requested['value']['name']

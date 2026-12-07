@@ -12,7 +12,7 @@ from tests.test_timeline_data import actor_for
 from tests.test_timeline_layers import stored_publication
 
 
-DAY = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
+DAY = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 PRIVATE_NAME = 'Synthetic confidential recurring template'
 
 
@@ -51,11 +51,10 @@ def test_timeline_staff_hides_template_labels_in_nested_conflicts_but_coordinato
     assert data == before
 
 
-def test_staff_rotation_preview_reports_only_new_overlaps_then_hides_template_labels(h, monkeypatch):
+def rotation_move_preview(h, monkeypatch):
     data = overlapping_data(h)
     own = h.seed['people'][0]
     for shift in data['shifts']:
-        # An absence never closes a session any more (b0fb0ad37): the legacy closure setting is informational.
         shift['series_snapshot']['definition'] = {
             'default_person_ids': [own], 'close_when_all_usual_unavailable': True}
     source = SimpleNamespace(id=m.uid(), person_id=own, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11))
@@ -71,21 +70,30 @@ def test_staff_rotation_preview_reports_only_new_overlaps_then_hides_template_la
     def preview(role):
         with transaction(h.app.state.engine) as db:
             return timeline_commands._conflicts(db, actor_for(h, db, role), SimpleNamespace(action='move'), [rotation], source)
-    # The sessions overlap before and after the move: the preview lists only what the move changes.
-    assert not any(row['code'] == 'TIME_OVERLAP' for row in preview('coordinator'))
-    # An overlap the move introduces is listed; staff never see template labels in it.
-    real, calls = timeline_commands.evaluate, []
+    return preview, source
 
-    def overlap_is_new(checked):
-        result = real(checked)
-        calls.append(None)
-        return result if len(calls) % 2 == 0 else {**result, 'findings': [
-            f for f in result['findings'] if f['code'] != 'TIME_OVERLAP']}
-    monkeypatch.setattr(timeline_commands, 'evaluate', overlap_is_new)
+
+def test_staff_rotation_preview_reports_only_new_overlaps_then_hides_template_labels(h, monkeypatch):
+    preview, _ = rotation_move_preview(h, monkeypatch)
+    evaluate, evaluated = timeline_commands.evaluate, []
+
+    def record_findings(snapshot):
+        result = evaluate(snapshot)
+        evaluated.append(result['findings'])
+        return result
+
+    monkeypatch.setattr(timeline_commands, 'evaluate', record_findings)
     for role in ('coordinator', 'staff'):
+        evaluated.clear()
         conflicts = preview(role)
-        assert any(row['code'] == 'TIME_OVERLAP' for row in conflicts)
-        assert (PRIVATE_NAME in json.dumps(conflicts)) is (role == 'coordinator')
+        before, proposed = evaluated
+        # Moving the away rotation changes availability, but the legacy flag no longer closes a duty.
+        assert any(row['code'] == 'EXTERNAL_ROTATION' for row in before)
+        assert not any(row['code'] == 'EXTERNAL_ROTATION' for row in proposed)
+        overlap = [row for row in before if row['code'] == 'TIME_OVERLAP']
+        assert overlap and overlap == [row for row in proposed if row['code'] == 'TIME_OVERLAP']
+        assert PRIVATE_NAME in json.dumps(overlap)
+        assert not any(row['code'] == 'TIME_OVERLAP' for row in conflicts)
 
 
 def test_swap_eligibility_hides_template_labels_before_reducing_findings(h, monkeypatch):
@@ -116,23 +124,19 @@ def test_swap_eligibility_hides_template_labels_before_reducing_findings(h, monk
 
 
 def test_staff_rotation_preview_conflicts_use_full_closure_inputs_then_hide_template_labels(h, monkeypatch):
-    data = overlapping_data(h)
-    own = h.seed['people'][0]
-    for shift in data['shifts']:
-        shift['series_snapshot']['definition'] = {
-            'default_person_ids': [own], 'close_when_all_usual_unavailable': True}
-    source = SimpleNamespace(id=m.uid(), person_id=own, starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11))
-    rotation = s.RotationInput(person_id=own, cohort_id=m.uid(), service_id=h.seed['services'][0],
-        department_available=False, starts_on=date(2026, 10, 11), ends_on=date(2026, 10, 18))
-    data['rotations'].append({**rotation.model_dump(mode='json'), 'id': source.id,
-        'department_id': h.seed['department_id'], 'starts_on': source.starts_on.isoformat(),
-        'ends_on': source.ends_on.isoformat()})
-    monkeypatch.setattr(timeline, '_check_data', lambda *_: copy.deepcopy(data))
-    monkeypatch.setattr(timeline_commands.catalogue, 'validate_references', lambda *_: None)
-    monkeypatch.setattr(availability, 'rotation_leave_conflicts', lambda *_, **__: [])
+    preview, source = rotation_move_preview(h, monkeypatch)
+    evaluate = timeline_commands.evaluate
+
+    def new_overlap(snapshot):
+        result = evaluate(snapshot)
+        # Exercise disclosure for a new overlap by making it absent only from the baseline findings.
+        if any(row['id'] == source.id and row['starts_on'] == source.starts_on.isoformat()
+               for row in snapshot['rotations']):
+            return {**result, 'findings': [row for row in result['findings'] if row['code'] != 'TIME_OVERLAP']}
+        return result
+
+    monkeypatch.setattr(timeline_commands, 'evaluate', new_overlap)
     for role in ('coordinator', 'staff'):
-        with transaction(h.app.state.engine) as db:
-            conflicts = timeline_commands._conflicts(db, actor_for(h, db, role),
-                SimpleNamespace(action='move'), [rotation], source)
+        conflicts = preview(role)
         assert any(row['code'] == 'TIME_OVERLAP' for row in conflicts)
         assert (PRIVATE_NAME in json.dumps(conflicts)) is (role == 'coordinator')

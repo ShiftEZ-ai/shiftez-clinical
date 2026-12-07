@@ -15,7 +15,7 @@ def test_saved_import_evidence_reads_yes_no_and_mapped(browser, live_server, h):
                                               'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
     w = h.workspace()
     batch(h, w, csv_source([['source type', 'source location', 'Physical', 'Person A',
-                             '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', 'false']]))
+                             '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', 'false']]))
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'system/imports')

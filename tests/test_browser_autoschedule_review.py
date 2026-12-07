@@ -59,7 +59,7 @@ def _undo(panel):
 def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_server, h, view, scheme):
     h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
     w = h.shift(h.workspace('FM Sunday cannot fill'), people=[])['workspace']  # Sunday: nobody can work it
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']  # Monday: fine
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']  # Monday: fine
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         _run(page, h, panel)
@@ -100,16 +100,29 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         expect(review).not_to_contain_text('Incomplete proposal')
         # The run's setup is one line with Change.
         expect(panel.locator('.rl-done')).to_have_count(1)
-        # The receipt's help button adds no height to its line: the receipt is a whole number of text lines.
-        receipt = panel.locator('.solver-receipt')
+        # The help button adds no height to the receipt text above the stage list.
+        receipt = panel.locator('.solver-receipt > p')
         expect(receipt.locator('[data-help]')).to_have_count(1)
-        lines = receipt.evaluate('p => { const s = getComputedStyle(p); return (p.clientHeight - parseFloat(s.paddingTop)'
-                                 ' - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight); }')
-        assert abs(lines - round(lines)) < 0.05, lines
+        height, without_help = receipt.evaluate('''p => {
+            const help = p.querySelector('[data-help]');
+            const placeholder = document.createElement('span');
+            // Keep the same line breaks while measuring without the button's height.
+            placeholder.style.display = 'inline-block';
+            placeholder.style.inlineSize = help.getBoundingClientRect().width + 'px';
+            const height = p.getBoundingClientRect().height;
+            help.replaceWith(placeholder);
+            try {
+                return [height, p.getBoundingClientRect().height];
+            } finally {
+                placeholder.replaceWith(help);
+            }
+        }''')
+        assert height == without_help, (height, without_help)
         shot(page, f'asr-partial-{_name(view, scheme)}', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
-        expect(dialog.get_by_role('status').first).to_contain_text('These rules can’t all be met')
+        dialog_review = dialog.get_by_role('region', name='Review', exact=True)
+        expect(dialog_review.locator('.auto-outcome[role="status"]')).to_contain_text('These rules can’t all be met')
         expect(_still(dialog)).to_have_count(1)
         expect(dialog.get_by_role('button', name='Apply the change', exact=True)).to_be_visible()
         shot(page, f'asr-partial-dialog-{_name(view, scheme)}', full_page=False)
@@ -131,7 +144,7 @@ def test_stored_partial_opened_later_applies_and_undoes(browser, cp_server, h, v
     keep the open place open and start no other run."""
     h.policy({'kind': 'restriction', 'weekdays': [6]})  # nobody may work Sundays
     w = h.shift(h.workspace('FM stored partial'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']  # Monday: fine
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']  # Monday: fine
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
@@ -173,7 +186,7 @@ def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, 
     locked = h.detail(w)['shifts'][0]
     w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [locked['id']], 'action': 'lock',
                                                   'reason': 'Kept as agreed'}, revision=w['revision'])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         _run(page, h, panel)
@@ -192,8 +205,8 @@ def test_locked_short_session_says_unlock_or_add_by_hand(browser, cp_server, h, 
 
 @pytest.mark.parametrize('view,scheme', DESK)
 def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, view, scheme):
-    w = h.shift(h.workspace('FM apply and undo'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM apply and undo'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
         # Keep existing assignments is the department default (owner decision, 8 Oct 2026), and the run's only switch for it.
@@ -340,10 +353,9 @@ def test_admin_creates_moves_schedules_and_publishes_rota(browser, cp_server, h)
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         receipt = dialog.locator('.solver-receipt')
         proposal_status = result['generation_outcome']['status']
-        if proposal_status == model_status:
-            expect(receipt).to_contain_text(f'Solver status: {model_status}')
-        else:
-            expect(receipt).to_contain_text(f'Proposal status: {proposal_status}')
+        expect(receipt).to_contain_text(f'Solver status: {proposal_status}')
+        expect(receipt).not_to_contain_text('Proposal status:')
+        if proposal_status != model_status:
             expect(receipt.get_by_role('button', name='About Solver status')).to_have_attribute(
                 'data-tip', re.compile(rf"The solver's own model ended {re.escape(model_status)},"))
         dialog.get_by_role('button', name='Close dialog', exact=True).click()
@@ -464,13 +476,21 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
         expect(panel.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
         expect(panel.locator('.run-list')).to_contain_text('Could not finish')
+        # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
+        # the screen (OWASP error handling), kept for the page's recent errors and a report.
+        expect(failed).to_have_count(1)
+        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(panel.locator('.notice.error')).to_have_count(0)
+        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel).not_to_contain_text('RuntimeError')
+        expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
     finally:
         context.close()
 
 
 def test_score_equals_insights_after_apply_and_publish(browser, cp_server, h):
-    w = h.shift(h.workspace('FM score everywhere'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM score everywhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _review(page, h, w)
@@ -602,7 +622,7 @@ def test_advisory_is_one_line_and_undoing_an_accept_keeps_the_proposal(browser, 
     person = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, {'person_id': person}, severity='advisory')
     w = h.shift(h.workspace('FM accept once'), people=[person])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -705,7 +725,7 @@ def test_department_scale_result_stays_a_few_lines(browser, cp_server, h, view, 
     one row per cause they work on, never a list of names; the Results dialog lists every change."""
     h.policy({'kind': 'restriction', 'weekdays': [6]})
     w = h.shift(h.workspace('FM department scale'), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     sunday = h.detail(w)['shifts'][0]
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
     try:
@@ -800,7 +820,7 @@ def test_assignment_hover_card_leads_with_facts_and_one_rules_line(browser, live
 
 def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_server, h):
     """The legacy greedy engine (ROTA_GENERATION_ENGINE unset) names the inputs it ignores, beside its proposal (audit F5)."""
-    w = h.shift(h.workspace('FM greedy note'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM greedy note'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -831,7 +851,7 @@ def test_basic_scheduler_proposal_says_what_it_did_not_weigh(browser, live_serve
 def test_basic_scheduler_blocking_is_the_proposals_own_not_the_saved_rotas(browser, live_server, h):
     """A basic-scheduler proposal is counted on its own Fix list, not the saved rota's: filling the one empty place
     leaves nothing to fix (0, from the saved rota's 1)."""
-    w = h.shift(h.workspace('FM greedy blocking'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM greedy blocking'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     assert h.detail(w)['workspace']['validation']['score']['blocking_count'] >= 1  # the empty place blocks the saved rota
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
@@ -877,7 +897,7 @@ def test_basic_scheduler_blocking_counts_a_place_left_open(browser, live_server,
     typ = h.configure('assignment_types', {'name': 'FM crowd clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 60}]}})['record']['id']  # more people than the department has
     w = h.shift(h.workspace('FM greedy one open'), typ=typ, people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, live_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -918,13 +938,13 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
     silently, also when the rota check that followed Apply (BE-18) is listed above it."""
-    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00', people=[])
+        h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
         open_rota(page, w['id'])
         auto_result(page.locator('#auto-panel'))  # Recent runs
         row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
@@ -948,7 +968,7 @@ def test_basic_scheduler_says_what_it_does_not_weigh_before_the_run(browser, liv
 def test_change_count_matches_change_rows(browser, cp_server, h):
     """LIVE-24: the changes' heading, its rows and Apply count the same thing (a person moved on one session is one
     change)."""
-    w = h.shift(h.workspace('FM change count'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM change count'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)
@@ -964,7 +984,7 @@ def test_change_count_matches_change_rows(browser, cp_server, h):
 
 def test_discarded_proposal_stays_discarded_after_reload(browser, cp_server, h):
     """Discard is saved with the job, and reload opens setup without the discarded proposal."""
-    w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.workspace('FM discard persists'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
     try:
         _run(page, h, panel)

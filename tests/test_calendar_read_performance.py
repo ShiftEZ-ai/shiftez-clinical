@@ -11,8 +11,8 @@ def test_personal_calendar_loads_only_assigned_sessions(request, monkeypatch, ba
     other = next(pid for pid in h.seed['people'] if pid != me)
     workspace = h.shift(h.workspace(start='2026-10-01', end='2026-11-01'), people=[me, other])['workspace']
     for day in range(5, 17):
-        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+03:00',
-                            end=f'2026-10-{day:02}T12:00:00+03:00', people=[other])['workspace']
+        workspace = h.shift(workspace, start=f'2026-10-{day:02}T08:00:00+02:00',
+                            end=f'2026-10-{day:02}T12:00:00+02:00', people=[other])['workspace']
     h.publish(workspace)
     loaded = []
     original = schedule_view.shift_records

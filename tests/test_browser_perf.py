@@ -13,36 +13,45 @@ WEEK = """async (findingCount) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   const shifts = Array.from({length: 500}, (_, i) => {const d = days[i % 7];
     return {id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-      start: `${d}T08:00:00+03:00`, end: `${d}T12:00:00+03:00`, attributes: {},
+      start: `${d}T08:00:00+02:00`, end: `${d}T12:00:00+02:00`, attributes: {},
       participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}, {id: 'b' + i, person_id: 'p' + ((i + 7) % 150)}],
       type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}};});
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  let findingReads = 0;
+  for (const [index, finding] of findings.entries()) {
+    Object.defineProperty(findings, index, {get: () => { findingReads++; return finding; }});
+  }
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'perf', revision: 1, status: 'draft', starts_on: '2026-10-04', ends_on: '2026-10-11',
     validation: {findings, coverage: []}}, shifts, wishes: []};
   const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null,
     editable: true, fresh: true, selected: new Set(), onSelect: () => {}, refresh: async () => {}, tallies: true};
   const period = {days, page: 0, has_previous: false, has_next: false, unit: 'week'};
-  m.weekGrid(ctx, data, shifts, period, () => {}, hooks);  // warm up
-  const t = performance.now();
-  const root = m.weekGrid(ctx, data, shifts, period, () => {}, hooks);
-  return {ms: performance.now() - t, chips: root.querySelectorAll('.pchip').length};
+  const draw = () => m.weekGrid(ctx, data, shifts, period, () => {}, hooks);
+  draw();  // exercise the subsequent redraw of the same draft
+  findingReads = 0;
+  let root;
+  const {created} = (""" + COUNT_WORK + """)(() => { root = draw(); });
+  return {findingReads, created, chips: root.querySelectorAll('.pchip').length};
 }"""
 
 
 def test_week_redraw_budget(browser, live_server, h):
-    """maintenance: 500 sessions with 3,000 findings draw about as fast as with none: findings are indexed once per draw, not
-    scanned again for every name (it was O(sessions × findings))."""
+    """A redraw of 500 sessions indexes findings once for the names instead of scanning them for each name. Drawing
+    the findings adds issue marks to the grid without building a second grid."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
         none = page.evaluate(WEEK, 0)
-        many = page.evaluate(WEEK, 3000)
+        finding_count = 3000
+        many = page.evaluate(WEEK, finding_count)
         assert many['chips'] >= 1000, many
-        slack = 3 if os.environ.get('CI') else 2
-        assert many['ms'] <= none['ms'] * slack + 150, (none, many)
+        assert none['findingReads'] == 0
+        # Allow a second pass over the findings. A scan per chip would visit each row hundreds of times.
+        assert finding_count <= many['findingReads'] <= 2 * finding_count, many
+        assert 0 < many['created'] < 2 * none['created'], (none, many)
     finally:
         context.close()
 
@@ -76,12 +85,12 @@ MONTH = """async ([weeks, findingCount, agenda]) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   const shifts = Array.from({length: days.length * 17}, (_, i) => {const d = days[i % days.length];
     return {id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-      start: `${d}T08:00:00+03:00`, end: `${d}T12:00:00+03:00`, attributes: {},
+      start: `${d}T08:00:00+02:00`, end: `${d}T12:00:00+02:00`, attributes: {},
       participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}, {id: 'b' + i, person_id: 'p' + ((i + 7) % 150)}],
       type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}};});
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % shifts.length), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'perf', revision: 1, status: 'draft', starts_on: days[0], ends_on: days.at(-1),
     validation: {findings, coverage: []}}, shifts, wishes: []};
@@ -98,28 +107,32 @@ MONTH = """async ([weeks, findingCount, agenda]) => {
     return {findingReads, sessions: root.querySelectorAll('.ag-item').length,
       daysWithIssues: [...root.querySelectorAll('.ag-head')].filter(head => head.querySelector('.iss-mark')).length};
   }
-  const draw = () => m.weekGrid(ctx, data, shifts, period, () => {}, hooks);
-  draw();  // warm up
-  const t = performance.now();
-  const root = draw();
-  return {ms: performance.now() - t, nodes: root.getElementsByTagName('*').length};
+  let startReads = 0;
+  for (const shift of shifts) {
+    const {start} = shift;
+    Object.defineProperty(shift, 'start', {get: () => { startReads++; return start; }});
+  }
+  const root = m.weekGrid(ctx, data, shifts, period, () => {}, hooks);
+  const sessions = [...root.querySelectorAll('.mo .wk-cell[data-session]')].reduce(
+    (count, cell) => count + cell.dataset.session.split(' ').length, 0);
+  return {startReads, sessions, nodes: root.getElementsByTagName('*').length};
 }"""
 
 
 def test_month_draw_grows_linearly_with_its_days(browser, live_server, h):
-    """RESP-REVIEW: a Month draws each day's header and cells from sessions bucketed by day once per draw. Before, every
-    day header and every lane cell scanned all the sessions again (days × sessions, ~110,000 day lookups for a
-    December month), so twice the days with the same sessions a day cost about four times as much; now about twice.
-    The printed times are the measurement the absolute budget is to be set from (measure before limits)."""
+    """Month headers and lane cells read day buckets. Doubling the days and sessions must stay within a fixed
+    number of start reads per session. A scan per day would add 70 reads per session in the longer draw alone."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
         five = page.evaluate(MONTH, [5, 1500, False])
         ten = page.evaluate(MONTH, [10, 3000, False])
-        print('month draw', {'5 weeks': five, '10 weeks': ten})
-        assert ten['nodes'] > five['nodes'] > 1000, (five, ten)
-        slack = 3.5 if os.environ.get('CI') else 3
-        assert ten['ms'] <= five['ms'] * slack + 60, (five, ten)
+        assert (five['sessions'], ten['sessions']) == (595, 1190), (five, ten)
+        assert ten['nodes'] > five['nodes'] > 0, (five, ten)
+        # Include sort, label and weekly roll-up reads, with room for another pass over the sessions.
+        for draw in (five, ten):
+            assert draw['sessions'] <= draw['startReads'] <= 50 * draw['sessions'], draw
+        assert five['startReads'] < ten['startReads'] <= 3 * five['startReads'], (five, ten)
     finally:
         context.close()
 
@@ -143,7 +156,7 @@ def test_phone_agenda_draws_findings_once(browser, live_server, h):
 
 RESOLVE = """async ([findingCount, inspect]) => {
   const m = await window.importBundle('planner_week.js');
-  const shifts = Array.from({length: 500}, (_, i) => ({id: 's' + i, start: `2026-10-${String(4 + i % 28).padStart(2, '0')}T08:00:00+03:00`,
+  const shifts = Array.from({length: 500}, (_, i) => ({id: 's' + i, start: `2026-10-${String(4 + i % 28).padStart(2, '0')}T08:00:00+02:00`,
     participants: [{id: 'a' + i, person_id: 'p' + (i % 150)}], type_snapshot: {name: 'Duty', definition: {}}}));
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
@@ -203,12 +216,12 @@ DAY = """async ([findingCount, mode]) => {
   const people = Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i}));
   // A busy day: 20 sessions, two people each; the rota's findings spread over 500 sessions, a few on these.
   const shifts = hours.map((h, i) => ({id: 's' + i, workspace_id: 'w', assignment_type_id: 't' + (i % 10), location_id: 'l', service_ids: ['v'],
-    start: `${day}T${h}:00:00+03:00`, end: `${day}T${h}:45:00+03:00`, attributes: {},
+    start: `${day}T${h}:00:00+02:00`, end: `${day}T${h}:45:00+02:00`, attributes: {},
     participants: [{id: 'a' + i, person_id: 'p' + i}, {id: 'b' + i, person_id: 'p' + (i + 20)}],
     type_snapshot: {name: 'Duty ' + (i % 10), definition: {fields: [], requirements: [{minimum: 1}]}}}));
   const findings = Array.from({length: findingCount}, (_, i) => ({shift_id: 's' + (i % 500), person_id: 'p' + (i % 150),
     severity: i % 3 ? 'warning' : 'error', code: 'RULE', message: 'Rule ' + (i % 20)}));
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people, services: [{id: 'v', name: 'Clinic'}], locations: [{id: 'l', name: 'Room'}], memberships: [], categories: [], assignment_types: []}};
   const data = {workspace: {id: 'w', revision: 1, status: 'draft', starts_on: day, ends_on: '2026-10-06', validation: {findings, coverage: []}}, shifts, wishes: []};
   const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null,
@@ -276,7 +289,7 @@ RULE_MARKS = """async ([extra, check]) => {
   // A department rota: 28 days, 1,000 sessions (500 on screen), 150 people; 600 ordinary marks, plus `extra` marks on
   // sessions and a duty that are not on screen (20 sessions each), which a scan of every mark per node read for every node.
   const days = Array.from({length: 28}, (_, i) => new Date(Date.UTC(2026, 9, 4 + i)).toISOString().slice(0, 10));
-  const shifts = Array.from({length: 1000}, (_, i) => ({id: 's' + i, start: `${days[i % 28]}T08:00:00+03:00`, end: `${days[i % 28]}T12:00:00+03:00`, participants: []}));
+  const shifts = Array.from({length: 1000}, (_, i) => ({id: 's' + i, start: `${days[i % 28]}T08:00:00+02:00`, end: `${days[i % 28]}T12:00:00+02:00`, participants: []}));
   const mark = (n, o) => ({kind: 'template_line', rule_id: 'r' + (n % 5), rule_name: 'Rule ' + (n % 5), text: 'Mark ' + n, by: null, at: null,
     people: [], services: [], locations: [], types: [], days: null, sessions: [], global: false, ...o});
   const markers = [];
@@ -287,7 +300,7 @@ RULE_MARKS = """async ([extra, check]) => {
   const map = {days, shifts: shifts.map(s => s.id), checked: true, fresh: true, rules: [], markers};
   const real = window.fetch;
   window.fetch = (url, o) => String(url).includes('/rule-map') ? Promise.resolve(new Response(JSON.stringify(map), {status: 200, headers: {'Content-Type': 'application/json'}})) : real(url, o);
-  const ctx = {me: {identity_id: 'me', organisation: {timezone: 'Asia/Riyadh'}}, catalogues: {people: []}};
+  const ctx = {me: {identity_id: 'me', organisation: {timezone: 'Etc/GMT-2'}}, catalogues: {people: []}};
   const data = {workspace: {id, revision: 1, status: 'draft', name: 'Perf', starts_on: days[0], ends_on: '2026-11-01', validation: {findings: []}},
     shifts, current_fingerprint: 'f', current_availability_revision: 1};
   const hooks = {editable: true, canPropose: false, canRequestException: false, policy: () => undefined, sentence: () => '',
@@ -299,18 +312,32 @@ RULE_MARKS = """async ([extra, check]) => {
     ...Array.from({length: 150}, (_, i) => ({kind: 'person', label: 'P' + i, person: 'p' + i, days: i % 2 ? [days[i % 28]] : []})),
     ...Array.from({length: 300}, (_, i) => ({kind: 'assignment', label: 'A' + i, person: 'p' + (i % 150), shift: 's' + i})),
     ...days.map(d => ({kind: 'day', label: d, day: d}))];
-  const nodes = targets.map(t => {const n = m.tag(document.createElement('div'), t); main.append(n); return n;});
-  const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+  const tagged = target => m.tag(document.createElement('div'), target);
+  const nodes = targets.map(tagged);
+  main.append(...nodes);
+  const waitForSweep = async () => {
+    for (let frame = 0; frame < 600 && main.dataset.rkRules === undefined; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    if (main.dataset.rkRules === undefined) throw new Error('Rule mark sweep did not finish');
+  };
   try {
-    await m.loadRuleMap(data);
+    const loaded = await m.loadRuleMap(data);
+    let markerReads = 0;
+    for (const [index, marker] of loaded.markers.entries()) {
+      Object.defineProperty(loaded.markers, index, {get: () => { markerReads++; return marker; }});
+    }
     m.mountRules(ctx, data, body, main, hooks);
-    for (let k = 0; k < 600 && main.dataset.rkRules === undefined; k++) await frame();
+    await waitForSweep();
     const runs = [];
     for (let k = 0; k < 3; k++) {
-      performance.clearMeasures('rk-decorate');
-      main.append(document.createElement('i'));  // a redraw of the view: the observer sweeps every tagged node again
-      for (let f = 0; f < 600 && !performance.getEntriesByName('rk-decorate').length; f++) await frame();
-      runs.push(performance.getEntriesByName('rk-decorate')[0].duration);
+      markerReads = 0;
+      delete main.dataset.rkRules;
+      const replacement = tagged(targets[k]);
+      nodes[k].replaceWith(replacement);
+      nodes[k] = replacement;
+      await waitForSweep();
+      runs.push(markerReads);
     }
     let differences = 0;
     if (check) {
@@ -325,27 +352,23 @@ RULE_MARKS = """async ([extra, check]) => {
       targets.forEach((t, i) => {const want = old(t), got = nodes[i].querySelector(':scope>.rk-mark');
         if ((want.length ? label(want) : null) !== (got ? got.getAttribute('aria-label') : null)) differences++;});
     }
-    return {ms: Math.min(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
+    return {markerReads: Math.max(...runs), marked: main.querySelectorAll('.rk-mark').length, differences};
   } finally {window.fetch = real; body.remove();}
 }"""
 
 
 def test_rule_marks_sweep_reads_indexes_not_every_mark_per_node(browser, live_server, h):
-    """RESP-REVIEW: the planner's rule-mark sweep (planner_rules.ts decorate → markersAt / hits) looks each tagged node up
-    in indexes built once per rule map. Before, every node scanned every mark's people, sessions and days (and every
-    rule's named people and lines): ~200,000 steps per sweep at department scale, growing with marks × nodes. Ten times
-    the marks on sessions that are not on screen now costs about the same; the marks drawn are exactly the old scan's.
-    The printed times are the measurement an absolute budget is to be set from (measure before limits)."""
+    """The sweep reads indexed candidates for each tagged node. A scan of the source markers per node would read
+    the whole array 978 times per sweep, including markers on sessions that never appear on screen."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
         few = page.evaluate(RULE_MARKS, [0, True])
         many = page.evaluate(RULE_MARKS, [6000, False])
-        print('rule marks sweep', {'600 marks': few, '6,600 marks': many})
         assert few['differences'] == 0 and few['marked'] > 300, few
         assert many['marked'] == few['marked'], (few, many)  # the extra marks name no session on screen
-        slack = 3 if os.environ.get('CI') else 2
-        assert many['ms'] <= few['ms'] * slack + 15, (few, many)
+        assert few['markerReads'] <= 2 * 600, few
+        assert many['markerReads'] <= 2 * 6600, many
     finally:
         context.close()
 
@@ -357,17 +380,22 @@ COLOUR_BY_RANK = """async (memberships) => {
   const per = Math.max(1, Math.round(memberships / 150));
   const rows = Array.from({length: 150 * per}, (_, i) => {const p = i % 150, k = Math.floor(i / 150), now = k === per - 1;
     return {id: 'm' + i, person_id: 'p' + p, category_id: 'c' + (now ? p % 6 : (p + k + 1) % 6), starts_on: now ? '2020-01-01' : '2010-01-01', ends_on: now ? null : '2019-12-31'};});
-  const ctx = {me: {organisation: {timezone: 'Asia/Riyadh', week_start: 6}, person_id: null},
+  let membershipReads = 0;
+  for (const [index, row] of rows.entries()) {
+    Object.defineProperty(rows, index, {get: () => { membershipReads++; return row; }});
+  }
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null},
     catalogues: {people: Array.from({length: 150}, (_, i) => ({id: 'p' + i, display_name: 'Person ' + i})), services: [],
       memberships: rows, categories: Array.from({length: 6}, (_, i) => ({id: 'c' + i, name: 'Rank ' + i})), locations: [], assignment_types: []}};
   const s = {id: 's', assignment_type_id: 't', service_ids: ['v'], type_snapshot: {name: 'Duty'}};
   const was = m.weekView.colourBy; m.weekView.colourBy = 'role';
   try {
-    const draw = () => {const rule = m.colourRule(ctx, days, dom.legend('Key', true));const out = [];for (let i = 0; i < 1000; i++) out.push(rule.seenChip(s, 'p' + (i % 150), document.createElement('span')));return out;};
-    const first = draw();  // warm up
-    const t = performance.now();
-    for (let k = 0; k < 5; k++) draw();
-    return {ms: (performance.now() - t) / 5, hues: first.slice(0, 6)};
+    const rule = m.colourRule(ctx, days, dom.legend('Key', true));
+    const hues = [];
+    for (let i = 0; i < 1000; i++) {
+      hues.push(rule.seenChip(s, 'p' + (i % 150), document.createElement('span')));
+    }
+    return {membershipReads, hues: hues.slice(0, 6)};
   } finally { m.weekView.colourBy = was; }
 }"""
 
@@ -378,11 +406,11 @@ def test_colour_by_rank_reads_each_persons_rank_once_per_draw(browser, live_serv
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'people')
-        few = page.evaluate(COLOUR_BY_RANK, 150)
-        many = page.evaluate(COLOUR_BY_RANK, 6000)  # 40 membership rows a person: the old scan grows 40 times
-        print('colour by rank', {'150 memberships': few, '6,000 memberships': many})
+        few_count, many_count = 150, 6000
+        few = page.evaluate(COLOUR_BY_RANK, few_count)
+        many = page.evaluate(COLOUR_BY_RANK, many_count)
+        assert few_count <= few['membershipReads'] <= 2 * few_count, few
+        assert many_count <= many['membershipReads'] <= 2 * many_count, many
         assert few['hues'] == many['hues'], (few, many)  # the same current rank either way
-        slack = 3 if os.environ.get('CI') else 2
-        assert many['ms'] <= few['ms'] * slack + 5, (few, many)
     finally:
         context.close()

@@ -5,6 +5,7 @@ import pytest
 
 from packages.domain.cp_sat import generate
 from packages.domain.generation import citation_finding_key
+from apps.api.settings import Settings
 from packages.domain.proposal_reconciliation import reconcile
 from packages.domain.validation import evaluate
 from tests.test_engine_workload_review import policy
@@ -33,9 +34,9 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
         'definition': {'requirements': []}})['record']['id']
     w = h.workspace(start='2026-10-01', end='2026-10-15')
     for day in days:
-        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+03:00',
-                    end=f'2026-10-{day:02}T12:00:00+03:00', people=[])['workspace']
-    w = h.shift(w, typ=lead_type, start='2026-10-14T08:00:00+03:00', end='2026-10-14T12:00:00+03:00',
+        w = h.shift(w, typ=typ, start=f'2026-10-{day:02}T08:00:00+02:00',
+                    end=f'2026-10-{day:02}T12:00:00+02:00', people=[])['workspace']
+    w = h.shift(w, typ=lead_type, start='2026-10-14T08:00:00+02:00', end='2026-10-14T12:00:00+02:00',
                 people=[leader] if kept_leader else [])['workspace']
     data = h.snapshot(w)
     last = next(s for s in data['shifts'] if s['assignment_type_id'] == lead_type)
@@ -49,8 +50,8 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
     limit = policy(data, rule, {'assignment_type_id': typ})
     data['policies'] = [shared, limit]
     # This synthetic quota is introduced after snapshot loading; all its source duties are above.
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00',
-                             'end': '2026-10-15T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00',
+                             'end': '2026-10-15T00:00:00+02:00'}
     data['generation_scope'] = scope('person_ids', person)
     blocked = generate(data, 10, workers=1)
     assert blocked['status'] == 'requirements_conflict', (blocked['status'], blocked.get('message'))
@@ -68,7 +69,8 @@ def test_concurrent_leadership_retains_workload_and_quota_constraints(h, kept_le
     assert len(solved['additions']) == 2
     advisory = [f for f in solved['validation']['findings'] if f['code'] == 'BALANCE_GOAL']
     assert advisory and all(f['severity'] == 'warning' and f['detail']['goal_id'] for f in advisory)
-    applied = reconcile(data, deepcopy(data), solved, list(range(len(solved['additions']))), [])
+    applied = reconcile(data, deepcopy(data), solved, list(range(len(solved['additions']))), [],
+                        subset_search_percent=Settings().proposal_subset_search_percent)
     assert applied['status'] == 'ready'
     assert evaluate(applied['data'])['valid']
 
@@ -79,8 +81,8 @@ def test_protected_approved_leave_keeps_identity_through_final_check_and_apply(h
     typ = h.configure('assignment_types', {'name': 'Synthetic covered duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[person, cover])['workspace']
-    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+03:00',
-                end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, typ=typ, start='2026-10-05T08:00:00+02:00',
+                end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     data = h.snapshot(w)
     data['policies'] = []
     kept = next(s for s in data['shifts'] if s['participants'])
@@ -92,12 +94,13 @@ def test_protected_approved_leave_keeps_identity_through_final_check_and_apply(h
     decorated = next(f for f in evaluate(data)['findings'] if f['code'] == 'UNAVAILABLE')
     assert decorated['detail']['leave_shift_ids'] == [kept['id']]
     assert citation_finding_key(plain) == citation_finding_key(decorated)
-    assert citation_finding_key(plain) != citation_finding_key({**decorated, 'end': '2026-10-05T12:00:00+03:00'})
+    assert citation_finding_key(plain) != citation_finding_key({**decorated, 'end': '2026-10-05T12:00:00+02:00'})
     result = generate(data, 10, workers=1)
     assert result['status'] == 'candidate_with_gaps', result.get('message')
     assert result['additions'] and not result['removals']
     assert any(f['code'] == 'UNAVAILABLE' for f in result['issues'])
-    applied = reconcile(data, deepcopy(data), result, list(range(len(result['additions']))), [])
+    applied = reconcile(data, deepcopy(data), result, list(range(len(result['additions']))), [],
+                        subset_search_percent=Settings().proposal_subset_search_percent)
     assert applied['status'] == 'ready'
     assert any(f['code'] == 'UNAVAILABLE' for f in applied['validation']['findings'])
 

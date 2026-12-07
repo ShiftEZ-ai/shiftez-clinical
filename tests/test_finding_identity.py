@@ -15,7 +15,7 @@ from .test_rule_check_comparison import supervision_caps
 
 def finding(**changes):
     return {'code': 'QUOTA_ABOVE_MAXIMUM', 'severity': 'error', 'person_id': 'person',
-        'shift_id': None, 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-11T00:00:00+03:00',
+        'shift_id': None, 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00',
         'rule_id': 'before-rule', 'message': 'Duties per week',
         'detail': {'actual': 2, 'amount': 1, 'difference': 1, 'metric': 'duties', 'comparison': 'maximum',
                    'line': 1, 'slot': 'max', 'rule_severity': 'mandatory', 'rule_strength': 'medium'}, **changes}
@@ -96,8 +96,8 @@ def test_removing_duplicate_grouped_citation_keeps_the_same_obligation(monkeypat
 
 @pytest.mark.parametrize('field,value', [
     ('code', 'OTHER_CHECK'), ('severity', 'warning'), ('person_id', 'other-person'),
-    ('shift_id', 'other-session'), ('start', '2026-10-05T00:00:00+03:00'),
-    ('end', '2026-10-12T00:00:00+03:00'), ('person_ids', ['a', 'b']),
+    ('shift_id', 'other-session'), ('start', '2026-10-05T00:00:00+02:00'),
+    ('end', '2026-10-12T00:00:00+02:00'), ('person_ids', ['a', 'b']),
     ('unknown_constraint', {'limit': 3}),
 ])
 def test_substance_keeps_obligation_context(field, value):
@@ -110,6 +110,7 @@ def test_substance_keeps_obligation_context(field, value):
     ('count_bucket', [['where.0', 'clinic']]), ('capability_id', 'skill'),
     ('rule_strength', 'high'), ('rule_severity', 'advisory'), ('exception_id', 'exception'),
     ('required', 3), ('maximum', 4), ('affected_shift_ids', ['session-a', 'session-b']),
+    ('quota_bound', 'scoped-bound'),
 ])
 def test_substance_keeps_numbers_and_constraint_dimensions(field, value):
     original = finding()
@@ -134,8 +135,8 @@ def test_real_validation_recitation_keeps_the_same_substance(h):
     data = h.snapshot(workspace)
     data['policies'] = []
     data['availability'] = []
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00',
-                             'end': '2026-11-01T00:00:00+03:00', 'publications': []}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00',
+                             'end': '2026-11-01T00:00:00+02:00', 'publications': []}
     pid = h.seed['people'][0]
     policy = quota(data, pid)
     policy['template_line'] = {'id': 'before-line', 'line': 0, 'slot': 'min'}
@@ -184,6 +185,15 @@ def test_optional_absence_explanations_do_not_change_the_obligation():
     assert finding_key(plain) == finding_key(decorated)
 
 
+def test_equivalent_quota_scope_matches_each_numeric_bound_in_either_order():
+    rows = [finding(code='QUOTA_ABOVE_MAXIMUM', detail={
+        'quota_bound': 'same-counting-scope', 'amount': limit, 'actual': 3, 'difference': 3 - limit})
+        for limit in (1, 2)]
+    for ordered in (rows, rows[::-1]):
+        recited = [{**row, 'rule_id': 'new-citation'} for row in ordered[::-1]]
+        assert observed_effect({'findings': ordered}, {'findings': recited})['mandatory'] == {'adds': 0, 'clears': 0}
+
+
 def test_line_id_only_change_is_a_recitation(monkeypatch):
     before = finding(detail={'line_id': 'old-line'})
     after = finding(detail={'line_id': 'new-line'})
@@ -205,7 +215,7 @@ def test_removing_person_line_keeps_broader_coverage_in_preview_job_and_review(r
     specific = line(who=person(h.seed['people'][0]), numbers={'max': {'value': 1, 'level': 'mandatory'}})
     current = approve(h, propose(h, 'duties_per_week', [broad, specific], acknowledged=[broad['id']])['record'])
     workspace = h.shift(h.workspace('Weekly quota citation regression'))['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     before = h.snapshot(workspace)
     replacement = {**broad, 'numbers': {'max': {'value': maximum, 'level': 'mandatory'}}}
     pending = propose(h, 'duties_per_week', [replacement], policy_id=current['id'], revision=current['revision'])['record']

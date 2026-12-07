@@ -49,14 +49,15 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         # maintenance: the history reads the contract's words, never the raw action ("invite account", chip "account").
         navigate(page, "system/audit")
         entry = page.locator(".audit-row").filter(has_text="Invited Person (test)").first
-        expect(entry).to_contain_text("invited an account")
+        expect(entry).to_contain_text("invited “Invited Person (test)")
+        expect(entry).not_to_contain_text("invited an account")
         expect(entry.locator(".role-chip")).to_have_text("Accounts")
     finally:
         context.close()
     assert json.loads(users_file.read_text(encoding="utf-8"))["users"]["invited.person"]["disabled"] is True
 
     password = secrets.token_urlsafe(18)  # a throwaway test value, never printed
-    guest = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-GB", timezone_id="Asia/Riyadh")
+    guest = browser.new_context(viewport={"width": 390, "height": 844}, locale="en-GB", timezone_id="Etc/GMT-2")
     try:
         page = guest.new_page()
         page.goto(link)
@@ -346,5 +347,21 @@ def test_invite_shows_roles_it_cannot_give_and_needs_a_reason(users_file, browse
         form.get_by_role("button", name="Create invitation", exact=True).click()
         expect(page.get_by_role("dialog").filter(has_text="Invitation link")).to_be_visible()
         assert len(sent) == 1 and '"reason":"Fictional invitation for a test account"' in sent[0].post_data
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("path", ["/invite/short", "/reset/bad", "/invite/bad!token", "/reset/bad%20token"])
+def test_short_or_malformed_account_links_show_unusable_link_state(browser, live_server, path):
+    """S-18: any non-empty short or malformed invite/reset token renders 'This link cannot be used' instead of
+    silently falling through to the sign-in form."""
+    context = new_context(browser, viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(live_server + path)
+        expect(page.get_by_role("heading", name="This link cannot be used", exact=True)).to_be_visible()
+        expect(page.get_by_role("alert")).to_be_visible()
+        expect(page.get_by_role("link", name="Go to sign-in", exact=True)).to_be_visible()
+        expect(page.get_by_label("Username or email", exact=True)).to_have_count(0)
     finally:
         context.close()

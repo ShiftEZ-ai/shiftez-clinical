@@ -18,10 +18,10 @@ def rota(h, exception=False):
     rest = h.policy({'kind': 'max_hours', 'hours': 12, 'window': 'day'} if exception else {'kind': 'min_rest', 'hours': 12}, exception=exception)
     tired, away = h.seed['people'][:2]
     w = h.workspace('Why tab', '2026-10-04', '2026-10-11')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[], location=1)['workspace']
-    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Private leave reason'})
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[], location=1)['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': away, 'kind': 'recorded_leave', 'start': '2026-10-04T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Private leave reason'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     night = next(s for s in h.detail(w)['shifts'] if not s['participants'])
     return w, night, rest
@@ -56,6 +56,9 @@ def test_why_tab_explains_everyone_and_acts_with_undo(browser, live_server, h):
         expect(page.locator('.is-explained')).to_have_count(1)
         expect(page.locator(f'.wk-cell.is-explained[data-session~="{night["id"]}"]')).to_have_count(1)
         assert page.locator('.wk-cell.is-explained').evaluate("n => getComputedStyle(n, '::before').content") == '"Open in panel"'
+        # The label clears the cell's selection box and issue marker, as the cell's first line does (#2270).
+        assert page.locator('.wk-cell.is-explained').evaluate(
+            "n => getComputedStyle(n, '::before').marginInlineEnd") != '0px'
         # The ring says it; the panel header does not repeat "highlighted on the schedule" (frontend audit S-10).
         expect(panel.locator('.wk-panel-head')).not_to_contain_text('highlighted on the schedule')
         # Every group with its count, as the API sorts them; leave never says why.
@@ -140,11 +143,11 @@ def test_a_highlighted_person_is_ringed_on_their_published_chips_too(browser, li
     draft's (planner_week highlightFocus), and names them current for screen readers."""
     tired = h.seed['people'][0]
     pub = h.shift(h.workspace('Fictional published day', '2026-10-04', '2026-10-05'),
-                  '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00', people=[tired])['workspace']
+                  '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[tired])['workspace']
     h.publish(pub)
     w = h.shift(h.workspace('Fictional draft after it', '2026-10-05', '2026-10-07'),
-                '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[])['workspace']
+                '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -249,6 +252,39 @@ def test_why_names_every_score_part_and_the_next_best_person(browser, live_serve
         context.close()
 
 
+def test_why_shows_incomplete_quota_comparison_on_the_affected_session(browser, live_server, h, monkeypatch):
+    from apps.api.services import staffing
+
+    person = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})
+    w, _, _ = rota(h)
+    source = h.snapshot(w)
+    source['quota_context'] = {**source['quota_context'], 'complete': False}
+    monkeypatch.setattr(staffing, 'domain_snapshot', lambda *_: source)
+    context, page = sign_in(browser, live_server, 'coordinator')
+
+    def incomplete_why(route):
+        body = route.request.post_data_json
+        if not body.get('runner_up'):
+            return route.continue_()
+        response = why(h, w, body['shift_ids'], person_id=person, runner_up=True)
+        assert any(s['score_status'] == 'not_applicable' and s['runner_up'] is None for s in response['sessions'])
+        route.fulfill(json=response)
+
+    try:
+        page.route('**/api/planner/why', incomplete_why)
+        panel = open_why(page, w)
+        panel.get_by_role('radio', name='A person', exact=True).click()
+        panel.get_by_label('Person', exact=True).select_option(person)
+        assigned = panel.get_by_role('region', name=re.compile(r'^Assigned'))
+        expect(assigned.get_by_text('Comparison incomplete because quota checks could not be completed.',
+                                    exact=False)).to_be_visible()
+        expect(assigned.get_by_text('Next best:', exact=False)).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_first_optional_assignment_and_removal_explain_the_score_in_why_and_hover(browser, live_server, h):
     from packages.domain.score import COMPONENTS
 
@@ -309,7 +345,7 @@ def test_hover_then_a_person_still_names_the_next_best_person(browser, live_serv
     tired = h.seed['people'][0]
     h.command('staff', 'wish.create', {'person_id': tired, 'first_day': '2026-10-04', 'last_day': '2026-10-04', 'kind': 'prefer_on', 'points': 3})
     w = h.workspace('Why hover', '2026-10-04', '2026-10-05')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     day = h.detail(w)['shifts'][0]
     best = why(h, w, [day['id']], person_id=tired, runner_up=True)['sessions'][0]['runner_up']
@@ -350,8 +386,8 @@ def test_next_best_says_when_only_they_clear_the_publication_cap(browser, live_s
     h.command('staff', 'wish.create', {'person_id': tired, 'first_day': '2026-10-04', 'last_day': '2026-10-04',
               'kind': 'prefer_shift_type', 'assignment_type_id': night_type, 'points': 10})
     w = h.workspace('Why cap', '2026-10-04', '2026-10-06')
-    w = h.shift(w, '2026-10-04T08:00:00+03:00', '2026-10-04T20:00:00+03:00', people=[tired])['workspace']
-    w = h.shift(w, '2026-10-04T22:00:00+03:00', '2026-10-05T06:00:00+03:00', people=[tired], location=1, typ=night_type)['workspace']
+    w = h.shift(w, '2026-10-04T08:00:00+02:00', '2026-10-04T20:00:00+02:00', people=[tired])['workspace']
+    w = h.shift(w, '2026-10-04T22:00:00+02:00', '2026-10-05T06:00:00+02:00', people=[tired], location=1, typ=night_type)['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     night = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])[1]
     best = why(h, w, [night['id']], person_id=tired, runner_up=True)['sessions'][0]['runner_up']

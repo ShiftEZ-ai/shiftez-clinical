@@ -1,6 +1,7 @@
 """Scoped semantic currency and atomic proposal salvage; concurrency uses explicit barriers."""
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 from uuid import uuid4
 
@@ -11,9 +12,11 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning, generation_reconciliation
 from apps.worker.main import claim_job, heartbeat_job, finish_job, prepare_deferred_generation
+from packages.contracts.schemas import GenerationOptions
 from packages.domain.input_manifest import manifest
 from packages.domain.validation import evaluate
 from packages.domain.proposal_reconciliation import comparison
+from packages.domain.solver_control import SolverControl
 from packages.domain.generation_scope import selected_session_ids
 from .test_autoschedule_budget_api import budget_h  # noqa: F401  (the CP-SAT harness)
 
@@ -48,7 +51,7 @@ def apply(h, w, job, **kw):
 @pytest.mark.parametrize('selection', ['missing', 'empty', 'selected'])
 def test_request_session_selection_is_normalized_before_freezing(h, selection):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     focus = h.snapshot(w)['focus_ids']
     requested = focus[:1] if selection == 'selected' else []
     payload = {'workspace_id': w['id'], 'kind': 'generation'}
@@ -70,7 +73,7 @@ def test_request_session_selection_is_normalized_before_freezing(h, selection):
 @pytest.mark.parametrize('selection', ['missing', 'empty', 'selected'])
 def test_apply_uses_frozen_session_selection_without_empty_fallback(h, selection):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job, source, result = proposal(h, w)
     selected = [result['additions'][0]['shift_id']] if selection == 'selected' else []
     with transaction(h.app.state.engine, write=True) as db:
@@ -182,11 +185,11 @@ def test_soft_wish_reconciles_without_losing_original_result_and_is_idempotent(h
 
 def test_absence_rejects_only_conflicting_bundle(h):
     w=h.shift(h.workspace(),people=[])['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[])['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']
     job,source,_=proposal(h,w)
     with transaction(h.app.state.engine,write=True) as db:
-        db.add(m.Availability(person_id=h.seed['people'][0],kind='recorded_leave',department_id=h.seed['department_id'],recorded_by=h.seed['identities']['coordinator'],start=__import__('datetime').datetime.fromisoformat('2026-10-04T08:00:00+03:00'),
-            end=__import__('datetime').datetime.fromisoformat('2026-10-04T12:00:00+03:00'),private_reason='Private medical reason'))
+        db.add(m.Availability(person_id=h.seed['people'][0],kind='recorded_leave',department_id=h.seed['department_id'],recorded_by=h.seed['identities']['coordinator'],start=__import__('datetime').datetime.fromisoformat('2026-10-04T08:00:00+02:00'),
+            end=__import__('datetime').datetime.fromisoformat('2026-10-04T12:00:00+02:00'),private_reason='Private medical reason'))
     before=h.snapshot(w)
     applied=apply(h,w,job)
     assert applied['reconciliation']['addition_indexes']==[1],applied['reconciliation']
@@ -197,7 +200,7 @@ def test_absence_rejects_only_conflicting_bundle(h):
 
 def test_coupled_quota_selects_joint_subset(h):
     w=h.shift(h.workspace(),people=[])['workspace']
-    w=h.shift(w,start='2026-10-05T08:00:00+03:00',end='2026-10-05T12:00:00+03:00',people=[])['workspace']
+    w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']
     pid=h.seed['people'][0]
     job,_,original=proposal(h,w,[pid,pid])
     h.policy({'kind':'max_duties','maximum':1,'window':'week'},{'person_id':pid})
@@ -236,7 +239,7 @@ def test_apply_compare_boundary_retains_proposal_without_writes(pg,monkeypatch,c
             with transaction(pg.app.state.engine,write=True) as db:
                 if change=='absence':
                     from packages.domain.time import aware
-                    db.add(m.Availability(person_id=pg.seed['people'][0],kind='recorded_leave',department_id=pg.seed['department_id'],recorded_by=pg.seed['identities']['coordinator'],private_reason='Private',start=aware('2026-10-04T08:00:00+03:00'),end=aware('2026-10-04T12:00:00+03:00')))
+                    db.add(m.Availability(person_id=pg.seed['people'][0],kind='recorded_leave',department_id=pg.seed['department_id'],recorded_by=pg.seed['identities']['coordinator'],private_reason='Private',start=aware('2026-10-04T08:00:00+02:00'),end=aware('2026-10-04T12:00:00+02:00')))
                 else:
                     row=db.get(m.Workspace,w['id']); row.content_revision+=1; row.revision+=1
         finally: release.set()
@@ -289,7 +292,7 @@ def test_named_input_changes_and_receipt_pages_are_scoped(request, harness_name)
     h.get('staff', path + '/reconciliation', status=403)
 
 
-def test_same_session_independent_additions_salvage_and_undo(h):
+def test_same_session_independent_additions_salvage_and_undo(h, monkeypatch):
     w = h.shift(h.workspace(), people=[])['workspace']
     job, source, original = proposal(h, w)
     shift = source['shifts'][0]
@@ -301,8 +304,22 @@ def test_same_session_independent_additions_salvage_and_undo(h):
             kind='recorded_leave', recorded_by=h.seed['identities']['coordinator'],
             start=__import__('datetime').datetime.fromisoformat(shift['start']),
             end=__import__('datetime').datetime.fromisoformat(shift['end']), private_reason='Private'))
+    split = 37
+    h.app.state.engine.update_execution_options(rota_write_settings=replace(h.settings, proposal_subset_search_percent=split))
+    deadlines = []
+    native = SolverControl.solve
+
+    def solve(control, solver, model, tier):
+        deadlines.append(control.diagnostic_deadline)
+        return native(control, solver, model, tier)
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
     reply = apply(h, w, job)
     receipt = reply['reconciliation']
+    baseline, subset = deadlines
+    options = GenerationOptions.model_validate(source.get('generation_options') or {})
+    assert subset - baseline == pytest.approx(options.diagnostic_seconds * split / 100)
+    assert receipt['solver_status'] in {'FEASIBLE', 'OPTIMAL'}
     assert receipt['addition_indexes'] == [1] and receipt['conflicting_placement_count'] == 1
     assert receipt['conflicting_placements'][0]['person_ids'] == [h.seed['people'][0]]
     assert {p['person_id'] for p in h_assignments(h, w)} == {h.seed['people'][1]}
@@ -315,7 +332,7 @@ def test_same_session_independent_additions_salvage_and_undo(h):
 
 def test_disjoint_session_content_is_preserved_and_overlapping_proposal_is_recoverable(h):
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     job, source, _ = proposal(h, w)
     first = source['shifts'][0]
     with transaction(h.app.state.engine, write=True) as db:
@@ -424,7 +441,7 @@ def test_manifest_covers_external_work_classification_used_by_rest(h):
     h.policy({'kind': 'min_rest', 'hours': 11})
     data = h.snapshot(w)
     row = {'id': 'external', 'person_id': h.seed['people'][0], 'kind': 'off_duty',
-           'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-04T07:00:00+03:00',
+           'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-04T07:00:00+02:00',
            'counts_as_unavailable': True}
     data['availability'].append(row)
     data['_person_rows'] = index_person_rows(data)
@@ -484,7 +501,7 @@ def test_feasibility_receipt_survives_objective_wish_and_stales_on_mandatory_abs
             raise Rollback()
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
         'kind': 'recorded_leave', 'private_reason': 'Private',
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'})
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'})
     assert h.get('approver', '/api/jobs/' + job['id'])['job']['check_stale']
     from apps.api.errors import Problem
     with pytest.raises(Problem) as rejected:
@@ -495,12 +512,13 @@ def test_feasibility_receipt_survives_objective_wish_and_stales_on_mandatory_abs
 def test_partial_interval_subset_never_inherits_native_retention_optimality(h):
     from packages.domain.proposal_reconciliation import reconcile
     w = h.shift(h.workspace(), people=[])['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     pid = h.seed['people'][0]
     _job, frozen, result = proposal(h, w, [pid, pid])
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid})
-    result['additions'][0]['participant']['end'] = '2026-10-04T10:00:00+03:00'
-    plan = reconcile(h.snapshot(w), frozen, result, [0, 1], [])
+    result['additions'][0]['participant']['end'] = '2026-10-04T10:00:00+02:00'
+    plan = reconcile(h.snapshot(w), frozen, result, [0, 1], [],
+                     subset_search_percent=h.settings.proposal_subset_search_percent)
     assert not plan['retention_optimal']
     assert comparison(evaluate(h.snapshot(w)), plan['validation'])['no_new_problems']
 

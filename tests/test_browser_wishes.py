@@ -268,7 +268,7 @@ def test_withdraw_has_undo_settled_wishes_are_read_only_and_approvers_only_read(
     settled = h.command('staff', 'wish.create', {'person_id': person, 'first_day': day(5), 'last_day': day(5), 'kind': 'prefer_off', 'points': 2})['wish']
     h.command('staff', 'wish.create', {'person_id': person, 'first_day': day(19), 'last_day': day(19), 'kind': 'prefer_on', 'points': 1, 'note': 'Swap day'})
     w = h.workspace(start=day(3), end=day(10))
-    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+03:00', end=day(4) + 'T12:00:00+03:00')['workspace'], 'submit')
+    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+02:00', end=day(4) + 'T12:00:00+02:00')['workspace'], 'submit')
     context, page = sign_in(browser, live_server, 'staff')
     try:
         navigate(page,'requests')
@@ -304,6 +304,35 @@ def test_withdraw_has_undo_settled_wishes_are_read_only_and_approvers_only_read(
         expect(panel.get_by_role('button', name='Add a wish')).to_have_count(0)
         expect(panel.get_by_role('button', name='Change')).to_have_count(0)
         expect(panel.locator('.wish-day:not([disabled])')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_settled_days_read_closed_on_the_wish_calendar_instead_of_offering_a_wish(browser, live_server, h):
+    """A day of a submitted rota takes no wish: its calendar day says so (closed, with a lock) and the calendar names the
+    rota and offers leave or a swap, instead of an "add a wish" that opens a dialog which can only refuse."""
+    first = next_month()
+    day = lambda n: (first + timedelta(days=n)).isoformat()  # noqa: E731
+    w = h.workspace('Settled rota', start=day(3), end=day(10))
+    h.lifecycle(h.shift(w, start=day(4) + 'T08:00:00+03:00', end=day(4) + 'T12:00:00+03:00')['workspace'], 'submit')
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page,'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        panel = page.get_by_role('region', name='Wishes')
+        panel.get_by_role('button', name='Next month').click()
+        expect(page.locator('.wish-month')).to_have_text(first.strftime('%B %Y'))
+        days = panel.locator('.wish-day:not(.other-month)')
+        # Inside the settled rota (its last day is the day before its end): closed and not openable.
+        for n in (3, 6, 9):
+            expect(days.nth(n)).to_have_attribute('aria-label', re.compile(r' · settled, wishes closed$'))
+            expect(days.nth(n)).to_be_disabled()
+            expect(days.nth(n).locator('svg[data-icon=lock]')).to_have_count(1)
+        # Outside it a day still offers a wish.
+        for n in (2, 10):
+            expect(days.nth(n)).to_have_attribute('aria-label', re.compile(r' · add a wish$'))
+            expect(days.nth(n)).to_be_enabled()
+        expect(panel.get_by_role('note').filter(has_text='(Settled rota) is already settled')).to_contain_text('Ask for leave or swap a duty instead.')
     finally:
         context.close()
 
@@ -356,13 +385,13 @@ def test_a_late_answer_for_the_old_month_does_not_replace_the_new_month(browser,
 
 
 def test_wish_calendar_opens_on_the_department_month_not_the_utc_month(browser, live_server, h):
-    """Regression: just after midnight in the department (UTC+3) it is still the previous month in UTC; the
+    """Regression: just after midnight in the department it is still the previous month in UTC; the
     calendar must open on the department's month, and mark the department's today."""
-    assert h.get('staff', '/api/me')['organisation']['timezone'] == 'Asia/Riyadh'
+    assert h.get('staff', '/api/me')['organisation']['timezone'] == 'Etc/GMT-2'
     context, page = sign_in(browser, live_server, 'staff')
     try:
-        # 1 Nov 2026 00:30 in department-local is 31 Oct 21:30 UTC.
-        page.clock.set_fixed_time('2026-10-31T21:30:00Z')
+        # 1 Nov 2026 00:30 in department-local is 31 Oct 22:30 UTC.
+        page.clock.set_fixed_time('2026-10-31T22:30:00Z')
         navigate(page,'requests')
         page.get_by_role('button', name='Wish calendar', exact=True).click()
         expect(page.locator('.wish-month')).to_have_text('November 2026')

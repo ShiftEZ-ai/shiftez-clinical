@@ -197,7 +197,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const recorded=leaving?awayOn(s).get(String(leaving.person_id)):undefined;
     let reason:AbsenceCategory=recorded!==undefined?recordedReason(recorded):REASONS[0];
     const seg=segmented('Reason',REASONS.map(r=>[r,absenceCategoryWord(r)]),reason,r=>{reason=r as AbsenceCategory;},{labelledBy:'pc-why'});
-    const search=panelSearch('Find a person','Find a person or code',undefined,'wk-search');
+    const search=panelSearch('Find a person','Person or code',undefined,'wk-search');
     const list=el('div',{class:'wk-cands','aria-live':'polite'},working('Checking who can take this place…'));
     // An absence already recorded (approved leave or Can't make it) is not asked again: its reason is said.
     show(el('div',{class:'pc-step'},leaving?recorded!==undefined?el('p',{class:'muted'},`Away · ${recorded||reason}`):el('div',{class:'field'},el('span',{class:'field-label',id:'pc-why'},'Reason'),seg):'',search,list));
@@ -225,10 +225,10 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const v=reply?.validation,errors=v?.error_count||0,found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
     const route=set().urgent_route;let urgency:Urgency=route.active&&urgentFirst(s,zone)?'urgent':'routine';
     const check=!reply?'':errors||v?.warning_count?el('div',{class:'pc-check'},...findingGroups(found,hooks),
-        errors?note(`${plural(errors,'must-fix finding')}: choose someone else to send this change.`,'error'):'')
+        errors?note(`${plural(errors,'must-fix finding')}: fix these findings before sending the changes.`,'error'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},'Passes every check'),
         el('button',{type:'button',class:'icon-button bare','aria-label':'What was checked','data-help':'',
-          'data-tip':`Checked: this session and ${joining}’s other duties (rest, hours, leave). Sessions you did not change keep the checks they were published with.`},icon('help')));
+          'data-tip':'This checks the sessions you changed and any duty that current availability, eligibility, required skills, supervision, team lead or cover rules now affect. It also checks published findings for the people affected and rules that span their duties. All other sessions keep their published checks.'},icon('help')));
     const why=el('p',{class:'pc-why muted',id:'pc-send-why'}),sendFailed=el('div',{class:'pc-failed'});
     const send=withIcon(button(sendLabel(urgency,1),()=>go(),'primary small',{'aria-describedby':'pc-send-why'}),'send');
     const unsent=()=>live(pub).filter(x=>x.status==='draft').length||1;

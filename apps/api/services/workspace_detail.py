@@ -12,13 +12,87 @@ from . import reviews
 from .planning import allowed_actions, edit_availability
 from .planning_groups import unrestricted
 from .workspace_access import access_record
-from .workspace_reads import stored_checks
+from .workspace_reads import check_projection, stored_checks
 
 
-def compact(db, actor, workspace):
+def reader_validation(db, actor, workspace, current_fingerprint=None):
+    from copy import deepcopy
+    from .rota_summary import workspace_validation
+    from .series_conflicts import finding_actions
+    from .leave_disclosure import disclose_leave
+    # Leave presentation writes into the projection, never into the stored check.
+    return disclose_leave(db, actor, finding_actions(
+        db, actor, deepcopy(workspace_validation(db, workspace, current_fingerprint))))
+
+
+def approval_reply(db, actor, result, *, current_fingerprint=None):
+    """Keep the committed workspace stable and attach a patch only for its current revision."""
+    from apps.api.serialization import projection_json_value, schedule_check
+    from apps.api.snapshots import cheap_fingerprints
+    from .acknowledged_gaps import review_items
+    from .common import scoped
+    from .people import with_adjustment_names
+    from .planning import health
+    from .rota_summary import current_check
+
+    saved = result['workspace']
+    workspace = scoped(db, m.Workspace, saved['id'], actor)
+    name = visible_rota_name(db, actor, workspace.id, saved['name'])
+    result = {**result, 'workspace': with_adjustment_names(db, actor, {**saved, 'name': name})}
+    if result.get('approval_base_revision') is None or workspace.revision != saved['revision']:
+        return result
+
+    # Fresh approvals already verified the inputs under the writer. Only reuse a
+    # recovered reply as a patch when the stored input hints still prove currency.
+    check = workspace.validation
+    if current_fingerprint is None:
+        current_fingerprint = cheap_fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
+        if current_fingerprint is None:
+            return result
+        _, outdated = reviews.read_input_status(db, [workspace], checks={workspace.id: check})
+        if workspace.id in outdated:
+            return result
+        result['review_progress'] = projection_json_value(
+            reviews.viewer_progress(db, actor, workspace, stale_inputs=False))
+
+    org = db.get(m.Organisation, actor.organisation_id)
+    fields = {key: result['workspace'][key] for key in ('name', 'status', 'revision', 'submitted_at', 'accepted_issues')}
+    fields['allowed_actions'] = allowed_actions(db, actor, workspace)
+    detail = {
+        'workspace': fields, 'review_snapshot': workspace.review_snapshot,
+        'current_fingerprint': current_fingerprint, 'current_input_revision': org.input_revision,
+        'current_availability_revision': org.availability_revision,
+        'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))],
+        'validation_current': current_check(db, workspace, current_fingerprint),
+        'validation': schedule_check(reader_validation(db, actor, workspace, current_fingerprint=current_fingerprint)),
+        'health': {**health(workspace), 'fresh': bool(check and check.get('fingerprint') == current_fingerprint)},
+    }
+    if saved['purpose'] == 'integrated':
+        from .rota_summary import workspace_summary
+        combined = workspace_summary(db, actor, workspace)['fix_list']
+        detail.update(review_items=combined['review_items'], planning_context=combined['planning_context'],
+                      linked_summary=combined['planning_context']['held'])
+    else:
+        detail['review_items'] = review_items(workspace)
+    return {**result, 'approval_detail': projection_json_value(detail)}
+
+
+def compact(db, actor, workspace, *, current=None, review_progress=None):
     from apps.api.workspace_baselines import attach as attach_baseline
-    check = stored_checks(db, [workspace])[workspace.id]
-    current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+    from .rota_summary import current_check, live_amendment, summary_check
+    if live_amendment(workspace):
+        current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
+        check = check_projection(workspace, validation)
+    else:
+        check = stored_checks(db, [workspace])[workspace.id]
+    if review_progress is None:
+        review_inputs, outdated = reviews.read_input_status(db, [workspace], checks={workspace.id: check})
+        if current is None:
+            current = review_inputs.get(workspace.id) or fingerprints(
+                db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
+        review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
+    elif current is None:
+        current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
     metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
     from .people import with_adjustment_names
@@ -42,9 +116,6 @@ def compact(db, actor, workspace):
             'source_revision': fork.source_revision, 'source_content_revision': fork.source_content_revision,
             'parent_changed_since': max(0, (parent_revision or fork.source_revision) - fork.source_revision)}
     health = {**check['health'], 'fresh': bool(check['checked'] and check['fingerprint'] == current)}
-    from .rota_summary import current_check
-    # The whole read's freshness test: reusable for these inputs and covering every session, not only a matching fingerprint.
-    # ponytail: a fresh check hydrates its stored coverage and every session id once per read; a coverage-count column is the upgrade if hosted timing shows it.
     metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
@@ -56,7 +127,7 @@ def compact(db, actor, workspace):
     return {'view': 'compact', 'workspace': metadata, **extra,
         'current_input_revision': org.input_revision, 'current_availability_revision': org.availability_revision,
         'current_fingerprint': current, 'health': health, 'summary': health.get('summary'),
-        'review_progress': reviews.viewer_progress(db, actor, workspace, current_fingerprint=current),
+        'review_progress': review_progress,
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,

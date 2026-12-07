@@ -28,7 +28,7 @@ def h(pg):
 def issued(h):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     w = h.shift(h.workspace())["workspace"]
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[h.seed['people'][1]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
     pub = h.publish(w)['publication_id']
     shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
     return pub, shifts
@@ -463,7 +463,7 @@ def test_fill_options_counts_focus_instead_of_1054_context_duties(h, monkeypatch
     original = copy.deepcopy(source)
     peer = source['shifts'][0]
     context = [{**peer, 'id': m.uid(), 'workspace_id': m.uid(), 'participants': [],
-                'start': '2026-09-01T08:00:00+03:00', 'end': '2026-09-01T12:00:00+03:00'} for _ in range(1054)]
+                'start': '2026-09-01T08:00:00+02:00', 'end': '2026-09-01T12:00:00+02:00'} for _ in range(1054)]
     monkeypatch.setattr(staffing, 'domain_snapshot', lambda *args: {**copy.deepcopy(original), 'shifts': copy.deepcopy(original['shifts'] + context)})
     sid, aid = peer['id'], peer['participants'][0]['id']
     result = h.client('coordinator').post('/api/planner/fill-options', json={'workspace_id': draft['id'], 'expected_revision': draft['revision'], 'shift_id': sid, 'replace_assignment_id': aid})
@@ -496,6 +496,68 @@ def test_fill_options_offer_a_reasoned_leave_override_in_a_draft_but_not_in_a_ch
     assert h.detail(prepared['workspace'])['workspace']['baseline']['snapshot_hash']
     copy_ = next(x for x in prepared['shifts'] if x['start'] == first['start'] and x['participants'])
     assert allowed(prepared['workspace'], copy_['id'], copy_['participants'][0]['id']) is False
+
+
+@pytest.mark.parametrize('earlier_change', [False, True], ids=['fresh', 'earlier-change'])
+def test_published_replace_checks_both_people_on_a_supervised_duty(h, earlier_change):
+    from apps.worker.main import process_one
+    from packages.domain.validation import finding_observations
+    from .test_fill_options import options
+    from .test_fill_options_async import enqueue
+
+    trainee, supervisor, outgoing = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee,
+        'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Supervised replacement fixture', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2}], 'supervision': {
+            'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': 2, 'require_pairing': True}}})['record']
+    quota = {'kind': 'block_quota', 'metric': 'duties', 'amount': 1,
+             'starts_on': '2026-10-06', 'ends_on': '2026-10-11'}
+    minimum = h.policy({**quota, 'comparison': 'minimum', 'proration_basis': 'countable_session_days'},
+                       {'person_id': outgoing})
+    maximum = h.policy({**quota, 'comparison': 'maximum'}, {'person_id': trainee})
+    w = h.shift(h.workspace(), people=[supervisor])['workspace']
+    w = h.shift(w, '2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00', people=[trainee])['workspace']
+    w = h.shift(w, '2026-10-10T08:00:00+03:00', '2026-10-10T12:00:00+03:00',
+                typ=typ['id'], people=[supervisor, outgoing])['workspace']
+    pub = h.publish(w)['publication_id']
+    previous = None
+    if earlier_change:
+        issued_shifts = h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts']
+        previous = change(h, pub, min(issued_shifts, key=lambda s: s['start']), person_id=trainee)['workspace']
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare published replacement'},
+                      target=pub, revision=previous['revision'] if previous else None)
+    w = ready['workspace']
+    shift = next(row for row in ready['shifts'] if row['assignment_type_id'] == typ['id'])
+    seat = next(p for p in shift['participants'] if p['person_id'] == outgoing)
+    result = options(h, w, shift['id'], replace_assignment_id=seat['id'])
+    [row] = [r for r in result['candidates'] if r['person_id'] == trainee]
+    proposal = row['supervision']['proposal']
+    assert proposal['supervisor_person_id'] == supervisor
+
+    def deviations(findings):
+        return {(f['code'], f['rule_id'], f['person_id'], f['severity'], f['detail']['actual']) for f in findings
+                if f['code'] in {'QUOTA_BELOW_MINIMUM', 'QUOTA_ABOVE_MAXIMUM'}}
+
+    source = h.snapshot(w)
+    assert not deviations(finding_observations(evaluate(source)))
+    target = next(r for r in source['shifts'] if r['id'] == shift['id'])
+    target['participants'] = [p for p in target['participants'] if p['id'] != seat['id']] + [
+        {**proposal, 'id': 'trial', 'shift_id': target['id']}]
+    expected = {
+        ('QUOTA_BELOW_MINIMUM', minimum['id'], outgoing, 'error', 0),
+        ('QUOTA_ABOVE_MAXIMUM', maximum['id'], trainee, 'error', 2),
+    }
+    assert deviations(finding_observations(evaluate(source))) == expected
+    assert row['status'] == 'blocked' and not row['fills']
+    assert deviations(row['findings']) == expected
+
+    job_id = enqueue(h, w, shift['id'], replace_assignment_id=seat['id'])['job']['id']
+    assert process_one(h.app.state.engine, kinds={'fill_options'})
+    job = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert job['status'] == 'succeeded'
+    assert job['result']['candidates'] == result['candidates']
 
 
 def test_change_list_rejects_leave_override_but_draft_assign_accepts_reason(h):
@@ -675,6 +737,39 @@ def test_scoped_checks_retain_unaffected_people_quota_evidence(h):
     assert [f for f in current['findings'] if f['person_id'] == pid] == [f for f in old['findings'] if f['person_id'] == pid]
 
 
+def test_scoped_amendment_keeps_a_global_quota_scope_error(h, monkeypatch):
+    from apps.api.services.planning import revalidate
+    from packages.domain import quotas
+
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2026-10-06', 'ends_on': '2026-10-11', 'window_days': 1})
+    pub, shifts = issued(h)
+    result = change(h, pub, min(shifts, key=lambda row: row['start']))
+    assert result['validation']['valid']
+    assert result['validation']['quota_report']['context_complete']
+    assert result['validation']['change_findings'] == []
+    w = result['workspace']
+
+    monkeypatch.setattr(quotas, 'MAX_ROWS', 2)
+    source = h.snapshot(w)
+    assert source['quota_context']['limit_exceeded']
+    prefix = quotas.applicable_policies(source)
+    assert prefix and all(row['definition']['rule']['starts_on'] > '2026-10-04' for row in prefix)
+    with transaction(h.app.state.engine, write=True) as db:
+        checked = revalidate(db, db.get(m.Workspace, w['id']))
+    assert checked['scope'] == 'published_changes'
+    assert not checked['quota_report']['context_complete']
+    assert not checked['valid'] and checked['error_count'] == 1
+    assert [(f['code'], f['severity'], f['person_id'], f['shift_id']) for f in checked['change_findings']] == [
+        ('QUOTA_SCOPE_LIMIT', 'error', None, None)]
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')
+    [amendment] = pending['changes']
+    assert [f['code'] for f in amendment['must_fix']] == ['QUOTA_SCOPE_LIMIT']
+    failed = h.command('coordinator', 'publication.changes.submit', {'reason': 'Check incomplete quota evidence'},
+                       target=pub, revision=w['revision'], status=422)
+    assert failed['error']['code'] == 'VALIDATION_FAILED'
+
+
 def test_failed_swap_audience_does_not_send_a_false_empty_audience_notice(h):
     pub, shifts = issued(h)
     row = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': pub,
@@ -713,7 +808,7 @@ def test_narrowing_legacy_rule_checks_every_context_without_changing_publication
     pub, shifts = issued(h)
     pending = change(h, pub, shifts[0])['workspace']
     draft = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-                    start='2026-10-15T08:00:00+03:00', end='2026-10-15T12:00:00+03:00')['workspace']
+                    start='2026-10-15T08:00:00+02:00', end='2026-10-15T12:00:00+02:00')['workspace']
     proposal = propose(h, rule, scope={'weekdays': [0, 1, 2, 6]}, replaces_id=source['id'])
     before_shifts = {w['id']: h.detail(w)['shifts'] for w in (draft, pending)}
     with transaction(h.app.state.engine) as db:

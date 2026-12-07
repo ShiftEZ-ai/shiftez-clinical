@@ -10,6 +10,7 @@ from packages.domain import cp_sat, generation, score, solver_control, solver_su
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.solver_control import Cancelled, SolverControl
 from packages.domain.validation import evaluate
+from tests.test_autoschedule_budget_api import budget_h
 
 
 @pytest.fixture
@@ -116,6 +117,63 @@ def test_zero_completion_allowance_does_not_start_native_solve():
     assert control.completion_spent == 0
 
 
+@pytest.mark.parametrize('ending', ['ready', 'final_check', 'lease'])
+def test_stop_after_score_preserves_the_same_scored_proposal(budget_h, monkeypatch, ending):
+    from apps.api import models as m
+    from apps.api.db import retry_write, transaction
+    from apps.worker import main as worker
+    from tests.test_autoschedule_budget_worker import expire
+    from tests.test_generation_population import create
+    from tests.test_solver_diagnostic_continuation import generation_views
+
+    h = budget_h
+    engine = h.app.state.engine
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    job_id = create(h, workspace, generation_options={'shortlist_width': 0})['id']
+    generate, stage = cp_sat.generate, SolverControl.stage
+    persist = worker.persist_generation_candidate
+    scored = []
+
+    def at_ready(control, name, **kwargs):
+        if name != 'ready':
+            return stage(control, name, **kwargs)
+        scored.append(deepcopy(control.validated_result))
+        if ending == 'final_check':
+            stage(control, name, **kwargs)
+        control.stopped = True
+        control.mark_stop('operator_stop')
+        control.stop_deadline = control.started
+        if ending != 'final_check':
+            stage(control, name, **kwargs)
+
+    def after_commit(*args, **kwargs):
+        assert persist(*args, **kwargs)
+        raise SystemExit('Interrupted after committing the score')
+
+    monkeypatch.setattr(cp_sat, 'generate', lambda data, **kwargs: generate(data, 3, deterministic=True, **kwargs))
+    monkeypatch.setattr(SolverControl, 'stage', at_ready)
+    if ending == 'lease':
+        monkeypatch.setattr(worker, 'persist_generation_candidate', after_commit)
+        with pytest.raises(SystemExit, match='after committing the score'):
+            h.process_jobs(solver_workers=1)
+        retry_write(engine, lambda db: expire(db, job_id))
+        assert worker.claim_pending(engine, kinds=('generation',)) is None
+    else:
+        assert h.process_jobs(solver_workers=1)
+    [candidate] = scored
+    assert candidate['score_completed'] and candidate['validation']['valid'] and candidate['additions']
+    for view in generation_views(h, workspace['id'], job_id):
+        result = view['result']
+        assert result['score_completed'] is True and result['score'] == candidate['summary']['score_saved']['score']
+        assert view['solver_status'] == result['solver_status'] == candidate['weighted_status']
+        assert 'checkpoint_assignments' not in result
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        for field in ('additions', 'removals', 'validation', 'optimality_proven'):
+            assert row.result[field] == candidate[field]
+        assert row.input_snapshot['generation_manifest']['result']['status'] == candidate['status']
+
+
 @pytest.mark.parametrize('case', ['completed', 'capped', 'no_incumbent', 'cancelled'])
 def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'day'}, severity='advisory')
@@ -149,39 +207,71 @@ def test_stopped_generation_completion_status(h, clock, monkeypatch, case):
                              cancelled=lambda: update.get('cancel', False))
     expected = {
         'completed': ('candidate_feasible', 'FEASIBLE', True),
-        'capped': ('candidate_feasible', 'FEASIBLE', False),
+        'capped': ('needs_more_time', 'UNKNOWN', False),
         'no_incumbent': ('needs_more_time', 'UNKNOWN', False),
         'cancelled': ('cancelled', 'UNKNOWN', False),
     }
     assert (result['status'], result['solver_status'], result['score_completed']) == expected[case]
     control = controls[0]
     if case in {'completed', 'capped'}:
-        assert result['validation']['valid'] and result['additions']
-        assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
-        assert not result['optimality_proven']
         assert completions == [None]
         assert 0 < control.completion_spent <= control.completion_budget == 1
-        if case == 'completed':
-            assert result['compiled_component_values'] and result['score'] is not None
-            after = deepcopy(data)
-            for addition in result['additions']:
-                next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
-            assert result['score'] == score.schedule_score(after, evaluate(after))['score']
-        else:
-            assert control.completion_spent == control.completion_budget
-            assert progress[-1]['best_score'] is None
-            assert result['message'] == 'complete; score optimisation unfinished'
-            assert result['score'] is None and result['compiled_component_values'] == {}
-            assert 'objective_components' in result
-            assert 'declined_wishes' in result and 'allocation_diagnostics' in result
-            assert result['summary']['score_before']['score'] is not None
-            assert result['summary']['score_saved']['score'] is not None
-            assert result['summary']['score_saved']['score_completed'] is False
     else:
         assert not completions and control.completion_spent == 0
+    assert not result['optimality_proven']
+    if case == 'completed':
+        assert result['validation']['valid'] and result['additions']
+        assert progress[-1]['stage'] == 'ready' and progress[-1]['shared_validation_passed']
+        assert result['compiled_component_values'] and result['score'] is not None
+        after = deepcopy(data)
+        for addition in result['additions']:
+            next(s for s in after['shifts'] if s['id'] == addition['shift_id'])['participants'].append(addition['participant'])
+        assert result['score'] == score.schedule_score(after, evaluate(after))['score']
+    else:
         assert result['additions'] == result['removals'] == []
         assert result['score'] is None and 'validation' not in result
+        assert result['generation_outcome']['candidate'] == 'none'
     assert data == before
+
+
+@pytest.mark.parametrize(('native_status', 'expected'), [
+    (cp_model.INFEASIBLE, 'translation_error'), (cp_model.MODEL_INVALID, 'model_invalid'),
+    (None, 'candidate_feasible'),
+])
+def test_stopped_restore_respects_native_completion_response(h, clock, monkeypatch, native_status, expected):
+    from packages.domain import solver_resume
+    from .test_solver_search_budget import store_checkpoints
+
+    data = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])
+    saved = []
+    assert cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))['validation']['valid']
+    assert saved[0]['provisional'] is False
+    control = SolverControl(search_control=lambda: {'stop': True})
+    original = control.solve
+    completions = []
+
+    def solve(solver, model, tier):
+        assert tier is None
+        completions.append(tier)
+        if native_status is None:
+            return cp_model.UNKNOWN
+        if native_status == cp_model.INFEASIBLE:
+            model.add_bool_or([])
+        else:
+            model.proto.variables[0].domain.clear()
+        status = original(solver, model, tier)
+        assert status == native_status
+        return status
+
+    monkeypatch.setattr(control, 'solve', solve)
+    result = cp_sat.generate(data, 3, resume_state=solver_resume.compress_state(saved[0]), _control=control)
+    assert completions == [None]
+    assert result['status'] == expected
+    if native_status is None:
+        assert result['validation']['valid'] and result['additions'] and not result['score_completed']
+    else:
+        assert result['search_stop']['reason'] == 'failed' and result['generation_outcome']['candidate'] == 'none'
+        assert result['additions'] == result['removals'] == [] and 'validation' not in result
 
 
 @pytest.fixture
@@ -215,8 +305,15 @@ def slow_default_completion(h, clock, monkeypatch):
 
 
 def test_slow_default_completion_preserves_stopped_incumbent(slow_default_completion):
+    from packages.domain.solver_resume import compress_state
+    from tests.test_generation_stop_grace import store_checkpoints
+
     data, control = slow_default_completion
-    result = cp_sat.generate(data, 3, _control=control)
+    saved = []
+    initial = cp_sat.generate(data, 3, deterministic=True, checkpoint=store_checkpoints(saved))
+    assert initial['validation']['valid'] and saved[0]['provisional'] is False
+    control.search_control = lambda: {'stop': True}
+    result = cp_sat.generate(data, 3, _control=control, resume_state=compress_state(saved[0]))
     assert (result['status'], result['solver_status'], result['score_completed']) == ('candidate_feasible', 'FEASIBLE', False)
     assert result['validation']['valid'] and result['additions']
     assert control.completion_spent == 8
@@ -225,7 +322,6 @@ def test_slow_default_completion_preserves_stopped_incumbent(slow_default_comple
 def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_default_completion, clock, monkeypatch):
     from packages.contracts.schemas import PlanningSettingsDefinition
     from packages.domain import group_generation
-    from packages.domain.generation_outcome import SCORE_OPTIMISATION_UNFINISHED
     from tests.test_generation_population import scope
 
     data, control = slow_default_completion
@@ -240,19 +336,19 @@ def test_slow_default_coupled_completion_preserves_stopped_incumbent(slow_defaul
     monkeypatch.setattr(group_generation, 'evaluate', timed_evaluate)
     result = cp_sat.generate(data, 3, _control=control)
     status = result['status'], result['solver_status'], result['score_completed']
-    assert status == ('candidate_feasible', 'FEASIBLE', False), f"{len(result['additions'])} additions"
+    assert status == ('candidate_feasible', 'FEASIBLE', True), f"{len(result['additions'])} additions"
     assert result['validation']['valid'] and result['additions']
     assert result['proof_scope'] == 'coupled_completion'
     assert control.stopped and control.stop_deadline == 110
     assert control.completion_spent == 0 and clock[0] == 103
-    assert result['message'].count(SCORE_OPTIMISATION_UNFINISHED) == 1
+    assert result['score'] is not None
 
 
 def test_summary_trials_skip_decoration_without_changing_public_reasons(h, monkeypatch):
     workspace = h.shift(h.workspace(), people=[])['workspace']
     pid = h.seed['people'][0]
-    workspace = h.shift(workspace, start='2026-10-04T09:00:00+03:00',
-                        end='2026-10-04T13:00:00+03:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, start='2026-10-04T09:00:00+02:00',
+                        end='2026-10-04T13:00:00+02:00', people=[pid])['workspace']
     source = h.snapshot(workspace)
     source['people'] = {pid: source['people'][pid]}
     public_validation = evaluate(source)
@@ -307,8 +403,8 @@ def test_wish_trial_skips_decoration_without_changing_rule_reason(h, monkeypatch
     rule = h.policy({'kind': 'min_rest', 'hours': 24})
     wish(h, '2026-10-05', kind='prefer_on')
     workspace = h.shift(h.workspace(), people=[pid])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     source = h.snapshot(workspace)
     public_validation = evaluate(source)
     original, calls = validation.evaluate, []

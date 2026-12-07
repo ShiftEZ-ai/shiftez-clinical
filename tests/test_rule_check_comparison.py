@@ -1,5 +1,6 @@
 """Activation compares source-linked problems, not overall rota feasibility."""
 import copy
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -7,8 +8,8 @@ from packages.domain.feasibility import compare_findings
 from packages.domain.input_manifest import digest
 
 
-START = '2026-10-04T08:00:00+03:00'
-END = '2026-10-04T16:00:00+03:00'
+START = '2026-10-04T08:00:00+02:00'
+END = '2026-10-04T16:00:00+02:00'
 
 
 def finding(**changes):
@@ -55,7 +56,7 @@ def test_equivalent_supervision_caps_match_with_both_citations(protect_intervals
     ({}, {'scheduled': 4}),
     ({'shift_id': 'other-duty'}, {}),
     ({'person_id': 'other-supervisor'}, {}),
-    ({'start': '2026-10-04T09:00:00+03:00'}, {}),
+    ({'start': (datetime.fromisoformat(START) + timedelta(hours=1)).isoformat()}, {}),
     ({'supervision_population': digest(['trainee-a', 'trainee-b', 'trainee-d'])}, {}),
     ({'supervision_population': None}, {}),
     ({}, {'count_bucket': [['rank', 'synthetic-rank']]}),
@@ -199,6 +200,51 @@ def test_unsuccessful_rule_check_does_not_repeat_full_validation(monkeypatch, st
     assert not result['comparison_complete'] and not result['no_new_problems']
 
 
+@pytest.mark.parametrize('defect', [None, 'validation', 'quota', 'measure', 'candidates', 'findings',
+                                    'safety', 'contradiction', 'proposed_timeout'])
+def test_infeasible_baseline_repair_needs_complete_safe_evidence(monkeypatch, defect):
+    from packages.domain import feasibility
+
+    before = {'workspace': {'status': 'draft'}, 'shifts': [], 'focus_ids': [], 'people': {}, 'policies': []}
+    after = copy.deepcopy(before)
+    baseline = phase(diagnostics=[{'code': 'CONFLICT_EXPLANATION_UNRESOLVED', 'strict_status': 'INFEASIBLE',
+                                   'solver_status': 'UNKNOWN', 'proven': False}])
+    baseline.update(solver_status='INFEASIBLE', candidate_evidence=[])
+    proposed = phase(status='candidate_feasible')
+    proposed.update(solver_status='FEASIBLE', candidate_evidence=[],
+                    validation={'valid': True, 'error_count': 0, 'findings': []})
+    before_findings, after_findings = [], []
+    if defect == 'validation':
+        proposed['validation'].pop('findings')
+    elif defect == 'quota':
+        proposed['validation']['quota_report'] = {'complete': False}
+    elif defect == 'measure':
+        before_findings.append(finding(code='MAXIMUM_PARTICIPANTS', detail={'maximum': None, 'scheduled': 5}))
+    elif defect == 'candidates':
+        proposed.pop('candidate_evidence')
+    elif defect == 'findings':
+        after_findings.append(finding(severity='warning'))
+    elif defect == 'safety':
+        before['policies'].append({'id': 'rest', 'status': 'active', 'active': True,
+            'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 24},
+                                                    'scope': {}, 'severity': 'mandatory'}})
+    elif defect == 'contradiction':
+        proposed['diagnostics'] = [shortage()]
+    elif defect == 'proposed_timeout':
+        proposed.update(status='unknown_time_limit', solver_status='UNKNOWN')
+    phases = iter((baseline, proposed))
+    evaluations = iter((before_findings, after_findings))
+    monkeypatch.setattr(feasibility, 'generate', lambda *args, **kwargs: next(phases))
+    monkeypatch.setattr(feasibility, 'evaluate', lambda *args: {'findings': next(evaluations)})
+
+    result = feasibility.check({'baseline': before, 'proposed': after,
+        'bindings': [{'policy_id': 'rule'}], 'fingerprint': 'same-inputs', 'check_seconds': 1})
+
+    assert result['checks']['baseline']['diagnostics'][0]['proven'] is False
+    assert ('repair_evidence' in result) is (defect is None)
+    assert result['no_new_problems'] is (defect is None)
+
+
 def test_unchanged_problems_ignore_display_text_receipt_metadata_and_order():
     baseline = phase(findings=[finding()], diagnostics=[shortage()])
     proposed = copy.deepcopy(baseline)
@@ -227,7 +273,7 @@ def test_added_mandatory_finding_keeps_existing_problem_count():
 
 @pytest.mark.parametrize('changes', [
     {'person_id': 'second-person'}, {'shift_id': 'other-duty'},
-    {'start': '2026-10-04T07:00:00+03:00'}, {'end': '2026-10-04T17:00:00+03:00'},
+    {'start': '2026-10-04T07:00:00+02:00'}, {'end': '2026-10-04T17:00:00+02:00'},
     {'detail': {'required_hours': 28, 'actual_hours': 16, 'rule_severity': 'mandatory'}},
 ])
 def test_mandatory_finding_semantic_changes_are_new(changes):
@@ -298,12 +344,12 @@ def test_subset_of_existing_findings_adds_no_problem():
 def test_generation_reconciliation_aggregates_same_scoped_cover_deficit_across_sessions():
     baseline = phase(findings=[
         finding(code='SCOPED_COVERAGE_GAP', shift_id=f'old-{i}', rule_id='cover',
-                start=f'2026-10-{4 + i:02d}T08:00:00+03:00', end=f'2026-10-{4 + i:02d}T12:00:00+03:00',
+                start=f'2026-10-{4 + i:02d}T08:00:00+02:00', end=f'2026-10-{4 + i:02d}T12:00:00+02:00',
                 detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'})
         for i in range(5)])
     proposed = phase(findings=[
         finding(code='SCOPED_COVERAGE_GAP', shift_id=f'new-{i}', rule_id='cover',
-                start=f'2026-10-{14 + i:02d}T08:00:00+03:00', end=f'2026-10-{14 + i:02d}T12:00:00+03:00',
+                start=f'2026-10-{14 + i:02d}T08:00:00+02:00', end=f'2026-10-{14 + i:02d}T12:00:00+02:00',
                 detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'})
         for i in range(5)])
     result = compare_findings(baseline, proposed, aggregate_coverage=True)
@@ -312,7 +358,7 @@ def test_generation_reconciliation_aggregates_same_scoped_cover_deficit_across_s
 
     extra = copy.deepcopy(proposed)
     extra['findings'].append(finding(code='SCOPED_COVERAGE_GAP', shift_id='new-extra', rule_id='cover',
-        start='2026-10-20T08:00:00+03:00', end='2026-10-20T12:00:00+03:00',
+        start='2026-10-20T08:00:00+02:00', end='2026-10-20T12:00:00+02:00',
         detail={'required': 2, 'available': 1, 'line': 7, 'slot': 'min', 'rule_severity': 'mandatory'}))
     result = compare_findings(baseline, extra, aggregate_coverage=True)
     assert not result['no_new_problems'] and len(result['new_or_worse_findings']) == 1

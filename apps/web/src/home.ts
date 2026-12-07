@@ -7,7 +7,7 @@ import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
-import {upcoming,type Upcoming} from './agenda.js';
+import {upcoming} from './agenda.js';
 import {get,command,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -17,7 +17,7 @@ import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -37,7 +37,7 @@ export interface HomeHooks {
   /** The self-approved decisions this reader may see (the department's for audit readers, else their own), in the audit log's words. */
   selfApproved:()=>void;
   /** The calendar subscription panel (Insights › Exports has the same one). */
-  subscription:()=>Promise<HTMLElement>;
+  subscription:HomeSubscription;
   /** False once another page render started (a late reply must not touch the new page's title). */
   allowed:(page:string)=>boolean;
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
@@ -120,7 +120,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(rota)main.append(rota.node);
   if(showToday)main.append(todayTable(ctx,today,phone));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
-  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx,today));
+  if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   const recent=el('div',{class:'home-slot'}),mine=el('div',{class:'home-slot'});
   if(!phone)main.append(recent);
@@ -286,13 +286,13 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         // SW3-C-01: Needs you holds what the reader can act on. Their own duty with no action for them is the
         // coordinator's to cover; the duty itself says so on the Schedule (its footer and session).
         if(own)continue;
-        const day=x?toLocal(x.start,zone).slice(0,10):'';
-        // Replace acts on that publication; Show opens the week as published now (a pinned ?source= is left on a superseded
-        // version once an amendment is published, SW3-C-13).
-        const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${encodeURIComponent(x.publication_id)}&`:''}shift=${encodeURIComponent(x.shift_id)}`:'schedule');
         // An amendment already open is continued; otherwise Replace opens the published session's own Replace (B1, D13),
-        // which a phone can finish (D10).
+        // which a phone can finish (D10), on the duty's own local start date (`a.date`, never the overlap's clipped start).
         const amend=a?.amendment_workspace_id?()=>openAmendment(a,path=>ctx.navigate(path)):null,replace=!!a&&!amend;
+        const day=a?.date||(x?toLocal(x.start,zone).slice(0,10):'');
+        // Replace acts on that publication and preselects the overlapping assignment; Show opens the week as published now
+        // (a pinned ?source= is left on a superseded version once an amendment is published, SW3-C-13).
+        const show=()=>ctx.navigate(x?`schedule/week/${day}?${a?`source=${enc(a.publication_id||x.publication_id)}&`:''}shift=${enc(a?.shift_id||x.shift_id)}${replace&&x.assignment_id?`&replace=${enc(x.assignment_id)}`:''}`:'schedule');
         row={tone:a?'err':'warn',title:publishedAbsenceLabel(n),
           action:amend?'Open amendment':replace?'Replace':'Show',go:amend||show,phone:replace,
           context:[person,x?when(x):'',n>1?`${n-1} more`:''].filter(Boolean).join(' · ')};break;}
@@ -324,7 +324,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'swaps_to_apply':row={tone:'info',title:s(n,'Swap to apply','Swaps to apply'),action:'Review',go:()=>ctx.navigate('requests?type=swap'),to:'requests',
         context:x?`${x.proposer||'Someone'} ↔ ${x.recipient||'someone'} · ${when(x)}`:'Agreed by both'};break;
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
-      case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · not for duties open only to some ranks'};break;
+      case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
       case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;
@@ -576,6 +576,7 @@ const personChip=(id:string,known:string,p:Row,key:Legend,tip:string)=>el('span'
   p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
 
 // ---- My next duties (Coming up) and the staff hero ----
+const DUTY_LIST_LIMIT=8;
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. No footer status: the hero says it (D-111). */
@@ -587,14 +588,15 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
-  const subscribe=link('Add to calendar',()=>subscribeAfter(list,subscribe,hooks),{'aria-expanded':'false'});
+  const subscribe=calendarButton(hooks.subscription,true);
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
-    const {duties,pairs}:Upcoming=await upcoming(ctx);
+    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0));
     const next=duties[0];
     if(hero&&next){drawHero(ctx,hooks,hero,next,pairs,day(next.start),time(next),clinic(next),reading);subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
-    const rest=(staff?duties.slice(1):duties).slice(0,8),key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
-    if(!rest.length)return [emptyLine(staff&&next?'Nothing else in the next two weeks.':'You have no duties coming up.',null,'home-none')];
+    if(list.isConnected)restoreHomeSubscription(hooks.subscription);
+    const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
+    if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
     const offerable=staff?canOffer():null;
     return [el('ul',{class:'home-duty-list'},...rest.map(e=>el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
@@ -603,21 +605,38 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,reading:Promise<Ho
   },el('span',{class:'home-links'},subscribe,
     // Staff-only accounts reach Insights (their hours and fairness) from here, not the sidebar.
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
-    link('All',()=>ctx.navigate('schedule'),{'aria-label':'All my duties'})));
+    link('All',()=>ctx.navigate(ctx.me.person_id&&grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team')?
+      'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
   return {hero,list};
 }
 
-/** The calendar subscription panel (shared with Insights › Exports) opens below `anchor`; its button stays and closes
- *  it again (LIVE-52). */
-async function subscribeAfter(anchor:HTMLElement,trigger:HTMLElement,hooks:HomeHooks){
-  const open=anchor.nextElementSibling?.matches('.subscription')?anchor.nextElementSibling:null;
-  if(open){open.remove();trigger.setAttribute('aria-expanded','false');return;}
-  anchor.after(await hooks.subscription());trigger.setAttribute('aria-expanded','true');}
+/** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
+export interface HomeSubscription {current:()=>boolean;open:()=>void;panel?:HTMLElement}
+
+/** Reattach only to the committed Home, whether the feed read, the duties or the page mount finished last. */
+export function restoreHomeSubscription(visit:HomeSubscription,focused:Element|null=document.activeElement){
+  const panel=visit.panel;if(!panel||!visit.current())return;
+  const triggers=document.querySelectorAll<HTMLButtonElement>('#main [data-home-calendar]');
+  const current=[...triggers].find(b=>!b.closest('[hidden]'));
+  for(const b of triggers)b.setAttribute('aria-expanded',String(b===current));
+  const anchor=current?.closest('section');
+  if(!anchor){panel.remove();return;}
+  if(anchor.nextElementSibling!==panel)anchor.after(panel);
+  if(focused instanceof HTMLElement&&panel.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});
+}
+function calendarButton(visit:HomeSubscription,inline=false){
+  const trigger=button('Add to calendar',()=>{
+    if(!visit.current()||!trigger.isConnected)return;
+    if(visit.panel){visit.panel.remove();delete visit.panel;trigger.setAttribute('aria-expanded','false');return;}
+    visit.open();restoreHomeSubscription(visit);
+  },'secondary small',{'data-home-calendar':'','aria-expanded':'false',...(inline?{class:'link-button'}:{})});
+  return trigger;
+}
 
 /** A linked person who cannot open the Schedule still subscribes to their duties from Home. */
 function calendarCard(hooks:HomeHooks){
   const node=el('section',{class:'panel home-card','aria-labelledby':'home-calendar-title'},el('div',{class:'home-head'},el('h2',{id:'home-calendar-title'},'My calendar')));
-  const add=button('Add to calendar',()=>subscribeAfter(node,add,hooks),'secondary small',{'aria-expanded':'false'});
+  const add=calendarButton(hooks.subscription);
   node.append(add);
   return node;
 }
@@ -643,7 +662,7 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   const box=team&&teamView(team,{density:'card',nameOf,fullName,problem:notHere?{kind:'elsewhere',supervisor:sup!}:null,key,
     // The one person pill (D78): a colleague's opens their card; yours is drawn.
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
-  const calendar=button('Add to calendar',()=>subscribeAfter(hero,calendar,hooks),'secondary small',{'aria-expanded':'false'});
+  const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
   const facts=el('p',{},[clinic,withWho].filter(Boolean).join(' · '),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   hero.replaceChildren(el('small',{class:'home-hero-when'},when),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
@@ -652,7 +671,8 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
   void reading.then(d=>{if(d instanceof Error||!reportedOn(d,e))return;  // also before the hero is on the page
     // The report's time is when it was made; whether anyone was told yet is not known here, so it is not claimed.
     hero.replaceChildren(el('small',{class:'home-hero-when'},`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`),el('h2',{id:'home-hero-title'},`${day} · ${time}`),facts,...(box?[box]:[]),
-      el('div',{class:'home-hero-status'},badge('Reported · waiting for approval','warn','',{icon:'clock'})),key.root);});
+      el('div',{class:'home-hero-status'},badge('Reported · waiting for approval','warn','',{icon:'clock'})),key.root);
+    if(hero.isConnected)restoreHomeSubscription(hooks.subscription);});
   hero.hidden=false;
 }
 
@@ -809,24 +829,22 @@ function noticesCard(pending:(rows:Row[])=>void){
   return node;
 }
 
-/** A credentialer's Home: eligibility and skill grants whose last day falls in the next 30 days, soonest first, from the
- *  department lists (read once). ends_on is exclusive: the last day is the day before. */
-function expiringCard(ctx:Context,today:string){
-  const until=addDays(today,31);
+/** Clinic permissions and skills expiring soon, grouped in the bounded Home read. */
+function expiringCard(ctx:Context){
   return card('expiring','Expiring in 30 days',async aside=>{
-    await ctx.ready();
-    const c=ctx.catalogues,name=(kind:string,id:string)=>(c[kind]||[]).find(r=>r.id===id)?.name||(c[kind]||[]).find(r=>r.id===id)?.display_name||'';
-    const soon=(r:Row)=>r.ends_on&&r.ends_on>today&&r.ends_on<=until&&!r.revoked;
-    const rows=[...(c.eligibilities||[]).filter(soon).map(r=>({r,what:`Can work at ${name('services',r.service_id)||'a clinic'}`})),
-      ...(c.grants||[]).filter(soon).map(r=>({r,what:name('capabilities',r.capability_id)||'A skill'}))].sort((a,b)=>a.r.ends_on.localeCompare(b.r.ends_on));
-    // A count only when something ends (H-08). L14: one row per last day and clinic or skill, with how many people (a
-    // name only when it is one person), never a department-scale list of names.
-    if(rows.length)aside.append(`${rows.length} ending`,' ',link('Open People',()=>ctx.navigate('people')));
-    if(!rows.length)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
-    const groups=new Map<string,{r:Row;what:string;n:number}>();
-    for(const x of rows){const k=x.r.ends_on+'|'+x.what,g=groups.get(k);if(g)g.n++;else groups.set(k,{...x,n:1});}
-    return [el('ul',{class:'home-request-list'},...[...groups.values()].slice(0,6).map(({r,what,n})=>el('li',{},
-      needText(what,n===1?name('people',r.person_id)||'Someone':plural(n,'person','people'),{cls:'muted'}),el('small',{},'Last day '+formatDate(addDays(r.ends_on,-1))))))];
+    const {count,groups}=await get<HomeExpiringCredentials>('/api/home/expiring-credentials');
+    if(!count)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
+    aside.replaceChildren(count+' ending',' ',link('Open People',()=>ctx.navigate('people')));
+    const c=ctx.catalogues;
+    const name=(kind:string,id:string|null)=>{
+      const row=(c[kind]||[]).find(r=>r.id===id);
+      return row?.name||row?.display_name||'';
+    };
+    return [el('ul',{class:'home-request-list'},...groups.map(group=>{
+      const what=group.kind==='clinic'?'Can work at '+(name('services',group.item_id)||'a clinic'):name('capabilities',group.item_id)||'A skill';
+      return el('li',{},needText(what,group.count===1?name('people',group.person_id)||'Someone':plural(group.count,'person','people'),{cls:'muted'}),
+        el('small',{},'Last day '+formatDate(group.last_day)));
+    }))];
   });
 }
 
@@ -857,6 +875,6 @@ function recentChanges(events:Row[],hooks:HomeHooks,zone:string,ctx:Context){
   return el('section',{class:'panel home-card ov-recent','aria-labelledby':'home-recent-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-recent-title'},'Recent changes'),el('span',{class:'home-aside'},link('Audit log',()=>ctx.navigate('system/audit')))),
     el('ul',{class:'ov-changes'},...events.slice(0,6).map(e=>{const w=hooks.auditWords(e.action,e.count||1);
-      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb} ${w.what}`),
+      return el('li',{},el('span',{class:'role-chip',title:w.chip},el('span',{class:'chip-text'},w.chip)),el('span',{class:'ov-change-text'},el('strong',{},e.actor_display_name||'Someone'),` ${w.verb}${w.what?` ${w.what}`:''}`),
         el('small',{class:'muted'},formatDate(e.created_at,zone)+' '+formatTime(e.created_at,zone)));})));
 }

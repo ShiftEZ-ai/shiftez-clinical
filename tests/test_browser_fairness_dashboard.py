@@ -90,7 +90,7 @@ def test_dashboard_draws_every_section_and_drills_down(browser, live_server, h):
         page.get_by_label('Measure', exact=True).select_option('hours')
         expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\): 12 h'))).to_be_visible()
         trends = section(page, 'trends')
-        trends.get_by_role('button', name=re.compile('^Oct 2026: 1 overtime duties')).click()
+        trends.get_by_role('button', name=re.compile('^Oct 2026: 1 overtime duty')).click()
         who = page.get_by_role('region', name=re.compile(r'^Overtime duties · 2026-10'))  # a docked panel (C26, bc24d200e)
         who.get_by_role('button', name=re.compile('Staff 01\\(test\\)')).click()
         expect(page.get_by_role('region', name='Overtime duties · Staff 01(test)').locator('tbody tr')).to_have_count(1)
@@ -357,7 +357,7 @@ def test_fairness_reaches_the_next_published_rota(browser, live_server, h, selec
     goal(h, metric='duties', period='rota')
     for name, month in [('Later published rota', '2027-04'), ('Next published rota', '2027-03')]:
         rota = h.workspace(name, month + '-01', month + '-08')
-        rota = h.shift(rota, start=month + '-02T08:00:00+03:00', end=month + '-02T12:00:00+03:00')['workspace']
+        rota = h.shift(rota, start=month + '-02T08:00:00+02:00', end=month + '-02T12:00:00+02:00')['workspace']
         publication = h.publish(rota)['publication_id']
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
@@ -634,7 +634,7 @@ def test_overtime_shares_and_workload_show_the_hours_each_person_offered(browser
     a, b, _ = h.seed['people']
     offer(h, a, '2026-10-04', '2026-10-05', '08:00', '12:00')
     offer(h, b, '2026-10-04', '2026-10-05', '08:00', '16:00')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.shift(h.workspace('October week 1', '2026-10-04', '2026-10-11'), start, end,
         people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True} for p in (a, b)])['workspace']
     h.publish(w)
@@ -896,5 +896,139 @@ def test_a_goal_scored_on_one_publication_draws_no_trend_chart(browser, live_ser
         expect(goals.first).to_be_visible()
         expect(goals.locator('svg.fx-spark')).to_have_count(0)
         expect(goals.filter(has_text='No trend yet').first).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(browser, live_server, h):
+    """#2733: January bars never repeat the year ("Jan 2027", not "Jan 27 2027"), single counts use singular units
+    ("1 duty", "1 overtime duty"), and Balance goals subtitles read in full at 1440px."""
+    a, b, c = h.seed['people']
+    goal(h, metric='duties', period='month')
+    w = h.workspace('January week 1', '2027-01-03', '2027-01-10')
+    w = h.shift(w, '2027-01-04T08:00:00+03:00', '2027-01-04T12:00:00+03:00',
+                people=[{'person_id': a, 'start': '2027-01-04T08:00:00+03:00', 'end': '2027-01-04T12:00:00+03:00', 'overtime': True},
+                        {'person_id': b, 'start': '2027-01-04T08:00:00+03:00', 'end': '2027-01-04T12:00:00+03:00'}])['workspace']
+    w = h.shift(w, '2027-01-05T08:00:00+03:00', '2027-01-05T12:00:00+03:00', people=[b, c])['workspace']
+    h.publish(w)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'insights/fairness')
+        page.get_by_label('Period', exact=True).select_option('custom')
+        page.get_by_label('From', exact=True).fill('2027-01-01')
+        page.get_by_label('Until (included)', exact=True).fill('2027-01-31')
+        page.get_by_label('Until (included)', exact=True).blur()
+        expect(page.get_by_label('From', exact=True)).to_have_value('Fri 1 Jan 2027')
+        # Singular count on person row ("1 duty", never "1 duties") and plural for 2 ("2 duties").
+        dist = section(page, 'distribution')
+        expect(dist.get_by_role('button', name=re.compile(r'^Staff 01\(test\): 1 duty\b'))).to_be_visible()
+        expect(dist.get_by_role('button', name=re.compile(r'^Staff 02\(test\): 2 duties\b'))).to_be_visible()
+        # January monthly bar: "Jan 2027: 1 overtime duty" (no duplicated year "Jan 27 2027", singular unit).
+        trends = section(page, 'trends')
+        jan_bar = trends.get_by_role('button', name=re.compile(r'^Jan 2027: 1 overtime duty\. Show who$'))
+        expect(jan_bar).to_be_visible()
+        assert 'Jan 27 2027' not in (jan_bar.get_attribute('aria-label') or '')
+        # Balance goals subtitle is never cut with an ellipsis at 1440px.
+        goals = section(page, 'goals')
+        subtitles = goals.locator('.fx-goal-name small')
+        expect(subtitles.first).to_be_visible()
+        expect(goals).to_contain_text('Workload · Advisory · medium')
+        cut = subtitles.evaluate_all('''nodes => nodes.filter(n =>
+            getComputedStyle(n).textOverflow === 'ellipsis' || n.scrollWidth > n.clientWidth + 1).map(n => n.textContent)''')
+        assert cut == [], cut
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 390])
+def test_reversed_custom_dates_show_visible_error_and_single_state(browser, live_server, h, width):
+    """#2733: entering an end date before the start date shows a visible inline error in the toolbar and one clear
+    invalid-range state instead of six blank heading-only cards; fixing the date restores the report."""
+    published_month(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    try:
+        navigate(page, 'insights/fairness')
+        october(page)
+        expect(section(page, 'distribution').locator('.fx-drow')).to_have_count(3)
+        until = page.get_by_label('Until (included)', exact=True)
+        until.fill('2026-09-01')
+        until.blur()
+        expect(until).to_have_attribute('aria-invalid', 'true')
+        err = page.locator('.fx-toolbar .field-error')
+        expect(err).to_be_visible()
+        expect(err).to_have_text('Choose Thu 1 Oct 2026 or later.')
+        box = err.bounding_box()
+        assert box is not None and box['width'] > 40 and box['height'] > 10 and box['x'] >= 0 and box['x'] + box['width'] <= width + 1, box
+        expect(page.locator('.fx-section')).to_have_count(0)
+        expect(page.get_by_role('heading', name='End date is before start date', exact=True)).to_be_visible()
+        expect(page.locator('.fx-page')).to_contain_text('Choose Thu 1 Oct 2026 or later to load the report.')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        # Restoring the original valid end date clears the inline error and reloads the dashboard.
+        until.fill('2026-10-31')
+        until.blur()
+        expect(err).to_be_hidden()
+        expect(until).not_to_have_attribute('aria-invalid', 'true')
+        expect(section(page, 'distribution').locator('.fx-drow')).to_have_count(3)
+    finally:
+        context.close()
+
+
+def test_empty_period_vs_filtered_empty_copy(browser, live_server, h):
+    """#2733: an empty period with no active filters shows plain empty-period copy (never "0 people furthest..." or
+    "matches these filters"), reserving filtered-empty copy for when filters are active."""
+    published_month(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'insights/fairness')
+        page.get_by_label('Period', exact=True).select_option('custom')
+        page.get_by_label('From', exact=True).fill('2026-12-01')
+        page.get_by_label('Until (included)', exact=True).fill('2026-12-31')
+        page.get_by_label('Until (included)', exact=True).blur()
+        dist = section(page, 'distribution')
+        people = section(page, 'people')
+        expect(dist).to_contain_text('No published duties in this period.')
+        expect(dist).not_to_contain_text('matches these filters')
+        expect(people).to_contain_text('No published duties in this period.')
+        expect(people).not_to_contain_text('matches these filters')
+        expect(people).not_to_contain_text('0 people furthest from their expected share')
+        # Now apply a filter in that period: filtered-empty copy appears.
+        page.get_by_role('button', name='Filter', exact=True).click()
+        pop = page.get_by_role('dialog', name='Filter')
+        pop.locator('.field', has_text='or locations').locator('.pick-button').click()
+        pop.locator('.picker').get_by_role('option', name='North consulting room', exact=True).check()
+        page.keyboard.press('Escape')
+        page.keyboard.press('Escape')
+        expect(section(page, 'distribution')).to_contain_text('No one in the department matches these filters in this period.')
+        expect(section(page, 'people')).to_contain_text('No one in the department matches these filters in this period.')
+    finally:
+        context.close()
+
+
+def test_phone_fairness_names_wrap_without_truncation_and_staff_table_link_is_scoped(browser, live_server, h):
+    """#2733: at 390px person names in distribution rows do not truncate mid-name and never overflow; on staff view
+    the monthly table disclosure reads "Your duties by month as a table"."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, h.seed['people'][0]).display_name = 'Avery Stone Clinical Registrar'
+    published_month(h)
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
+    try:
+        navigate(page, 'insights/fairness')
+        october(page)
+        dist = section(page, 'distribution')
+        name = dist.locator('.fx-drow .fx-name').first
+        expect(name).to_be_visible()
+        expect(name).to_have_text('Avery Stone Clinical Registrar')
+        metrics = name.evaluate('''n => ({
+            textOverflow: getComputedStyle(n).textOverflow,
+            scrollWidth: n.scrollWidth,
+            clientWidth: n.clientWidth,
+            rowWidth: n.closest('.fx-drow').getBoundingClientRect().width,
+        })''')
+        assert metrics['textOverflow'] != 'ellipsis', metrics
+        assert metrics['scrollWidth'] <= metrics['clientWidth'] + 1, metrics
+        assert metrics['clientWidth'] >= metrics['rowWidth'] * 0.75, metrics
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        people = section(page, 'people')
+        expect(people.locator('details.fx-table > summary')).to_have_text('Your duties by month as a table')
     finally:
         context.close()

@@ -2,11 +2,11 @@ import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,mult
 import type {Catalogues} from './types.js';
 import {lastDayIncluded} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,useSheetLayout,tableAsOf,type Column} from './table_view.js';
+import {dataTable,useSheetLayout,tableAsOf,tableAsOfReady,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
-import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {pasteDialog,readValue,type AddRows} from './sheet_paste.js';
+import {BULK_COLLECTIONS,PERMISSIONS,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
 import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
@@ -190,13 +190,14 @@ function previewStaged(collection:string,table:string,refresh:()=>void){
 }
 
 const PAGE=100;
-const SHEET_KEYS='Arrows move · Shift extends · Enter or F2 edits · Esc cancels · Ctrl C / Ctrl V copy and paste · drag the corner, Fill down or Ctrl D fills down';
+const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 edits · Esc cancels · Ctrl C / Ctrl V copy and paste · drag the corner, Fill down or Ctrl D fills down';
 
 /**
  * The Sheet layout (design §2.9, artboards B2/B4): a collection's rows as a grid (role=grid, one cell in the tab order,
- * arrows move, Shift extends a range, Enter/F2 edit with the field's standard input in the cell bar, Esc cancels,
- * Ctrl C/V copy and paste, Ctrl D, Fill down or the corner handle fills down). Edits are staged (marked cell, struck "was" value,
- * "changed, not saved" for screen readers) until Preview; Discard is a same-button confirm.
+ * arrows move, Shift, drag or Select range extends a range, Enter/F2 edit with the field's standard input in the cell
+ * bar, Esc cancels, Ctrl C/V copy and paste, Ctrl D, Fill down or the corner handle fills down). Edits are staged
+ * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
+ * confirm.
  */
 export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[]}):HTMLElement{
   openEdit?.();openEdit=null;
@@ -209,6 +210,9 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   // Cells staged after an Apply of their record continue from the record as read now (its new revision).
   for(const r of rows){const s=staged.get(r.id);if(s?.rebase){s.row=r;s.rebase=false;}}
   const root=el('div',{class:'sheet'}),cellbar=el('div',{class:'cellbar'}),stageBar=el('div',{class:'stage-bar',role:'status','aria-live':'polite'});
+  cellbar.addEventListener('keydown',e=>{if(e.key!=='Escape'||editing)return;
+    if(rangePick){e.preventDefault();e.stopPropagation();toggleRange();}
+    else if(fillPick){e.preventDefault();e.stopPropagation();toggleFill();}});
   const limit=()=>shownRows.get(o.table)||PAGE;
   const value=(row:SheetRow,f:SheetField)=>stagedValue(o.collection,row,f.key);
   const textOf=(row:SheetRow,f:SheetField|null)=>f?shownValue(f,value(row,f)):titleOf(row);
@@ -216,6 +220,8 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   let cells:HTMLTableCellElement[][]=[],cur={r:0,c:0},anchor={r:0,c:0},editing:((keep:boolean)=>void)|null=null;
   /** Fill down by single clicks or taps (WCAG 2.2 SC 2.5.7): where the pattern starts and, once chosen, the pattern. */
   let fillPick:{start:{r:number;c:number};pattern?:{r0:number;r1:number;c0:number;c1:number}}|null=null;
+  /** Range selection by single clicks or taps (WCAG 2.2 SC 2.5.7): where the range starts while waiting for its far corner. */
+  let rangePick:{r:number;c:number}|null=null;
 
   function draw(){
     const n=Math.min(rows.length,limit()),list=rows.slice(0,n);
@@ -232,7 +238,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     root.replaceChildren(cellbar,scroll,
       ...(rest>0?[el('div',{class:'dt-more-row'},button(`Show ${Math.min(rest,PAGE)} more`,()=>{shownRows.set(o.table,limit()+PAGE);const at={...cur};draw();move(at.r,at.c);},'',{class:'link-button'}),
         el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,footerStatus(footer));
-    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;
+    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;
     paint(false);paintStage();
   }
   const footer=el('span',{class:'dt-count muted'});
@@ -266,15 +272,20 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   function bar(){
     if(editing)return;
     const f=cols[cur.c],row=rows[cur.r],{r0,r1,c0,c1}=range(),n=(r1-r0+1)*(c1-c0+1);if(!row)return cellbar.replaceChildren();
+    const many=cells.length*cols.length>1;
     // Record · field and its value; the keys are behind one help mark, not spelled out on every cell.
     cellbar.replaceChildren(el('span',{class:'ref'},f?`${titleOf(row)} · ${f.label}`:titleOf(row)),...(f?[el('span',{class:'cellbar-value','data-tip':textOf(row,f)},textOf(row,f))]:[]),
-      ...(fillPick?[el('span',{class:'muted'},fillStep())]:!canEdit?[el('span',{class:'muted'},'Read only')]:n>1?[el('span',{class:'muted'},`${n} cells selected`)]:[]),
+      ...(fillPick?[el('span',{class:'muted'},fillStep())]:rangePick?[el('span',{class:'muted'},RANGE_STEP)]:!canEdit?[el('span',{class:'muted'},n>1?`Read only · ${n} cells selected`:'Read only')]:n>1?[el('span',{class:'muted'},`${n} cells selected`)]:[]),
       ...(canEdit?[el('button',{type:'button',class:'icon-button bare','aria-label':'Sheet keys','data-help':'','data-tip':SHEET_KEYS},icon('help'))]:[]),
-      el('span',{class:'grow'}),...(canEdit&&cells.length>1?[button('Fill down',toggleFill,'secondary small',{'aria-pressed':String(!!fillPick)})]:[]),
+      el('span',{class:'grow'}),
+      ...(many?[button('Select range',toggleRange,'secondary small',{'aria-pressed':String(!!rangePick)})]:[]),
+      ...(canEdit&&cells.length>1?[button('Fill down',toggleFill,'secondary small',{'aria-pressed':String(!!fillPick)})]:[]),
+      ...(n>1?[button('Copy',copyRange,'secondary small')]:[]),
       ...(canEdit&&n>1?[button(`Change ${n} cells…`,()=>changeRange(r0,r1,c0,c1),'secondary small')]:[]));
   }
   /** "Change N cells…": the universal Change form for the range's records, its editable fields chosen (SSOT). */
   function changeRange(r0:number,r1:number,c0:number,c1:number){
+    fillPick=null;rangePick=null;
     const list=rows.slice(r0,r1+1),keys=cols.slice(c0,c1+1).filter((f):f is SheetField=>!!f?.editable).map(f=>f.key);
     // Change… saves from the records as read: their staged cells would be left on an old revision.
     if(list.some(r=>staged.has(r.id)))return notify('Some of these rows have staged changes: preview or discard them first.','warning');
@@ -293,12 +304,24 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   /** Fill down without dragging: Fill down, then the pattern's last cell, then the last row to fill (a click, a tap or
    *  Enter each). The pattern starts at the selection; the fill is the corner handle's own. */
   const fillStep=()=>fillPick?.pattern?'Choose the last row to fill.':'Choose the last cell of the pattern.';
-  function toggleFill(){const {r0,c0}=range();fillPick=fillPick?null:{start:{r:r0,c:c0}};paint();announce(fillPick?fillStep():'Fill down cancelled.');}
+  function toggleFill(){const {r0,c0}=range();rangePick=null;fillPick=fillPick?null:{start:{r:r0,c:c0}};paint();announce(fillPick?fillStep():'Fill down cancelled.');}
   function pick(p:{r:number;c:number}){
     const from=fillPick?.pattern;if(!fillPick)return;
     if(!from){anchor={...fillPick.start};cur=p;fillPick.pattern=range();paint();return announce(fillStep());}
     if(p.r<=from.r1)return announce('Choose a row below the pattern.');
     fillPick=null;anchor={r:from.r0,c:from.c0};cur={r:p.r,c:from.c1};paint();fillDown(from.r1-from.r0+1,range());
+  }
+  /** Range selection without dragging or Shift: Select range, then the far corner cell (a click, a tap or Enter). */
+  const RANGE_STEP='Choose the last cell of the range.';
+  function toggleRange(){fillPick=null;rangePick=rangePick?null:{...anchor};paint();announce(rangePick?RANGE_STEP:'Range selection cancelled.');}
+  function pickRange(p:{r:number;c:number}){
+    if(!rangePick)return;
+    anchor={...rangePick};cur=p;rangePick=null;paint();
+    const {r0,r1,c0,c1}=range();announce(`${plural((r1-r0+1)*(c1-c0+1),'cell')} selected.`);
+  }
+  async function copyRange(){
+    try{await navigator.clipboard.writeText(copyText());notify('Copied.');}
+    catch{notify('Copying is blocked here; press Ctrl C to copy the selected cells.','info');}
   }
   /** Ctrl V: cells from the cursor; one value pasted over a range fills the whole range. */
   function pasteText(text:string){
@@ -320,6 +343,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   function edit(seed?:string){
     const f=editable(cur.c),row=rows[cur.r];if(!row)return;
     if(!f)return announce(!canEdit?'Read only: you can look and copy, not change.':cols[cur.c]?.related?'Related columns are changed in their own record type.':'This column is changed with Change… (it is not a single value).');
+    fillPick=null;rangePick=null;
     const label=`${f.label} for ${titleOf(row)}`,v=value(row,f);let read:()=>unknown,wrap:HTMLElement,focus:HTMLElement,onChange=false;
     if(f.kind==='select'){const s=select(label,f.choices||[],isBlank(v)?'':String(v),!!f.required,'None');wrap=s.wrap;focus=s.input;read=()=>s.input.value||null;onChange=true;}
     else if(f.kind==='multi'){const p=multiPick(label,[...(f.choices||[])],(v as string[])||[],undefined,'None',!!f.creatable);wrap=el('div',{class:'field'},el('span',{class:'sr-only'},label),p.wrap);focus=p.wrap.querySelector('button')!;read=p.values;}
@@ -357,19 +381,31 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   }
   function events(t:HTMLTableElement){
     const at=(e:Event)=>{const td=(e.target as HTMLElement).closest<HTMLTableCellElement>('td[role=gridcell]');return td?{r:+td.dataset.r!,c:+td.dataset.c!}:null;};
-    let drag:''|'range'|'fill'='',from:ReturnType<typeof range>|null=null,picking=false;
-    t.addEventListener('pointerdown',e=>{if(e.button!==0)return;
-      picking=!!fillPick;if(picking){const p=at(e);if(!p)return;editing?.(true);if(!editing)pick(p);return;}
-      if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();e.preventDefault();return;}
-      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';});
-    t.addEventListener('pointerover',e=>{const p=at(e);if(!drag||!p)return;
-      if(drag==='range')move(p.r,p.c,true);else if(from){anchor={r:from.r0,c:from.c0};cur={r:Math.max(p.r,from.r1),c:from.c1};paint(false);}});
-    const stop=()=>{if(drag==='fill'&&from){const to=range();if(to.r1>from.r1)fillDown(from.r1-from.r0+1,to);}drag='';from=null;};
+    let drag:''|'range'|'fill'='',from:ReturnType<typeof range>|null=null,down:{x:number;y:number}|null=null,picking=false,touch=false;
+    const stop=(commit:boolean)=>{window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cancel);
+      if(commit&&drag==='fill'&&from){const to=range();if(to.r1>from.r1)fillDown(from.r1-from.r0+1,to);}drag='';from=null;down=null;};
+    const up=()=>stop(true),cancel=()=>stop(false);
     // Bound for one drag at a time: a redrawn grid leaves no listener behind on the window.
-    t.addEventListener('pointerdown',e=>{if(e.button===0)window.addEventListener('pointerup',stop,{once:true});},{capture:true});
+    const bindDrag=()=>{window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cancel);};
+    t.addEventListener('pointerdown',e=>{if(e.button!==0)return;
+      touch=e.pointerType==='touch';picking=!!(fillPick||rangePick);
+      // Touch pointers stay free to pan/scroll the grid; single-pointer taps act on click (never on a scroll).
+      if(picking||touch)return;
+      if((e.target as HTMLElement).classList.contains('fill-handle')){drag='fill';from=range();down={x:e.clientX,y:e.clientY};e.preventDefault();bindDrag();return;}
+      const p=at(e);if(!p)return;editing?.(true);if(editing)return;move(p.r,p.c,e.shiftKey);drag='range';down={x:e.clientX,y:e.clientY};bindDrag();});
+    t.addEventListener('pointercancel',()=>{touch=false;});
+    t.addEventListener('click',e=>{const wasTouch=touch;touch=false;const p=at(e);if(!p)return;
+      if(rangePick){editing?.(true);if(!editing)pickRange(p);return;}
+      if(fillPick){editing?.(true);if(!editing)pick(p);return;}
+      if(wasTouch){editing?.(true);if(!editing)move(p.r,p.c,e.shiftKey);}});
+    t.addEventListener('pointerover',e=>{const p=at(e);if(!drag||!p)return;
+      // A layout shift after pointerdown (for example, the cell bar wrapping) can slide another row under a stationary
+      // pointer: only extend a drag when the pointer actually moved (synthetic test events have isTrusted=false).
+      if(e.isTrusted&&down&&e.clientX===down.x&&e.clientY===down.y)return;
+      if(drag==='range')move(p.r,p.c,true);else if(from){anchor={r:from.r0,c:from.c0};cur={r:Math.max(p.r,from.r1),c:from.c1};paint(false);}});
     t.addEventListener('dblclick',e=>{if(at(e)&&!picking)edit();});
     // Focus put on a cell (Tab back into the grid, a click, a test) makes it the cursor.
-    t.addEventListener('focusin',e=>{const p=at(e);if(p&&!editing&&(p.r!==cur.r||p.c!==cur.c)){cur=p;anchor={...p};paint(false);}});
+    t.addEventListener('focusin',e=>{const p=at(e);if(p&&!editing&&!rangePick&&!fillPick&&(p.r!==cur.r||p.c!==cur.c)){cur=p;anchor={...p};paint(false);}});
     t.addEventListener('keydown',e=>{
       if(e.isComposing||e.keyCode===229||!(e.target as HTMLElement).matches('td[role=gridcell]'))return;
       const k=e.key,ctrl=e.ctrlKey||e.metaKey,last=cells.length-1,end=cols.length-1;
@@ -378,8 +414,10 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       else if(k==='ArrowRight')go(cur.r,ctrl?end:cur.c+1);else if(k==='ArrowLeft')go(cur.r,ctrl?0:cur.c-1);
       else if(k==='Home')go(ctrl?0:cur.r,0);else if(k==='End')go(ctrl?last:cur.r,end);
       else if(k==='PageDown')go(cur.r+10,cur.c);else if(k==='PageUp')go(cur.r-10,cur.c);
+      else if(rangePick&&k==='Enter'){e.preventDefault();pickRange(cur);}
       else if(fillPick&&k==='Enter'){e.preventDefault();pick(cur);}
       else if(k==='Enter'||k==='F2'){e.preventDefault();edit();}
+      else if(k==='Escape'&&rangePick){e.preventDefault();e.stopPropagation();toggleRange();}
       else if(k==='Escape'&&fillPick){e.preventDefault();e.stopPropagation();toggleFill();}
       else if(k==='Escape'&&(anchor.r!==cur.r||anchor.c!==cur.c)){e.preventDefault();e.stopPropagation();anchor={...cur};paint();}
       else if(ctrl&&k.toLowerCase()==='d'){e.preventDefault();const r=range();if(canEdit&&r.r1>r.r0)fillDown(1,r);}
@@ -461,7 +499,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
   async function load(){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
-    try{await ctx.ready();const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    // A remembered named view's day first (a reload): the list then draws once, for it.
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read)return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read)return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
     catch(e){if(n!==read||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));}
   }
   function draw(){
@@ -481,7 +520,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key)},
-      asOf:day=>{asOf=day;void load();},afterChange:load,
+      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
@@ -521,16 +560,20 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
    *  one audit entry; a person is named as the server's name matcher reads people. */
   function adding(key:string):AddRows|undefined{
     const a=addFields(key);if(!a)return undefined;
-    return {fields:a.fields,named:a.named,
+    const leaveFile=key==='availability'&&roleOk(PERMISSIONS['availability.import'])?{types:(catalogues().leave_types||[])
+      .filter(t=>t.active!==false).map(t=>({id:t.id,name:String(t.name),short_code:String(t.short_code||'')}))}:undefined;
+    return {fields:a.fields,named:a.named,leaveFile,
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
-      create:async records=>{
+      create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
         const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`));return at.get(d)!;};
-        const items=await Promise.all(records.map(async r=>{const v={...r};for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
+        const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
-        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,reason:'Added in the Bulk editor'} as unknown as BulkBody;
+        const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,
+          ...(retractions?{leave_import_retractions:retractions}:{}),reason:retractions?'Leave spreadsheet import':'Added in the Bulk editor'} as unknown as BulkBody;
         // The paste dialog closes first; its review opens next.
         window.setTimeout(()=>void runBulk({collection:key,noun:nounOf(key),body,review:true,title:`Review ${plural(items.length,'new row')}`,
+          ...(retractions?{reviewNote:LEAVE_IMPORT_NOTE}:{}),
           message:'Rows added: {n}',onDone:()=>load()}));}};
   }
   void load();

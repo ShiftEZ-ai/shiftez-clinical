@@ -6,6 +6,7 @@ CPU-time limits exclude other processes' contention and only catch big regressio
 """
 import copy
 import gc
+import hashlib
 import json
 import time
 import uuid
@@ -23,8 +24,8 @@ def stable_department_harness(tmp_path, monkeypatch):
     """Seed fresh IDs in a fixed order: the solver's canonical model order includes database-generated IDs."""
     from apps.api.db import make_engine, transaction
     from packages.contracts.schemas import ROLE_NAMES
-    from scripts.manage import migrate, demo_data
-    from tests.conftest import Harness, TEST_PASSWORD
+    from scripts.manage import migrate
+    from tests.conftest import Harness, TEST_PASSWORD, seed_demo
 
     identifiers = count(1)
     monkeypatch.setattr(uuid, 'uuid4', lambda: uuid.UUID(int=next(identifiers), version=4))
@@ -32,7 +33,7 @@ def stable_department_harness(tmp_path, monkeypatch):
     migrate(url)
     engine = make_engine(url)
     with transaction(engine, write=True) as db:
-        seed = demo_data(db, {role: TEST_PASSWORD for role in ROLE_NAMES})
+        seed = seed_demo(db, {role: TEST_PASSWORD for role in ROLE_NAMES})
     engine.dispose()
     harness = Harness(url, seed)
     yield harness
@@ -346,6 +347,62 @@ def test_weighted_objective_is_bounded_for_150_people_and_532_sessions(weighted_
     assert result['model_size']['constraints'] < 300_000, evidence
 
 
+def test_department_checkpoint_packing_preserves_the_encoded_preparation(stable_department_harness, request):
+    from ortools.sat.python import cp_model
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain import cp_sat, solver_resume
+    from packages.domain.solver_control import SolverControl
+
+    # Frozen reference for the paired benchmark.
+    def old_pack(value):
+        if type(value) in (str, int, float, bool, type(None)):
+            return value
+        if isinstance(value, cp_model.IntVar):
+            return {'variable': value.index}
+        if isinstance(value, cp_model.LinearExpr):
+            flat = cp_model.FlatIntExpr(value)
+            return {'expression': [[variable.index for variable in flat.vars], list(flat.coeffs), flat.offset]}
+        if isinstance(value, dict):
+            items = [(key, item) for key, item in value.items()
+                     if not isinstance(key, str) or not key.startswith('_') or key in solver_resume.SEMANTIC_PREPARATION_KEYS]
+            if all(isinstance(key, str) for key, _ in items):
+                return {'mapping': {key: old_pack(item) for key, item in items}}
+            return {'mapping': [[old_pack(key), old_pack(item)] for key, item in items]}
+        if isinstance(value, (tuple, set)):
+            return {'tuple' if isinstance(value, tuple) else 'set': [old_pack(item) for item in value]}
+        if isinstance(value, list):
+            return [old_pack(item) for item in value]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        raise TypeError(f'Unsupported prepared-model data: {type(value).__name__}')
+
+    data, _ = department(stable_department_harness, 7, people=150, days=28, rules='full', leave_rate=.05, clinics=9)
+    options = GenerationOptions.model_validate(data.get('generation_options', {}))
+    prepared = cp_sat._prepare(data, 60, 1, SolverControl(), options, False, False)
+    assert 'model' in prepared, prepared.get('status')
+    model = prepared['model']
+    key = solver_resume.resume_key(data, options, False, False)
+    payload = {name: value for name, value in prepared.items() if name != 'model'}
+    state = {'key': key, 'model': str(model.proto), 'hint': [], 'has_solution': False}
+    before, after = ('before', old_pack), ('after', solver_resume.pack)
+    runs = []
+    for pair in ((before, after), (after, before), (before, after)):
+        for name, pack in pair:
+            gc.collect()
+            started, cpu_started = time.perf_counter(), time.process_time()
+            packed = pack(payload)
+            wall, cpu = time.perf_counter() - started, time.process_time() - cpu_started
+            encoded = solver_resume.compress_state({**state, 'prepared': packed})
+            runs.append({'implementation': name, 'wall_seconds': wall, 'cpu_seconds': cpu,
+                         'checkpoint_sha256': hashlib.sha256(encoded['data'].encode('ascii')).hexdigest()})
+            del packed, encoded
+    request.node.user_properties.append(('generation_checkpoint_packing', json.dumps({
+        'people': len(data['people']), 'sessions': len(data['shifts']), 'seed': 7, 'resume_key': key,
+        'variables': len(model.proto.variables), 'constraints': len(model.proto.constraints), 'runs': runs,
+    })))
+    assert len({run['checkpoint_sha256'] for run in runs}) == 1
+
+
 @pytest.mark.cpu_budget
 def test_weighted_department_150_people_532_sessions_cpu_budget(weighted_department_measurement):
     _, evidence = weighted_department_measurement
@@ -394,8 +451,8 @@ def test_fractional_hours_amount_dial_compiles_at_department_scale(h):
     data, _ = department(h, 7, people=150, days=28, rules='none', leave_rate=0, clinics=9)
     data['rotations'] = []
     for shift in data['shifts']:
-        shift['start'] = shift['start'][:10] + 'T08:00:00+03:00'
-        shift['end'] = shift['start'][:10] + 'T16:30:00+03:00'
+        shift['start'] = shift['start'][:10] + 'T08:00:00+02:00'
+        shift['end'] = shift['start'][:10] + 'T16:30:00+02:00'
         shift['type_snapshot']['definition'] = TypeDefinition.model_validate(
             {'requirements': [{'minimum': 1, 'maximum': 1}]}).model_dump(mode='json')
     person = next(iter(data['people']))

@@ -12,13 +12,21 @@ from tests.conftest import TEST_PASSWORD
 PATH = '/api/planner/fill-options'
 
 
-def enqueue(h, workspace, shift_id, request_id=None):
-    payload = {'workspace_id': workspace['id'], 'shift_id': shift_id, 'expected_revision': workspace['revision']}
+def enqueue(h, workspace, shift_id, request_id=None, **extra):
+    payload = {'workspace_id': workspace['id'], 'shift_id': shift_id, 'expected_revision': workspace['revision'], **extra}
     if request_id:
         payload['request_id'] = request_id
     response = h.client('coordinator').post(PATH + '?async_options=true', json=payload)
     assert response.status_code == 202, response.text
     return response.json()
+
+
+def completed_options(h, workspace, shift_id, **extra):
+    job_id = enqueue(h, workspace, shift_id, **extra)['job']['id']
+    assert process_one(h.app.state.engine, kinds={'fill_options'})
+    detail = h.get('coordinator', f'/api/jobs/{job_id}')['job']
+    assert detail['status'] == 'succeeded'
+    return detail['result']
 
 
 def test_async_fill_options_finishes_with_exact_envelope_and_status_fallback(h):
@@ -115,7 +123,7 @@ def test_async_fill_options_fails_closed_when_revision_changes(h):
     workspace = h.shift(h.workspace('Async fill options stale'), people=[])['workspace']
     shift = h.detail(workspace)['shifts'][0]
     queued = enqueue(h, workspace, shift['id'])
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=[])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
     assert process_one(h.app.state.engine)
     detail = h.get('coordinator', '/api/jobs/' + queued['job']['id'])['job']
     assert detail['status'] == 'failed' and detail['error_code'] == 'STALE_INPUTS'

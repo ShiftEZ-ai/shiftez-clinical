@@ -30,16 +30,16 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.DateSetEntryDeleteInput, s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
            s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
            s.MonitorTokenInput, s.MonitorIntegrationStatus, s.MonitorTokenResult, s.MonitorEvent, s.MonitorIncident,
-           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles,
+           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
-           s.EventReceiptList, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
+           s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
             s.BulkApply, s.BulkApplyResult, s.BulkItem, s.BulkChange, s.BulkSelection, s.BulkResolved, s.BulkCollections,
             s.BulkPreview, s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList]
 CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableViewDefinition, s.TableViewInput,
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
-CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce]
+CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
 CLASSES += [s.CatalogueCounts]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
 CLASSES += [s.ConditionResolveBatchInput, s.ConditionResolveBatchResult, s.TimeResolveBatchInput, s.TimeResolveBatchResult]
@@ -49,7 +49,7 @@ CLASSES += [s.AccountOnboardingRow, s.AccountOnboarding, s.AccountOnboardingAppl
 CLASSES += [s.ObservedRuleEffect, s.CatalogueWorkspaceImpact]
 CLASSES += [s.NotificationList, s.NotificationReadResult, s.NotificationUnack, s.AuditPage]
 CLASSES += [s.PublishedOperationalSummary, s.PublishedOperationalAttention, s.FairnessMetricTotal]
-CLASSES += [s.HomeRotaList, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentEffectInput]
+CLASSES += [s.HomeRotaList, s.HomeExpiringCredentials, s.DraftMove, s.ShiftAction, s.AvailabilityUndoCreate, s.RuleRelaxInput, s.RuleAdjustmentInput, s.AdjustmentEffectInput]
 CLASSES += [s.PolicyVersionApproval, s.ExceptionApproval]
 CLASSES += [s.SeriesOverlapAcknowledgement, s.CatalogueBulk, s.SeriesPreviewInput, s.SeriesOverlapPreview,
             s.SeriesOverlapBatchPreview, s.SeriesOccurrenceCancel, s.SessionOverlapFlags, s.CatalogueConflictDetails]
@@ -75,6 +75,7 @@ CLASSES += [s.PublicationAudiencePreview, s.PublicationChangeReach]
 CLASSES += [s.ContinuationPreviewInput, s.ContinuationPreview]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
+CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -219,6 +220,7 @@ def render():
     content += "export const MAX_WISH_POINTS = " + str(s.MAX_WISH_POINTS) + ";\n"
     content += "export const MAX_SCORE_INPUT = " + str(s.MAX_SCORE_INPUT) + ";\n"
     content += "export const SCORE_CHECK_LIMITS = " + json.dumps(s.SCORE_CHECK_LIMITS) + " as const;\n"
+    content += "export const TIME_RESOLVE_BATCH_MAX = " + str(s.TIME_RESOLVE_BATCH_MAX) + ";\n"
     content += "export const WEB_KEPT_READS = " + json.dumps(s.WEB_KEPT_READS) + " as const;\n"
     content += "export const AI_PROVIDER_KINDS = " + json.dumps(s.AI_PROVIDER_KINDS) + " as const;\n"
     content += "export const AI_REASONING_VALUES = " + json.dumps(s.AI_REASONING_VALUES) + " as const;\n"
@@ -256,6 +258,9 @@ def render():
     content += "export const TAG_LIMITS = " + json.dumps(s.TAG_LIMITS) + " as const;\n"
     content += "export const MAX_APPROVALS_REQUIRED = " + json.dumps(s.MAX_APPROVALS_REQUIRED) + ";\n"
     content += "export const BULK_LIMITS = " + json.dumps(s.BULK_LIMITS) + " as const;\n"
+    # Every change reason's bounds (`Reason`), so a reason field counts from the contract.
+    reason = typing.get_args(s.Reason)[1]
+    content += "export const REASON_LIMITS = " + json.dumps({'min': reason.min_length, 'max': reason.max_length}) + " as const;\n"
     content += "export const BULK_DEFAULTS = " + json.dumps(s.BulkSettings().model_dump()) + " as const;\n"
     content += "export const AUTO_SCHEDULE_LIMITS = " + json.dumps(s.AUTO_SCHEDULE_LIMITS) + " as const;\n"
     content += "export const GENERATION_CONTROL_DEFAULTS = " + json.dumps(s.GENERATION_CONTROL_DEFAULTS) + " as const;\n"

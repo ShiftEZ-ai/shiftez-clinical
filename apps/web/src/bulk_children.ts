@@ -1,12 +1,13 @@
 import {el,icon,menu,opens,menuItem,button,empty,note,plural,departmentToday,departmentDateTime} from './dom.js';
 import {sessionChanged,onSessionReset} from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOf,openAsOf,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,selectionKey,tableFilters,tableFiltered,tableSearch,tableSearchOptions,tableAsOfReady,openAsOf,tableServerConditions,type Column} from './table_view.js';
 import type {SearchOptions} from './search.js';
 import {registry,canRead,knownName,nounOf,resolveSelection,bulkRows,bulkContext,keepSelection,LAST_DAY,type SelectionValue} from './bulk.js';
 import {showDay,shiftDay} from './date_picker.js';
 import {isTyped,kindOf} from './conditions.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {writeAddress} from './routes.js';
 import {recordText,isStructured} from './record_text.js';
 
 /* "Show their…": from a parent selection, the child records of every selected
@@ -79,7 +80,7 @@ export async function relatedPage(target:HTMLElement,child:string){
   chip.addEventListener('click',()=>menu(chip,'Parents',()=>[
     {label:`Back to ${p.label} (keeps the selection)`,icon:'chevronLeft',run:back},'separator',
     ...p.ids.slice(0,50).map(id=>({label:`Remove ${bulkContext().labelOf(p.collection,id)}`,icon:'close' as const,run:()=>{p.ids=p.ids.filter(x=>x!==id);
-      history.replaceState(null,'',address(p,child));chip.querySelector('.dt-tool-label')!.textContent=`For ${plural(p.ids.length,'selected '+p.noun[0],'selected '+p.noun[1])}`;
+      writeAddress(address(p,child));chip.querySelector('.dt-tool-label')!.textContent=`For ${plural(p.ids.length,'selected '+p.noun[0],'selected '+p.noun[1])}`;
       // Fewer parents: the list is drawn afresh for them, keeping only the selected rows still in it.
       carry=table?.selected()||[];table=null;void load();},
       // The last parent stays: a child list needs at least one.
@@ -144,7 +145,7 @@ export async function relatedPage(target:HTMLElement,child:string){
       collection:child,parent:()=>parentSelection(p!),controls:[chip],serverPaged:true,serverTotal:()=>total,serverFilters:['status'],
       // A record is named by its first two properties ("Staff 01(test) · Continuity clinic").
       rowLabel:r=>columns.slice(0,2).map(c=>c.text?.(r)).filter(Boolean).join(' · ')||String(r.id),
-      asOf:spec!.dated?d=>{day=d===departmentToday()?'':d;want=PAGE;void load();}:undefined,
+      asOf:spec!.dated?d=>{day=d===departmentToday()?'':d;want=PAGE;void load();return true;}:undefined,
       onSearch:(text,options)=>{q=text;so=options;want=PAGE;return load();},
       onFilter:f=>{const next=f.status||[],c=tableServerConditions('related-'+child),t=c?JSON.stringify(c):'';
         if(next.join()!==states.join()||t!==tree){states=[...next];tree=t;want=PAGE;void load();}},
@@ -156,7 +157,8 @@ export async function relatedPage(target:HTMLElement,child:string){
   // by the server from the first page.
   states=tableFiltered('related-'+child)?tableFilters('related-'+child).status||[]:firstStates;
   // A list visited before keeps its As of day and search in the shared View: the rows read here start from the same ones.
-  day=spec.dated?tableAsOf('related-'+child):'';q=tableSearch('related-'+child).trim();so=tableSearchOptions('related-'+child);
+  // A remembered named view's day first (a reload): the list then reads and draws once, for it.
+  day=spec.dated?await tableAsOfReady('related-'+child):'';q=tableSearch('related-'+child).trim();so=tableSearchOptions('related-'+child);
   onScreen={child,target,load};
   await load();
 }

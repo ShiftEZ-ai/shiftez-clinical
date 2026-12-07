@@ -18,7 +18,7 @@ from .recurrence import inactive
 from .conditions import active_rules, counting_key, counting_views
 from .fairness import goal_reports, quota_goal_reports, report_weights, share_value, unit_for_amount
 from .patterns import SHAPE_KINDS, wish_outcomes
-from .quotas import quota_identity
+from .quotas import quota_identity, quota_row_deficit
 from .score_normalization import SCORE_SCALE, rule_normalization, rule_loss, coverage_satisfaction, reduced_component_weights, goal_cost
 from .time import aware, duration_hours
 from .validation import finding_observations, index_person_rows, named_people, policy_applies, session_scope
@@ -28,7 +28,7 @@ VERSION = 'score-v12'
 CAP = 59
 COMPONENTS = ('coverage', 'rules', 'fairness', 'preferences', 'stability')
 SESSION_KINDS = {'minimum_cover', 'maximum_participants'}
-NOT_BREACHES = {'RULE_EXCEPTION', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR'}  # goals score under fairness
+NOT_BREACHES = {'RULE_EXCEPTION', 'CAPACITY_OVERFLOW', 'BALANCE_GOAL', 'BALANCE_PAIR', 'OPEN_TRAINEE_PLACE'}
 
 
 def progress_score(scored):
@@ -357,7 +357,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
         if not policy or row['status'] == 'unresolved' or (row['policy_id'], row.get('line_id')) in unscored_caps:
             continue
         if row['comparison'] == 'target' or row['severity'] == 'advisory':
-            cost = 0.0 if row['status'] in {'met', 'excepted'} else min(1.0, abs(row.get('difference', row['actual'] - row['amount'])) / max(abs(row['amount']), 1))
+            cost = min(1.0, quota_row_deficit(row) / max(abs(row['amount']), 1))
             quota_weight += settings['strengths'][row.get('strength', policy['definition'].get('strength', 'medium'))]
             amount = format(row['amount'], '.2f' if row['comparison'] == 'target' else 'g')
             items[quota_identity(row), row['person_id']] = [
@@ -437,6 +437,13 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
     own = defaultdict(list)  # person -> [weight, cost, text, rule, provenance]
     medium = settings['strengths']['medium']
     from .allocation_score import allocation_score_items, SCALE as ALLOCATION_SCALE
+    from .fill_priority import (allocation_order_rules, trainee_place_ordinal, trainee_place_pairs,
+                                trainee_place_rows, weighted_trainee_place_rows)
+    order_rules = allocation_order_rules(rules)
+    has_trainee_places = assigned and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
+    if has_trainee_places and '_supervision_commitments' not in data:
+        from .validation import supervision_commitments
+        data['_supervision_commitments'] = supervision_commitments(data)
     for item in allocation_score_items(data, strengths=settings['strengths']):
         if not item['active']:
             continue
@@ -479,6 +486,25 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12):
                     + (worst_weight * (1 - sat[low]) if pid == low else 0)) / (mean_weight + worst_weight)
             spent = sum(w * c for w, c, _, _, _ in own[pid])
             instances += [('preferences', loss * w * c / spent, text, pid, None, rid, source) for w, c, text, rid, source in own[pid] if loss and w * c]
+
+    if has_trainee_places:
+        place_rows = trainee_place_rows(data, shifts, trainee_place_pairs(data, shifts), order_rules)
+        place_items = [(policy, available, filled, strength(policy, settings))
+                       for policy, available, filled in weighted_trainee_place_rows(
+                           data, shifts, order_rules, place_rows, (options or {}).get('allocation_order', 'weighted'))
+                       if available]
+        if place_items:
+            personal_weight = medium if 'preferences' in components else 0
+            total = personal_weight + sum(weight for _, _, _, weight in place_items)
+            previous = components.get('preferences', 1)
+            place_instances = [('preferences', weight * max(0, available - filled) / (available * total),
+                f"{policy['name']} · {filled} of {available} trainee places filled at place {trainee_place_ordinal(policy['definition']['rule'])}",
+                None, None, policy['id'], policy_provenance(policy))
+                for policy, available, filled, weight in place_items]
+            instances = [(component, loss * personal_weight / total if component == 'preferences' else loss,
+                          *rest) for component, loss, *rest in instances] + place_instances
+            components['preferences'] = 1 - (personal_weight * (1 - previous) / total
+                                             + sum(item[1] for item in place_instances))
 
     # Stability: existing assignments removed, moved or swapped away, or with a changed lead/overtime flag, against
     # the baseline (only when there is one). Filling an open place is not a change.

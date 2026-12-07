@@ -14,7 +14,7 @@ def template(h, days=(6, 0, 2), acknowledge_overlaps=False, **changes):
     value = {'name':'Reviewed series '+uuid.uuid4().hex[:6],
         'starts_on':'2026-10-01','ends_on':'2026-11-01',
         'assignment_type_id':h.seed['type'],'location_id':h.seed['locations'][0],
-        'definition':{'anchor':'2026-10-04','days':[{'weekday':d,'start_time':'08:00','end_time':'12:00'} for d in days],
+        'definition':{'timezone': 'Etc/GMT-2', 'anchor':'2026-10-04','days':[{'weekday':d,'start_time':'08:00','end_time':'12:00'} for d in days],
                       'service_ids':[h.seed['services'][0]]}, **changes}
     if acknowledge_overlaps:
         preview = h.client('admin').post('/api/series/preview', json={'value': value})
@@ -108,7 +108,7 @@ def test_following_slice_preserves_earlier_content_and_stable_session_ids(h):
     result=reconcile(h,w,series);after=h.detail(w)['shifts']
     assert result['updated_count']==2 and result['preserved_count']==1
     assert {r['id'] for r in after}=={r['id'] for r in before}
-    assert after[0]==before[0] and after[1]['start'].startswith('2026-10-05T06:00')
+    assert after[0]==before[0] and after[1]['start'].startswith('2026-10-05T07:00')
     assert [r['series_revision'] for r in after]==[1,2,2]
     assert result['workspace']['status']=='draft' and not result['validation']['valid']
 
@@ -152,12 +152,12 @@ def test_manually_modified_or_locked_occurrences_never_silently_overwritten(h,ac
 
 def test_explicit_preservation_moves_complete_participation_with_duty(h):
     series=template(h,days=(0,));w=materialise(h,series);row=h.detail(w)['shifts'][0]
-    w=edit(h,w,row,participants=[{'person_id':h.seed['people'][0],'start':'2026-10-05T08:00:00+03:00',
-        'end':'2026-10-05T12:00:00+03:00','overtime':True}])
+    w=edit(h,w,row,participants=[{'person_id':h.seed['people'][0],'start':'2026-10-05T08:00:00+02:00',
+        'end':'2026-10-05T12:00:00+02:00','overtime':True}])
     series=amend_template(h,series)
     reconcile(h,w,series,replace_modified=True)
     p=h.detail(w)['shifts'][0]['participants'][0]
-    assert p['start'].startswith('2026-10-05T06:00') and p['end'].startswith('2026-10-05T10:00') and p['overtime']
+    assert p['start'].startswith('2026-10-05T07:00') and p['end'].startswith('2026-10-05T11:00') and p['overtime']
 
 
 def test_shortening_refuses_to_truncate_participants_and_clear_is_explicit(h):

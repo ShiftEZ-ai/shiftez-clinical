@@ -100,6 +100,96 @@ def test_blank_strength_comes_from_the_broader_line_that_covers_the_person(unrel
     assert [(c['definition']['rule']['maximum'], c['definition']['severity']) for c in applicable] == [(6, 'mandatory')]
 
 
+def test_catalogue_display_strengths_keep_people_and_quota_window_distinctions(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services import people
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    dates = {'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}
+    broad = line(numbers={'max': n(5, 'low')}, **dates)
+    group = line(who={'conditions': [{'field': 'category_ids', 'values': [C]}]}, numbers={'max': n(4, 'high')}, **dates)
+    own = line(who=person(A, B), numbers={'max': n(3, None)}, **dates)
+    row = rule('duties_per_month', broad, group, own)
+    data = world([row])
+    earlier, other = data['memberships']
+    ended = {**earlier, 'ends_on': '2026-10-15'}
+    moved = {**earlier, 'category_id': VIP, 'starts_on': '2026-10-15'}
+    data['memberships'] = [moved, other]
+    reads = []
+
+    def period_records(_db, department_id, first, last):
+        reads.append((department_id, first.isoformat(), last.isoformat()))
+        return {'memberships': [ended, moved, other]}
+
+    monkeypatch.setattr(people, 'period_records', period_records)
+    start, end = (local_midnight(date(2026, 10, day), 'UTC') for day in (20, 21))
+    copies = {row['id']: expand(row, outrank=False)}
+    projected = _strength_projection(None, SimpleNamespace(department_id='d'), data, copies, start, end)
+    assert projected[row['id']][own['id']] == {'max': ['low', 'high']}
+    assert reads == [('d', dates['starts_on'], dates['ends_on'])]
+    assert data['memberships'] == [moved, other]
+
+
+@pytest.mark.parametrize('case', ['absent_person', 'empty_group', 'spent_budget'])
+def test_catalogue_keeps_candidate_strengths_when_it_has_no_witness(monkeypatch, case):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain import quotas
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    who = (person(PROG) if case == 'absent_person' else person(A) if case == 'spent_budget' else
+           {'conditions': [{'field': 'tags', 'values': ['empty group']}]})
+    donor = line(numbers={'session_priority': n(20, 'mandatory')}, ends_on='2026-10-10')
+    own = line(who=who, numbers={'session_priority': n(10, None)})
+    row = rule('allocation_order', donor, own)
+    row['definition']['rule']['catalogue_version'] = 2
+    if case == 'spent_budget':
+        monkeypatch.setattr(quotas, 'MAX_SUBJECT_CONTEXTS', 0)
+    a, b = (local_midnight(date(2026, 10, day), 'UTC') for day in (5, 6))
+    shown = _strength_projection(None, SimpleNamespace(department_id='d'), world([row]),
+                                 {row['id']: expand(row, outrank=False)}, a, b)
+    assert shown[row['id']][own['id']] == {'session_priority': ['medium', 'mandatory']}
+
+
+def test_catalogue_uses_start_day_facts_for_a_line_outside_the_read_day(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from apps.api.services import policies
+    from apps.api.services.rule_catalogue import _strength_projection
+    from packages.domain.rule_lines import expand
+    from packages.domain.time import local_midnight
+
+    broad = line(numbers={'max': n(5, 'low')})
+    rank = line(who={'conditions': [{'field': 'category_ids', 'values': [VIP]}]}, numbers={'max': n(4, 'high')})
+    own = line(who=person(A), numbers={'max': n(3, None)}, starts_on='2026-10-20')
+    row = rule('duties_per_week', broad, rank, own)
+    data = world([row])
+    earlier, other = data['memberships']
+    ended = {**earlier, 'ends_on': own['starts_on']}
+    moved = {**earlier, 'category_id': VIP, 'starts_on': own['starts_on']}
+    data['memberships'] = [ended, other]
+    reads = []
+
+    def people_data(_db, actor, first, *, last):
+        reads.append((actor.department_id, first.isoformat(), last.isoformat()))
+        return {**data, 'memberships': [*data['memberships'], moved]}, None, None
+
+    monkeypatch.setattr(policies, 'people_data', people_data)
+    a, b = (local_midnight(date(2026, 10, day), 'UTC') for day in (5, 6))
+    shown = _strength_projection(None, SimpleNamespace(department_id='d'), data,
+                                 {row['id']: expand(row, outrank=False)}, a, b)
+    assert shown[row['id']][own['id']] == {'max': ['high']}
+    assert reads == [('d', '2026-10-05', '2026-10-21')]
+
+
 def test_quota_explicit_block_does_not_apply_before_its_line_starts():
     row = rule('duties_per_month', line(numbers={'max': n(1)}, starts_on='2026-11-01', ends_on='2026-12-01',
                                       settings={'block_quota': {'starts_on': '2026-10-01', 'ends_on': '2027-01-01'}}))
@@ -122,7 +212,7 @@ def test_inherited_quota_strength_keeps_one_budget_across_dated_changes(h, chang
     pid = h.seed['people'][0]
     w = h.workspace('Dated quota strength', '2026-10-01', '2026-11-01')
     for day in (5, 10, 20):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[pid])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[pid])['workspace']
     data = h.snapshot(w)
     data['people'] = {pid: data['people'][pid]}
     data['memberships'] = [m for m in data['memberships'] if m['person_id'] == pid]
@@ -146,7 +236,7 @@ def test_inherited_quota_strength_keeps_one_budget_across_dated_changes(h, chang
     own = line(who=person(pid), numbers={'min': n(2, None), 'max': n(2, None)}, **dates)
     row = rule('duties_per_month', *broader, own, department_id=data['workspace']['department_id'])
     data['policies'] = [row]
-    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+03:00', 'end': '2026-11-01T00:00:00+03:00'}
+    data['quota_context'] = {'complete': True, 'start': '2026-10-01T00:00:00+02:00', 'end': '2026-11-01T00:00:00+02:00'}
     for shift in data['shifts']:
         for participant in shift['participants']:
             participant['fixed'] = True

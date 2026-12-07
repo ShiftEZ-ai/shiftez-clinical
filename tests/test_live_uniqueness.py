@@ -1,5 +1,8 @@
 """Database and application guarantees for live records."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -162,8 +165,9 @@ def test_seeded_upgrade_preflights_retained_rows(session_limits_database, duplic
                 starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 2), status='draft',
                 created_by=owner, last_edited_by=owner, revision=1, content_revision=1, created_at=m.now()))
             if duplicate == 'calendar_feed':
-                table = m.CalendarFeed.__table__
-                values = [{'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
+                table = Table('calendar_feeds', MetaData(), autoload_with=db.connection())
+                values = [{'id': m.uid(), 'revision': 1, 'created_at': m.now(),
+                           'department_id': seed['department_id'], 'identity_id': seed['identities']['staff'],
                            'person_id': seed['people'][0], 'token_hash': uuid4().hex} for _ in range(2)]
                 index_name = 'uq_calendar_feeds_active'
             elif duplicate:
@@ -311,8 +315,41 @@ def test_live_heavy_slot_leaves_another_kind_queued(pg):
         db.execute(update(m.Job).where(m.Job.workspace_id == workspace, m.Job.kind == 'validation')
                    .values(status='cancelled'))
         db.execute(m.Job.__table__.insert().values(
-            **job_row(pg.seed, workspace, 'fill_options', status='running', started_at=m.now())))
-        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'feasibility', id=pending)))
+            **job_row(pg.seed, workspace, 'catalogue_proof', status='running', started_at=m.now())))
+        db.execute(m.Job.__table__.insert().values(**job_row(pg.seed, workspace, 'generation', id=pending)))
     assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         assert (db.get(m.Job, pending).status, db.get(m.Job, pending).attempts) == ('queued', 0)
+
+
+@pytest.mark.postgres
+def test_competing_interactive_claims_share_the_last_cpu_slot(pg):
+    settings = replace(pg.settings, worker_interactive_slots=1, worker_long_solve_slots=1, worker_cpu_cap=2)
+    engine = pg.app.state.engine.execution_options(rota_write_settings=settings)
+    workspace = pg.workspace()['id']
+    now = m.now()
+    with engine.begin() as db:
+        db.execute(update(m.Job).where(m.Job.workspace_id == workspace).values(status='cancelled'))
+        db.execute(m.Job.__table__.insert(), [
+            job_row(pg.seed, workspace, 'generation', status='running', started_at=now),
+            job_row(pg.seed, workspace, 'fill_options', status='queued', started_at=None),
+            job_row(pg.seed, workspace, 'feasibility', status='queued', started_at=None),
+        ])
+    contenders = Barrier(2)
+
+    def claim(kinds):
+        contenders.wait(timeout=30)
+        return worker.claim_pending(engine, kinds=kinds)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        fill = workers.submit(claim, worker.INTERACTIVE_KINDS)
+        check = workers.submit(claim, worker.CHECK_KINDS)
+        winner, = [value for value in (fill.result(timeout=30), check.result(timeout=30)) if value]
+    assert worker.claim_pending(engine) is None
+    usage = pg.get('auditor', '/api/operations')['metrics']['worker_slots']
+    assert (usage['department_interactive_in_use'], usage['department_long_solve_in_use']) == (1, 1)
+    with transaction(engine, write=True) as db:
+        running = set(db.scalars(select(m.Job.kind).where(m.Job.status == 'running')))
+        assert running == {'generation', winner['kind']}
+        db.get(m.Job, winner['id']).status = 'succeeded'
+    assert worker.claim_pending(engine)['kind'] == ({'feasibility', 'fill_options'} - {winner['kind']}).pop()

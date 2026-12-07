@@ -242,16 +242,21 @@ def test_publish_preparation_does_not_block_an_unrelated_write(harness, monkeypa
     w = h.lifecycle(w, 'submit')['workspace']
     w = h.lifecycle(w, 'approve', 'approver')['workspace']
     h.client('staff')
-    entered, waiting, release, checked = Event(), Event(), Event(), Event()
+    entered, waiting, checked = Event(), Event(), Event()
+    saved = None
     revalidate = planning.revalidate
     engine = h.app.state.engine
     lock_statement = 'BEGIN IMMEDIATE' if engine.dialect.name == 'sqlite' else 'SELECT pg_advisory_xact_lock('
 
     def paused(db, workspace, *args, **kwargs):
+        nonlocal saved
         writer = db.connection().info.get('rota_write')
         assert writer is not None and not writer['serializing'], 'Pause after taking the publication writer'
-        entered.set()
-        assert release.wait(30), 'Test did not release the final publication check'
+        if not entered.is_set():
+            entered.set()
+            saved = pool.submit(save_unrelated, h, unrelated, 'During publication')
+            assert waiting.wait(10), 'The unrelated write did not reach the writer lock'
+            assert not saved.done()
         result = revalidate(db, workspace, *args, **kwargs)
         checked.set()
         return result
@@ -268,16 +273,10 @@ def test_publish_preparation_does_not_block_an_unrelated_write(harness, monkeypa
     event.listen(engine, 'before_cursor_execute', attempting_lock)
     event.listen(engine, 'after_cursor_execute', acquired_lock)
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            published = pool.submit(h.lifecycle, w, 'publish')
-            try:
-                assert entered.wait(10), 'Publish did not enter its final check'
-                saved = pool.submit(save_unrelated, h, unrelated, 'During publication')
-                assert waiting.wait(10), 'The unrelated write did not reach the writer lock'
-                assert not saved.done() and not published.done()
-            finally:
-                release.set()
-            publication = published.result(timeout=30)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            publication = h.lifecycle(w, 'publish')
+            assert entered.is_set(), 'Publish did not enter its final check'
+            assert saved is not None
             assert publication['publication_id']
             assert publication['workspace']['status'] == 'published'
             assert saved.result(timeout=30)
@@ -292,27 +291,22 @@ def test_change_submit_preparation_does_not_block_an_unrelated_write(harness, mo
     pub, shifts = issued(h)
     pending = change(h, pub, shifts[0])
     h.client('staff')
-    entered, release = Event(), Event()
+    entered = Event()
     evaluate = planning.evaluate
 
     def paused(data, **options):
         if not entered.is_set():
             entered.set()
-            assert release.wait(30), 'Test did not release the change check'
+            saved = pool.submit(save_unrelated, h, unrelated, 'During change check')
+            assert saved.result(timeout=10)
         return evaluate(data, **options)
 
     monkeypatch.setattr(planning, 'evaluate', paused)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        sent = pool.submit(h.command, 'coordinator', 'publication.changes.submit', {'reason': 'Review this cover'},
-                           pub, pending['workspace']['revision'])
-        try:
-            assert entered.wait(10)
-            saved = pool.submit(save_unrelated, h, unrelated, 'During change check')
-            assert saved.result(timeout=10)
-            assert not sent.done()
-        finally:
-            release.set()
-        assert sent.result(timeout=30)['workspace']['status'] == 'submitted'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review this cover'},
+                         pub, pending['workspace']['revision'])
+        assert entered.is_set(), 'Change submit did not enter its check'
+        assert sent['workspace']['status'] == 'submitted'
 
 
 def job_columns_read(engine, statements, *, result_reads=None):
@@ -457,7 +451,7 @@ def redo_after_undone_batch(h, sessions, person):
     from tests.test_generation_apply_scale import completed_proposal
     workspace = h.workspace()
     for day in range(sessions):
-        workspace = h.shift(workspace, f'2026-10-0{4 + day}T08:00:00+03:00', f'2026-10-0{4 + day}T12:00:00+03:00',
+        workspace = h.shift(workspace, f'2026-10-0{4 + day}T08:00:00+02:00', f'2026-10-0{4 + day}T12:00:00+02:00',
                             people=[])['workspace']
     additions = [{'shift_id': shift['id'], 'participant': {'person_id': person, 'start': shift['start'], 'end': shift['end']}}
                  for shift in h.detail(workspace)['shifts']]
@@ -521,13 +515,18 @@ def test_concurrent_catalogue_reads_after_a_write_build_each_list_once(harness, 
     known = ','.join(h.get('coordinator', '/api/catalogues?known=')['_versions'].values())
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(update(m.Department).values(catalogue_revision=m.Department.catalogue_revision + 1))
-    entered, release, waiting, builds = Event(), Event(), Event(), []
+    entered, waiting, builds = Event(), Event(), []
+    path = '/api/catalogues?known=' + known
+    second = None
     real = policies.policy_versions
 
     def counted(*args, **kwargs):
+        nonlocal second
         builds.append(1)
-        entered.set()
-        assert release.wait(30), 'Test did not release the list build'
+        if not entered.is_set():
+            entered.set()
+            second = pool.submit(h.get, 'coordinator', path)
+            assert waiting.wait(10), 'The second reader waits for the build in progress'
         return real(*args, **kwargs)
 
     class Watched(threading.Event):
@@ -537,17 +536,13 @@ def test_concurrent_catalogue_reads_after_a_write_build_each_list_once(harness, 
 
     monkeypatch.setattr(policies, 'policy_versions', counted)
     monkeypatch.setattr(api, 'Event', Watched)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(h.get, 'coordinator', '/api/catalogues?known=' + known)
-        try:
-            assert entered.wait(10)
-            second = pool.submit(h.get, 'coordinator', '/api/catalogues?known=' + known)
-            assert waiting.wait(10), 'The second reader waits for the build in progress'
-        finally:
-            release.set()
-        replies = first.result(timeout=30), second.result(timeout=30)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = h.get('coordinator', path)
+        assert entered.is_set(), 'The first reader did not build the catalogue'
+        assert second is not None
+        second_reply = second.result(timeout=30)
     assert len(builds) == 1
-    assert replies[0]['_versions'] == replies[1]['_versions']
+    assert first['_versions'] == second_reply['_versions']
 
 
 def test_a_finished_rota_check_matches_the_rota_it_checked(h):

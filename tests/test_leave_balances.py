@@ -27,7 +27,7 @@ def configure(h, days, *, month=1, day=1, carry=0, overrides=(), status=200):
 
 
 def request_between(h, start, end, **kwargs):
-    return request_leave(h, start=f'{start}T00:00:00+03:00', end=f'{end}T00:00:00+03:00', **kwargs)['record']
+    return request_leave(h, start=f'{start}T00:00:00+02:00', end=f'{end}T00:00:00+02:00', **kwargs)['record']
 
 
 def balances(h, row, role='approver', **kwargs):
@@ -80,7 +80,7 @@ def test_allowance_year_override_carry_and_decision_undo(h):
 
 
 def test_department_allowance_change_preserves_closed_year_and_carry(h, monkeypatch):
-    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 20, 59, 55, tzinfo=timezone.utc))
+    before_year_start = freeze_clock(monkeypatch, datetime(2026, 10, 3, 21, 59, 55, tzinfo=timezone.utc))
     year = {'month': 10, 'day': 4, 'carry': 3}
     setup = configure(h, 4, **year)
     earlier = request_between(h, '2026-10-03', '2026-10-04')
@@ -303,13 +303,33 @@ def test_withdrawal_undo_cannot_overdraw_without_an_approver(h):
 def test_withdrawal_undo_refuses_at_leave_start(h, monkeypatch):
     start = freeze_clock(monkeypatch) + timedelta(minutes=1)
     configure(h, 4)
+    from .test_published_changes import leave_display
+    leave_display(h, 'none')
     row = request_leave(h, start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())['record']
-    approved = decide(h, row)['record']
+    approval_reason = 'Synthetic approval wording'
+    approved = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': approval_reason},
+                         row['id'], row['revision'])['record']
+    first_day, last_day = start.date() - timedelta(days=1), start.date() + timedelta(days=2)
+    path = f'/api/people/{row["person_id"]}/availability?start={first_day}&end={last_day}'
+
+    def check_narrow_read(status):
+        person_view = h.get('coordinator', path)
+        request = next(record for record in person_view['requests'] if record['id'] == row['id'])
+        assert request['status'] == status
+        assert 'decision_reason' not in request and 'withdrawn_approval' not in (request.get('details') or {})
+        assert approval_reason not in json.dumps(person_view)
+
+    check_narrow_read('approved')
     withdrawn = decide(h, approved, 'withdraw', 'staff')['record']
+    assert withdrawn['decision_reason'] == 'Request withdrawn'
+    assert 'withdrawn_approval' not in withdrawn['details']
+    check_narrow_read('withdrawn')
     reason = {'reason': 'Restore approved leave'}
 
     restored = h.command('staff', 'request.undo', reason, withdrawn['id'], withdrawn['revision'])['record']
     assert restored['status'] == 'approved'
+    assert (restored['decision_reason'], restored['decided_at']) == (approval_reason, approved['decided_at'])
+    check_narrow_read('approved')
     assert balances(h, row)[0]['used_days'] > 0
 
     withdrawn = decide(h, restored, 'withdraw', 'staff')['record']
@@ -329,5 +349,5 @@ def test_recorded_leave_counts_and_started_approval_cannot_be_withdrawn(h):
     row = request_between(h, '2026-10-01', '2026-10-02')
     approved = decide(h, row)['record']
     assert decide(h, approved, 'withdraw', 'staff', status=409)['error']['code'] == 'LEAVE_ALREADY_STARTED'
-    absence(h, start='2026-10-05T00:00:00+03:00', end='2026-10-06T00:00:00+03:00')
+    absence(h, start='2026-10-05T00:00:00+02:00', end='2026-10-06T00:00:00+02:00')
     assert balances(h, row)[0]['used_days'] == 2

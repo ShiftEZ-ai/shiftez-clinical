@@ -88,14 +88,15 @@ def assert_current_self_review_permission(h, monkeypatch):
     workspace = h.command('solo', 'workspace.create', {'name': 'Own rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'})['workspace']
     workspace = h.command('solo', 'shift.create', {'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'],
         'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
-        'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
-        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00'}]},
+        'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+        'participants': [{'person_id': h.seed['people'][0], 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}]},
         revision=workspace['revision'])['workspace']
     workspace = h.lifecycle(workspace, 'submit', 'solo')['workspace']
     assert 'reviews' not in counts()
     policy = h.command('solo', 'policy.create', {'name': 'Own rule', 'owner': 'Test', 'source': 'Test fixture',
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 11}}})['record']
 
+    assert h.get('solo', '/api/workspaces/' + workspace['id'])['review_progress']['stale_inputs']
     assert not {'reviews', 'rules'} & counts().keys()
     grant_fields = {'identity_id': h.seed['identities']['solo'], 'starts_on': '2026-01-01',
                     'actions': ['rota.approve', 'rule.activate'], 'reason': 'Sole reviewer cover'}
@@ -192,7 +193,7 @@ def binding_fixture(h):
     broad = line(numbers={'max': {'value': 1, 'level': 'mandatory'}})
     current = approve(h, propose(h, 'duties_per_week', [broad])['record'])
     workspace = h.shift(h.workspace())['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     return broad, current, workspace
 
 
@@ -240,7 +241,6 @@ def test_known_line_effect_approves_and_activates_in_one_command_without_checkbo
     pending = propose(h, 'duties_per_week', [broad, extra], policy_id=current['id'], revision=current['revision'],
         acknowledged=[broad['id']])['record']
     use_checked_activation(h)
-    h.clients.clear()
     refused = h.command('approver', 'policy.activate', {'reason': 'Missing receipt cannot approve'},
         pending['id'], pending['revision'], status=409)
     assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
@@ -354,7 +354,7 @@ def test_wish_priority_configuration_is_versioned_audited_and_undoable(request, 
     h = request.getfixturevalue(database)
     before = h.get('admin', '/api/me')
     publications = {month: h.publish(h.shift(h.workspace(f'Ledger {month}', f'2026-{month:02}-01', f'2026-{month+1:02}-01'),
-        start=f'2026-{month:02}-01T08:00:00+03:00', end=f'2026-{month:02}-01T12:00:00+03:00')['workspace'])['publication_id']
+        start=f'2026-{month:02}-01T08:00:00+02:00', end=f'2026-{month:02}-01T12:00:00+02:00')['workspace'])['publication_id']
         for month in (7, 8, 9)}
     saved = save_settings(h, {}, generation_defaults={'scoring': {
         'wish_priority_decay': 0.8, 'wish_granted_credit': 1, 'wish_history_periods': 2}})

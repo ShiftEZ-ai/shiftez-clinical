@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -65,6 +65,39 @@ def cell(grid, column, *texts):
 
 def stage_bar(main):
     return main.locator('.stage-bar')
+
+
+def apply_reviewed(page, n):
+    """A date change can reach published cover, and a credentialer's check sees only their own duties: Preview opens
+    with that limit said, and nothing is saved until Apply."""
+    review = page.locator('.dock-panel.bulk-panel')
+    expect(review).to_contain_text('This preview can only show duties on your schedule.')
+    review.get_by_role('button', name=re.compile(rf'^Apply ready rows \({n}\)')).click()
+
+
+def test_the_bulk_editor_waiting_for_its_saved_views_says_so(browser, live_server, h):
+    """Issue 2414 (the Design Lead's words): reloaded on a saved view it remembers, the Bulk editor waits for the views
+    under its own skeleton, and the one polite status says "Loading saved views…", not "Loading clinic permissions…"."""
+    context, page = sign_in(browser, live_server, CRED)
+    try:
+        main, _ = open_sheet(page)
+        toolbar(main, 'Saved views').get_by_role('menuitem', name='New view…').click()
+        dialog = page.get_by_role('dialog', name='New view', exact=True)
+        dialog.get_by_label('View name', exact=True).fill('Permissions as saved')
+        dialog.get_by_role('button', name='Save view', exact=True).click()
+        expect(dialog).not_to_be_visible()
+        expect(main.get_by_role('button', name=re.compile('^Saved views: Permissions as saved'))).to_be_visible()
+        views = re.compile(r'/api/table-views\?table=bulk-editor-eligibilities')
+        with holding(page) as held:
+            held.hold(views)
+            page.reload()
+            wait_held(page, held[views])
+            expect(page.locator('#loading-live')).to_have_text('Loading saved views…')
+            held.release(views)
+        expect(main.get_by_role('grid', name='Clinic permissions sheet')).to_be_visible()
+        expect(page.locator('#loading-live')).not_to_have_text('Loading saved views…')
+    finally:
+        context.close()
 
 
 def test_sheet_date_filters_use_relative_last_days_and_empty_ends(browser, live_server, h):
@@ -133,7 +166,8 @@ def test_edit_fill_down_preview_apply_and_undo(browser, live_server, h):
         # Nothing is saved yet.
         assert all(e['ends_on'] == '2026-11-01' for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'])
         stage_bar(main).get_by_role('button', name='Save 3 changes').click()
-        # A clean small change applies at once (the light path) with the one Undo in the toast.
+        apply_reviewed(page, 3)
+        # Applied with the one Undo in the toast.
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('3 clinic permissions changed')
         expect(stage_bar(main)).to_be_hidden()
@@ -485,12 +519,160 @@ def test_fill_down_by_single_clicks_stages_what_the_fill_handle_does(browser, li
 
         assert ends() == ['2026-11-01'] * 5
         stage_bar(main).get_by_role('button', name='Save 5 changes').click()
+        apply_reviewed(page, 5)
         toast = page.locator('#toast-tray .toast').filter(has_text='changed')
         expect(toast).to_contain_text('5 clinic permissions changed')
         assert ends() == ['2026-12-16'] * 5
         toast.get_by_role('button', name='Undo').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert ends() == ['2026-11-01'] * 5
+    finally:
+        context.close()
+
+
+def test_select_range_by_single_pointer_unlocks_change_cells_and_copy_while_keeping_drag_and_scroll(browser, live_server, h):
+    """WCAG 2.2 SC 2.5.7 (issue 1745): on a touch desktop, Select range picks a rectangular range with two taps (no
+    drag or Shift), unlocking Change N cells… and Copy; touch scrolling stays native and leaves armed/selected state
+    intact, Escape and a second tap cancel cleanly, and mouse drag still selects a range."""
+    walk_in(h)
+    context, page = sign_in(browser, live_server, CRED, has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        from_col, until_col = headers.index('From'), headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        live = page.locator('#sr-live')
+        select_range = bar.get_by_role('button', name='Select range', exact=True)
+        fill = bar.get_by_role('button', name='Fill down', exact=True)
+
+        def at(r, c):
+            return rows.nth(r).get_by_role('gridcell').nth(c)
+
+        # Native touch scrolling is kept on the sheet scroll container and cells (never touch-action: none).
+        touch_actions = page.evaluate("""() => ({
+            scroll: getComputedStyle(document.querySelector('.sheet-scroll')).touchAction,
+            cell: getComputedStyle(document.querySelector('.sheet-grid td.cell')).touchAction,
+        })""")
+        assert touch_actions['scroll'] != 'none' and touch_actions['cell'] != 'none', touch_actions
+
+        # Tap start cell, arm Select range, simulate an interrupted touch scroll (pointerdown + pointercancel)
+        # before tapping the far corner: Select range stays armed and then selects all 6 cells.
+        at(0, from_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_have_count(0)
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        expect(bar).to_contain_text('Choose the last cell of the range.')
+        expect(live).to_have_text('Choose the last cell of the range.')
+
+        at(1, from_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, from_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+
+        at(2, until_col).tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+        expect(grid.locator('td.sel-range')).to_have_count(6)
+        expect(bar).to_contain_text('6 cells selected')
+        expect(live).to_have_text('6 cells selected.')
+
+        # A touch scroll gesture over the grid after selecting a range leaves the 6-cell selection intact.
+        at(1, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'touch', 'bubbles': True})
+        at(1, until_col).dispatch_event('pointercancel', {'pointerType': 'touch', 'bubbles': True})
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Copy works both from the Copy button (no keyboard needed) and from the grid copy event.
+        page.evaluate("""() => {
+            window.__copiedSheetText = null;
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: async (t) => { window.__copiedSheetText = t; } },
+            });
+        }""")
+        bar.get_by_role('button', name='Copy', exact=True).tap()
+        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.').last).to_be_visible()
+        copied_btn = page.evaluate("() => window.__copiedSheetText")
+        copied_evt = page.evaluate("""() => {
+            const c = document.querySelector('[role=grid] td[tabindex="0"]');
+            const data = new DataTransfer();
+            c.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true}));
+            return data.getData('text/plain');
+        }""")
+        assert copied_btn == copied_evt, (copied_btn, copied_evt)
+        lines = [ln.split('\t') for ln in copied_btn.splitlines()]
+        assert len(lines) == 3 and all(len(row) == 2 for row in lines), lines
+        assert all(row == ['1 Oct 2026', '31 Oct 2026'] for row in lines), lines
+
+        # Change 6 cells… opens the bulk Change panel for the 3 selected rows with both editable columns preset.
+        bar.get_by_role('button', name='Change 6 cells…', exact=True).tap()
+        dock = page.locator('.dock-panel.bulk-panel')
+        expect(dock).to_be_visible()
+        expect(dock).to_contain_text('3 clinic permissions')
+        expect(dock.locator('.bulk-changes .cond-row')).to_have_count(2)
+        dock.get_by_role('button', name='Close panel', exact=True).tap()
+        expect(dock).to_have_count(0)
+
+        # Reverse direction (bottom-right to top-left) selects the same rectangle.
+        at(2, until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+        select_range.tap()
+        at(0, from_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(6)
+
+        # Cancel via Escape and via tapping Select range again; switching to Fill down disarms Select range.
+        at(0, until_col).tap()
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(1)
+
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'true')
+        select_range.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(live).to_have_text('Range selection cancelled.')
+
+        select_range.tap()
+        fill.tap()
+        expect(select_range).to_have_attribute('aria-pressed', 'false')
+        expect(fill).to_have_attribute('aria-pressed', 'true')
+        page.keyboard.press('Escape')
+        expect(fill).to_have_attribute('aria-pressed', 'false')
+
+        # Mouse pointer drag still selects a range identically.
+        at(0, until_col).dispatch_event('pointerdown', {'button': 0, 'pointerType': 'mouse', 'bubbles': True})
+        at(2, until_col).dispatch_event('pointerover', {'pointerType': 'mouse', 'bubbles': True})
+        page.evaluate("window.dispatchEvent(new PointerEvent('pointerup', {pointerType: 'mouse'}))")
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('3 cells selected')
+        expect(bar.get_by_role('button', name='Change 3 cells…', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+    # A read-only role can also select a range and copy with single taps (no Fill down or Change N cells…).
+    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True)
+    try:
+        main, grid = open_sheet(page)
+        main.get_by_role('searchbox', name='Search rows').fill('Walk-in')
+        rows = grid.locator('tbody tr')
+        expect(rows).to_have_count(3)
+        headers = [t.strip() for t in grid.locator('thead th').all_inner_texts()]
+        until_col = headers.index('Until (included)')
+        bar = main.locator('.cellbar')
+        rows.nth(0).get_by_role('gridcell').nth(until_col).tap()
+        bar.get_by_role('button', name='Select range', exact=True).tap()
+        rows.nth(2).get_by_role('gridcell').nth(until_col).tap()
+        expect(grid.locator('td[aria-selected="true"]')).to_have_count(3)
+        expect(bar).to_contain_text('Read only · 3 cells selected')
+        expect(bar.get_by_role('button', name='Copy', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name=re.compile(r'^Change \d+ cells'))).to_have_count(0)
+        expect(bar.get_by_role('button', name='Fill down', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -552,6 +734,7 @@ def test_an_ordinary_list_sheet_reads_its_rows_again_after_apply(browser, live_s
             main.get_by_label('Until (included) for Staff 01(test)').fill(typed)
             page.keyboard.press('Enter')
             stage_bar(main).get_by_role('button', name='Save 1 change').click()
+            apply_reviewed(page, 1)
             expect(page.locator('#toast-tray .toast').filter(has_text='1 clinic permission changed').last).to_be_visible()
             expect(stage_bar(main)).to_be_hidden()
             alex = [e for e in h.get(CRED, '/api/catalogues')['eligibilities'] if e['service_id'] == service['id'] and e['person_id'] == h.seed['people'][0]]
@@ -796,22 +979,22 @@ def test_a_value_staged_after_preview_survives_the_apply_of_the_earlier_one(brow
 
 
 def test_a_datetime_reads_in_the_department_timezone_in_the_sheet_and_its_copy(browser, live_server, h):
-    """Review (5th) #6: leave from 08:00 Riyadh time shows (and copies) 08:00, not the UTC 05:00."""
+    """The sheet and clipboard show the clock in the configured scheduling timezone."""
     alex = h.seed['people'][0]
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': alex, 'kind': 'recorded_leave', 'leave_type_id': kind, 'private_reason': 'Morning'},
-              'items': [{'payload': {'start': '2027-03-03T08:00:00+03:00', 'end': '2027-03-03T12:30:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T12:30:00+02:00'}}]})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         main, grid = open_sheet(page, 'Leave & availability')
         start = cell(grid, 'From', '3 Mar 2027')
         expect(start).to_contain_text('08:00')
-        expect(start).not_to_contain_text('05:00')
+        expect(start).not_to_contain_text('06:00')
         start.click()
         copied = page.evaluate("""() => { const cell = document.querySelector('[role=grid] td[tabindex="0"]'), data = new DataTransfer();
             cell.dispatchEvent(new ClipboardEvent('copy', {clipboardData: data, bubbles: true, cancelable: true})); return data.getData('text/plain'); }""")
-        assert '08:00' in copied and '05:00' not in copied, copied
+        assert '08:00' in copied and '06:00' not in copied, copied
     finally:
         context.close()
 
@@ -859,7 +1042,7 @@ def test_a_staged_switch_off_previews_with_the_armed_confirm(browser, live_serve
     if direct == 'zero':
         no_light_path(h)
     taylor = h.seed['people'][2]
-    active = lambda: next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == taylor)['active']
+    active = lambda: next(p for p in h.get('admin', '/api/catalogues?people_scope=department')['people'] if p['id'] == taylor)['active']
     context, page = sign_in(browser, live_server, 'admin')
     try:
         main, grid = open_sheet(page, 'People')
@@ -1409,7 +1592,7 @@ def test_every_cell_reads_as_words_never_json_or_ids(browser, live_server, h):
     catalogue_rule(h, 'duties_per_month', [line({'max': {'value': 5, 'level': 'mandatory'}}, weekdays=[0, 1, 2, 3])])
     event_type(h)
     workspace = h.shift(h.workspace(), people=[])['workspace']
-    h.shift(workspace, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00', people=h.seed['people'][:2])
+    h.shift(workspace, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=h.seed['people'][:2])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         main, grid = open_sheet(page, 'Rules')
@@ -1503,7 +1686,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
     kind = h.get('admin', '/api/catalogues')['leave_types'][0]
     h.command('coordinator', 'bulk.apply', {'item_kind': 'availability.record', 'reason': 'Test setup',
               'common': {'person_id': third, 'kind': 'recorded_leave', 'leave_type_id': kind['id'], 'private_reason': 'Existing record'},
-              'items': [{'payload': {'start': '2027-03-03T08:00:00+03:00', 'end': '2027-03-03T17:00:00+03:00'}}]})
+              'items': [{'payload': {'start': '2027-03-03T08:00:00+02:00', 'end': '2027-03-03T17:00:00+02:00'}}]})
     audited = lambda: [e for e in h.get('auditor', '/api/audit?action=availability')['events'] if e['action'] == 'availability.record']
     before = {e['id'] for e in audited()}
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -1557,15 +1740,146 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         expect(toast).to_be_visible()
         made = {r['person_id']: r for r in active_leave(h, (first, second))}
         assert set(made) == {first, second}
-        assert made[first]['start'].startswith('2027-03-31T21:00') and made[first]['end'].startswith('2027-04-02T21:00')
-        assert made[second]['start'].startswith('2027-04-04T21:00') and made[second]['end'].startswith('2027-04-05T21:00')
+        assert made[first]['start'].startswith('2027-03-31T22:00') and made[first]['end'].startswith('2027-04-02T22:00')
+        assert made[second]['start'].startswith('2027-04-04T22:00') and made[second]['end'].startswith('2027-04-05T22:00')
         assert all(r['kind'] == 'recorded_leave' for r in made.values())
         new = [e for e in audited() if e['id'] not in before]
         assert len(new) == 2 and len({e['detail']['batch_id'] for e in new}) == 1
-        toast.get_by_role('button', name='Undo').click()
+        # Reviewed batches expose their Undo in Results. The toast Undo is for direct saves.
+        panel.get_by_role('button', name='Undo the whole change').click()
         expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
         assert not active_leave(h, (first, second))
         assert len(active_leave(h, (third,))) == 1  # the record that was there is untouched
+    finally:
+        context.close()
+
+
+def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_server, h):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_score_check_parser import workbook
+
+    staff_numbers(h)
+    first, second, third = h.seed['people']
+    annual, other, *_ = h.get('admin', '/api/catalogues')['leave_types']
+    with transaction(h.app.state.engine, write=True) as db:
+        for person_id in (second, third):
+            db.get(m.Person, person_id).display_name = 'Twin (test)'
+
+    def record_leave(person_id, start, end):
+        return h.command('coordinator', 'availability.record', {'person_id': person_id, 'kind': 'recorded_leave',
+            'leave_type_id': annual['id'], 'start': start + 'T00:00:00+02:00', 'end': end + 'T00:00:00+02:00',
+            'private_reason': 'Synthetic workbook setup'})['record']
+
+    existing = record_leave(third, '2027-04-01', '2027-04-02')
+    retracted = record_leave(first, '2027-02-03', '2027-02-04')
+    h.command('coordinator', 'availability.retract', {'reason': 'Synthetic workbook retraction'},
+              retracted['id'], retracted['revision'])
+    row_cells = {'A1': 'Staff number', 'B1': 'Leave type', 'C1': 'From', 'D1': 'Until'}
+    for index, values in enumerate([
+        ('10423', annual['name'], '04/04/2027', '05/04/2027'),
+        ('10431', other['name'], '06/04/2027', '06/04/2027'),
+        ('10999', annual['name'], '06/04/2027', '06/04/2027'),
+        ('10423', 'Unknown type', '07/04/2027', '07/04/2027'),
+        ('10977', annual['name'], '01/04/2027', '01/04/2027'),
+        ('10977', annual['name'], '01/04/2027', '02/04/2027'),
+        ('Twin (test)', annual['name'], '08/04/2027', '08/04/2027'),
+    ], 2):
+        row_cells.update({f'{col}{index}': value for col, value in zip('ABCD', values, strict=True)})
+    code = annual['short_code'].lower()
+    data = workbook({'Rows': row_cells, 'Days': {
+        'A1': 'Staff number', **{f'{col}1': day for col, day in zip('BCDEFGH',
+            ['31/01/2027', '01/02/2027', '02/02/2027', '03/02/2027', '04/02/2027', '05/02/2027', '06/02/2027'], strict=True)},
+        'A2': '10423', 'B2': code, 'C2': code, 'D2': {'s': 3}, 'E2': code,
+        'F2': 'Code B', 'G2': 'Skip code', 'H2': 'Unknown code',
+    }})
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        main, _ = open_sheet(page, 'Leave & availability')
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        panel = page.locator('.dock-panel.bulk-panel')
+        summary = dialog.locator('.matrix-summary')
+        lines = dialog.get_by_role('table', name='File rows to check')
+
+        def choose_workbook():
+            main.get_by_role('button', name='Paste from Excel').click()
+            picker_choose(page, dialog, 'Mode', 'Add rows')
+            dialog.get_by_label('Choose a file').set_input_files({
+                'name': 'Leave.xlsx', 'mimeType': 'application/octet-stream', 'buffer': data})
+            expect(dialog.get_by_label('Worksheet')).to_have_value('Rows')
+
+        def apply_rows(count):
+            dialog.get_by_role('button', name=f'Review {count} new rows').click()
+            expect(panel.locator('.bulk-sum')).to_contain_text(f'{count} ready')
+            expect(panel.get_by_text('This only adds leave. Leave that is not in the file stays as it is.')).to_be_visible()
+            with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'
+                                      and (r.request.post_data_json or {}).get('kind') == 'bulk.apply') as applied:
+                panel.get_by_role('button', name=re.compile(r'^Apply ready rows')).click()
+            assert applied.value.ok, applied.value.text()
+            expect(panel.get_by_role('heading', name='Results', exact=True)).to_be_visible()
+            toast = page.locator('#toast-tray .toast').filter(has_text=f'Rows added: {count}')
+            expect(toast).to_be_visible()
+            return toast
+
+        choose_workbook()
+        expect(dialog.get_by_label('Rows are')).to_have_value('rows')
+        expect(dialog.get_by_role('button', name='Review 3 new rows')).to_be_enabled()
+        expect(lines.get_by_role('columnheader').first).to_have_text('File row')
+        expect(lines.get_by_text('Not found', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('No leave type named like this.')).to_have_count(1)
+        expect(lines.get_by_text('2 matches', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('Already there', exact=True)).to_have_count(1)
+        expect(lines.get_by_role('row').filter(has_text='10977').get_by_text('Overlapping leave')).to_be_visible()
+        expect(lines.get_by_text('New', exact=True)).to_have_count(0)
+        dialog.get_by_role('button', name='Show matched').click()
+        expect(lines.get_by_text('New', exact=True)).to_have_count(2)
+        assert not active_leave(h, (first, second))
+        # The day grid adds the same number of rows and must show its own success message.
+        first_toast = apply_rows(3)
+        first_toast.get_by_role('button', name='Dismiss message', exact=True).click()
+        assert len(active_leave(h, (third,))) == 2
+        rows = {row['person_id']: row for row in active_leave(h, (first, second))}
+        assert rows[first]['start'].startswith('2027-04-03T22:00')
+        assert rows[first]['end'].startswith('2027-04-05T22:00')
+        assert rows[second]['start'].startswith('2027-04-05T22:00')
+        assert rows[second]['end'].startswith('2027-04-06T22:00')
+        panel.get_by_role('button', name='Undo the whole change').click()
+        expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
+        assert not active_leave(h, (first, second))
+        assert [row['id'] for row in active_leave(h, (third,))] == [existing['id']]
+
+        def choose_day_codes():
+            picker_choose(page, dialog, 'Worksheet', 'Days')
+            expect(dialog.get_by_label('Rows are')).to_have_value('grid')
+            expect(dialog.get_by_label(f'Leave type for code {code}', exact=True)).to_have_value(annual['id'])
+            expect(dialog.get_by_text(f'{code} · 3 days', exact=True)).to_be_visible()
+            picker_choose(page, dialog, 'Leave type for code Code B', other['name'])
+            picker_choose(page, dialog, 'Leave type for code Skip code', 'Not leave')
+            expect(summary).to_contain_text('1 day not read · code not matched')
+
+        choose_workbook()
+        choose_day_codes()
+        picker_choose(page, dialog, 'Rows are', 'One leave per row')
+        expect(dialog.get_by_label('Rows are')).to_have_value('rows')
+        picker_choose(page, dialog, 'Rows are', 'One person per row, a column for each day')
+        expect(dialog.get_by_text('Days marked only by colour are not read; add a code.')).to_be_visible()
+        expect(lines.get_by_text('Not leave', exact=True)).to_have_count(1)
+        expect(lines.get_by_text('Retracted before', exact=True)).to_have_count(1)
+        expect(lines.get_by_text(re.compile(r'^Retracted on '))).to_be_visible()
+        again = lines.get_by_role('checkbox', name=re.compile('Add again'))
+        expect(again).not_to_be_checked()
+        expect(dialog.get_by_role('button', name='Review 2 new rows')).to_be_enabled()
+        again.check()
+        apply_rows(3)
+        spans = {(r['start'][:16], r['end'][:16]) for r in active_leave(h, (first,))}
+        assert spans == {('2027-01-30T22:00', '2027-02-01T22:00'),
+                         ('2027-02-02T22:00', '2027-02-03T22:00'), ('2027-02-03T22:00', '2027-02-04T22:00')}
+        assert [row['id'] for row in active_leave(h, (third,))] == [existing['id']]
+
+        choose_workbook()
+        choose_day_codes()
+        expect(lines.get_by_text('Already there', exact=True)).to_have_count(3)
+        expect(dialog.get_by_role('button', name='Review 0 new rows')).to_be_disabled()
     finally:
         context.close()
 

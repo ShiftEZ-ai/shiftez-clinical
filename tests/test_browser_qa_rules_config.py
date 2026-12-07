@@ -142,7 +142,7 @@ def test_name_examples_come_from_the_department_and_save_sits_in_the_header(brow
 def test_overview_counts_waiting_requests_through_the_status_filter(browser, live_server, h):
     def ask(day):
         return h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'clinic_change',
-            'start': f'2026-10-{day}T09:00:00+03:00', 'end': f'2026-10-{day}T10:00:00+03:00', 'private_reason': 'Fictional'})['record']
+            'start': f'2026-10-{day}T09:00:00+02:00', 'end': f'2026-10-{day}T10:00:00+02:00', 'private_reason': 'Fictional'})['record']
     ask('04')
     done = ask('05')
     h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'No longer needed'}, done['id'], done['revision'])
@@ -236,7 +236,7 @@ CONFIG_SECTIONS = {'assignment_types': 'Duty types', 'recurring_series': 'Recurr
 def test_every_configuration_section_opens_from_its_own_address(browser, live_server, h):
     """#configuration/<section> opens that section (highlighted and shown), a reload keeps it, and pressing the section
     already shown reads it afresh instead of doing nothing. A section that needs a further permission (Integrations is
-    the Developer's) is not offered without it, and its address keeps the section shown."""
+    the Developer's) is not offered without it, and its address shows the consistent S-32 Restricted page refusal."""
     context, page = sign_in(browser, live_server, developer(h))
     try:
         nav = page.get_by_role('navigation', name='Configuration sections')
@@ -275,12 +275,14 @@ def test_every_configuration_section_opens_from_its_own_address(browser, live_se
         expect(heading).to_have_text('Department settings')
         nav.get_by_role('button', name='Services', exact=True).click()
         expect(page).to_have_url(re.compile(r'#configuration/services$'))
-        # Integrations is the Developer's: not offered here, and its address keeps the section shown.
-        page.evaluate("document.querySelector('#main').removeAttribute('data-loaded-view'); location.hash = 'configuration/integrations'")
-        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'configuration')
+        # Integrations is the Developer's: not offered in the nav, and its direct address shows Restricted page (S-32).
         expect(nav.get_by_role('button', name='Integrations', exact=True)).to_have_count(0)
-        expect(heading).to_have_text('Services')  # the section shown stays, never a refusal
-        expect(page).to_have_url(re.compile(r'#configuration/services$'))
+        page.evaluate("document.querySelector('#main').removeAttribute('data-loaded-view'); location.hash = 'configuration/integrations'")
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'restricted')
+        expect(page.get_by_role('heading', name='Restricted page', exact=True)).to_be_visible()
+        expect(page.locator('#main')).to_contain_text('needs another role')
+        expect(page).to_have_url(re.compile(r'#configuration/integrations$'))
+        expect(page.locator('#toast-tray').get_by_text('You can’t open that tab', exact=False)).to_have_count(0)
     finally:
         context.close()
 

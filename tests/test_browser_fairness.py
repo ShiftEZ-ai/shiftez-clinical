@@ -12,10 +12,10 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
     a = h.seed['people'][0]
     w = h.workspace('Published week', '2026-10-04', '2026-10-11')
     for day in (4, 5):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     h.publish(w)
     draft = h.workspace('Draft week', '2026-10-11', '2026-10-18')
-    h.shift(draft, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[a])
+    h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
@@ -46,6 +46,28 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
         context.close()
 
 
+def test_least_used_lead_is_a_relative_share_aim_in_the_rule_form(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'rules')
+        page.get_by_role('button', name='Add rule', exact=True).click()
+        form = page.get_by_role('dialog')
+        form.get_by_role('radio', name='Balance goal', exact=True).check()
+        builder = form.locator('[data-goal-builder]')
+        count, aim = (builder.get_by_label(label, exact=True) for label in ('Count', 'Aiming for'))
+        lead_choice = aim.locator('option[value="least_used_lead"]')
+        expect(lead_choice).to_have_count(0)
+        count.select_option('lead_turns')
+        expect(lead_choice).to_have_text('Prefer the lead with fewer turns')
+        aim.select_option('least_used_lead')
+        expect(builder.get_by_label('Share by', exact=True)).to_be_visible()
+        count.select_option('duties')
+        expect(aim).to_have_value('equal_share')
+        expect(lead_choice).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_preference_balancing_converts_to_a_goal(browser, live_server, h):
     preference = h.policy({'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'duties', 'balance_window': 'rolling',
                            'balance_window_days': 14}, severity='advisory')
@@ -69,7 +91,7 @@ def test_preference_balancing_converts_to_a_goal(browser, live_server, h):
 def test_a_target_each_takes_own_targets_from_the_per_person_table(browser, live_server, h):
     a = h.seed['people'][0]
     draft = h.workspace('Draft week', '2026-10-11', '2026-10-18')
-    h.shift(draft, '2026-10-11T08:00:00+03:00', '2026-10-11T12:00:00+03:00', people=[a])
+    h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')

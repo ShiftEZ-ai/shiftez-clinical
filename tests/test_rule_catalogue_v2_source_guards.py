@@ -4,7 +4,12 @@ import uuid
 
 import pytest
 
+from .clock_support import freeze_clock
+from .conftest import sqlite_harness
 from .test_rule_catalogue_v2_api import proposed
+
+
+CATALOGUE = '/api/rules/catalogue?version=2&include_hidden=true'
 
 
 def line(**more):
@@ -27,7 +32,7 @@ def convert(h):
         conversion['id'], conversion['revision'])
 
 
-def converted_default(h):
+def activate_inherited_default(h):
     # The category row really inherits its default. Explicit listed rows no longer
     # preserve an unused default, but stored default carriers retain these guards.
     source = h.command('coordinator', 'policy.create', {
@@ -38,8 +43,15 @@ def converted_default(h):
     })['record']
     h.command('approver', 'policy.activate', {'reason': 'Independent source review'}, source['id'], source['revision'])
     convert(h)
-    page = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')
-    current = next(e['rule'] for e in page['entries'] if e['id'] == 'workload_limit')
+
+
+def workload_policy(page):
+    return next(e['rule'] for e in page['entries'] if e['id'] == 'workload_limit')
+
+
+def converted_default(h):
+    activate_inherited_default(h)
+    current = workload_policy(h.get('coordinator', CATALOGUE))
     assert any(row.get('source_default') for row in current['definition']['rule']['lines'])
     return current
 
@@ -47,8 +59,37 @@ def converted_default(h):
 def converted_general(h):
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     convert(h)
-    page = h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true')
-    return next(e['rule'] for e in page['entries'] if e['id'] == 'workload_limit')
+    return workload_policy(h.get('coordinator', CATALOGUE))
+
+
+@pytest.fixture
+def catalogue_clone(tmp_path_factory, database_template):
+    yield from sqlite_harness(tmp_path_factory.mktemp('catalogue-clone'), database_template)
+
+
+def test_converted_catalogue_cache_isolated_between_clones(h, catalogue_clone, monkeypatch):
+    freeze_clock(monkeypatch)
+    policies, etags = [], []
+    for clone in (h, catalogue_clone):
+        activate_inherited_default(clone)
+        response = clone.client('coordinator').get(CATALOGUE)
+        assert response.status_code == 200, response.text
+        policies.append(workload_policy(response.json()))
+        etags.append(response.headers['etag'])
+
+    # Equal validators show the read stamps match despite independent policy identities.
+    assert etags[0] == etags[1]
+    first, current = policies
+    active = catalogue_clone.get('coordinator', '/api/policies?status=active')['policies']
+    expected = next(row for row in active if row['definition']['rule'].get('id') == 'workload_limit'
+                    and row['definition']['rule'].get('catalogue_version') == 2)
+    assert current['id'] == expected['id'] != first['id']
+    lines = current['definition']['rule']['lines']
+    defaults = {row['id']: row['source_default'] for row in lines if row.get('source_default')}
+    assert defaults
+    assert defaults == {row['id']: row['source_default'] for row in expected['definition']['rule']['lines']
+                        if row.get('source_default')}
+    assert propose(catalogue_clone, lines, current)['record']['status'] == 'proposed'
 
 
 def test_migrated_sources_that_both_apply_report_no_line_replacement(h):
@@ -69,6 +110,16 @@ def test_migrated_sources_that_both_apply_report_no_line_replacement(h):
         'catalogue_version': 2, 'lines': lines}).json()
     assert checked['issues'] == []
     assert checked['line_replaces'] == {} and checked['overlaps'] == []
+    expected = {row['id']: {'max': ['mandatory']} for row in sources}
+    assert checked['applied_strengths'] == entry['applied_strengths']
+    assert {line_id: checked['applied_strengths'][line_id] for line_id in expected} == expected
+    # The waiting version is a different selection from the in-force entry in the same detail response.
+    edited = copy.deepcopy(lines)
+    edited[0]['note'] = 'Review note'
+    waiting = propose(h, edited, entry['rule'])['record']
+    detail = h.get('coordinator', f'/api/rules/catalogue/workload_limit/detail?version=2&policy_id={waiting["id"]}')
+    assert (detail['check']['applied_strengths'] == detail['entry']['proposed']['check']['applied_strengths']
+            == checked['applied_strengths'])
 
 
 def test_converted_obligation_cannot_acquire_an_unmapped_numeric_slot(h):

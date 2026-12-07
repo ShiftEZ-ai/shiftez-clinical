@@ -4,9 +4,11 @@ The fixture keeps the seeded organisation, adds a second department inside it th
 adds a second organisation with its own department, people, sign-ins and catalogue. On PostgreSQL the API runs as
 the production-shaped non-owner role from infra/database-roles.sql; setup and the side-effect digest use the owner.
 """
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +23,7 @@ from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
 from packages.contracts.schemas import TypeDefinition
+from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_department_create import name_test_administrators, payload, token
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
@@ -29,12 +32,14 @@ from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped ro
 KNOWN_GAPS = (
     "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: there is no row-level security backstop yet.",
-    "An identity bound in both organisations, live streams beyond one pulse, push, email and imports are not probed.",
+    "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
 OTHER = "b_"  # sign-in prefix of the second organisation
-READS = ("/api/me", "/api/home", "/api/workspaces", "/api/jobs", "/api/directory", "/api/content", "/api/requests",
-         "/api/requests/all", "/api/access", "/api/audit", "/api/notifications", "/api/calendar", "/api/publications",
+EXPIRING_CREDENTIALS_PATH = "/api/home/expiring-credentials"
+READS = ("/api/me", "/api/home", EXPIRING_CREDENTIALS_PATH, "/api/workspaces", "/api/jobs", "/api/directory",
+         "/api/content", "/api/requests", "/api/requests/all", "/api/access", "/api/audit", "/api/notifications",
+         "/api/calendar", "/api/publications",
          "/api/swaps", "/api/wishes", "/api/availability", "/api/catalogues", "/api/policies", "/api/rotation-board",
          "/api/schedule/sessions", "/api/events?once=true")
 EFFECTIVE = {"starts_on": date(2020, 1, 1), "active": True}
@@ -127,6 +132,60 @@ def tenants(request):
     return h, owner, other, create_sibling_department(h)
 
 
+def test_home_expiring_credentials_is_bounded_and_department_scoped(tenants, monkeypatch):
+    h, owner, other, sibling = tenants
+    now = freeze_clock(monkeypatch)
+    dept, people = h.seed['department_id'], h.seed['people']
+    clinic, skill = h.seed['services'][0], h.seed['capability']
+    with transaction(owner, write=True) as db:
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        today = now.astimezone(ZoneInfo(org.timezone)).date()
+        dates = {'starts_on': today - timedelta(days=5), 'department_id': dept}
+        for n in range(1, 7):
+            db.add(m.Eligibility(**dates, person_id=people[0], service_id=clinic, ends_on=today + timedelta(days=n)))
+        db.add(m.Eligibility(**dates, person_id=people[1], service_id=clinic, ends_on=today + timedelta(days=1)))
+        db.add(m.Eligibility(**dates, person_id=people[2], service_id=clinic, ends_on=today + timedelta(days=1),
+                             withdrawn=True))
+        for n, revoked in ((0, False), (2, False), (3, True), (31, False), (32, False)):
+            db.add(m.CapabilityGrant(**dates, person_id=people[0], capability_id=skill,
+                                     granted_by=h.seed['identities']['credentialer'], evidence='Synthetic evidence',
+                                     ends_on=today + timedelta(days=n), revoked=revoked))
+        other_org = db.get(m.Organisation, other['organisation_id'])
+        other_today = now.astimezone(ZoneInfo(other_org.timezone)).date()
+        db.add(m.Eligibility(department_id=other['department_id'], person_id=other['people'][0],
+                             service_id=other['service'], starts_on=other_today - timedelta(days=1),
+                             ends_on=other_today + timedelta(days=1)))
+    path = EXPIRING_CREDENTIALS_PATH
+    h.get('staff', path, status=403)
+    h.get('coordinator', path, status=403)
+    result = h.get('credentialer', path)
+    assert h.get('admin', path) == result
+    assert result['count'] == 9
+    assert result['groups'] == [
+        {'kind': kind, 'item_id': item_id, 'last_day': (today + timedelta(days=n)).isoformat(),
+         'count': count, 'person_id': person_id}
+        for kind, item_id, n, count, person_id in (
+            ('clinic', clinic, 0, 2, None),
+            ('clinic', clinic, 1, 1, people[0]),
+            ('skill', skill, 1, 1, people[0]),
+            ('clinic', clinic, 2, 1, people[0]),
+            ('clinic', clinic, 3, 1, people[0]),
+            ('clinic', clinic, 4, 1, people[0]),
+        )
+    ]
+    assert h.get(OTHER + 'admin', path) == {'count': 1, 'groups': [
+        {'kind': 'clinic', 'item_id': other['service'], 'last_day': other_today.isoformat(),
+         'count': 1, 'person_id': other['people'][0]},
+    ]}
+    with TestClient(h.app, base_url=h.settings.public_origin) as sibling_admin:
+        login = sibling_admin.post('/auth/login', headers={'origin': h.settings.public_origin},
+                                   json={'username': 'admin', 'password': TEST_PASSWORD, 'department_id': sibling['id']})
+        assert login.status_code == 200, login.text
+        response = sibling_admin.get(path)
+        assert response.status_code == 200, response.text
+        assert response.json() == {'count': 0, 'groups': []}
+
+
 def content(h, prefix, service, location, typ, person, marker):
     """A private draft with a shift, a leave request, an announcement, a calendar feed and a finished job."""
     w = h.command(prefix + "coordinator", "workspace.create", {"name": marker + " draft", "starts_on": "2026-10-04",
@@ -159,12 +218,62 @@ def test_staffing_proposal_access_is_department_scoped(tenants):
     h, _, _, _ = tenants
     duty = duty_type(h)
     proposal = save(h, duty, edit(duty))['staffing_proposal']
-    assert h.get('b_approver', PENDING)['proposals'] == []
-    assert h.get('b_admin', f"{PENDING}?duty_type_id={duty['id']}", status=404)['error']['code'] == 'NOT_FOUND'
-    assert decide(h, proposal, 'b_approver', status=404)['error']['code'] == 'NOT_FOUND'
-    assert save(h, duty, edit(duty), kind='rule.propose', role='b_admin', status=404)['error']['code'] == 'NOT_FOUND'
+    assert h.get(OTHER + 'approver', PENDING)['proposals'] == []
+    assert h.get(OTHER + 'admin', f"{PENDING}?duty_type_id={duty['id']}", status=404)['error']['code'] == 'NOT_FOUND'
+    assert decide(h, proposal, OTHER + 'approver', status=404)['error']['code'] == 'NOT_FOUND'
+    assert save(h, duty, edit(duty), kind='rule.propose', role=OTHER + 'admin', status=404)['error']['code'] == 'NOT_FOUND'
     assert h.get('staff', PENDING, status=403)['error']['code'] == 'FORBIDDEN'
     assert h.get('approver', PENDING)['proposals'][0]['proposal'] == proposal
+
+
+def test_leave_import_treats_foreign_people_and_types_as_unknown(tenants):
+    h, owner, other, _ = tenants
+    person = h.seed['people'][0]
+    foreign_person = other['people'][0]
+    leave_type = h.get('admin', '/api/catalogues')['leave_types'][0]['id']
+    foreign_type = h.get(OTHER + 'admin', '/api/catalogues')['leave_types'][0]['id']
+    line = {'person_id': person, 'leave_type_id': leave_type,
+            'start': '2027-01-12T00:00:00Z', 'end': '2027-01-14T00:00:00Z'}
+    private_note = 'Synthetic second organisation leave note'
+    foreign_leave = h.command(OTHER + 'coordinator', 'availability.record', {
+        **line, 'person_id': foreign_person, 'leave_type_id': foreign_type,
+        'kind': 'recorded_leave', 'private_reason': private_note,
+    })['record']
+
+    def rows():
+        with transaction(owner) as db:
+            return set(db.execute(select(m.Availability.id, m.Availability.revision, m.Availability.retracted)))
+
+    def bulk_body(candidate):
+        return {'item_kind': 'availability.record', 'leave_import_retractions': {}, 'reason': 'Synthetic import',
+                'items': [{'payload': {**candidate, 'kind': 'recorded_leave', 'private_reason': 'Synthetic import'}}]}
+
+    def no_foreign_data(response):
+        assert all(value not in response for value in (foreign_person, foreign_type, foreign_leave['id'], private_note))
+
+    before = rows()
+    role = 'coordinator'
+    client = h.client(role)
+    preview = client.post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': bulk_body(line)})
+    assert preview.status_code == 200, preview.text
+    fingerprint = preview.json()['source_fingerprint']
+
+    for field, foreign, problem in [
+        ('person_id', foreign_person, 'No person with this name or number.'),
+        ('leave_type_id', foreign_type, 'No leave type named like this.'),
+    ]:
+        candidates = [{**line, field: value} for value in (foreign, str(uuid4()))]
+        checked = client.post('/api/bulk/leave-file/check', json=candidates)
+        assert checked.status_code == 200, checked.text
+        assert checked.json() == [{'problem': problem}] * 2
+        no_foreign_data(checked.text)
+        refused = [h.command(role, 'bulk.apply', bulk_body(candidate), status=409,
+                             expected_fingerprint=fingerprint) for candidate in candidates]
+        assert refused[0]['error'] == refused[1]['error']
+        assert refused[0]['error']['code'] == 'STALE_PREVIEW'
+        assert refused[0]['error']['details']['failed_index'] == 0
+        no_foreign_data(json.dumps(refused))
+    assert rows() == before
 
 
 def test_two_organisations_see_nothing_of_each_other_and_probes_change_nothing(tenants):

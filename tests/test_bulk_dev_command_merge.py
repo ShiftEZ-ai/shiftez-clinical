@@ -79,9 +79,9 @@ def test_bulk_access_changes_prune_mailbox_consent_once(h, monkeypatch, kind):
         connection_id = connection.id
     calls = []
     original = mailboxes.prune
-    def prune(db):
+    def prune(db, settings):
         calls.append(1)
-        return original(db)
+        return original(db, settings)
     monkeypatch.setattr(mailboxes, "prune", prune)
     h.command("admin", "bulk.apply", {"item_kind": kind, "items": [
         {"target_id": target_id, "expected_revision": revision, "payload": {}}], "reason": REASON})
@@ -91,7 +91,10 @@ def test_bulk_access_changes_prune_mailbox_consent_once(h, monkeypatch, kind):
 
 
 def test_bulk_without_access_changes_does_not_prune_mailboxes(h, monkeypatch):
-    monkeypatch.setattr(mailboxes, "prune", lambda db: pytest.fail("Unrelated bulk edits do not prune mailboxes"))
+    def unexpected_prune(db, settings):
+        pytest.fail("Unrelated bulk edits do not prune mailboxes")
+
+    monkeypatch.setattr(mailboxes, "prune", unexpected_prune)
     h.command("coordinator", "bulk.apply", {"item_kind": "catalogue.create", "common": {"catalogue": "people"},
         "items": [{"payload": {"value": {"display_name": "Synthetic ordinary bulk person"}}}], "reason": REASON})
 
@@ -122,8 +125,8 @@ def protected_time_case(h):
         db.get(m.Programme, programme["id"]).owner_identity_id = owner
     h.configure("programme_memberships", {"person_id": h.seed["people"][0], "programme_id": programme["id"],
         "starts_on": "2026-01-01", "ends_on": "2027-01-01"})
-    value = {"person_id": h.seed["people"][0], "kind": "protected_time", "start": "2026-10-05T08:00:00+03:00",
-             "end": "2026-10-05T12:00:00+03:00", "private_reason": "Synthetic academic protected time"}
+    value = {"person_id": h.seed["people"][0], "kind": "protected_time", "start": "2026-10-05T08:00:00+02:00",
+             "end": "2026-10-05T12:00:00+02:00", "private_reason": "Synthetic academic protected time"}
     row = h.command("bulk_protection_lead", "availability.record", value)["record"]
     assert h.get("bulk_protection_lead", "/api/me")["roles"] == ["programme_lead"]
     return h, programme, value, row

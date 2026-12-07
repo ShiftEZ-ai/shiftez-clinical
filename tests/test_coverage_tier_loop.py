@@ -2,17 +2,19 @@
 import copy
 from datetime import timedelta
 from random import Random
+from threading import Event
 
 import pytest
 from ortools.sat.python import cp_model
 from pydantic import ValidationError
 
 from packages.contracts.schemas import GenerationOptions
-from packages.domain import cp_sat
+from packages.domain import cp_sat, solver_control
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import FillPriority, allocation_tier
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.solver_control import SolverControl
+from packages.domain.solver_resume import compress_state
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, department
@@ -41,6 +43,79 @@ def synthetic_fill_tiers(monkeypatch, count):
             rows.append((f'fill:desired:synthetic-{index}', [cost], 0))
         return rows
     monkeypatch.setattr(FillPriority, 'objectives', objectives)
+
+
+@pytest.mark.parametrize('ending', ['later_optimum', 'later_infeasible', 'clock'])
+def test_tier_search_keeps_the_reason_for_an_unproven_run(h, monkeypatch, ending):
+    data = tier_loop_data(h)
+    synthetic_fill_tiers(monkeypatch, 2)
+    elapsed = [0.0]
+    now = [aware('2026-01-01T11:59:00+00:00')]
+    if ending == 'clock':
+        data['organisation']['timezone'] = 'UTC'
+        data['generation_options']['stop_by'] = '12:00'
+    original, native = SolverControl.solve, cp_model.CpSolver.solve
+    stop_search = cp_model.CpSolver.stop_search
+    slice_stopped = Event()
+    limited_solver, limit = None, None
+    searched, setup = [], []
+    first_fill, second_fill = 'fill:desired:synthetic-0', 'fill:desired:synthetic-1'
+
+    def interrupt(solver):
+        if solver is limited_solver:
+            slice_stopped.set()
+        stop_search(solver)
+
+    def native_solve(solver, model, callback):
+        if ending == 'later_infeasible' and searched and searched[-1] == second_fill:
+            native(solver, cp_model.CpModel(), None)
+            return cp_model.INFEASIBLE
+        status = native(solver, model, callback)
+        if solver is limited_solver:
+            assert status == cp_model.OPTIMAL
+            elapsed[0] += limit
+            assert slice_stopped.wait(5), 'The watcher did not record the tier slice cutoff'
+            return cp_model.FEASIBLE
+        return status
+
+    def solve(control, solver, model, tier):
+        nonlocal limited_solver, limit
+        if tier is None:
+            return original(control, solver, model, tier)
+        name = control.context['objective_names'][tier]
+        searched.append(name)
+        if name == first_fill:
+            limited_solver, limit = solver, solver.parameters.max_time_in_seconds
+        status = original(control, solver, model, tier)
+        if name == first_fill and ending == 'clock':
+            now[0] = aware('2026-01-01T12:00:00+00:00')
+        if name == second_fill and ending == 'later_infeasible':
+            assert status == cp_model.INFEASIBLE
+            assert control.stop_reason == 'slice_limit' and control.last_search_stop_reason is None
+        return status
+
+    def progress(update):
+        if update['stage'] == 'improving' and 'shared_validation_passed' not in update:
+            setup.append(update['objective_names'][update['tier']])
+
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(solver_control, 'utc_now', lambda: now[0])
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'solve', native_solve)
+    monkeypatch.setattr(cp_model.CpSolver, 'stop_search', interrupt)
+    result = generate(data, 60, progress=progress)
+    rows = {row['name']: row for row in result['objectives']}
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert rows[first_fill]['search_status'] == 'FEASIBLE' and not rows[first_fill]['proven_optimal']
+    if ending == 'clock':
+        assert searched[-1] == setup[-1] == first_fill
+        assert second_fill not in rows and 'weighted' not in rows
+        assert result['search_stop']['reason'] == 'clock'
+    else:
+        assert searched[-2:] == [second_fill, 'weighted']
+        assert rows['weighted']['search_status'] == 'OPTIMAL'
+        assert result['search_stop']['reason'] == 'time_limit'
 
 
 @pytest.mark.parametrize('failure', [cp_model.UNKNOWN, cp_model.INFEASIBLE])
@@ -209,7 +284,7 @@ def test_fillable_desired_cover_reaches_zero_before_quality_search():
     data['policies'] = [row for row in data['policies'] if row['kind'] == 'balance_goal']
     data['shifts'] = data['shifts'][:15]
     for shift in data['shifts']:
-        shift.update(start='2026-10-04T08:00:00+03:00', end='2026-10-04T12:00:00+03:00', participants=[], locked=False)
+        shift.update(start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', participants=[], locked=False)
         shift['type_snapshot']['definition']['requirements'][0].update(minimum=2, target=3, maximum=3)
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     data['fingerprint'] = 'fillable-desired-cover'
@@ -229,8 +304,8 @@ def test_diagnostic_desired_cover_improves_on_required_only_hint(h, monkeypatch)
     data['generation_options']['allocation_order'] = 'weighted'
     required = data['shifts'][0]
     desired = copy.deepcopy(required)
-    desired.update(id=required['id'] + '-desired', start='2026-10-06T08:00:00+03:00',
-                   end='2026-10-06T12:00:00+03:00')
+    desired.update(id=required['id'] + '-desired', start='2026-10-06T08:00:00+02:00',
+                   end='2026-10-06T12:00:00+02:00')
     required['type_snapshot']['definition']['requirements'][0].update(minimum=3, target=None, maximum=3)
     data['shifts'].append(desired)
     data['focus_ids'].append(desired['id'])
@@ -388,11 +463,105 @@ def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkey
         assert 'required cover' in warnings[0]
 
 
+@pytest.mark.parametrize('obligation', ['pooled-cover', 'duty-lead', 'concurrent-lead',
+                                        'captured-and-live-duty', 'captured-and-live-concurrent'])
+def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, obligation):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = tier_loop_data(h)
+    shift = data['shifts'][0]
+    captured = obligation.startswith('captured-and-live-')
+    scope = None
+    if obligation == 'pooled-cover':
+        rule = {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}
+        scope = {'service_ids': shift['service_ids']}
+        code = 'SCOPED_COVERAGE_GAP'
+    else:
+        line = lead_line(shift['assignment_type_id'], [h.seed['people'][2]])
+        if obligation in ('concurrent-lead', 'captured-and-live-concurrent'):
+            line['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+        code = 'LEAD_GAP'
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    assert live['id'] != policy['id']
+    if captured:
+        data['policies'].append(policy)
+    data['policies'].append(live)
+
+    checkpoints = []
+    fresh = generate(data, 5, deterministic=True, diagnostic_proposal=True,
+                     checkpoint=lambda state: checkpoints.append(copy.deepcopy(state)))
+    preparation = next(state for state in checkpoints if state.get('model'))
+    resumed = generate(data, 5, deterministic=True, diagnostic_proposal=True, resume_state=compress_state(preparation))
+    assert resumed['preparation_reused']
+    for result in (fresh, resumed):
+        assert result['status'] == 'candidate_with_gaps', result
+        gaps = [row for row in finding_observations(result['validation'])
+                if row['code'] == code and row['severity'] == 'error']
+        assert len(gaps) == (2 if captured else 1) and {gap['rule_id'] for gap in gaps} == {policy['id']}
+        coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
+        # A duty has one binding floor. Concurrent requirements each count their own group.
+        assert coverage['value'] == (480 if obligation == 'captured-and-live-concurrent' else 240)
+        assert not coverage.get('solver_inconsistency', False), result['warnings']
+        assert coverage['proven_optimal']
+
+
+@pytest.mark.parametrize('kind,code', [('restriction', 'RESTRICTION'),
+                                     ('maximum_participants', 'SCOPED_PARTICIPANT_LIMIT'),
+                                     ('lead-cap', 'LEAD_GAP'),
+                                     ('lead-qualification', 'LEAD_NOT_QUALIFIED')])
+@pytest.mark.parametrize('sibling', [False, True], ids=['live-only', 'with-advisory-copy'])
+def test_diagnostic_rejects_errors_from_a_distinct_live_safety_rule(h, kind, code, sibling):
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from tests.test_engine_workload_review import policy as synthetic_policy
+    from tests.test_governed_leadership import line as lead_line
+
+    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:2])['workspace'])
+    scope = None
+    if kind == 'restriction':
+        rule = {'kind': 'restriction'}
+        scope = {'person_id': h.seed['people'][0]}
+    elif kind == 'maximum_participants':
+        rule = {'kind': 'maximum_participants', 'maximum': 1}
+    else:
+        shift = data['shifts'][0]
+        for participant in shift['participants']:
+            participant['team_lead'] = True
+        line = (lead_line(shift['assignment_type_id']) if kind == 'lead-cap' else
+                lead_line(shift['assignment_type_id'], h.seed['people'][:1], maximum=None))
+        rule = {'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [line]}
+    policy = synthetic_policy(data, rule, scope)
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    data['policies'] = [live]
+    if sibling:
+        data['policies'].append(synthetic_policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'day'},
+                                                 severity='advisory'))
+    gaps = [row for row in finding_observations(evaluate(data)) if row['code'] == code]
+    assert gaps and all(row['severity'] == 'error' and row['rule_id'] == policy['id'] for row in gaps)
+    assert cp_sat._proposal_has_unexpected_errors(data, gaps, lambda finding: False, set(), True)
+
+
+def test_diagnostic_rejects_unqualified_legacy_duty_lead(h):
+    data = h.snapshot(h.shift(h.workspace(), people=h.seed['people'][:1])['workspace'])
+    shift = data['shifts'][0]
+    shift['type_snapshot']['definition']['lead'] = {
+        'minimum': 1, 'maximum': 1, 'capability_ids': [h.seed['supervisor_capability']], 'category_ids': [],
+    }
+    shift['participants'][0]['team_lead'] = True
+    data['grants'] = []
+    findings = [row for row in finding_observations(evaluate(data)) if row['code'] == 'LEAD_NOT_QUALIFIED']
+    assert findings and all(row['severity'] == 'error' and row['rule_id'] is None for row in findings)
+    assert cp_sat._proposal_has_unexpected_errors(data, findings, lambda finding: False, set(), True)
+
+
 def _scoped_gap_data(h, *, context=False):
     data = tier_loop_data(h)
     first = data['shifts'][0]
     second = copy.deepcopy(first)
-    second.update(id=first['id'] + '-outside', start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    second.update(id=first['id'] + '-outside', start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     second['type_snapshot']['definition']['requirements'][0].update(minimum=3, target=None, maximum=3)
     if context:
         second['workspace_id'] = 'published-context'
@@ -445,11 +614,11 @@ def test_grouped_lead_gap_does_not_raise_coverage_mismatch(h):
     requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
     data['policies'].append(synthetic_policy(data, {
         'kind': 'catalogue', 'id': 'team_leads', 'catalogue_version': 1, 'lines': [requirement]}))
-    first.update(start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')
+    first.update(start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')
     second = copy.deepcopy(first)
-    second.update(id=first['id'] + '-second', start='2026-10-06T10:00:00+03:00', end='2026-10-06T14:00:00+03:00')
+    second.update(id=first['id'] + '-second', start='2026-10-06T10:00:00+02:00', end='2026-10-06T14:00:00+02:00')
     third = copy.deepcopy(first)
-    third.update(id=first['id'] + '-third', start='2026-10-06T11:00:00+03:00', end='2026-10-06T15:00:00+03:00')
+    third.update(id=first['id'] + '-third', start='2026-10-06T11:00:00+02:00', end='2026-10-06T15:00:00+02:00')
     data['shifts'] = [first, second, third]
     data['focus_ids'] = [shift['id'] for shift in data['shifts']]
     for ident, location in data['locations'].items():
@@ -584,9 +753,9 @@ def test_short_mandatory_cover_cannot_be_traded_for_long_desired_cover(h, engine
     h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 10},
              {'assignment_type_id': desired}, 'advisory')
     workspace = h.shift(h.workspace(), people=[], typ=desired,
-        start='2026-10-05T08:00:00+03:00', end='2026-10-05T16:00:00+03:00')['workspace']
+        start='2026-10-05T08:00:00+02:00', end='2026-10-05T16:00:00+02:00')['workspace']
     workspace = h.shift(workspace, people=[], typ=required, service=1, location=1,
-        start='2026-10-05T10:00:00+03:00', end='2026-10-05T11:00:00+03:00')['workspace']
+        start='2026-10-05T10:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     data['people'] = {h.seed['people'][0]: data['people'][h.seed['people'][0]]}
     data['generation_options'] = {'allocation_order': allocation_order, 'shortlist_width': 0}

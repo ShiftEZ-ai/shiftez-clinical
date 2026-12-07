@@ -40,8 +40,8 @@ def counts(reply):
 def test_roles_see_only_their_work(h):
     me = h.seed['people'][0]
     w = h.shift(h.workspace('Home draft'), people=[])['workspace']  # one session nobody is on yet
-    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Private family arrangement'})['record']
+    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Private family arrangement'})['record']
     h.command('coordinator', 'policy.create', {'name': 'Home proposed rule', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
         'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'maximum_participants', 'maximum': 3}, 'scope': {}, 'severity': 'mandatory'}})
     identity(h, 'programme', ['programme_lead'])
@@ -105,8 +105,8 @@ def test_self_approved_row_opens_decisions_the_reader_may_read(h):
 def test_home_cache_is_scoped_to_the_actor(h):
     leave_type = h.get('staff', '/api/leave-types')['leave_types'][0]['id']
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'leave_type_id': leave_type, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Actor cache probe'})['record']
+        'leave_type_id': leave_type, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Actor cache probe'})['record']
     own = h.get('staff', '/api/home')['my_requests']
     coordinator = h.get('coordinator', '/api/home')['my_requests']
     assert request['id'] in {row['id'] for row in own}
@@ -114,10 +114,16 @@ def test_home_cache_is_scoped_to_the_actor(h):
 
 
 def test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft(h):
+    from tests.test_be18_command_latency import edit, worker_up
+
     w = h.shift(h.workspace('Stale Home draft'), people=[])['workspace']
     before = next(row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == w['id'])
+    assert before['checked'] is True
     before_checked_at = before['fix_list']['summary']['checked_at']
-    w = h.shift(w, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00', people=[])['workspace']
+    shift = h.detail(w)['shifts'][0]
+    worker_up(h)
+    saved = edit(h, w, shift, [{'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}])
+    assert saved['validation']['scope'] == 'command_changes'
 
     rows = [row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == w['id']]
     assert len(rows) == 1
@@ -126,8 +132,32 @@ def test_coordinator_home_keeps_last_fix_summary_for_a_stale_draft(h):
     assert row['fix_list']['summary']['checked_at'] == before_checked_at
 
 
+def test_home_keeps_a_checked_draft_current_after_role_grant_and_revoke(h):
+    workspace = h.shift(h.workspace())['workspace']
+    h.lifecycle(workspace, 'validate')
+    path = f"/api/home/rotas?start={workspace['starts_on']}&end={workspace['ends_on']}"
+
+    def checked_fingerprint():
+        attention = [row for row in h.get('coordinator', '/api/home')['attention'] if row.get('rota_id') == workspace['id']]
+        timeline = h.get('coordinator', path)['workspaces']
+        detail = h.detail(workspace)
+        assert detail['workspace']['validation_current'] is True
+        assert [(row['key'], row['checked']) for row in attention] == [('ready_to_submit', True)]
+        assert [(row['id'], row['health']['fresh']) for row in timeline] == [(workspace['id'], True)]
+        return detail['current_fingerprint']
+
+    before = checked_fingerprint()
+    binding = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['staff'], 'role': 'coordinator',
+        'starts_on': '2020-01-01', 'reason': 'Synthetic temporary access'})['record']
+    assert checked_fingerprint() == before
+    h.command('admin', 'role.revoke', {'reason': 'End synthetic temporary access'}, binding['id'], binding['revision'])
+    assert checked_fingerprint() == before
+
+
 def test_home_lists_each_unchecked_draft_as_its_own_attention_row(h):
     drafts = [h.workspace(f'Unchecked draft {index}') for index in range(3)]
+    # New drafts are checked on creation. A live safety-rule change makes those checks stale.
+    h.policy({'kind': 'min_rest', 'hours': 11})
     rows = [row for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'unchecked']
 
     assert {row['rota_id'] for row in rows} == {draft['id'] for draft in drafts}
@@ -139,8 +169,8 @@ def test_home_counts_only_decisions_this_person_may_take(h):
     without a self-approval permission), so Home does not offer them; someone else's are offered."""
     me = h.seed['people'][0]
     identity(h, 'staff-approver', ['staff', 'approver', 'coordinator'], me)
-    h.command('staff-approver', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Own request'})
+    h.command('staff-approver', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Own request'})
     h.command('staff-approver', 'availability_pattern.propose', {'person_id': me, 'weekdays': [1], 'start_time': '08:00',
         'end_time': '12:00', 'starts_on': '2026-10-04'})
     h.command('staff-approver', 'policy.create', {'name': 'Own proposed rule', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
@@ -170,7 +200,7 @@ def _check_distant_rota_review(h):
     start = clock_now().date() + timedelta(days=99)
 
     def submitted(name, role, day):
-        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+03:00'
+        at = lambda hour: f'{day.isoformat()}T{hour:02}:00:00+02:00'
         w = h.command(role, 'workspace.create', {'name': name, 'starts_on': day.isoformat(),
                       'ends_on': (day + timedelta(days=7)).isoformat()})['workspace']
         w = h.shift(w, start=at(8), end=at(12), role=role)['workspace']
@@ -180,16 +210,14 @@ def _check_distant_rota_review(h):
     own = submitted('Own far rota', 'planner-approver', start + timedelta(days=35))
     progress = h.get('planner-approver', '/api/workspaces/' + own['id'])['review_progress']
     assert not progress['can_decide'] and progress['decision_reason'] == 'SELF_APPROVAL'
-    # Submitted last, so a later submission does not leave it out of date (that would be Rota to resubmit).
     far = submitted('Far review rota', 'coordinator', start)
-    # A revision change alone leaves the semantic review fingerprint equal. Home
-    # must reconsider even a far rota once its detail read confirms that.
+    # A revision change alone leaves review current, including on Home's first read.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    assert 'reviews' not in keys(h.get('approver', '/api/home'))
-    assert h.get('approver', '/api/workspaces/' + far['id'])['review_progress']['can_decide']
     review = next(i for i in h.get('approver', '/api/home')['attention'] if i['key'] == 'reviews')
-    assert review['rota_id'] == far['id'] and review['rota_ids'] == [far['id']] and review['rota_name'] == 'Far review rota'
+    assert review['rota_id'] == far['id'] and review['rota_name'] == 'Far review rota'
+    assert review['rota_ids'] == [far['id'], own['id']]
+    assert h.get('approver', '/api/workspaces/' + far['id'])['review_progress']['can_decide']
     for role in ('coordinator', 'programme', 'staff'):
         assert 'reviews' not in keys(h.get(role, '/api/home')), role
     attention = h.get('planner-approver', '/api/home')['attention']
@@ -218,8 +246,8 @@ def test_people_attention_counts_only_active_people_with_the_relevant_gap(h):
 
 def test_decided_and_offered_work_moves_between_people(h):
     me = h.seed['people'][0]
-    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+03:00',
-        'end': '2026-10-06T12:00:00+03:00', 'private_reason': 'Private'})['record']
+    request = h.command('staff', 'request.create', {'person_id': me, 'start': '2026-10-06T09:00:00+02:00',
+        'end': '2026-10-06T12:00:00+02:00', 'private_reason': 'Private'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approved for cover'}, request['id'], request['revision'])
     assert 'requests' not in keys(h.get('approver', '/api/home'))
     assert h.get('staff', '/api/home')['my_requests'][0]['status'] == 'approved'
@@ -230,7 +258,7 @@ def test_decided_and_offered_work_moves_between_people(h):
 
 
 def test_swap_rows_name_both_people_and_the_offered_duty(h):
-    start = (clock_now() + timedelta(days=3)).astimezone(timezone(timedelta(hours=3))).replace(hour=8, minute=0, second=0, microsecond=0)
+    start = (clock_now() + timedelta(days=3)).astimezone(timezone(timedelta(hours=2))).replace(hour=8, minute=0, second=0, microsecond=0)
     day = start.date().isoformat()
     w = h.shift(h.workspace('Home swap rota', day, (start.date() + timedelta(days=7)).isoformat()),
                 start.isoformat(), (start + timedelta(hours=4)).isoformat())['workspace']
@@ -264,8 +292,8 @@ def agreed_home_swap(h):
 def test_home_keeps_one_action_for_an_actionable_swap_amendment(h):
     swap_automation(h, prepare=False, publish=False)
     original = h.workspace('A separate rota', '2026-10-03', '2026-10-04')
-    separate_start = '2026-10-03T12:00:00+03:00'
-    original = h.shift(original, separate_start, '2026-10-03T14:00:00+03:00')['workspace']
+    separate_start = '2026-10-03T12:00:00+02:00'
+    original = h.shift(original, separate_start, '2026-10-03T14:00:00+02:00')['workspace']
     publication = h.publish(original)['publication_id']
     swap = agreed_home_swap(h)
     assert swap['status'] == 'accepted' and swap['workspace_id'] is None
@@ -328,14 +356,14 @@ def test_empty_department(h):
 def test_home_reuses_revision_keyed_result_and_invalidates_after_write(h, monkeypatch):
     from apps.api.services import home as home_service
     calls = 0
-    original = home_service.fingerprints
+    original = home_service._home_uncached
 
     def counted(*args, **kwargs):
         nonlocal calls
         calls += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(home_service, 'fingerprints', counted)
+    monkeypatch.setattr(home_service, '_home_uncached', counted)
     first = h.get('coordinator', '/api/home')
     second = h.get('coordinator', '/api/home')
     assert second == first and calls == 1
@@ -479,7 +507,7 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
             db.add(m.Publication(department_id=s['department_id'], workspace_id=w.id, sequence=k + 1, starts_on=start, ends_on=end, current=True,
                                  published_by=coordinator, fingerprint='0' * 64,
                                  validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
-                                 snapshot={'timezone': 'Asia/Riyadh', 'shifts': shifts, 'services': {s['services'][0]: {'name': 'Continuity clinic'}},
+                                 snapshot={'timezone': 'Etc/GMT-2', 'shifts': shifts, 'services': {s['services'][0]: {'name': 'Continuity clinic'}},
                                            'locations': {s['locations'][0]: {'name': 'North'}, s['locations'][1]: {'name': 'South'}}}))
             start = end
         for k in range(3):
@@ -491,16 +519,19 @@ def big_department(h, people=160, months=12, per_day=18, today_sessions=0):
                                created_by=coordinator, last_edited_by=coordinator,
                                validation={'valid': False, 'error_count': len(findings), 'warning_count': 0,
                                            'coverage': coverage_rows, 'findings': findings}))
-        db.flush()
-        from apps.api.snapshots import fingerprint
-        from sqlalchemy import select
-        for workspace in db.scalars(select(m.Workspace).where(m.Workspace.department_id == s['department_id'], m.Workspace.status == 'draft')):
-            workspace.validation = {**workspace.validation, 'fingerprint': fingerprint(db, workspace)}
         db.execute(insert(m.RequestRecord), [{'department_id': s['department_id'], 'person_id': ids[n % people], 'kind': 'leave',
             'start': datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=n % 300), 'end': datetime(2026, 1, 2, tzinfo=timezone.utc) + timedelta(days=n % 300),
             'private_reason': 'Synthetic', 'status': 'submitted' if n % 50 == 0 else 'approved', 'created_by': coordinator} for n in range(3000)])
         db.execute(insert(m.AuditEvent), [{'department_id': s['department_id'], 'actor_id': coordinator, 'action': 'shift.updated',
             'reason': 'Synthetic', 'detail': {}, 'correlation_id': str(n)} for n in range(5000)])
+    # Approved leave advances availability currency. Stamp the saved checks after seeding it.
+    from apps.api.snapshots import domain_snapshot
+    from sqlalchemy import select
+    with transaction(h.app.state.engine, write=True) as db:
+        for workspace in db.scalars(select(m.Workspace).where(m.Workspace.department_id == s['department_id'], m.Workspace.status == 'draft')):
+            data = domain_snapshot(db, workspace)
+            workspace.validation = {**workspace.validation, 'fingerprint': data['fingerprint'],
+                                    'input_manifest': data['input_manifest']}
     return ids
 
 
@@ -542,13 +573,15 @@ def assert_department_home(result):
     h, coordinator, _, _ = result
     attention = {i['key']: i for i in coordinator['attention']}
     gaps = [i for i in coordinator['attention'] if i['key'] == 'blocking']
-    assert len(gaps) == 3 and all(i['fix_list']['summary']['places_open'] == 78 and i['rotas'] == 1 for i in gaps)
+    assert len(gaps) == 3, [(i['key'], i.get('checked')) for i in coordinator['attention']]
+    assert all(i['fix_list']['summary']['places_open'] == 78 and i['rotas'] == 1 for i in gaps)
     assert len({i['rota_id'] for i in gaps}) == 3
     assert sorted(i['count'] for i in gaps) == [1, 2, 2]
     assert not any(i['key'] == 'open_places' for i in coordinator['attention'])
     assert attention['no_rank']['count'] == 5
     assert counts(h.get('approver', '/api/home'))['requests'] == 60
-    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 7
+    assert counts(h.get('credentialer', '/api/home'))['no_eligibility'] == 2
+    assert counts(h.get('admin', '/api/home'))['no_eligibility'] == 7
     assert len(h.get('auditor', '/api/home')['recent_changes']) <= 40
 
 

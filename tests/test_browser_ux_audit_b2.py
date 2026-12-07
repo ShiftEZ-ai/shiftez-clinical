@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 
-from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, holding, reconnect, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_config, sign_in, route_fetch, holding, reconnect, wait_held, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_leave_types import selected
 
@@ -29,12 +29,73 @@ def themed(browser, origin, role, viewport, theme):
 def two_sessions(h, name='Lock rota'):
     w = h.workspace(name)
     for day in (4, 5):
-        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+02:00', end=f'2026-10-{day:02}T12:00:00+02:00')['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 
 def locked(h, w):
     return [s['locked'] for s in sorted(h.detail(w)['shifts'], key=lambda s: s['start'])]
+
+
+def test_rapid_draft_locks_and_undos_follow_each_saved_revision(browser, live_server, h):
+    w = h.workspace('Rapid draft edits')
+    for day in (4, 5, 6):
+        w = h.shift(w, start=f'2026-10-{day:02}T08:00:00+03:00', end=f'2026-10-{day:02}T12:00:00+03:00')['workspace']
+    first = min(h.detail(w)['shifts'], key=lambda s: s['start'])
+    w = h.command('coordinator', 'shift.action',
+        {'workspace_id': w['id'], 'shift_ids': [first['id']], 'action': 'lock', 'reason': 'Locked on the schedule'},
+        None, w['revision'])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = themed(browser, live_server, 'coordinator', *DESKTOP[0])
+    held = []
+    sent = {'shift.action': [], 'workspace.undo': []}
+
+    def capture(route):
+        body = route.request.post_data_json or {}
+        kind = body.get('kind')
+        if kind not in sent:
+            return route.continue_()
+        calls = sent[kind]
+        calls.append(body)
+        if len(calls) == 1:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def release():
+        route = held.pop()
+        response = route_fetch(route)
+        assert response.ok
+        route.fulfill(response=response)
+
+    def lock(index):
+        page.locator(DRAFT_CHIP).nth(index).click(button='right')
+        page.get_by_role('menuitem', name=re.compile(r'^Lock this session\b')).click()
+
+    try:
+        open_rota(page, w['id'])
+        page.route('**/api/commands', capture)
+        lock(1)
+        wait_held(page, held)
+        lock(2)
+        release()
+        expect(page.get_by_role('button', name=re.compile(r'^Unlock .* on '))).to_have_count(3)
+        assert locked(h, w) == [True, True, True]
+        assert [c['expected_revision'] for c in sent['shift.action']] == [w['revision'], w['revision'] + 1]
+
+        undo = page.get_by_role('button', name=re.compile(r'^Undo last edit, You'))
+        undo.click()
+        wait_held(page, held)
+        undo.click()
+        undo.click()
+        release()
+        wait_until(page, lambda: locked(h, w) == [False, False, False], 'All three rapid undos must save')
+        assert [c['expected_revision'] for c in sent['workspace.undo']] == list(range(w['revision'] + 2, w['revision'] + 5))
+        assert len({c['payload']['undo_of'] for c in sent['workspace.undo']}) == 3
+    finally:
+        for route in held:
+            route.abort()
+        context.close()
 
 
 @pytest.mark.parametrize('viewport,theme', DESKTOP, ids=['1440-light', '1024-dark'])
@@ -234,8 +295,8 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
     department = h.get('staff', '/api/me')['department']['id']
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=department, role='approver', starts_on=date(2020, 1, 1)))
-    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+03:00',
-                                                 'end': '2026-10-21T00:00:00+03:00', 'private_reason': 'Own leave'})['record']
+    made = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'start': '2026-10-20T00:00:00+02:00',
+                                                 'end': '2026-10-21T00:00:00+02:00', 'private_reason': 'Own leave'})['record']
     context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
     try:
         navigate(page, f"requests?open={made['id']}")
@@ -248,10 +309,10 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h, theme):
-    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
+    w = h.shift(h.workspace('Published with leave'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
     h.publish(w)
-    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+03:00',
-                                                     'end': '2026-10-06T00:00:00+03:00', 'private_reason': 'Approved leave'})
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'start': '2026-10-05T00:00:00+02:00',
+                                                     'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Approved leave'})
     context, page = themed(browser, live_server, 'staff', PHONE, theme)
     try:
         navigate(page, 'schedule/week/2026-10-05')

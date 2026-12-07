@@ -100,8 +100,8 @@ def test_private_request_and_availability_reasons_never_affect_search_or_counts_
             db.add_all([request_row(h, person, "Confidential needle", kind=kind)
                         for kind in ("leave", "clinic_change")])
     for person in h.seed["people"][:2]:
-        h.command("coordinator", "availability.record", {"person_id": person, "start": "2026-11-01T00:00:00+03:00",
-                  "end": "2026-11-02T00:00:00+03:00", "kind": "recorded_leave", "private_reason": "Confidential needle"})
+        h.command("coordinator", "availability.record", {"person_id": person, "start": "2026-11-01T00:00:00+02:00",
+                  "end": "2026-11-02T00:00:00+02:00", "kind": "recorded_leave", "private_reason": "Confidential needle"})
     for role in ROLE_NAMES:
         if role not in h.seed["identities"]:
             identity(h, role, [role])
@@ -164,8 +164,8 @@ def test_unlinked_staff_cannot_read_requests_patterns_or_availability(both):
         db.add(request_row(h, me, "Unlinked scope needle"))
     h.command("staff", "availability_pattern.propose", {"person_id": me, "weekdays": [1], "start_time": "13:00",
               "end_time": "17:00", "starts_on": "2026-10-01", "note": "Unlinked scope needle"})
-    h.command("coordinator", "availability.record", {"person_id": me, "start": "2026-11-01T00:00:00+03:00",
-              "end": "2026-11-02T00:00:00+03:00", "kind": "recorded_leave", "private_reason": "Hidden unlinked needle"})
+    h.command("coordinator", "availability.record", {"person_id": me, "start": "2026-11-01T00:00:00+02:00",
+              "end": "2026-11-02T00:00:00+02:00", "kind": "recorded_leave", "private_reason": "Hidden unlinked needle"})
     expected = read(h)["items"]
     assert {row["source"] for row in expected} == {"request", "pattern", "availability"}
     identity(h, "unlinked_staff", ["staff"])
@@ -188,7 +188,7 @@ def test_swap_search_finds_both_participants_and_visible_note(both):
         db.get(m.Person, me).display_name = "Swap proposer"
         db.get(m.Person, other).display_name = "Swap recipient"
     workspace = h.shift(h.workspace())["workspace"]
-    workspace = h.shift(workspace, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00",
+    workspace = h.shift(workspace, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00",
                         people=[other])["workspace"]
     publication = h.publish(workspace)["publication_id"]
     assignment = h.get("coordinator", "/api/publications/" + publication)["snapshot"]["shifts"][0]["participants"][0]["id"]

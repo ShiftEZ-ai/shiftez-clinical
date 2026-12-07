@@ -1,6 +1,13 @@
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
+import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import tarfile
 
 import pytest
 import yaml
@@ -9,6 +16,204 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL = "timeout --kill-after=30 600 python -m playwright install-deps chromium"
 STOP = "sudo pkill -KILL -x apt-get || true; sudo pkill -KILL -x dpkg || true"
 REPAIR = "sudo dpkg --configure -a || true"
+
+
+def test_toolchain_build_is_lock_triggered_and_read_only_on_pull_requests():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    inputs = workflow["on"]["pull_request"]["paths"]
+    assert inputs == workflow["on"]["push"]["paths"]
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    arrays = {name: next(line.removeprefix(f"{name}=(").removesuffix(")").split()
+                         for line in script.splitlines() if line.startswith(f"{name}=("))
+              for name in ("locks", "context_files", "build_files")}
+    assert set(arrays["context_files"]) == {
+        "package.json", "package-lock.json", ".github/scripts/hosted_ci.py", ".github/scripts/ci_toolchain_inputs.py",
+    }
+    assert set(arrays["build_files"]) == {
+        ".github/scripts/ci_toolchain.sh", ".github/workflows/ci-toolchain.yml", ".github/ci-toolchain-trivy-ignore.yaml",
+    }
+    assert "ci-toolchain.lock.json" in arrays["locks"]
+    assert set(inputs) == {"infra/ci-toolchain.Dockerfile", *arrays["context_files"], *arrays["build_files"],
+                           *(f"requirements/{name}" for name in arrays["locks"])}
+    for name in arrays["locks"]:
+        if name.endswith(".lock"):
+            for line in (ROOT / "requirements" / name).read_text(encoding="utf-8").splitlines():
+                if line.startswith(("-r ", "-c ")):
+                    assert line[3:] in arrays["locks"], f"{name} includes {line[3:]}"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in workflow["jobs"]["validate"]
+    assert workflow["jobs"]["validate"]["if"] == "github.event_name == 'pull_request'"
+    assert workflow["jobs"]["publish"]["if"].startswith("github.event_name == 'push' && ")
+    manifest = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
+    recipe = (ROOT / "infra/ci-toolchain.Dockerfile").read_bytes().replace(b"\r\n", b"\n")
+    assert manifest["recipe_sha256"] == sha256(recipe).hexdigest()
+
+
+def test_toolchain_real_lock_has_full_sha256_digests():
+    lock = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())
+    _, separator, base_digest = lock["base"].rpartition("@sha256:")
+    assert separator
+    digests = {"base image": base_digest, "recipe": lock["recipe_sha256"], "scanner": lock["scanner"]["sha256"]}
+    digests.update({row["suite"]: row["inrelease_sha256"] for row in lock["apt"]["sources"]})
+    digests.update({row["name"]: row["sha256"] for row in lock["browser"]["archives"]})
+    for label, digest in digests.items():
+        assert re.fullmatch(r"[a-f0-9]{64}", digest), f"Unexpected SHA-256 for {label}"
+
+
+@pytest.fixture
+def toolchain_installer():
+    spec = spec_from_file_location("ci_toolchain_inputs", ROOT / ".github/scripts/ci_toolchain_inputs.py")
+    installer = module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    return installer
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_toolchain_refuses_unverified_apt_indexes(toolchain_installer, monkeypatch, malformed):
+    commands = []
+
+    def run(args, **kwargs):
+        commands.append(args[-1])
+        lists = next(arg.removeprefix("Dir::State::lists=") for arg in args if arg.startswith("Dir::State::lists="))
+        (Path(lists) / "debian_InRelease").write_bytes(b"different signed index")
+
+    monkeypatch.setattr(toolchain_installer.subprocess, "run", run)
+    apt = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["apt"]
+    if malformed:
+        apt["sources"][-1]["inrelease_sha256"] = "a" * 62
+    with pytest.raises(ValueError, match="Invalid SHA-256" if malformed else "signed snapshot lock"):
+        toolchain_installer.install_system(apt)
+    assert commands == ([] if malformed else ["update"])
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_toolchain_refuses_unverified_browser_archives(toolchain_installer, monkeypatch, tmp_path, malformed):
+    browser = json.loads((ROOT / "requirements/ci-toolchain.lock.json").read_bytes())["browser"]
+    downloads = []
+
+    def download(url, timeout):
+        downloads.append(url)
+        return BytesIO(b"unexpected archive")
+
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(toolchain_installer, "version", lambda name: browser["playwright_version"])
+    monkeypatch.setattr(toolchain_installer, "urlopen", download)
+    if malformed:
+        browser["archives"][-1]["sha256"] = "a" * 62
+
+    with pytest.raises(ValueError, match="Invalid SHA-256" if malformed else "archive does not match its lock"):
+        toolchain_installer.install_browsers(browser)
+    assert len(downloads) == (0 if malformed else 1)
+    assert not list(tmp_path.iterdir())
+
+
+def test_toolchain_digest_changes_with_each_build_input(tmp_path):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    paths = [tmp_path / name for name in workflow["on"]["push"]["paths"]]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original\n")
+
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    inputs = ("recipe=", "locks=(", "build_files=(", "context_files=(", "lock_digest=")
+    command = "\n".join(line for line in script.splitlines() if line.startswith(inputs))
+    shell = ["bash", "-euo", "pipefail", "-c", command + '\nprintf "%s\\n" "$lock_digest"']
+    baseline = subprocess.check_output(shell, cwd=tmp_path, text=True, timeout=5)
+    for path in paths:
+        path.write_bytes(b"changed\n")
+        assert subprocess.check_output(shell, cwd=tmp_path, text=True, timeout=5) != baseline, path.name
+        path.write_bytes(b"original\n")
+
+
+@pytest.mark.parametrize(("scan_status", "tag_moved"), [(0, False), (1, False), (0, True)])
+def test_toolchain_records_only_the_unchanged_scanned_image(tmp_path, scan_status, tag_moved):
+    scanner = tmp_path / "trivy"
+    scanner.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > "$SCAN_ARGS"
+exit {scan_status}
+""", encoding="utf-8")
+    scanner.chmod(0o755)
+    fixture = tmp_path / "fixture.tar.gz"
+    with tarfile.open(fixture, "w:gz") as archive:
+        archive.add(scanner, arcname="trivy")
+    manifest = tmp_path / "lock.json"
+    manifest.write_text(json.dumps({"scanner": {"url": "https://example.test/scanner.tar.gz",
+                                                "sha256": sha256(fixture.read_bytes()).hexdigest()}}),
+                        encoding="utf-8")
+    context = tmp_path / "build"
+    context.mkdir()
+    output = tmp_path / "output"
+    scan_args = tmp_path / "scan-args"
+    script = (ROOT / ".github/scripts/ci_toolchain.sh").read_text(encoding="utf-8")
+    stubs = '''
+manifest=$1 context=$2 fixture=$3 GITHUB_OUTPUT=$4 lock_digest=test-lock
+export SCAN_ARGS=$5
+tag_moved=$6
+curl() { cp "$fixture" "$context/scanner.tar.gz"; }
+docker() {
+    test "$*" = 'image inspect --format {{.Id}} ci-toolchain:verified'
+    if [[ -f "$SCAN_ARGS" && "$tag_moved" == yes ]]; then
+        printf 'sha256:%064d\\n' 1
+    else
+        printf 'sha256:%064d\\n' 0
+    fi
+}
+'''
+    command = stubs + script[script.index("scanner_url="):]
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", command, "scan", manifest, context, fixture, output, scan_args,
+         "yes" if tag_moved else "no"],
+        capture_output=True, text=True, timeout=5,
+    )
+    assert scan_args.read_text(encoding="utf-8").splitlines() == [
+        "image", "--image-src", "docker", "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--ignore-unfixed",
+        "--ignorefile", ".github/ci-toolchain-trivy-ignore.yaml", "--exit-code", "1", "--timeout", "3m",
+        "ci-toolchain:verified",
+    ]
+    assert result.returncode == (1 if tag_moved else scan_status), result.stdout + result.stderr
+    if result.returncode == 0:
+        assert output.read_text(encoding="utf-8").splitlines() == ["lock_digest=test-lock", "image_id=sha256:" + "0" * 64]
+    else:
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("config_matches", [True, False])
+def test_toolchain_publishes_only_the_scanned_image(tmp_path, config_matches):
+    workflow = yaml.load((ROOT / ".github/workflows/ci-toolchain.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["publish"]["steps"]
+    publish = next(step for step in steps if step.get("id") == "publish")
+    assert publish["env"]["IMAGE_ID"] == "${{ steps.build.outputs.image_id }}"
+    image_id = "sha256:" + "1" * 64
+    digest = "sha256:" + "2" * 64
+    output = tmp_path / "output"
+    env = os.environ | {
+        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_SHA": "3" * 40, "GITHUB_REPOSITORY": "example/repo", "LOCK_DIGEST": "4" * 64,
+        "IMAGE_ID": image_id, "PUSHED_DIGEST": digest, "CONFIG_DIGEST": image_id if config_matches else digest,
+    }
+    stubs = '''
+docker() {
+    case "$1" in
+        tag) test "$2" = "$IMAGE_ID" && test "$3" = "$image:$tag" ;;
+        push)
+            test "$2" = "$image:$tag"
+            printf '%s: digest: %s size: 1\\n' "$tag" "$PUSHED_DIGEST" ;;
+        buildx)
+            test "$*" = "buildx imagetools inspect --raw $image@$PUSHED_DIGEST"
+            printf '{"config":{"digest":"%s"}}\\n' "$CONFIG_DIGEST" ;;
+        *) return 1 ;;
+    esac
+}
+'''
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + publish["run"]], env=env,
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == (0 if config_matches else 1), result.stdout + result.stderr
+    if config_matches:
+        assert output.read_text(encoding="utf-8").splitlines() == [
+            "image=ghcr.io/example/repo-public", f"digest={digest}",
+        ]
+    else:
+        assert not output.exists()
 
 
 def install_script():
@@ -25,12 +230,14 @@ def checks_steps():
 
 def test_checks_prepares_one_image_bound_apt_bundle():
     steps = checks_steps()
-    download = steps["Download browser system packages"]
+    download = steps["Build web assets and compiled client modules"]
     archive = steps["Archive the browser downloads"]
     script = download["run"]
     prepared = "steps.affected-scope.outputs.scope == '' && steps.plan.outputs.browser_count != '0'"
-    assert download["if"] == archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
-    assert steps["Archive the shared downloads"]["if"] == "steps.affected-scope.outputs.scope == ''"
+    assert archive["if"] == steps["Prepare the locked Chromium bundle"]["if"] == prepared
+    assert download["if"] == "steps.affected-scope.outputs.scope == ''"
+    assert download["env"]["BROWSER_COUNT"] == "${{ steps.plan.outputs.browser_count }}"
+    assert download["run"].index('if [ "$BROWSER_COUNT" = 0 ]') < download["run"].index("apt_work=")
     assert "apt_retry install --download-only -y --no-install-recommends" in script
     assert "mirror+file:" in script and script.count("https://") >= 3
     assert "arch=amd64" in script and 'Acquire::Languages "none"' in script
@@ -44,21 +251,50 @@ def test_checks_prepares_one_image_bound_apt_bundle():
     assert 'ci-browser.tar" public-ci-playwright public-ci-apt' in archive["run"]
 
 
-def run_script(tmp_path, stand_ins, script):
+def run_script(tmp_path, stand_ins, script, *, expected=0):
     path = tmp_path / "step.sh"
     path.write_text(stand_ins + "\n" + script, encoding="utf-8", newline="\n")
     run = subprocess.run(["bash", "-e", "-o", "pipefail", "./step.sh"], cwd=tmp_path,
                          capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.returncode == expected, run.stdout + run.stderr
     return run.stdout.splitlines()
 
 
-def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False):
+@pytest.mark.parametrize("matching_lock", [True, False])
+def test_checks_reuses_only_python_already_verified_for_the_same_runtime_lock(tmp_path, matching_lock):
+    candidate = tmp_path / "requirements"
+    protected = tmp_path / ".trusted-controls" / "requirements"
+    guard = tmp_path / "policy-guard" / "runtime-archives"
+    for directory in (candidate, protected, guard):
+        directory.mkdir(parents=True)
+    (candidate / "ci-runtimes.json").write_text("candidate", encoding="utf-8")
+    (protected / "ci-runtimes.json").write_text("candidate" if matching_lock else "other", encoding="utf-8")
+    (guard / "python.tar").write_bytes(b"verified archive")
+    stand_ins = """
+    RUNNER_TEMP=$PWD
+    GITHUB_WORKSPACE=$PWD
+    GITHUB_PATH=$PWD/runtime-path
+    POLICY_PYTHON=$PWD/python3
+    python3() { printf '%s\n' "${@: -1}"; }
+    """
+    output = run_script(tmp_path, stand_ins, checks_steps()["Install the committed runtime pins"]["run"])
+    archive = tmp_path / "runtime-archives" / "python.tar"
+    assert output == (["node"] if matching_lock else ["python", "node"])
+    assert archive.is_file() == matching_lock
+    if matching_lock:
+        assert archive.read_bytes() == b"verified archive"
+        assert (tmp_path / "runtime-path").read_text().splitlines() == [str(tmp_path)]
+
+
+def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_update=False, build_status=0):
     (tmp_path / "playwright-plan").write_text(plan, encoding="utf-8", newline="\n")
     stand_ins = f"""
     RUNNER_TEMP=$PWD
     ImageVersion=matching
+    BROWSER_COUNT=1
     python() {{
+      if [ "$*" = 'scripts/build_web.py' ]; then return {build_status}; fi
+      if [ "$*" = 'scripts/compiled_client.py stamp' ]; then touch "$RUNNER_TEMP"/web-stamped; return; fi
       test "$*" = '-m playwright install-deps --dry-run chromium' || return 2
       test -f "$APT_CONFIG" && test -f "$RUNNER_TEMP/indexes" || return 2
       cat "$RUNNER_TEMP/playwright-plan"
@@ -88,7 +324,9 @@ def run_checks_download(tmp_path, plan, status, failing="", *, stall_first_updat
       esac
     }}
     """
-    output = run_script(tmp_path, stand_ins, checks_steps()["Download browser system packages"]["run"])
+    script = checks_steps()["Build web assets and compiled client modules"]["run"]
+    output = run_script(tmp_path, stand_ins, script, expected=build_status)
+    assert (tmp_path / "web-stamped").is_file() == (build_status == 0)
     apt_bundle = tmp_path / "public-ci-apt"
     assert (apt_bundle / "image-version").read_text(encoding="utf-8") == "matching\n"
     return output, sorted(deb.name for deb in apt_bundle.glob("*.deb"))
@@ -120,6 +358,10 @@ def test_checks_uses_the_next_single_mirror_after_a_stalled_update(tmp_path):
 
 def test_checks_keeps_only_the_image_when_every_package_is_installed(tmp_path):
     assert run_checks_download(tmp_path, "All system dependencies are installed.\n", 0) == (["apt update"], [])
+
+
+def test_a_failed_parallel_web_build_fails_checks_even_when_browser_setup_succeeds(tmp_path):
+    run_checks_download(tmp_path, "All system dependencies are installed.\n", 0, build_status=19)
 
 
 @pytest.mark.parametrize("plan, status", [
@@ -243,8 +485,9 @@ def test_the_shard_evidence_upload_is_retried_once():
     first = steps[names.index("Retain first-attempt reports and failure evidence")]
     retry = steps[names.index("Retry the evidence upload once")]
     assert names.index("Retry the evidence upload once") == names.index("Retain first-attempt reports and failure evidence") + 1
-    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == "always()"
-    assert retry["if"] == "always() && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
+    evidence = "always() && (github.event_name != 'merge_group' || env.CI_MERGE_GROUP_SUPERSEDED != 'true')"
+    assert first["id"] == "evidence" and first["continue-on-error"] == "true" and first["if"] == evidence
+    assert retry["if"] == evidence + " && steps.evidence.outcome == 'failure'" and "continue-on-error" not in retry
     assert retry["uses"] == first["uses"]
     assert {**first["with"], "overwrite": "true"} == retry["with"]
 
@@ -253,11 +496,72 @@ def test_the_shard_evidence_upload_is_retried_once():
     assert "${{ inputs.suite == 'browser' && 'candidate/.run/captures/*.png' || '' }}" in paths
 
 
+def shard_job():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    return workflow["jobs"]["tests"]
+
+
+def run_with_timeout_status(script, status, tmp_path, monkeypatch):
+    timeout = tmp_path / "timeout"
+    timeout.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@"\nexit {status}\n', encoding="utf-8")
+    timeout.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                          capture_output=True, text=True, timeout=5)
+
+
+def test_shard_postgres_startup_refuses_a_timeout(tmp_path, monkeypatch):
+    start = next(step for step in shard_job()["steps"] if step.get("id") == "postgres")
+    assert "timeout --kill-after=2s 90s bash -eu <<'POSTGRES'" in start["run"]
+    assert "--publish 127.0.0.1::5432/tcp" in start["run"]
+    assert "pg_isready -q -h 127.0.0.1" in start["run"]
+    assert "TEST_POSTGRES_URL=" in start["run"] and "CI_POSTGRES_CONTAINER=" in start["run"]
+
+    result = run_with_timeout_status(start["run"], 124, tmp_path, monkeypatch)
+    assert result.returncode == 1, result.stderr
+    assert "::error::Disposable shard PostgreSQL failed to become ready" in result.stdout
+
+
+@pytest.mark.parametrize("cleanup_status", [0, 124])
+def test_shard_postgres_cleanup_is_bounded_and_preserves_the_result(tmp_path, monkeypatch, cleanup_status):
+    job = shard_job()
+    assert "services" not in job
+    steps = job["steps"]
+    cleanup = steps[-1]
+    assert cleanup["name"] == "Remove the disposable shard database"
+    assert cleanup["if"] == "always() && steps.postgres.outcome != '' && steps.postgres.outcome != 'skipped'"
+    assert steps[-2]["name"] == "Retry the evidence upload once"
+
+    monkeypatch.setenv("CI_POSTGRES_NAME", job["env"]["CI_POSTGRES_NAME"])
+    result = run_with_timeout_status(cleanup["run"], cleanup_status, tmp_path, monkeypatch)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:6] == [
+        "--kill-after=2s", "15s", "docker", "rm", "--force", "--volumes",
+    ]
+    assert result.stdout.splitlines()[6] == job["env"]["CI_POSTGRES_NAME"]
+    assert ("::warning::" in result.stdout) == (cleanup_status != 0)
+
+
 def test_pull_request_checks_run_the_pipeline_tests_as_a_merge_group():
     jobs = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
     step = next(step for step in jobs["static"]["steps"] if step.get("name") == "Pipeline tests under the merge-group event")
     assert step["if"] == "github.event_name == 'pull_request'"
-    assert "GITHUB_EVENT_NAME=merge_group python -m pytest" in step["run"]
-    pattern = step["run"].split("grep -lE '", 1)[1].split("'", 1)[0]
+    assert "GITHUB_EVENT_NAME=merge_group python" in step["run"]
+    assert '"-m", "pytest"' in step["run"]
+    assert step["env"]["AFFECTED_UNIT_FILES"] == "${{ needs.checks.outputs.affected_unit_files }}"
+    assert 'if affected else glob.glob("tests/test_*.py")' in step["run"]
+    pattern = step["run"].split('re.compile(rb"', 1)[1].split('"', 1)[0]
     for module in ("make_known_failures", "trusted_ci", "trusted_verdict", "canary_evidence", "latest_reports", "working_policy"):
         assert module in pattern.split("|")
+
+
+def test_an_identical_pr_census_base_reuses_the_verified_checkout():
+    workflow = yaml.load((ROOT / ".github/workflows/ci-tests.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    steps = workflow["jobs"]["tests"]["steps"]
+    checkout = next(step for step in steps if step.get("with", {}).get("path") == ".base-census")
+    reuse = next(step for step in steps if step.get("name") == "Reuse the verified commit for the PR base census")
+    assert "inputs.census_base_sha != inputs.trusted_sha" in checkout["if"]
+    assert "inputs.census_base_sha == inputs.trusted_sha" in reuse["if"]
+    assert "github.event_name == 'pull_request'" in reuse["if"]
+    assert 'test "$(git rev-parse HEAD)" = "$CENSUS_BASE_SHA"' in reuse["run"]
+    assert 'git worktree add --detach "$CENSUS_BASE_DIR" "$CENSUS_BASE_SHA"' in reuse["run"]

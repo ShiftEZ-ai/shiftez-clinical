@@ -28,7 +28,7 @@ def test_grouped_leave_cover_offers_safe_spare_without_weakening_the_maximum(h, 
                     'definition': {'requirements': [{'minimum': 1, 'maximum': maximum}]}})['record']['id']
     w = h.shift(h.workspace(), typ=typ, people=[absent])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': absent, 'kind': 'recorded_leave',
-              'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00', 'private_reason': 'Synthetic'})
+              'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic'})
     w = h.lifecycle(w, 'validate')['workspace']
     stored = h.detail(w)
     source = h.snapshot(w)
@@ -158,8 +158,8 @@ def test_score_reports_issued_penalties_and_legacy_completeness(h, monkeypatch):
     pid = h.seed['people'][0]
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     workspace = h.shift(h.workspace(), people=[pid])['workspace']
-    workspace = h.shift(workspace, start='2026-10-05T08:00:00+03:00',
-                        end='2026-10-05T12:00:00+03:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[pid])['workspace']
     body = h.get('coordinator', '/api/people/' + pid + '/score?open_limit=20')['draft']
     assert body['contributions_complete'] and body['fresh']
     assert body['contributions'] and body['findings'] and body['rule_weights']
@@ -181,8 +181,8 @@ def test_score_reports_issued_penalties_and_legacy_completeness(h, monkeypatch):
                 if key not in ('contributions', 'rule_weights')}
     monkeypatch.setattr(score, 'schedule_score', old_score)
     older = h.workspace(start='2026-10-11', end='2026-10-18')
-    h.publish(h.shift(older, start='2026-10-11T08:00:00+03:00',
-                      end='2026-10-11T12:00:00+03:00', people=[pid])['workspace'])
+    h.publish(h.shift(older, start='2026-10-11T08:00:00+02:00',
+                      end='2026-10-11T12:00:00+02:00', people=[pid])['workspace'])
     legacy = h.get('staff', '/api/people/' + pid + '/score')['published']
     assert not legacy['contributions_complete'] and legacy['rule_weights'] == []
 
@@ -232,6 +232,40 @@ def test_person_score_offers_partial_fill_when_a_duty_needs_two_people(h):
     assert opportunity['shift_id'] == duty['id'] and opportunity['status'] == 'ok'
     assert opportunity['score_delta'] == expected_delta > 0
     assert h.detail(workspace)['shifts'][0]['participants'] == []
+
+
+@pytest.mark.parametrize('blocker', [None, 'maximum', 'rest'])
+def test_fresh_person_score_gap_accepts_an_improving_quota_only_if_safe(h, blocker):
+    person = h.seed['people'][0]
+    scope = {'person_id': person}
+    block = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}
+    minimum = h.policy({**block, 'comparison': 'minimum', 'amount': 3}, scope)
+    if blocker == 'maximum':
+        h.policy({**block, 'comparison': 'maximum', 'amount': 1}, scope)
+    if blocker == 'rest':
+        h.policy({'kind': 'min_rest', 'hours': 12}, scope)
+    w = h.shift(h.workspace(), people=[person])['workspace']
+    start, end = (('2026-10-04T17:00:00+03:00', '2026-10-04T21:00:00+03:00') if blocker == 'rest'
+                  else ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00'))
+    result = h.shift(w, start, end, people=[])
+    w, gap = result['workspace'], result['shift_id']
+    before = result['validation']
+    assert any(row['shift_id'] == gap and row['status'] == 'gap' for row in before['coverage'])
+    source = h.snapshot(w)
+    duty = next(row for row in source['shifts'] if row['id'] == gap)
+    duty['participants'].append({'id': 'trial', 'person_id': person, 'shift_id': gap,
+                                 'start': start, 'end': end, 'participation': 'staff', 'overtime': False})
+    after = evaluate(source)
+    for check, actual in ((before, 1), (after, 2)):
+        [finding] = [f for f in check['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM' and f['rule_id'] == minimum['id']]
+        assert (finding['severity'], finding['detail']['amount'], finding['detail']['actual']) == ('error', 3, actual)
+    if blocker:
+        code = 'QUOTA_ABOVE_MAXIMUM' if blocker == 'maximum' else 'MIN_REST'
+        assert not any(f['code'] == code for f in before['findings'])
+        assert any(f['code'] == code and f['severity'] == 'error' for f in after['findings'])
+    read = h.get('coordinator', f'/api/people/{person}/score?open_limit=20')['draft']
+    assert read['fresh'] and read['open_places_total'] == 1
+    assert [(row['shift_id'], row['status']) for row in read['open_places']] == ([(gap, 'ok')] if blocker is None else [])
 
 
 def test_person_score_marks_session_advisory_warning_on_complete_trial(h):
@@ -337,7 +371,7 @@ def test_person_score_keeps_partial_pooled_supervision_improvement_at_the_score_
         'definition': {'requirements': [{'minimum': 2}], 'supervision': {
             'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
             'trainees_per_supervisor': 1, 'require_pairing': False}}})['record']
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     participants = [{'person_id': pid, 'start': start, 'end': end, 'participation': 'trainee'}
                     for pid in (first, second)]
     workspace = retained_staffing(h, h.workspace(), typ=typ['id'], people=participants)['workspace']

@@ -81,12 +81,22 @@ def test_registry_decisions_refuse_repeated_state_transitions(h, kind):
     role, command = case(h, kind)
     h.command(role, kind, command.payload, command.target_id, command.expected_revision)
     model = _model(kind, command.payload)
+    payload = command.payload.copy()
+    target_id = command.target_id
+    if kind == 'rotation.restore':
+        target_id = payload.pop('items')[0]['id']
+    withdrawn = issubclass(model, m.Withdrawable) and kind.endswith('.withdraw')
+    opts = {'include_withdrawn': True} if withdrawn else {}
     with transaction(h.app.state.engine) as db:
-        before = record(db.get(model, command.target_id))
-    result = h.command(role, 'bulk.apply', one_item(kind, before, command.payload), status=409)
-    assert result['error']['code'] in {'WORKFLOW_STATE', 'IDENTITY_STATE'}
+        before = record(db.get(model, target_id, execution_options=opts))
+    result = h.command(role, 'bulk.apply', one_item(kind, before, payload), status=404 if withdrawn else 409)
+    if kind == 'rotation.restore':
+        assert result['error']['code'] == 'ROTATION_NOT_REMOVED'
+    else:
+        assert result['error']['code'] in ({'NOT_FOUND'} if withdrawn else {
+            'WORKFLOW_STATE', 'IDENTITY_STATE', 'RELATIONSHIP_NOT_WITHDRAWN'})
     with transaction(h.app.state.engine) as db:
-        assert record(db.get(model, before['id'])) == before
+        assert record(db.get(model, before['id'], execution_options=opts)) == before
 
 
 @pytest.mark.parametrize('kind', sorted(DATE_ENDINGS))
@@ -121,7 +131,7 @@ def test_bulk_availability_update_then_request_undo_restores_the_same_absence(h)
     from .governance_support import identity
     identity(h, 'mixed_decider', ['coordinator', 'approver'])
     request = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave',
-        'start': '2026-11-01T00:00:00+03:00', 'end': '2026-11-02T00:00:00+03:00',
+        'start': '2026-11-01T00:00:00+02:00', 'end': '2026-11-02T00:00:00+02:00',
         'private_reason': 'Synthetic private request'})['record']
     request = transition(h, 'mixed_decider', 'request.decide', request,
                          payload={**REASON, 'decision': 'approve'})['record']
@@ -129,7 +139,7 @@ def test_bulk_availability_update_then_request_undo_restores_the_same_absence(h)
         absence = record(db.scalar(select(m.Availability).where(m.Availability.request_id == request['id'])))
     applied = h.command('mixed_decider', 'bulk.apply', {'items': [
         {'item_kind': 'availability.update', 'target_id': absence['id'], 'expected_revision': absence['revision'],
-         'payload': {'start': '2026-11-01T01:00:00+03:00', **REASON}},
+         'payload': {'start': '2026-11-01T01:00:00+02:00', **REASON}},
         {'item_kind': 'request.undo', 'target_id': request['id'], 'expected_revision': request['revision'],
          'payload': REASON}], **REASON})
     h.command('mixed_decider', **applied['undo'])

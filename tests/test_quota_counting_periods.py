@@ -38,12 +38,12 @@ def test_weekend_buckets_use_local_presence_and_exclude_the_end_instant():
     from packages.domain.time import aware
 
     rule = {'weekend_start': 5, 'weekend_days': 2}
-    friday = aware('2027-03-05T18:00:00+03:00')
-    saturday = aware('2027-03-06T00:00:00+03:00')
-    sunday = aware('2027-03-07T12:00:00+03:00')
-    monday = aware('2027-03-08T01:00:00+03:00')
-    assert not presence_weekends([(friday, saturday)], 'Asia/Riyadh', rule)
-    assert presence_weekends([(friday, sunday), (sunday, monday)], 'Asia/Riyadh', rule) == {date(2027, 3, 6)}
+    friday = aware('2027-03-05T18:00:00+02:00')
+    saturday = aware('2027-03-06T00:00:00+02:00')
+    sunday = aware('2027-03-07T12:00:00+02:00')
+    monday = aware('2027-03-08T01:00:00+02:00')
+    assert not presence_weekends([(friday, saturday)], 'Etc/GMT-2', rule)
+    assert presence_weekends([(friday, sunday), (sunday, monday)], 'Etc/GMT-2', rule) == {date(2027, 3, 6)}
 
 
 def test_anchor_keeps_partial_blocks_on_both_sides_and_before_the_anchor():
@@ -188,8 +188,8 @@ def test_both_engines_honour_anchored_partial_minimums_and_maximums(h, engine):
     workspace = h.workspace()
     for offset in range(7):
         day = date(2026, 10, 4) + timedelta(days=offset)
-        workspace = h.shift(workspace, typ=typ, people=[], start=f'{day}T08:00:00+03:00',
-                            end=f'{day}T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, typ=typ, people=[], start=f'{day}T08:00:00+02:00',
+                            end=f'{day}T12:00:00+02:00')['workspace']
     snapshot = h.snapshot(workspace)
     result = (generation if engine == 'greedy' else cp_sat).generate(snapshot, 20)
     assert result['status'] == 'candidate_feasible', result.get('issues')

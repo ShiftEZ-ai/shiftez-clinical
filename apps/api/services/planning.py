@@ -40,9 +40,13 @@ def draft(db, actor, workspace_id, revision):
     from .workspace_access import require_edit
     require_edit(db, actor, workspace)
     expected(workspace, revision)
+    require_open_draft(workspace)
+    return workspace
+
+
+def require_open_draft(workspace):
     require(workspace.status == "draft", "WORKFLOW_STATE", "Only a draft can be edited; reopen review or create an amendment", 409)
     require(workspace.archived_at is None, "WORKFLOW_STATE", "This draft was discarded; restore it before editing", 409)
-    return workspace
 
 
 def _archive_state(workspace, access):
@@ -252,21 +256,21 @@ def archive(db, actor, command):
 
 
 def _check_manifest(manifest):
-    return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint')}
+    return {key: manifest[key] for key in ('format', 'token', 'components', 'dirty_hint', 'review_token') if key in manifest}
 
 
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False):
+               current_mandatory=False, current_openings=False, edit_sources=None):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions."""
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
-        current_mandatory=current_mandatory)
+        current_mandatory=current_mandatory, current_openings=current_openings, edit_sources=edit_sources)
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
-    if reuse and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
+    if reuse and not current_openings and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
                   complete_check(workspace.validation, data, defaults)):
         result = copy.deepcopy(workspace.validation)
         if own is not None:
@@ -277,7 +281,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         if store:
             workspace.validation = result
         return result if include_internal else {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
-    reviewed_candidate = workspace.status in ('submitted', 'approved') and workspace.submitted_fingerprint == data['fingerprint']
+    reviewed_candidate = workspace.status in ('submitted', 'approved') and reviews.inputs_match(workspace, data)
     receipt = (workspace.validation or {}).get('wish_receipt') if reviewed_candidate else None
     full_data = data
     data = dict(data)
@@ -367,7 +371,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result['base_effective_until'] = base_until.isoformat() if base_until else None
         if report := result.get("quota_report"):
             report.update(scope="published_changes", context_complete=report["complete"], complete=False,
-                          basis="Changed duties and affected people, with retained issued evidence; not a complete department recheck. " + report["basis"])
+                          basis="This amendment check covers changed duties, duties where assigned people can no longer count toward cover, and affected people. It carries forward issued checks elsewhere. " + report["basis"])
     if workspace.status in SETTLED:
         result["wishes"] = data["wishes"]
     if receipt is not None:
@@ -643,7 +647,8 @@ def assignment_validation_scope(data, before, previous):
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
-            staffed_creation=False, generation_apply=False, edit_action=None):
+            staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
+            edit_sources=None):
     """Every draft edit: one ChangeSet (one Undo) and a synchronous check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -702,7 +707,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     if prepared is None:
         overlap_result = {}
         result = revalidate(db, workspace, now, data_out=captured, external_snapshot=external_snapshot,
-                            shared_inputs=shared_inputs, _overlap_witness=overlap_witness, _incremental=incremental,
+                            shared_inputs=shared_inputs, edit_sources=edit_sources,
+                            _overlap_witness=overlap_witness, _incremental=incremental,
                             # Preview replies use content and findings, without per-session flags.
                             _overlap_before=None if db.info.get('_planner_preview') else before,
                             _overlap_output=overlap_result,
@@ -804,7 +810,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                        current_fingerprint=current_fingerprint,
                        current_input_revision=current_organisation.get('input_revision'),
                        current_availability_revision=current_organisation.get('availability_revision'),
-                       bounded=not generation_apply)
+                       bounded=not (generation_apply or allow_large_reply_delta))
     target = change if undoable else undo_target(db, workspace)
     # A command receipt must not retain a colleague's identity. The detail read projects it for the viewer.
     workspace_record = {**record(workspace, exclude=("validation",)), 'can_undo': target is not None,
@@ -918,7 +924,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     coverage = [row for row in coverage_rows(validation or {})
                 if row.get('shift_id') in touched_shifts]
     limits = s.EDIT_DELTA_LIMITS
-    # Apply already returns the changed sessions. Include their check data even for a large run.
+    # Apply and its Undo already return the changed sessions, so include their check data.
     # Live changes validate against DraftEditDelta and fall back to a read above those limits.
     if bounded and (len(shifts) > limits['shifts'] or len(removed) > limits['shifts']
             or len(touched_shifts) > limits['coverage'] or len(touched_people) > limits['coverage']
@@ -1431,7 +1437,8 @@ def create_workspace(db, actor, command, settings):
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
-    shared_inputs = baseline.canonical_payload
+    shared_inputs = None if baseline.omitted_sources else baseline.canonical_payload
+    edit_sources = {'shared_inputs': shared_inputs} if shared_inputs is not None else {}
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
         db.add(m.WorkspaceForkBase(department_id=actor.department_id, workspace_id=workspace.id,
             source_workspace_id=fork_source.id, source_revision=fork_source.revision,
@@ -1439,8 +1446,11 @@ def create_workspace(db, actor, command, settings):
             fork_content=workspace_content(db, workspace), session_map=fork_session_map, actor_id=actor.identity_id,
             reason='Created private draft from current rota'))
         db.flush()
-    template_data = domain_snapshot(db, workspace, shared_inputs=shared_inputs,
-        **({'own_shifts': []} if not (base or value.source_workspace_id) else {})) if value.series_ids else None
+    template_data = None
+    if value.series_ids:
+        own_shifts = [] if not (base or value.source_workspace_id) else None
+        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
+                                        complete_own_shifts=own_shifts is not None)
     skipped_people = []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
@@ -1467,7 +1477,7 @@ def create_workspace(db, actor, command, settings):
             queue_validation(db, actor, workspace, data)
         result = None
     else:
-        result = revalidate(db, workspace, external_snapshot=template_data, shared_inputs=shared_inputs,
+        result = revalidate(db, workspace, external_snapshot=template_data, edit_sources=edit_sources,
                             final_compute=not value.generate_assignments)
     if value.generate_assignments:
         from .jobs import create_job
@@ -2383,8 +2393,9 @@ def undo(db, actor, command):
     # Record which original edit was undone. Undo follows that edit's
     # pre-state; Redo follows the arrangement this Undo replaced.
     current = {**current, '_undo_of': change.id, '_unapplied_job_ids': unapplied}
+    reverses_apply = bool(unapplied) and change.before_snapshot.get('_edit_action') == 'generation.apply'
     return changed(db, actor, workspace, current, value.reason, content_changed=content_changed, undoable=False,
-                   defer_assignments=bool(db.info.get('_assignment_reply')))
+                   allow_large_reply_delta=reverses_apply, defer_assignments=bool(db.info.get('_assignment_reply')))
 
 
 def edit_availability(db, actor, workspace):
@@ -2531,7 +2542,10 @@ def series_occurrences(snapshot, series, definition, start, end):
     def closed(occurrence):
         intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
         for demand, a, _, b in resource_intervals(occurrence, type_definition):
-            pool = snapshot['resource_pools'][demand['resource_pool_id']]
+            pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
+            require(pool is not None, 'RESOURCE_UNKNOWN',
+                    'A required resource pool is unavailable in this rota. Review its baseline and the template.', 422,
+                    {'resource_pool_id': demand['resource_pool_id']})
             if a < b and pool.get('calendar_id') in opening_calendars:
                 intervals.append((opening_calendars[pool['calendar_id']], a, b))
         return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
@@ -2615,12 +2629,15 @@ def expand_series(db, actor, command):
     require_change_authority(db, actor, workspace, before, session_definitions=True)
     count = 0
     organisation = db.get(m.Organisation, actor.organisation_id)
-    shared_inputs = held.get('inputs')
-    if shared_inputs is None:
-        shared_inputs = snapshots.prepared_snapshot_inputs(db, organisation)
+    edit_sources = held.get('edit_sources')
+    if edit_sources is None:
+        shared_inputs = held.get('inputs')
+        if shared_inputs is None:
+            shared_inputs = snapshots.prepared_snapshot_inputs(db, organisation)
+        edit_sources = {'shared_inputs': shared_inputs}
     template_data = held.get('data')
     if template_data is None:
-        template_data = domain_snapshot(db, workspace, shared_inputs=shared_inputs)
+        template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
     skipped_people, batch = [], {'inputs': {'organisation': organisation}}
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
@@ -2650,7 +2667,7 @@ def expand_series(db, actor, command):
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
-                     external_snapshot=template_data, shared_inputs=shared_inputs)
+                     external_snapshot=template_data, edit_sources=edit_sources)
     result["created_count"] = count
     result['template_skipped'] = skipped_people
     return result
@@ -2795,15 +2812,16 @@ def read_stamp_holds(db, workspace, stamp):
             and snapshots.occurrences_unchanged_since(db, workspace, since, window))
 
 
-def _publication_approval(db, workspace, fp):
+def _publication_approval(db, workspace, data):
     """Check the recorded approval after the final publication validation."""
+    require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409)
     if workspace.review_snapshot:
-        reviews.require_complete(db, workspace, current_fingerprint=fp)
+        reviews.require_complete(db, workspace)
         return
     approval = db.scalar(select(m.Approval).where(
         m.Approval.workspace_id == workspace.id,
         m.Approval.content_revision == workspace.content_revision,
-        m.Approval.fingerprint == fp,
+        m.Approval.fingerprint == workspace.submitted_fingerprint,
     ).order_by(m.Approval.created_at.desc(), m.Approval.seq.desc()))
     require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE, 409)
     approver_identity = db.get(m.Identity, approval.approved_by)
@@ -2812,11 +2830,11 @@ def _publication_approval(db, workspace, fp):
         'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review', 409)
 
 
-def review_gate_check(db, workspace, *, reuse=False):
-    """Use one evaluation and fingerprint for review and publication evidence."""
+def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
+    """Keep one review fingerprint while publication also enforces current openings."""
     acquired = []
     result = revalidate(db, workspace, data_out=acquired, include_internal=True, reuse=reuse, store=False,
-                        current_mandatory=True)
+                        current_mandatory=True, current_openings=current_openings)
     return result, acquired[0]
 
 
@@ -2925,6 +2943,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if data['wishes']:
             data = domain_snapshot(db, workspace)
         workspace.submitted_fingerprint = data['fingerprint']
+        workspace.review_snapshot = {**workspace.review_snapshot,
+                                     'input_fingerprint': data['input_manifest']['review_token']}
         workspace.validation = {**workspace.validation, 'fingerprint': workspace.submitted_fingerprint,
                                 'input_manifest': _check_manifest(data['input_manifest'])}
     elif action == "approve":
@@ -2935,8 +2955,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        fp = data['fingerprint']
-        require(workspace.submitted_fingerprint == fp, "STALE_INPUTS",
+        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
                 "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
@@ -2949,7 +2968,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             acknowledged_gaps.require_gap_decisions(workspace, result, value)
             swaps.validate_publication(db, workspace)
             review_organisation = _lock_review_check_inputs(db, actor, data)
-        decision = reviews.approve_step(db, actor, workspace, value, current_fingerprint=fp)
+        decision = reviews.approve_step(db, actor, workspace, value)
         from .published_changes import on_reviewed
         on_reviewed(db, actor, workspace, value.recorded_reason)
         acknowledged_gaps.record_decision(actor, workspace, value, decision)
@@ -2966,7 +2985,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # Publication mutates duties, availability and ledgers, never these raw configuration rows.
         # Each transaction acquires them independently; post-publication snapshots still read current history.
         # The writer flushes pending writes before revalidating current mandatory rules.
-        checked, acquired = review_gate_check(db, workspace)
+        checked, acquired = review_gate_check(db, workspace, current_openings=True)
         fp = acquired['fingerprint']
         result = {key: value for key, value in checked.items() if key not in INTERNAL_CHECK_KEYS}
         # Revalidate before reading the review receipt.  A stale approval must
@@ -2974,17 +2993,18 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # newly introduced mandatory finding.
         approval_error = None
         try:
-            _publication_approval(db, workspace, fp)
+            _publication_approval(db, workspace, acquired)
         except Problem as error:
-            if error.code != 'STALE_APPROVAL':
+            if error.code not in {'STALE_APPROVAL', 'STALE_INPUTS'}:
                 raise
             approval_error = error
         try:
             acknowledged_gaps.require_accepted(workspace, result, reviewed=True)
         except Problem as error:
             if error.code == 'VALIDATION_FAILED' and approval_error is not None:
+                # Keep the stale-approval evidence alongside the specific unsafe findings.
                 error.details = {**(error.details or {}), 'stale_approval': {
-                    'code': approval_error.code, 'message': approval_error.message,
+                    'code': 'STALE_APPROVAL', 'message': approval_error.message,
                     'details': approval_error.details}}
             raise
         if approval_error is not None:
@@ -3092,6 +3112,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     from .published_changes import review_payload
     return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
+            **({'approval_base_revision': command.expected_revision,
+                'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=False)}
+               if action == 'approve' else {}),
             'fix_list': acknowledged_gaps.projection(workspace),
             'review_items': acknowledged_gaps.review_items(workspace),
             'review_item_decisions': (workspace.validation or {}).get('review_item_decisions', []),

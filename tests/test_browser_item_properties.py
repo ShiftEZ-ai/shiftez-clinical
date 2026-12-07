@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, pick_view  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, pick_view, wait_held  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_export_tag_replacement import tag_people
 
@@ -49,14 +49,14 @@ def matrix_rota(h):
     typ = h.configure('assignment_types', {'name': 'Fictional matrix clinic', 'short_code': 'FMX', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 1, 'target': 2}], 'supervision': supervision, 'maximum_duration_minutes': 960}})['record']['id']
     w = h.workspace('Fictional matrix rota')
-    day = ('2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00')
+    day = ('2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00')
     w = h.shift(w, *day, typ=typ, people=[{'person_id': a, 'start': day[0], 'end': day[1], 'team_lead': True, 'overtime': True}])['workspace']
-    late = ('2026-10-04T12:00:00+03:00', '2026-10-04T16:00:00+03:00')
+    late = ('2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00')
     w = h.shift(w, *late, typ=typ, people=[{'person_id': b, 'start': late[0], 'end': late[1], 'participation': 'supervisor'},
         {'person_id': trainee, 'start': late[0], 'end': late[1], 'participation': 'trainee', 'supervisor_person_id': b}])['workspace']
-    w = h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', typ=typ, people=[])['workspace']  # an open place
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', typ=typ, people=[])['workspace']  # an open place
     h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-06T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Fictional leave'})
+        'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Fictional leave'})
     return h.lifecycle(w, 'validate')['workspace']
 
 
@@ -167,7 +167,7 @@ def test_week_names_give_way_to_short_forms_in_narrow_cells_and_keep_the_full_na
                                            'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
     w = h.workspace('Fictional narrow names')
     for day in range(4, 11):
-        start, end = f'2026-10-{day:02d}T08:00:00+03:00', f'2026-10-{day:02d}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
         w = h.shift(w, start, end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in ids])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     try:
@@ -204,7 +204,7 @@ def test_published_chips_beside_a_docked_panel_take_the_short_forms_too(browser,
 
     def week(w, days):
         for day in days:
-            start, end = f'2026-10-{day:02d}T08:00:00+03:00', f'2026-10-{day:02d}T12:00:00+03:00'
+            start, end = f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:00+02:00'
             w = h.shift(w, start, end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end} for p in ids])['workspace']
         return w
     h.publish(week(h.workspace('Fictional published week', '2026-10-04', '2026-10-09'), range(4, 9)))
@@ -298,6 +298,39 @@ def test_coverage_popover_draws_sessions_with_the_item_renderer_and_its_key(brow
         page.locator('.cov-popover .ag-item').first.click()
         expect(page.locator('.cov-popover')).to_have_count(0)
         expect(page.locator('.wk-panel').get_by_role('heading', name='People', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_esc_closes_the_coverage_popover_then_the_panel_it_opened_while_its_rules_load(browser, live_server, h):
+    """Issue 2030: a session Ctrl+clicked in the Coverage popover opens the rules panel. While the rule map was still being
+    read the panel left the focus in the popover, so the second Esc reached the page behind, which cleared the selection
+    into the rota's rules and left the panel open. The map is held here: the first Esc closes the popover (the top
+    layer), the second the panel, and the map arriving afterwards opens nothing."""
+    matrix_rota(h)
+    h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Fictional matrix coverage',
+                                                  'definition': {'planner': {'mode': 'coverage', 'range': 'week'}}})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
+    held = []
+    try:
+        page.route(re.compile(r'.*/rule-map$'), lambda route: held.append(route))
+        navigate(page, 'planner'); settled(page)
+        pick_view(page, 'Fictional matrix coverage'); settled(page)
+        page.locator('#schedule-view button.cov-cell[aria-label*="4 Oct 2026"]').first.click()
+        page.locator('.cov-popover .ag-item').first.click(modifiers=['Control'])
+        wait_held(page, held)
+        panel = page.locator('.rk-panel')
+        expect(panel).to_contain_text('Working out which rules apply')
+        page.keyboard.press('Escape')
+        expect(page.locator('.cov-popover')).to_have_count(0)
+        expect(panel).to_contain_text('Working out which rules apply')
+        page.keyboard.press('Escape')
+        expect(panel).to_have_count(0)
+        expect(page.locator('.rk-selected')).to_have_count(0)
+        for route in held:
+            route.continue_()
+        expect(page.locator('.planner-main')).to_have_attribute('data-rk-rules', re.compile(r'^\d+$'))
+        expect(panel).to_have_count(0)
     finally:
         context.close()
 

@@ -5,13 +5,13 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, reconnect, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
-MON = ('2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00')
-TUE = ('2026-10-06T08:00:00+03:00', '2026-10-06T12:00:00+03:00')
+MON = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
@@ -112,6 +112,90 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         assert dimmed_row.evaluate('n => getComputedStyle(n).opacity') == '1'
         assert dimmed_row.evaluate('n => getComputedStyle(n).color') == muted
         assert not errors
+    finally:
+        context.close()
+
+
+# Marks the view on screen; `REDRAWN` is true once a redraw has swapped a new view in and shown it.
+MARK_VIEW = "() => { document.querySelector('#schedule-view').drawnBefore = true; }"
+REDRAWN = ("() => { const v = document.querySelector('#schedule-view');"
+           " return !!v && !v.drawnBefore && document.querySelector('#main')?.dataset.loadedView === 'schedule'; }")
+
+
+def change_range(page, choice):
+    """View settings › Range from the keyboard only, then wait until the planner has drawn it (same view, same layout)."""
+    bar = page.locator('.planner-toolbar')
+    page.evaluate(MARK_VIEW)
+    bar.locator('button.dt-tool').and_(bar.get_by_role('button', name=re.compile('^View settings'))).focus()
+    page.keyboard.press('Enter')
+    radio = page.get_by_role('dialog', name='View settings', exact=True).get_by_role('radiogroup', name='Range', exact=True).get_by_role('radio', name=choice, exact=True)
+    radio.focus()
+    page.keyboard.press('Enter')
+    expect(radio).to_have_attribute('aria-checked', 'true')
+    page.wait_for_function(REDRAWN)
+    close_popover(page)
+
+
+def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h):
+    """A rule previewed from a panel row whose rows are then moved (a redraw of the same view keeps the panel) or drawn
+    again (the fold) gives the highlight back to the locked rule: neither row gets its mouseleave."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        pick_view(page, 'List')
+        planner_tool(page, 'Rules in this rota')
+        panel = page.get_by_role('dialog', name='Rules in this rota')
+        rule_row(panel, 'Review clinic hours').locator('.rk-row-head').click()
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+        weekly = rule_row(panel, 'Weekly duty limit')  # found (its fold opened) before the pointer leaves the panel
+        page.locator('.planner-toolbar').hover()  # the pointer leaves the panel and stays off it: every step below is keyboard only
+        # The pointer enters another rule's row: its preview shows over the locked rule.
+        weekly.evaluate('n => { n.keptAcrossViews = true; }')
+        weekly.dispatch_event('mouseenter')
+        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+        # Month to Week inside List: the same view with the same draft, so the planner keeps the panel and moves it into
+        # the new page with its rows (the row is the same node); the moved row gets no mouseleave.
+        change_range(page, 'Week')
+        expect(page.locator('#schedule-view')).to_have_attribute('aria-label', 'List view')
+        assert weekly.evaluate('n => n.keptAcrossViews === true')  # moved, not drawn again
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+        # The pointer enters it again; then the panel's rows are drawn again (its fold, from the keyboard) before any
+        # mouseleave reaches that row.
+        weekly.dispatch_event('mouseenter')
+        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+        fold = panel.locator('.rk-fold')
+        fold.focus()
+        page.keyboard.press('Enter')
+        expect(fold).to_have_attribute('aria-expanded', 'false')
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+    finally:
+        context.close()
+
+
+def test_a_session_panel_rule_preview_ends_when_the_planner_redraws(browser, live_server, h):
+    """The planner builds its next page off screen, session panel included, while the old panel still shows: a rule
+    previewed from the old panel's Rules tab ends when the new page is swapped in, and the locked rule shows again."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+        session = page.locator('.wk-panel')
+        session.get_by_role('tab', name='Rules', exact=True).click()
+        rules = session.get_by_role('list', name='Rules for this session', exact=True)
+        rule_row(rules, 'Review clinic hours').locator('.rk-row-head').click()
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+        weekly = rule_row(rules, 'Weekly duty limit')
+        page.locator('.planner-toolbar').hover()  # the pointer stays off the panel: every step below is keyboard only
+        weekly.evaluate('n => { n.drawnBefore = true; }')
+        weekly.dispatch_event('mouseenter')
+        expect(page.locator('.rk-spot:not(.locked)')).to_contain_text('Weekly duty limit')
+        # Week to 2 weeks: the same view, drawn again with its session panel on the Rules tab.
+        change_range(page, '2 weeks')
+        expect(rules).to_be_visible()
+        assert not weekly.evaluate('n => n.drawnBefore === true')  # the panel's rows were drawn again in the new page
+        expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
     finally:
         context.close()
 
@@ -345,7 +429,7 @@ def test_schedule_rules_panel_orders_unexplained_rules(browser, live_server, h, 
     person = h.seed['people'][0]
     if variant == 'breach':
         # The seeded safety rule supplies a real finding for B, while the browser receives the four-rule map below.
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[person])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[person])['workspace']
         w = h.lifecycle(w, 'validate')['workspace']
 
     shift_ids = [s['id'] for s in h.detail(w)['shifts']]
@@ -517,7 +601,7 @@ def test_a_goal_warns_on_the_assignment_when_someone_is_outside_the_band(browser
     g = goal(h, period='rota', scope={'person_ids': [a, b]})
     w = h.workspace('Uneven week')
     for day in (5, 6, 7, 8):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -556,11 +640,11 @@ def test_clinic_skills_and_leave_buffers_are_exact_on_the_planner(browser, live_
                         name='Sign-off hours'))
     activate(h, propose(h, {'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00', 'leave_buffer_days': 1},
                         name='Rest next to leave'))
-    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+03:00',
-                                                     'end': '2026-10-08T00:00:00+03:00', 'private_reason': 'Synthetic'})
+    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'start': '2026-10-07T00:00:00+02:00',
+                                                     'end': '2026-10-08T00:00:00+02:00', 'private_reason': 'Synthetic'})
     w = h.workspace('Exact rules')
     w = h.shift(w, *MON, people=[a])['workspace']                                                                  # Continuity clinic
-    w = h.shift(w, '2026-10-05T13:00:00+03:00', '2026-10-05T17:00:00+03:00', people=[a], service=1)['workspace']   # Review clinic
+    w = h.shift(w, '2026-10-05T13:00:00+02:00', '2026-10-05T17:00:00+02:00', people=[a], service=1)['workspace']   # Review clinic
     w = h.shift(w, *TUE, people=[a, b], seed_restricted=True)['workspace']                                                               # the day before the leave
     shifts = {s['id']: s for s in h.detail(w)['shifts']}
     context, page = sign_in(browser, live_server, 'coordinator'); errors = []
@@ -725,7 +809,7 @@ def test_click_on_a_day_head_does_not_pin_the_rules_panel(browser, live_server, 
     (planner_rules.ts drawPanel): the first rule row shown, else the selected tab (rules that are met are folded)."""
     w, _ = rota(h)
     if unmet:  # Staff 01 works Monday evening too: under 11 h before Tuesday morning, so Rest between duties is not met
-        w = h.shift(w, '2026-10-05T20:00:00+03:00', '2026-10-05T23:30:00+03:00', people=[h.seed['people'][0]])['workspace']
+        w = h.shift(w, '2026-10-05T20:00:00+02:00', '2026-10-05T23:30:00+02:00', people=[h.seed['people'][0]])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         open_planner(page, w)
@@ -836,5 +920,25 @@ def test_mouse_selections_open_the_matching_day_person_and_session(browser, live
             for person in shift['participants']:
                 expect(panel.locator('.wk-session')).to_contain_text(names[person['person_id']])
             press_escape(page)
+    finally:
+        context.close()
+
+
+def test_session_panel_escape_ignores_grid_hover_card(browser, live_server, h):
+    """A rule-map hover card open on the week grid beside a focused session panel must not swallow the Escape that
+    closes the session panel."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        open_planner(page, w)
+        page.locator('.pchip[data-assignment]').first.click()
+        session = page.locator('.wk-panel')
+        expect(session).to_be_visible()
+        page.locator('.wk-day[data-rk]').first.hover()
+        card = page.locator('.hovercard')
+        expect(card).to_contain_text('rules apply')
+        page.keyboard.press('Escape')
+        expect(card).to_have_count(0)
+        expect(session).to_have_count(0)
     finally:
         context.close()

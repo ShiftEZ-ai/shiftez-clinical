@@ -16,7 +16,7 @@ def _draft_week(h):
     people = h.seed["people"]
     w = h.workspace("Phone planner rota", "2026-10-04", "2026-10-11")
     for day in range(4, 11):
-        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+03:00", f"2026-10-{day:02d}T12:00:00+03:00", people=[] if day == 6 else [people[day % len(people)]])["workspace"]
+        w = h.shift(w, f"2026-10-{day:02d}T08:00:00+02:00", f"2026-10-{day:02d}T12:00:00+02:00", people=[] if day == 6 else [people[day % len(people)]])["workspace"]
     return h.lifecycle(w, "validate")["workspace"]
 
 
@@ -120,7 +120,7 @@ def test_switching_views_revalidates_instead_of_resending_the_rota(browser, live
         assert seen and set(seen) == {304}, seen  # revalidated, never sent again
         # An edit elsewhere sends the new rota once.
         seen.clear()
-        h.shift(h.detail(w)["workspace"], "2026-10-08T13:00:00+03:00", "2026-10-08T17:00:00+03:00")
+        h.shift(h.detail(w)["workspace"], "2026-10-08T13:00:00+02:00", "2026-10-08T17:00:00+02:00")
         pick_view(page, "List")
         expect(page.locator("tr.dt-open")).to_have_count(8)
         assert 200 in seen and seen.count(200) <= 1, seen
@@ -211,8 +211,8 @@ def test_attention_filters_apply_to_every_planner_layout(browser, live_server, h
     h.policy({"kind": "maximum_participants", "maximum": 1, "aggregation": "assignment"})
     w = h.workspace("Mixed attention filter")
     w = h.shift(w, people=[h.seed["people"][0]])["workspace"]
-    w = h.shift(w, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[])["workspace"]
-    w = h.shift(w, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=h.seed["people"][:2])["workspace"]
+    w = h.shift(w, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[])["workspace"]
+    w = h.shift(w, "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=h.seed["people"][:2])["workspace"]
     h.lifecycle(w, "validate")
     validation = h.detail(w)["workspace"]["validation"]
     gaps = {r["shift_id"] for r in validation["coverage"] if r["status"] == "gap"}
@@ -302,7 +302,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
     from .test_fill_options import options
     h.policy({'kind': 'min_rest', 'hours': 12})
     w = h.shift(h.workspace('Agenda panels over two weeks', '2026-10-04', '2026-10-18'), people=[])['workspace']
-    w = h.shift(w, '2026-10-12T08:00:00+03:00', '2026-10-12T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     shifts = sorted(h.detail(w)['shifts'], key=lambda s: s['start'])
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
@@ -479,6 +479,19 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
             expect(page.locator('#auto-panel')).not_to_be_visible()
             assert details == [], (view, details)
+        transition = None
+        if viewport == PHONE:
+            # Hold the real Week entrance midway so the sheet opens during it.
+            transition = page.locator('#schedule-view .ag').evaluate_handle('''agenda => {
+                const view = agenda.closest('#schedule-view > *');
+                view.classList.remove('pv-enter');
+                void getComputedStyle(view).animationName;
+                view.classList.add('pv-enter');
+                const [animation] = view.getAnimations();
+                animation.pause();
+                animation.currentTime = animation.effect.getComputedTiming().duration / 2;
+                return animation;
+            }''')
         with page.expect_response(lambda response: response.url == detail_url) as opened:
             page.get_by_role('button', name='Auto-schedule', exact=True).click()
         assert opened.value.status == 200 and opened.value.json()['job']['id'] == completed['id']
@@ -489,6 +502,9 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
             page.set_viewport_size(PHONE)
             expect(page.locator('#schedule-view .ag')).to_be_visible()
         assert_sheet(page, panel)
+        if transition is not None:
+            transition.evaluate('animation => animation.finish()')
+            transition.dispose()
         # D76 (run card): no steps; the setup and the result are both reachable without sideways scrolling.
         expect(panel.locator('.step-rail')).to_have_count(0)
         auto_setup(panel)

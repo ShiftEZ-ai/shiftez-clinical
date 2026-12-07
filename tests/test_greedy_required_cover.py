@@ -16,8 +16,8 @@ def stranding_world(h):
     for index in range(3):
         typ = h.configure('assignment_types', {'name': f'Synthetic required duty {index}', 'starts_on': '2020-01-01',
             'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
-        workspace = h.shift(workspace, typ=typ, people=[], start=f'2026-10-{5+index:02}T08:00:00+03:00',
-                            end=f'2026-10-{5+index:02}T12:00:00+03:00')['workspace']
+        workspace = h.shift(workspace, typ=typ, people=[], start=f'2026-10-{5+index:02}T08:00:00+02:00',
+                            end=f'2026-10-{5+index:02}T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     people = sorted(h.seed['people'])
     data['people'] = {pid: data['people'][pid] for pid in people}
@@ -205,7 +205,7 @@ def test_minimum_repair_limits_the_search_to_short_people_after_a_partial_run(h,
     def search(snapshot, budget, workers, control, *args, **kwargs):
         if '_minimum_repair_people' not in snapshot:
             control.mark_stop('time_limit')
-            return copy.deepcopy(partial)
+            return copy.deepcopy(partial), None
         assert snapshot['_minimum_repair_people'] == {short}
         return generate(snapshot, budget, workers, control, *args, **kwargs)
 

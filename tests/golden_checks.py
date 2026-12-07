@@ -6,12 +6,15 @@ from importlib import import_module
 from itertools import combinations
 from pathlib import Path
 from random import Random
+from typing import get_args
 from unittest.mock import patch
 
 from ortools.sat.python import cp_model
 
+from packages.contracts import schemas as s
 from packages.contracts.schemas import ParticipantInput
 from packages.domain.cp_sat import generate
+from packages.domain.solver_rules import SUPPORTED_RULES
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import apply, _id
 
@@ -37,7 +40,48 @@ def scenario_checks():
     return _checks
 
 
-def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None):
+def coverage_inventory():
+    models = get_args(get_args(s.RulePrimitive)[0])
+    kinds = {get_args(model.model_fields['kind'].annotation)[0]: model for model in models}
+    inventory = {'kind.' + kind for kind in set(kinds) | SUPPORTED_RULES}
+    inventory.update('kind.' + kind + '.' + field
+                     for kind, model in kinds.items() for field in model.model_fields if field != 'kind')
+    inventory.update('dimension.' + field
+                     for field in s.SCOPE_FIELDS | (s.Scope.model_fields.keys() - {'conditions'}))
+    inventory.update('condition.' + field for field in get_args(s.ConditionField))
+    return inventory
+
+
+def coverage_rows(spec, inventory):
+    sid = spec['id']
+    rows = []
+    assert spec['covers'], (sid, 'scenario has no coverage assertions')
+    for item, assertions in spec['covers'].items():
+        assert item in inventory, (sid, 'unknown coverage item', item)
+        assert assertions and not isinstance(assertions, str), (sid, item, 'name assertion IDs as a list')
+        for assertion in assertions:
+            assert assertion in spec['expect'], (sid, item, 'missing hand-written expectation', assertion)
+            rows.append({'item': item, 'scenario': sid, 'assertion': assertion})
+    assert spec['expect']['binding_rules'], (sid, 'scenario has no focal rule')
+    return rows
+
+
+def scenario_coverage(spec, receipt):
+    sid = spec['id']
+    rows = coverage_rows(spec, coverage_inventory())
+    for row in rows:
+        assertion = row['assertion']
+        assert assertion in receipt['assertions'], (sid, row['item'], 'assertion did not execute', assertion)
+    bindings = []
+    for rule in spec['expect']['binding_rules']:
+        count = receipt['bindings'].get(rule, 0)
+        assert isinstance(count, int) and not isinstance(count, bool) and count > 0, (
+            sid, rule, 'scenario not sensitive: binding count must be above 0')
+        bindings.append({'scenario': sid, 'rule': rule, 'count': count})
+    return {'coverage': rows, 'bindings': bindings}
+
+
+def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None, resume_state=None):
     """Vary both input order and the actual CP-SAT seed, with one worker."""
     data = copy.deepcopy(data)
     rng = Random(seed)
@@ -56,7 +100,7 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, chec
     # Test-only injection: the production API does not expose a random-seed setting.
     with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
         return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
-                        checkpoint=checkpoint)
+                        checkpoint=checkpoint, resume_state=resume_state)
 
 
 def shift(data, id_):
@@ -82,6 +126,57 @@ def finding(data, code, sid, pid, rule):
 def expected_findings(data, ids, expected, rule):
     return finding(data, expected['code'], ids[expected['session']],
                    ids[expected['person']] if expected['person'] else None, ids[rule])
+
+
+@register_check
+def check_pooled_cover_line(data, ids, spec):
+    from packages.domain.score import schedule_score
+    from packages.domain.solver_resume import compress_state
+
+    expected = spec['expect']
+    rid = ids['cover']
+
+    def gaps(validation, severity):
+        return [(f['detail']['required'], f['detail']['available'])
+                for f in finding_observations(validation)
+                if f['rule_id'] == rid and f['code'] == 'SCOPED_COVERAGE_GAP' and f['severity'] == severity]
+
+    short = copy.deepcopy(data)
+    place(short, ids['duty'], [ids['p0']])
+    shortfalls = gaps(evaluate(short), 'error')
+    assert shortfalls == [tuple(expected['validator'])]
+    assert not gaps(evaluate(disabled(short, rid)), 'error'), 'scenario not sensitive'
+
+    saved = []
+
+    def checkpoint(state):
+        if 'model' in state:
+            saved.append(compress_state(state))
+
+    seeds = expected['seed_robustness']['seeds']
+    for seed in seeds:
+        result = solve(data, seed, checkpoint=checkpoint if seed == seeds[0] else None)
+        candidate = feasible(data, result)
+        validation = evaluate(candidate)
+        assert gaps(validation, 'warning') == [tuple(expected['boundary'])]
+        options = spec['inputs']['generation_options']
+        score = schedule_score(candidate, validation, options)['components']['rules']['value']
+        assert score < 1
+        assert abs(result['compiled_component_values']['rules'] - score) <= 0.000051
+        if seed == seeds[0]:
+            [state] = saved
+            resumed = solve(data, seed, resume_state=state)
+            assert resumed['preparation_reused'], resumed
+            assert resumed['status'] == result['status'] == expected['resume']['status']
+            for run in (result, resumed):
+                assert run['validation']['valid'], run
+                assert not gaps(run['validation'], 'error')
+                assert gaps(run['validation'], 'warning') == [tuple(expected['boundary'])]
+                coverage = next(row for row in run['objectives'] if row['name'] == 'coverage')
+                assert coverage['value'] == expected['resume']['coverage_seat_minutes'] and coverage['proven_optimal']
+            for field in ('additions', 'removals', 'validation', 'compiled_component_values'):
+                assert resumed[field] == result[field], field
+    return {'assertions': {'boundary', 'validator', 'seed_robustness', 'resume'}, 'bindings': {'cover': len(shortfalls)}}
 
 
 def disabled(data, rid):
@@ -112,6 +207,18 @@ def retime(data, sid, start):
 def check_rest(data, ids, spec):
     sid, pid, rid = ids['early'], ids['p0'], ids['rest']
     expected = spec['expect']
+    assert ids['rest_tag'] not in data['tags']
+    programme, tag = ids['programme'], ids['programme_tag']
+    current_scope = data['_current_safety_scope_inputs']
+    assert data['tags'][tag] == current_scope['tags'][tag]
+    assert data['tags'][tag]['members']['programmes'] == [ids[expected['tag_member_authority']['programme']]]
+    assert data['programmes'][programme]['starts_on'] == expected['programme_authority']['captured']
+    assert current_scope['programmes'][programme]['starts_on'] == expected['programme_authority']['current']
+    programme_data = disabled(data, rid)
+    programme_broken = copy.deepcopy(programme_data)
+    place(programme_broken, sid, [pid])
+    assert expected_findings(programme_broken, ids, expected['validator'], 'programme_rest')
+    data = disabled(data, ids['programme_rest'])
     broken = copy.deepcopy(data)
     place(broken, sid, [pid])
     retime(broken, sid, expected['boundary']['one_over_start'])
@@ -123,7 +230,7 @@ def check_rest(data, ids, spec):
     assert (datetime.fromisoformat(shift(at, sid)['start']) -
             datetime.fromisoformat(shift(at, ids['night'])['end'])) == timedelta(hours=expected['boundary']['hours'])
     assert datetime.fromisoformat(shift(at, sid)['start']) - datetime.fromisoformat(shift(broken, sid)['start']) == timedelta(minutes=1)
-    bound = set()
+    rest_bound, programme_bound = set(), set()
     for seed in expected['seed_robustness']['seeds']:
         on = feasible(data, solve(data, seed))
         assert pid not in {p['person_id'] for p in shift(on, sid)['participants']}
@@ -133,15 +240,27 @@ def check_rest(data, ids, spec):
         off['policies'] = copy.deepcopy(data['policies'])
         hits = expected_findings(off, ids, expected['counterfactual'], 'rest')
         assert hits, 'scenario not sensitive'
-        bound.update((f['person_id'], f['shift_id']) for f in hits)
+        rest_bound.update((f['person_id'], f['shift_id']) for f in hits)
+        programme_on = feasible(programme_data, solve(programme_data, seed))
+        assert pid not in {p['person_id'] for p in shift(programme_on, sid)['participants']}
+        programme_off_data = disabled(programme_data, ids['programme_rest'])
+        programme_off = feasible(programme_off_data, solve(programme_off_data, seed))
+        programme_off['policies'] = copy.deepcopy(programme_data['policies'])
+        hits = expected_findings(programme_off, ids, expected['counterfactual'], 'programme_rest')
+        assert hits, 'programme authority scenario not sensitive'
+        programme_bound.update((f['person_id'], f['shift_id']) for f in hits)
         assert shift(on, ids['night'])['participants'] == shift(data, ids['night'])['participants']
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
-            'bindings': {'rest': len(bound)}}
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness',
+                           'programme_authority', 'tag_member_authority'},
+            'bindings': {'rest': len(rest_bound), 'programme_rest': len(programme_bound)}}
 
 
 @register_check
 def check_cover(data, ids, spec):
     sid, rid = ids['cover_shift'], ids['cover']
+    opening = spec['expect']['captured_opening']
+    assert finding(spec['_before_refresh'], opening['code'], ids[opening['session']], opening['person'], None)
+    assert not finding(data, opening['code'], ids[opening['session']], opening['person'], None)
     at = copy.deepcopy(data)
     place(at, sid, [ids[key] for key in spec['expect']['boundary']['at_people']])
     assert len(shift(at, sid)['participants']) == spec['expect']['boundary']['minimum']
@@ -162,8 +281,63 @@ def check_cover(data, ids, spec):
         hits = expected_findings(off, ids, spec['expect']['counterfactual'], 'cover')
         assert hits, 'scenario not sensitive'
         bound.update((f['shift_id'], f['start'], f['end']) for f in hits)
-    return {'assertions': {'counterfactual', 'boundary', 'validator', 'seed_robustness'},
+    return {'assertions': {'counterfactual', 'boundary', 'validator', 'captured_opening', 'seed_robustness'},
             'bindings': {'cover': len(bound)}}
+
+
+@register_check
+def check_reparented_location_restrictions(data, ids, spec):
+    from scripts.golden_scenarios import command_key
+
+    expected = spec['expect']
+    bindings = {rule: 0 for rule in expected['binding_rules']}
+    for move, ancestry in expected['counterfactual'].items():
+        sid = ids[move]
+        room = shift(data, sid)['location_id']
+        assert data['_captured_locations'][room]['parent_id'] == ids[ancestry['captured']]
+        assert data['_current_locations'][room]['parent_id'] == ids[ancestry['current']]
+        for rule in bindings:
+            person, rid = ids[rule + '_person'], ids[rule]
+            enabled = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid],
+                       'eligibilities': [row for row in data['eligibilities'] if row['person_id'] == person]}
+            copies = {row['id'] for row in data['policies'] if row.get('_source_policy_id', row['id']) == rid}
+            disabled_rule = {**enabled, 'policies': [row for row in data['policies'] if row['id'] not in copies]}
+            broken = copy.deepcopy(enabled)
+            place(broken, sid, [person])
+            hits = [row for row in evaluate(broken)['findings']
+                    if row['code'] == ancestry['code'] and row['severity'] == 'error'
+                    and row['person_id'] == person and row['rule_id'] in copies]
+            assert hits, (move, rule)
+            bindings[rule] += len(hits)
+            for seed in expected['seed_robustness']['seeds']:
+                blocked = solve(enabled, seed, feasibility_only=True)
+                assert blocked['solver_status'] == 'INFEASIBLE' and not blocked['additions'], blocked
+                control = feasible(disabled_rule, solve(disabled_rule, seed, feasibility_only=True))
+                assert [row['person_id'] for row in shift(control, sid)['participants']] == [person]
+    proof = expected['proposal_review']
+    h = spec['_harness']
+    saved = h.committed('approver', command_key(spec, proof['activation']))
+    assert saved['record']['status'] == 'active'
+    [receipt] = saved['context_check_evidence']
+    assert receipt['workspace_id'] == ids[proof['workspace']] and receipt['comparison_complete']
+    job = h.get('approver', '/api/jobs/' + receipt['check_job_id'] + '?full=true')['job']
+    assert job['status'] == 'succeeded'
+    assert job['result']['full_feasibility_established']
+    assert not job['result']['newly_introduced_contradiction']
+
+    def reached(validation):
+        return {row['shift_id'] for row in finding_observations(validation)
+                if row['severity'] == 'error' and row['code'] == proof['code'] and row['rule_id'] == ids[proof['policy']]}
+
+    checks = job['result']['checks']
+    assert not reached(checks['baseline'])
+    assert reached(checks['proposed']) == {ids[proof['blocked']]}
+    assert ids[proof['open']] not in reached(checks['proposed'])
+    workspace = h.detail(ids[proof['workspace']])['workspace']
+    assert reached(evaluate(h.snapshot(workspace))) == reached(checks['proposed'])
+    refused = h.lifecycle(workspace, 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED' and reached(refused['details']) == {ids[proof['blocked']]}
+    return {'assertions': {'counterfactual', 'seed_robustness', 'proposal_review'}, 'bindings': bindings}
 
 
 @register_check
@@ -199,8 +373,103 @@ def check_skill_seat_order(data, ids, spec):
 
 
 @register_check
+def check_duty_skill_validity(data, ids, spec):
+    from packages.domain.candidate_evidence import direct_coverage_shortages
+    from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.time import aware
+
+    expected = spec['expect']
+    effective, expired = ids['effective'], ids['expired']
+    skill, supervisor, trainee = ids['skill'], ids['supervisor'], ids['trainee']
+    assert data['capabilities'][skill]['name'] == expected['captured_skill_name']
+    [grant] = [row for row in data['grants'] if row['id'] == ids['grant']]
+    assert not grant['ends_on'] and not grant['revoked']
+
+    placed = copy.deepcopy(data)
+    for sid in (effective, expired):
+        place(placed, sid, [{'person_id': supervisor, 'participation': 'supervisor'},
+                            {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': supervisor}])
+    findings = finding_observations(evaluate(placed))
+    gaps = [row for row in findings if row['code'] in expected['validator']]
+    assert {(row['shift_id'], row['code'], row['severity']) for row in gaps} == {
+        (expired, code, 'error') for code in expected['validator']
+    }
+
+    # A captured skill condition retains its original scope even when the skill can no longer authorise cover.
+    captured = expected['captured_scope']
+    duty = shift(data, ids[captured['session']])
+    scope = {'conditions': {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [ids[captured['skill']]]}]}}
+    assert scope_matches_throughout(data, scope, ids[captured['person']], duty, aware(duty['start']), aware(duty['end']))
+    shortages = direct_coverage_shortages({**data, 'focus_ids': [expired]}, [], {expired})
+    [capability_gap] = [row for row in shortages if row['capability_id'] == skill]
+    assert capability_gap['capability_name'] == expected['diagnostics_skill_name']
+
+    for seed in expected['seed_robustness']['seeds']:
+        for sid in (effective, expired):
+            single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
+            result = solve(single, seed, feasibility_only=sid == expired)
+            if sid == effective:
+                feasible(single, result)
+            else:
+                assert result['solver_status'] == 'INFEASIBLE', result
+                assert not result['additions'], result
+    return {'assertions': {'validator', 'captured_scope', 'diagnostics_skill_name', 'seed_robustness'},
+            'bindings': {'duty_type': len(gaps)}}
+
+
+@register_check
+def check_duty_rank_authority(data, ids, spec):
+    from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.solver_resume import compress_state, decompress_state, restore
+    from packages.domain.time import aware
+    from packages.domain.validation import categories_for
+
+    person = ids['practitioner']
+    placed = copy.deepcopy(data)
+    for name in spec['expect']['validator']:
+        place(placed, ids[name], [person])
+    observations = list(finding_observations(evaluate(placed)))
+    for name, codes in spec['expect']['validator'].items():
+        actual = {row['code'] for row in observations if row['shift_id'] == ids[name] and row['severity'] == 'error'}
+        if codes:
+            assert set(codes) <= actual, observations
+        else:
+            assert not actual, observations
+
+    captured = spec['expect']['captured_scope']
+    expired = shift(data, ids[captured['session']])
+    scope = {'conditions': {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [ids[captured['rank']]]}]}}
+    assert scope_matches_throughout(data, scope, person, expired, aware(expired['start']), aware(expired['end']))
+
+    seeds = spec['expect']['seed_robustness']['seeds']
+    for seed in seeds:
+        for name, failures in spec['expect']['validator'].items():
+            sid = ids[name]
+            single = {**data, 'shifts': [shift(data, sid)], 'focus_ids': [sid]}
+            saved = [] if name == spec['expect']['checkpoint_scope'] and seed == seeds[0] else None
+            checkpoint = (lambda state: saved.append(state.copy())) if saved is not None else None
+            result = solve(single, seed, feasibility_only=bool(failures), checkpoint=checkpoint)
+            if failures:
+                assert result['solver_status'] == 'INFEASIBLE' and not result['additions'], result
+            else:
+                candidate = feasible(single, result)
+                assert [row['person_id'] for row in shift(candidate, sid)['participants']] == [person]
+            if saved is not None:
+                prepared = restore(decompress_state(compress_state(saved[0])), saved[0]['key'])
+                assert prepared is not None
+                for view in (prepared['data'], prepared['before_data']):
+                    a, b = aware(expired['start']), aware(expired['end'])
+                    assert ids[captured['rank']] in categories_for(view, person, a, b)
+                    assert ids[captured['rank']] not in categories_for(view, person, a, b, for_duty=True)
+    return {'assertions': {'validator', 'captured_scope', 'checkpoint_scope', 'seed_robustness'},
+            'bindings': {'rank_duty': len(spec['expect']['validator']['after_expiry']),
+                         'supervised_duty': len(spec['expect']['validator']['after_trainee_start'])}}
+
+
+@register_check
 def check_published_eligibility(data, ids, spec):
     from packages.domain.rota_summary import rota_summary
+    from .test_resources_calendars import update
 
     h, expected = spec['_harness'], spec['expect']['publication']
     draft, person = data['workspace'], ids['trainee']
@@ -226,6 +495,24 @@ def check_published_eligibility(data, ids, spec):
     h.command('credentialer', 'eligibility.create', {**qualification, 'service_id': ids['clinic']})
     submitted = h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace']
     approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+    closure = spec['expect']['ancestor_closure']
+    room = next(row for row in h.get('admin', '/api/catalogues')['locations'] if row['id'] == ids['room'])
+    parent = h.configure('locations', {'name': 'Synthetic later parent', 'starts_on': draft['starts_on'],
+        'location_type_id': ids['room_type'], 'capacity': 2})['record']
+    room = update(h, 'locations', room, parent_id=parent['id'])
+    h.command('coordinator', 'closure.create', {
+        'location_id': parent['id'], 'start': closure['start'], 'end': closure['end'],
+        'reason': 'Close the new parent during the synthetic duty',
+    })
+    refused = h.lifecycle(approved, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == closure['code'] and f['shift_id'] == duty['id'] and f['severity'] == 'error'
+               for f in finding_observations(refused['details']))
+    assert not h.get('coordinator', '/api/publications')['publications']
+    update(h, 'locations', room, parent_id=None)
+    reopened = h.lifecycle(approved, 'reopen')['workspace']
+    submitted = h.lifecycle(reopened, 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
     approval_check = h.detail(approved)['workspace']['validation']
     issued = h.lifecycle(approved, 'publish')
     path = '/api/publications/' + issued['publication_id']
@@ -238,6 +525,76 @@ def check_published_eligibility(data, ids, spec):
         summary = rota_summary(check, compact=True)
         assert summary['issues']['blocking'] == 0
         assert summary['places_filled'] == summary['places_needed'] == expected['filled_places']
+    return {'assertions': {'publication', 'ancestor_closure'}, 'bindings': {'cover': len(bound)}}
+
+
+@register_check
+def check_published_leave_cover(data, ids, spec):
+    h, expected = spec['_harness'], spec['expect']['publication']
+    first, second = expected['starts_at']
+    end_first, end_second = expected['ends_at']
+    present = h.seed['people'][:2]
+    rota = h.shift(data['workspace'], first, end_first, people=present, typ=ids['duty'])['workspace']
+    rota = h.shift(rota, second, end_second, people=present, typ=ids['duty'])['workspace']
+    pub = h.publish(rota)['publication_id']
+    pending = f'/api/publications/{pub}/pending-changes'
+    issued = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts']
+    first_duty, second_duty = sorted(issued, key=lambda row: row['start'])
+    staged = h.command('coordinator', 'publication.change', {
+        'kind': 'replace', 'shift_id': second_duty['id'], 'assignment_id': second_duty['participants'][0]['id'],
+        'person_id': h.seed['people'][2], 'reason': 'Arrange a change on another day'}, target=pub)
+    submitted = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the scheduled change'},
+                          target=pub, revision=staged['workspace']['revision'])['workspace']
+
+    request = h.command('coordinator', 'request.create', {
+        'person_id': present[0], 'start': first, 'end': end_first, 'private_reason': 'Synthetic annual leave'})['record']
+    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent leave decision'},
+              request['id'], request['revision'])
+
+    url = f"/api/workspaces/{submitted['id']}"
+    review = h.get('approver', url + '/review')
+    [changed] = review['change_diff']['sessions']
+    assert changed['before']['id'] == second_duty['id'] != first_duty['id']
+    for check in (h.get('coordinator', pending)['workspace']['validation'], review['workspace']['validation']):
+        findings = [f for f in finding_observations(check) if f['severity'] == 'error']
+        assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == present[0] for f in findings)
+        bound = [f for f in findings if f['code'] == 'SCOPED_COVERAGE_GAP' and f['rule_id'] == ids['cover']]
+        assert bound
+    fix = h.get('approver', url + '/fix-list')
+    assert fix['summary']['must'] > 0
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (3, 4)
+    return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
+
+
+@register_check
+def check_published_amendment_eligibility(data, ids, spec):
+    h, expected = spec['_harness'], spec['expect']['publication']
+    draft = data['workspace']
+    person, colleague = h.seed['people'][:2]
+    rota = h.shift(draft, expected['starts_at'], expected['ends_at'],
+                   people=[person, colleague], typ=ids['duty'])['workspace']
+    pub = h.publish(rota)['publication_id']
+    amendment = h.workspace('Coverage amendment', start=draft['starts_on'], end=draft['ends_on'], base=pub)
+    submitted = h.lifecycle(amendment, 'submit')['workspace']
+    approved = h.lifecycle(submitted, 'approve', 'approver')['workspace']
+
+    [eligibility] = [row for row in data['eligibilities']
+                     if row['person_id'] == person and row['service_id'] == h.seed['services'][0]]
+    h.command('credentialer', 'eligibility.end', {'ends_on': expected['eligibility_ends_on'],
+        'reason': 'Synthetic credential expires before the issued duty'}, eligibility['id'], eligibility['revision'])
+
+    url = f"/api/workspaces/{approved['id']}"
+    detail = h.detail(approved)
+    assert detail['change_diff']['sessions'] == []
+    refused = h.lifecycle(approved, 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    for check in (detail['workspace']['validation'], refused['details']):
+        findings = [row for row in finding_observations(check) if row['severity'] == 'error']
+        assert any(row['code'] == 'NOT_ELIGIBLE' and row['person_id'] == person for row in findings)
+        bound = [row for row in findings if row['code'] == 'SCOPED_COVERAGE_GAP' and row['rule_id'] == ids['cover']]
+        assert bound
+    fix = h.get('approver', url + '/fix-list')
+    assert (fix['summary']['places_filled'], fix['summary']['places_total']) == (1, 2)
     return {'assertions': {'publication'}, 'bindings': {'cover': len(bound)}}
 
 
@@ -364,6 +721,33 @@ def check_allocation_cover(data, ids, spec):
         assert supervised[trainee]['supervisor_person_id'] == supervisor
     return {'assertions': {'staffing', 'pressure', 'seed_robustness', 'staffing_with_supervision'},
             'bindings': {'balance': len(bound)}}
+
+
+@register_check
+def check_selected_supervision_spread(data, ids, spec):
+    expected = spec['expect']
+    staffing = expected['staffing']
+    sid, rule_id = ids[staffing['duty']], ids['spread']
+    supervisors = [ids[key] for key in staffing['supervisors']]
+    trainees = [ids[key] for key in staffing['trainees']]
+
+    def loads(draft):
+        placed = {p['person_id']: p for p in shift(draft, sid)['participants']}
+        assert placed.keys() & set(supervisors) == set(supervisors)
+        pairs = [placed[pid]['supervisor_person_id'] for pid in trainees if pid in placed]
+        assert len(pairs) == sum(staffing['balanced']) and set(pairs) <= set(supervisors)
+        return sorted(pairs.count(pid) for pid in supervisors)
+
+    without_spread = disabled(data, rule_id)
+    for seed in expected['seed_robustness']['seeds']:
+        skewed = feasible(without_spread, solve(without_spread, seed))
+        assert loads(skewed) == staffing['skewed']
+        broken = {**data, 'shifts': skewed['shifts']}
+        [finding] = [row for row in finding_observations(evaluate(broken))
+                     if row.get('rule_id') == rule_id and row['severity'] == 'error']
+        assert (finding['shift_id'], finding['code']) == (sid, expected['validator'])
+        assert loads(feasible(data, solve(data, seed))) == staffing['balanced']
+    return {'assertions': {'staffing', 'validator', 'seed_robustness'}, 'bindings': {'spread': 1}}
 
 
 @register_check

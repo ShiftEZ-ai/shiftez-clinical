@@ -21,7 +21,7 @@ def on_leave(h):
     """An open session on 4 Oct and the first person on recorded leave that day (blocked in the fill panel)."""
     person = h.seed['people'][0]
     h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave'})
     w = h.shift(h.workspace('Break rule rota'), people=[])['workspace']
     return w, person, h.snapshot(w)['people'][person]['display_name']
@@ -35,6 +35,32 @@ def blocked_row(page, w, who):
     row = panel.get_by_role('region', name=re.compile(r'^Not available · \d+$')).locator('li').filter(has_text=who)
     row.get_by_role('button', name=f'Break rule and assign {who}', exact=True).click()
     return row
+
+
+def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, live_server, h):
+    from .test_fill_options import clipped_reasons_rota, options
+
+    w, sid, candidate, _, _ = clipped_reasons_rota(h)
+    result = options(h, w, sid)
+    selected = next(r for r in result['candidates'] if r['person_id'] == candidate)
+    name = selected['display_name']
+    assert (selected['findings'][0]['code'], selected['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.evaluate("""async result => {
+          const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+          const {candidateList} = await import(new URL('planner_week.js', app));
+          const list = document.createElement('section');
+          list.id = 'fill-reasons-fixture';
+          document.body.append(list);
+          candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
+        }""", result)
+        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
+        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
+        expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
+    finally:
+        context.close()
 
 
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (1440, 'dark')])
@@ -94,7 +120,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
     w, first, _ = on_leave(h)
     second = h.seed['people'][1]
     h.command('coordinator', 'availability.record', {'person_id': second, 'kind': 'recorded_leave',
-        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+03:00', 'end': '2026-10-05T00:00:00+03:00',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave'})
     names = h.snapshot(w)['people']
     order = [names[pid]['display_name'] for pid in sorted([first, second])]
@@ -128,6 +154,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
             held.release('**/api/me')
         panel = page.get_by_role('dialog').filter(has_text='Can work this session')
         expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value(order[0])
+        expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_attribute('placeholder', 'Search')  # fits (#2270)
         expect(panel.get_by_role('button', name=f'Break rule and assign {order[0]}', exact=True)).to_be_visible(timeout=20000)
     finally:
         context.close()
@@ -181,8 +208,8 @@ def test_retire_waiting_for_more_approvals_says_who_and_how_many(browser, live_s
 def test_a_week_window_starting_inside_the_rota_is_partly_outside(browser, live_server, h):
     h.policy({'kind': 'max_duties', 'window': 'week', 'maximum': 1}, scope={'person_id': h.seed['people'][0]})
     w = h.workspace('Partly outside week', start='2026-10-04', end='2026-10-08')
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00')['workspace']
-    w = h.shift(w, start='2026-10-06T08:00:00+03:00', end='2026-10-06T12:00:00+03:00')['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')

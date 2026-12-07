@@ -22,7 +22,8 @@ def assert_receipt(h, job_id, workspace_id, expected):
 
 
 def test_repeated_generation_apply_leaves_draft_and_receipt_unchanged(h, monkeypatch):
-    w = h.shift(h.workspace(), people=[])['workspace']
+    created = h.shift(h.workspace(), people=[])
+    w, session_id = created['workspace'], created['shift_id']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     assert process_one(h.app.state.engine)
@@ -50,6 +51,31 @@ def test_repeated_generation_apply_leaves_draft_and_receipt_unchanged(h, monkeyp
         assert h.detail(applied) == detail
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job'] == stored_job
 
+    undone = h.command('coordinator', 'workspace.undo', {
+        'undo_of': applied['undo_change_id'], 'reason': 'Undo reviewed placements'}, applied['id'], applied['revision'])
+    delta = undone['delta']
+    assert delta['base_revision'] == applied['revision']
+    assert delta['revision'] == undone['workspace']['revision']
+    assert delta['current_fingerprint']
+    assert [(row['id'], row['participants']) for row in delta['shifts']] == [(session_id, [])]
+    restored = h.detail(undone['workspace'])
+    assert [(row['id'], row['participants']) for row in restored['shifts']] == [(session_id, [])]
+    job_after = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    assert job_after['status'] == 'succeeded' and job_after['result']['reconciliation']['status'] == 'undone'
+
+
+def test_ordinary_undo_keeps_the_command_delta_limit(h, monkeypatch):
+    created = h.shift(h.workspace(), people=[])
+    w, session_id = created['workspace'], created['shift_id']
+    locked = h.command('coordinator', 'shift.action', {
+        'workspace_id': w['id'], 'shift_ids': [session_id], 'action': 'lock', 'reason': 'Lock the synthetic session'},
+        revision=w['revision'])['workspace']
+    monkeypatch.setitem(EDIT_DELTA_LIMITS, 'shifts', 0)
+    undone = h.command('coordinator', 'workspace.undo', {
+        'undo_of': locked['undo_change_id'], 'reason': 'Restore the synthetic session'}, w['id'], locked['revision'])
+    assert undone['delta'] is None
+    assert [(row['id'], row['locked']) for row in undone['shifts']] == [(session_id, False)]
+
 
 @pytest.mark.parametrize('harness_name', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('selection', ['partial', 'all'])
@@ -57,8 +83,8 @@ def test_generation_apply_receipt_survives_reload(request, harness_name, selecti
     h = request.getfixturevalue(harness_name)
     w = h.workspace()
     for day in ('04', '05', '06'):
-        w = h.shift(w, start=f'2026-10-{day}T08:00:00+03:00',
-                    end=f'2026-10-{day}T12:00:00+03:00', people=[])['workspace']
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00',
+                    end=f'2026-10-{day}T12:00:00+02:00', people=[])['workspace']
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     process_one(h.app.state.engine)

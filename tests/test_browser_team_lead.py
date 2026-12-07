@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_session, route_fetch, wait_held  # noqa: F401
 
-from .test_governed_leadership import activate, proposal, line
+from .test_governed_leadership import activate, proposal, line, ordered_line
 
 pytestmark = pytest.mark.browser
 
@@ -95,13 +95,13 @@ def test_no_lead_choice_without_a_lead_setting_and_staff_see_they_lead(browser, 
         context.close()
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    today = clock_now().astimezone(ZoneInfo('Asia/Riyadh')).date()
+    today = clock_now().astimezone(ZoneInfo('Etc/GMT-2')).date()
     day = (today + timedelta(days=3)).isoformat()
     typ = h.configure('assignment_types', {'name': 'Led today', 'starts_on': '2020-01-01', 'definition': {
         'requirements': [{'minimum': 1, 'maximum': 2}]}})['record']['id']
     activate(h, proposal(h, [line(typ, [a])]))
     w = h.workspace('Led this week', today.isoformat(), (today + timedelta(days=7)).isoformat())
-    start, end = f'{day}T08:00:00+03:00', f'{day}T12:00:00+03:00'
+    start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
     w = h.shift(w, start, end, typ=typ, people=[{'person_id': a, 'start': start, 'end': end, 'team_lead': True}])['workspace']
     h.publish(w)
     context, page = sign_in(browser, live_server, 'staff')
@@ -125,9 +125,9 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
     typ = h.configure('assignment_types', {'name': 'Shared governed clinic', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}], 'allow_shared_services': True,
                        'shared_duty_reason': 'One fictional shared team'}})['record']
-    activate(h, proposal(h, [line(typ['id'], [b])]))
+    activate(h, proposal(h, [ordered_line(typ['id'], [b], [a])]))
     w = h.workspace('Filled headcount without lead')
-    start, end = '2026-10-04T08:00:00+03:00', '2026-10-04T12:00:00+03:00'
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
     w = h.command('coordinator', 'shift.create', {'workspace_id': w['id'], 'assignment_type_id': typ['id'],
         'location_id': h.seed['locations'][0], 'service_ids': h.seed['services'], 'start': start, 'end': end,
         'participants': [{'person_id': pid, 'start': start, 'end': end} for pid in (a, b)],
@@ -181,6 +181,8 @@ def test_filled_session_lead_context_is_fresh_or_visibly_unavailable(browser, li
                 return
         candidate = picker.locator('.wk-cand').filter(has_text='Staff 02(test)')
         expect(candidate.get_by_role('button', name='Make team lead')).to_be_enabled()
+        fallback = picker.locator('.wk-cand').filter(has_text='Staff 01(test)')
+        expect(fallback.get_by_role('button', name='Make team lead')).to_have_count(0)
         expect(picker).to_contain_text(re.compile('does not meet who may lead', re.I))
         candidate.get_by_role('button', name='Make team lead').click()
         expect(page.locator('.wk-panel')).to_contain_text('leads this session')

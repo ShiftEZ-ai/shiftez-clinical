@@ -1,23 +1,54 @@
-import {el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone} from './dom.js';
+import {probeValidity,el,button,icon,iconButton,popover,note,notify,table,plural,formatDate,formatTime,departmentTimeZone,area,formDialog} from './dom.js';
 import {request,command} from './api.js';
 import type {Command,CatalogueConflictDetails,TimelineConflict} from './generated.js';
 import {routeHash} from './routes.js';
+import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
 
 export type Impact={count?:number;sessions?:Row[]};
-export type Impacts={published_impact?:Impact;draft_impact?:Impact};
+export type Impacts={published_impact?:Impact;draft_impact?:Impact;cover_limited?:boolean};
+type SavedConfiguration=CatalogueConflictDetails & Row & Impacts & {staffing_proposal?:unknown;message?:string};
+type PreviewBinding={source_fingerprint:string;staffing_approval_required?:boolean};
 
-export function coverLines(r:Impacts, zone=departmentTimeZone()){
+export function coverLines(r:Impacts, zone=departmentTimeZone(), committed=false){
   // SW-24: name the person once and show each duty and its time. Extra rows open in place.
   const part=(g:Impact|undefined,one:string,many:string,draft=false)=>{const list=g?.sessions||[],n=Number(g?.count||list.length);if(!n)return [];
     const who=new Set(list.map(x=>x.person).filter(Boolean)),only=who.size===1?[...who][0]:'';
     const items=list.map((x,i)=>el('li',{hidden:i>=10},[draft?x.rota_name:'',only?'':x.person,x.type,x.start?`${formatDate(String(x.start),zone)} ${formatTime(String(x.start),zone)}`:''].filter(Boolean).join(' · ')));
     const rest=el('li',{class:'muted'}),more=list.length>10?button(`Show ${list.length-10} more`,()=>{items.forEach(x=>{x.hidden=false;});more!.parentElement!.remove();},'link-button'):null;
     if(more)rest.append(more);else if(n>list.length)rest.textContent=`${n-list.length} more`;
-    return [note(`${only?only+'’s ':''}${plural(n,one,many)} would need cover:`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
+    return [note(`${only?only+'’s ':''}${plural(n,one,many)} ${committed?'affected.':'would need cover:'}`,'warning'),el('ul',{class:'impact-list'},...items,...(rest.childNodes.length?[rest]:[]))];};
   const lines=[...part(r.published_impact,'published duty','published duties'),...part(r.draft_impact,'duty in a draft','duties in drafts',true)];
   // SW3-D-27: nothing affected is said too (an empty preview read as not worked out).
+  if(r.cover_limited)return [...lines,note('This preview can only show duties on your schedule.','info')];
   return lines.length?lines:[note('No duties need cover.','info')];
+}
+
+/** Format a credential save's published-impact notice (shared by grant.create, grant.revoke, grant.update_dates,
+ *  eligibility.end and eligibility.update_dates). */
+export function publishedImpactDetails(message:string,result?:Impacts,kind:'grant'|'eligibility'='grant'){
+  const list=result?.published_impact?.sessions||[],hit=Number(result?.published_impact?.count||list.length||0);
+  const duties=plural(hit,'published duty','published duties');
+  const impact=kind==='grant'?`${duties} affected.`:`${duties} now need${hit===1?'s':''} cover.`;
+  return {hit,text:hit?`${message} ${impact} The coordinators are told.`:message,tone:(hit?'warning':'success') as 'warning'|'success',
+    hasPanel:kind==='grant'&&list.length>0};
+}
+/** Announce a credential change and, for grants with affected published duties, offer the shared docked panel. */
+export function notifyPublishedImpact(message:string,result?:Impacts,kind:'grant'|'eligibility'='grant',zone=departmentTimeZone()){
+  const {text,tone,hasPanel}=publishedImpactDetails(message,result,kind);
+  const next=hasPanel&&result?{label:'View affected duties',run:()=>dockPanel({key:'affected-duties',title:'Affected published duties',
+    build:({body})=>{body.append(...coverLines(result,zone,true));}})}:undefined;
+  notify(text,tone,undefined,undefined,next,{undoOnWarning:true});
+}
+
+export function coverConfirmation(title:string,description:string,label:string,read:(reason:string)=>Command,onSaved:(result:Row)=>void|Promise<void>){
+  return formDialog(title,description,form=>{
+    const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
+    form.append(reason.wrap);
+    let result:Row|undefined;
+    const save=configurationImpact(form,()=>read(reason.input.value.trim()),undefined,undefined,reply=>{result=reply;});
+    return async()=>{await save();if(result)await onSaved(result);};
+  },label);
 }
 
 /** Findings counted once per cause: the same code AND explanation (one code can carry different explanations, e.g.
@@ -40,14 +71,15 @@ function leaveClashes(found:TimelineConflict[]){
  *  `read` may return several commands (the same record for many people): each is previewed and saved with its own
  *  fingerprint, in turn, and `names` labels each one in the preview. `finalize` adds what only the save carries (a
  *  recurring session's double-booking acknowledgement), so it never changes the previewed values. */
-export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c){
+export function configurationImpact(form:HTMLFormElement,read:()=>Command|Command[],names?:()=>string[],finalize:(c:Command)=>Command=c=>c,onSaved?:(result:SavedConfiguration)=>void){
   const output=el('div',{class:'configuration-impact-output','aria-live':'polite'});
   const many=()=>{const r=read();return Array.isArray(r)?r:[r];};
-  let captured='',fingerprints:string[]=[],proposals:boolean[]=[],harmless=false;
+  let captured='',previews:PreviewBinding[]=[],harmless=false;
   const show=(result:any,into:HTMLElement)=>{
-    if(result.rank_cover){into.append(...coverLines(result.rank_cover));return;}
+    if(result.cover_preview&&result.published_impact)into.append(...coverLines(result));
     if(result.staffing_approval_required)
       into.append(note('This change reduces a staffing limit. Saving sends the complete version for independent approval.','warning'));
+    if(!result.impacts)return;
     const scope=iconButton('What this preview checks','help',()=>popover(scope,panel=>{
       panel.append(el('p',{},result.scope),el('p',{},result.message));
       if(result.inventory_only)panel.append(el('p',{},'Saving this configuration does not create or update duties.'));
@@ -87,7 +119,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   // asks again on demand. Save stays refused until the impact shown matches the current values.
   let running:Promise<void>|null=null,timer=0;
   const run=async(asked:boolean)=>{
-    if(!(asked?form.reportValidity():form.checkValidity()))return;
+    if(!(asked?form.reportValidity():probeValidity(form)))return;
     if(running){await running;if(captured===JSON.stringify(many()))return;}
     // An automatic run keeps the completed impact for these values; Calculate again still refreshes it.
     if(!asked&&captured===JSON.stringify(many()))return;
@@ -98,7 +130,7 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   const calculate=button('Calculate again',()=>run(true),'secondary',{class:'icon-button bare','aria-label':'Calculate again','data-tip':'Calculate again'});
   calculate.replaceChildren(icon('reset'));
   async function calculateNow(){
-    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';fingerprints=[];proposals=[];harmless=false;
+    const values=many(),body=JSON.stringify(values),labels=names?.()||[];calculate.disabled=true;captured='';previews=[];harmless=false;
     if(!values.length){output.replaceChildren(note('Choose at least one person first.','warning'));calculate.disabled=false;return;}
     // The result never shrinks the form under the pointer (an armed button above would move away): the space it
     // took is kept until the values change. Checking is one line, like the plainest result.
@@ -108,14 +140,14 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
       const results=[];
       for(const value of values)results.push(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)}));
       if(JSON.stringify(many())!==body){output.replaceChildren(note('Calculating again for the values just changed. Nothing has been saved.'));soon();return;}
-      if(results.some(r=>r.rank_cover&&r.partial)){
+      if(results.some(r=>r.cover_preview&&r.partial)){
         output.replaceChildren(note('The full duty impact could not be checked. Nothing has been saved.','warning'));return;}
-      captured=body;fingerprints=results.map(r=>r.source_fingerprint);proposals=results.map(r=>!!r.staffing_approval_required);
+      captured=body;previews=results.map(({source_fingerprint,staffing_approval_required})=>({source_fingerprint,staffing_approval_required}));
       // Nothing to read: no rota checked partly, no new conflict or warning. Save may go ahead on the click that asked.
-      harmless=results.every(r=>!r.partial&&(r.rank_cover
-        ?!r.rank_cover.published_impact.count&&!r.rank_cover.draft_impact.count
-        :r.impacts.every((i:any)=>!i.introduced.length)));
-      form.dispatchEvent(new Event('impact-calculated'));
+      harmless=results.every(r=>!r.partial&&!r.cover_limited&&!r.published_impact?.count&&!r.draft_impact?.count
+        &&(!r.impacts||r.impacts.every((i:any)=>!i.introduced.length)));
+      const noPublishedCoverLoss=results.every(r=>r.cover_preview&&!r.cover_limited&&r.published_impact?.count===0);
+      form.dispatchEvent(new CustomEvent('impact-calculated',{detail:{noPublishedCoverLoss}}));
       output.replaceChildren();
       if(results.length===1)show(results[0],output);
       else{
@@ -131,17 +163,17 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
   // A change event without a new value (leaving a field) keeps the impact shown.
   const invalidate=()=>{if(captured&&captured===JSON.stringify(many()))return;
     output.style.removeProperty('min-height');
-    if(captured){captured='';fingerprints=[];output.replaceChildren(note('Values changed: working out the impact again.'));}soon();};
+    if(captured){captured='';previews=[];output.replaceChildren(note('Values changed: working out the impact again.'));}soon();};
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
   soon();  // a form that opens valid (an edit) shows its impact without a click
   return async()=>{
     const values=many();
-    if(!fingerprints.length||JSON.stringify(values)!==captured){
+    if(!previews.length||JSON.stringify(values)!==captured){
       // Save before the impact was shown (or while it was still being worked out, as on a slow server right after the
       // last keystroke): work it out now. A harmless result for exactly these values saves on this same click; anything
       // to read (a new conflict or warning, a partial check) is shown first and needs a second click.
       window.clearTimeout(timer);await run(true);
-      const current=captured===JSON.stringify(many())&&fingerprints.length===values.length;
+      const current=captured===JSON.stringify(many())&&previews.length===values.length;
       // Not worked out (the check itself says why, e.g. a server rule such as the one-year limit): no second, generic error.
       if(!current){output.scrollIntoView({block:'nearest'});throw new Error('');}
       if(!harmless)throw new Error('Check the configuration impact above, then save.');}
@@ -149,14 +181,17 @@ export function configurationImpact(form:HTMLFormElement,read:()=>Command|Comman
     for(const [i,value] of values.entries()){
       // Each saved record changes the shared inputs, so later records are re-checked just before saving: the only
       // change since the reviewed preview is this same batch.
-      try{const fp=i===0?fingerprints[0]:(await request<any>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)})).source_fingerprint;
+      try{
+        const preview=i===0?previews[0]:await request<PreviewBinding>('/api/catalogue/preview',{method:'POST',body:JSON.stringify(value)});
         const sent=finalize(value);
-        const saved=await command<CatalogueConflictDetails & {staffing_proposal?:unknown;message?:string}>(
-          proposals[i]?'rule.propose':sent.kind,sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,fp);
+        const saved=await command<SavedConfiguration>(preview.staffing_approval_required?'rule.propose':sent.kind,
+          sent.payload,sent.target_id??undefined,sent.expected_revision??undefined,preview.source_fingerprint);
         n++;
-        if(saved.staffing_proposal)staffingMessage=saved.message||'Staffing change sent for independent approval.';
-        clashes.push(...saved.rotation_leave_conflicts||[]);}
-      catch(e){if(values.length===1)throw e;captured='';fingerprints=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
+        if(saved?.staffing_proposal)staffingMessage=saved.message||'Staffing change sent for independent approval.';
+        clashes.push(...saved?.rotation_leave_conflicts||[]);
+        onSaved?.(saved);
+      }
+      catch(e){if(values.length===1)throw e;captured='';previews=[];leaveClashes(clashes);throw new Error(`${n} of ${values.length} saved. Stopped: ${(e as Error).message}`);}
     }
     leaveClashes(clashes);
     return {count:n,staffingMessage};

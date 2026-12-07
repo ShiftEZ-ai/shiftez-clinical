@@ -16,7 +16,7 @@ import uuid
 from alembic import command
 import pytest
 from sqlalchemy import MetaData, Table, create_engine, inspect, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
@@ -300,7 +300,7 @@ def test_fair_share_seed_migration_keeps_definitions_history_and_legacy_lead_res
         assert migration.additions(department.id, [record(typ)], policies, 'high', catalogue_version=1) == expected_additions
     w = h.workspace()
     for day in (4, 5):
-        start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+        start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
         w = h.shift(w, start=start, end=end,
             people=[{'person_id': h.seed['people'][0], 'start': start, 'end': end, 'team_lead': True}])['workspace']
     before = h.snapshot(w)
@@ -564,7 +564,7 @@ def test_seeded_lead_types_preserve_separate_before_after_fairness_values(h):
     w = h.workspace()
     for typ, leader, days in ((types[0], a, (4, 5)), (types[1], b, (6, 7, 8))):
         for day in days:
-            start, end = f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00'
+            start, end = f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00'
             w = h.shift(w, start=start, end=end, typ=typ, people=[
                 {'person_id': person, 'start': start, 'end': end, 'team_lead': person == leader}
                 for person in (a, b)])['workspace']
@@ -1429,12 +1429,13 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
         with transaction(engine, write=True) as db:
             if populated:
                 seed = historical_seed(db)
-                later = m.Department(organisation_id=seed['organisation_id'], name='Later test department')
-                db.add(later)
-                db.flush()
+                departments = Table('departments', MetaData(), autoload_with=db.connection())
+                later_id = m.uid()
+                db.execute(departments.insert().values(id=later_id, revision=1, created_at=m.now(),
+                           organisation_id=seed['organisation_id'], name='Later test department', generation_defaults={}))
                 start = date(2026, 1, 1)
                 db.add_all([
-                    m.RoleBinding(department_id=later.id, identity_id=seed['identities']['operator'],
+                    m.RoleBinding(department_id=later_id, identity_id=seed['identities']['operator'],
                                   role='admin', starts_on=start),
                     m.RoleBinding(department_id=seed['department_id'], identity_id=seed['identities']['coordinator'],
                                   role='admin', starts_on=start, revoked=True, created_at=datetime(2025, 1, 1, tzinfo=timezone.utc)),
@@ -1472,6 +1473,29 @@ def test_installation_admin_migration_preserves_rows_and_seeds_once(session_limi
             with pytest.raises(IntegrityError, match='(?i)check constraint'), engine.begin() as connection:
                 connection.execute(binding.insert().values(identity_id=seed['identities']['admin'],
                     department_id=seed['department_id'], role='unknown', starts_on=date(2026, 1, 1)))
+    finally:
+        engine.dispose()
+
+
+def test_agent_access_upgrade_preserves_department_data_and_defaults_off(session_limits_database):
+    from .migration_support import historical_seed
+
+    cfg = manage.alembic_config(session_limits_database)
+    command.upgrade(cfg, '0164_session_activity')
+    engine = make_engine(session_limits_database)
+    try:
+        with transaction(engine, write=True) as db:
+            historical_seed(db)
+            old = Table('departments', MetaData(), autoload_with=db.connection())
+            department = db.execute(old.select()).mappings().one()
+        command.upgrade(cfg, '0165_agent_access')
+        with engine.connect() as db:
+            departments = Table('departments', MetaData(), autoload_with=db)
+            updated = db.execute(departments.select()).mappings().one()
+            assert dict(updated) == {**department, 'agent_access_enabled': False,
+                                     'agent_idle_days': None, 'agent_max_days': None}
+            assert set(inspect(db).get_table_names()) >= {'agent_clients', 'agent_consents', 'agent_grants',
+                                                         'agent_tokens', 'agent_calls'}
     finally:
         engine.dispose()
 
@@ -1533,7 +1557,7 @@ def test_session_limits_migration_preserves_data_and_other_guards(session_limits
                 db.execute(old.tables[table].insert().values(**data))
                 return data['id']
 
-            organisation_id = add('organisations', name='Synthetic existing institution', timezone='Asia/Riyadh',
+            organisation_id = add('organisations', name='Synthetic existing institution', timezone='Etc/GMT-2',
                                   week_start=6, input_revision=1, availability_revision=1)
             departments = []
             for name, idle, hours in (('Configured', 480, 24), ('Inherited', None, None)):
@@ -1666,6 +1690,9 @@ def test_password_login_migration_preserves_sessions_and_evidence(session_limits
                              generation_defaults={})
             identity = add('identities', issuer='synthetic', subject='retained-password-migration',
                            display_name='Synthetic retained account', disabled=False)
+            # Later upgrades require a permanent administrator for a populated installation.
+            add('role_bindings', identity_id=identity, department_id=department, role='admin',
+                starts_on=moment.date(), revoked=False)
             session_values = {'identity_id': identity, 'department_id': department, 'csrf_hash': 'c' * 64,
                               'expires_at': moment + timedelta(hours=1), 'revoked': False, 'last_active_at': moment}
             session = add('sessions', token_hash='s' * 64, **session_values)
@@ -1732,6 +1759,8 @@ def test_password_login_migration_preserves_sessions_and_evidence(session_limits
             db.add(attempt)
             db.flush()
             attempt_id = attempt.id
+        # The historical revision is checked above. The current worker requires the activity schema.
+        manage.migrate(url)
         monkeypatch.setattr(worker, '_pruned', {})
         assert worker.prune_security_state(engine) == 3
         with transaction(engine) as db:
@@ -1763,9 +1792,64 @@ def test_gate_passes_current_and_fresh_databases(tmp_path, migrated, capsys):
     from apps.api.schema import supported_revision
     url, _ = migrated
     assert manage.check_migrations(url) == []
-    fresh = manage.check_migrations('sqlite:///' + str(tmp_path / 'fresh.db'))
+    path = tmp_path / 'missing-directory' / 'fresh.db'
+    fresh = manage.check_migrations('sqlite:///' + str(path))
     assert fresh[0] == '0001_core' and fresh[-1] == supported_revision()
+    assert not path.parent.exists()
     assert 'pending: 0' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('uri_flag', [None, 'True'])
+def test_pending_activity_migration_preflight_keeps_storage_untouched(tmp_path, monkeypatch, uri_flag):
+    path = tmp_path / 'gate # fixture.db'
+    target = URL.create('sqlite', database=str(path)) if uri_flag is None else URL.create(
+        'sqlite', database=path.as_uri(), query={'mode': 'rwc', 'uri': uri_flag})
+    url = str(target)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)')
+        db.execute('INSERT INTO alembic_version VALUES (?)', ('0163_service_location_codes',))
+    original = path.read_bytes()
+    revision = '0164_session_activity'
+    confirmed = safety.reviewed_confirmations()
+    monkeypatch.setenv('ROTA_ENV', 'production')
+
+    assert revision in confirmed
+    with pytest.raises(SystemExit, match='--confirm-destructive ' + revision):
+        manage.check_migrations(url, tuple(value for value in confirmed if value != revision))
+    assert manage.check_migrations(url, confirmed)[0] == revision
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize('mode', [None, 'rwc', 'rw', 'ro'])
+def test_missing_sqlite_uri_inspects_empty_schema_only_when_creation_is_allowed(tmp_path, mode, capsys):
+    path = tmp_path / 'fresh # fixture.db'
+    options = {'uri': 'True'} if mode is None else {'uri': 'True', 'mode': mode}
+    url = str(URL.create('sqlite', database=path.as_uri(), query=options))
+    if mode in {'ro', 'rw'}:
+        with pytest.raises(DBAPIError):
+            manage.check_migrations(url)
+        assert 'fresh database' not in capsys.readouterr().out
+    else:
+        pending = manage.check_migrations(url)
+        assert pending[0] == '0001_core' and pending[-1] == supported_revision()
+        assert 'fresh database' in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('unsafe_option', ['fragment', 'embedded_mode', 'duplicate_mode'])
+def test_sqlite_preflight_refuses_uri_that_can_change_the_read_only_open(tmp_path, unsafe_option):
+    path = (tmp_path / 'fresh.db').as_uri()
+    query = {'uri': 'true'}
+    if unsafe_option == 'fragment':
+        path += '#fragment'
+    elif unsafe_option == 'embedded_mode':
+        path += '?mode=rwc'
+    else:
+        query['vfs'] = 'unix&mode=rwc'
+    with pytest.raises(ValueError, match='Invalid SQLite URI'):
+        manage.check_migrations(str(URL.create('sqlite', database=path, query=query)))
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize('version_table', [False, True])
@@ -1945,6 +2029,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'WishLedger',  # derived wish points per publication, rebuilt when an amendment supersedes it (wishes and outcomes stay)
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence
+                'AgentConsent',  # bounded pruning of expired single-use consent state; grant audit events are retained
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
@@ -1952,7 +2037,7 @@ ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged cre
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above
-               'apps/api/services/mailboxes.py': 2,      # owner-approved M4: erase revoked encrypted tokens and expired/used security flows only
+               'apps/api/services/mailboxes.py': 4,      # revoked consent tokens and unusable OAuth flows, including flows with ended sessions
                'apps/api/services/rule_catalogue.py': 1,  # an acknowledgement taken back (its snapshot stays in definition_history)
                'apps/api/services/table_views.py': 1,    # owner deletes a saved table view
                'apps/api/services/tags.py': 1}           # a record leaves a tag (a reference row; its snapshot stays in definition_history)
@@ -2014,7 +2099,7 @@ def test_integration_migration_preserves_existing_rows(tmp_path, previous):
         engine = make_engine('sqlite:///' + str(path))
         try:
             with current_seed_columns(engine), transaction(engine, write=True) as db:
-                organisation = m.Organisation(name='Monitor evidence organisation')
+                organisation = m.Organisation(timezone='Etc/GMT-2', name='Monitor evidence organisation')
                 db.add(organisation); db.flush()
                 department = m.Department(organisation_id=organisation.id, name='Monitor evidence department')
                 db.add(department); db.flush()

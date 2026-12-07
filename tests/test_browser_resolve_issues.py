@@ -20,11 +20,11 @@ def conflicted(h):
     rule = h.command('approver', 'policy.activate', {'reason': 'Independent synthetic review'}, proposal['id'], proposal['revision'])['record']
     w = h.workspace('October issues')
     for day in (4, 5, 6):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[alex])['workspace']
-        w = h.shift(w, f'2026-10-{day:02}T13:00:00+03:00', f'2026-10-{day:02}T17:00:00+03:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[alex])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00', people=[alex])['workspace']
     # Recorded after the draft exists: leave binds an existing draft live (no baseline refresh).
     h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
-        'start': '2026-10-05T00:00:00+03:00', 'end': '2026-10-07T00:00:00+03:00', 'private_reason': 'Family medicine congress'})
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Family medicine congress'})
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     return w, rule
 
@@ -43,9 +43,9 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
 
     person = h.seed['people'][0]
     rota = h.shift(h.workspace(), people=[person])['workspace']
-    rota = h.shift(rota, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])['workspace']
+    rota = h.shift(rota, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
     meeting = h.command('coordinator', 'request.create', {'person_id': person, 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00',
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00',
         'private_reason': 'Synthetic meeting'})['record']
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Approve synthetic meeting'},
               meeting['id'], meeting['revision'])
@@ -98,6 +98,23 @@ def test_resolve_from_auto_schedule_replace_with_preview_undo_and_remove(browser
 
         main = issues_page(page)
         expect(main.get_by_role('heading', name='All checks · October', exact=True)).to_be_visible()
+        # The Fix list's level words, never "issue" or "Mandatory" (#2270): the search, the count and the saved views.
+        expect(main.get_by_role('searchbox', name='Search checks', exact=True)).to_be_visible()
+        expect(page.locator('.dt-count').filter(has_text=re.compile(r'must fix|could improve')).first).to_be_attached()
+        expect(page.locator('.dt-count').filter(has_text='issue')).to_have_count(0)
+        main.locator('button.dt-saved').click()
+        for name in ('All', 'Must fix', 'Could improve'):
+            expect(page.get_by_role('menuitemradio', name=re.compile(f'^{name}'))).to_have_count(1)
+        page.keyboard.press('Escape')
+        # A view saved before the level words (filter "Mandatory") still matches: it reads as Must fix (#2270).
+        page.evaluate("""() => {const k = Object.keys(localStorage).find(k => k.startsWith('rota.table.') && k.endsWith('resolve-issues'));
+            const v = JSON.parse(localStorage.getItem(k)); v.filters = {severity: ['Mandatory']}; localStorage.setItem(k, JSON.stringify(v));}""")
+        page.reload()
+        main = issues_page(page)
+        expect(page.get_by_role('button', name=re.compile(r'^Saved views: Must fix'))).to_be_visible()
+        expect(main.locator('tbody tr[data-row]').first).to_be_visible()
+        main.locator('button.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile('^All')).click()
         expect(main.locator('.issues-counts')).to_contain_text(re.compile(r'^\d+ open · 0 resolved$'))
         expect(main.get_by_role('list', name='Open issues by reason')).to_have_count(0)  # the groups say the reasons, once
         leave = group(main, 'On leave or away')
@@ -165,7 +182,7 @@ def test_undo_applies_in_place_with_one_request_keeping_scroll_selection_and_foc
         expect(resolved).to_be_visible()
         expect(resolved.get_by_role('checkbox')).to_have_count(0)
         expect(main.locator('tbody tr[data-row]').filter(has=page.locator('td[data-col=fix] .muted')).get_by_role('checkbox')).to_have_count(0)
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         expect(bar).to_contain_text(f'{left} issues selected')
         bar.get_by_role('button', name='Clear selection').click()
 
@@ -276,6 +293,39 @@ def test_the_last_batch_keeps_its_undo_after_the_message_goes(browser, live_serv
         context.close()
 
 
+def test_the_last_batch_keeps_its_undo_when_the_page_redraws(browser, live_server, h):
+    """Issue 2204: a redraw of the same rota's page (here the reconnect's full refresh; in CI the 10 s live check after
+    the batch) draws the header anew, and "Undo last batch" is drawn with it, still undoing that batch."""
+    w, _ = conflicted(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
+        main = issues_page(page)
+        counts = main.locator('.issues-counts')
+        total = int(re.match(r'(\d+) open', counts.inner_text()).group(1))
+        undo_batch = page.get_by_role('button', name='Undo last batch', exact=True)
+        main.get_by_role('checkbox', name='Select all On leave or away', exact=True).check()
+        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Unassign').click()
+        expect(page.locator('.toast').filter(has_text='issues resolved')).to_be_visible()
+        expect(undo_batch).to_be_visible()
+        main.locator('.issues-head').evaluate("head => head.setAttribute('data-drawn-before', '')")
+        connection = page.locator('#connection')
+        context.set_offline(True)
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        expect(connection).to_have_attribute('aria-label', 'Offline · retrying')
+        context.set_offline(False)
+        page.evaluate("window.dispatchEvent(new Event('online'))")  # the reconnect owes a full redraw of the page
+        expect(connection).to_have_attribute('aria-label', 'Connected', timeout=20000)
+        expect(main.locator('.issues-head[data-drawn-before]')).to_have_count(0, timeout=20000)
+        issues_page(page)
+        expect(undo_batch).to_be_visible()
+        undo_batch.click()
+        expect(counts).to_contain_text(f'{total} open · 0 resolved')
+        expect(undo_batch).to_have_count(0)
+    finally:
+        context.close()
+
+
 def test_phone_dark_cards_select_a_group(browser, live_server, h):
     w, _ = conflicted(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 390, 'height': 844})
@@ -303,7 +353,7 @@ def test_reason_groups_and_session_cards_keep_the_reason_in_its_group(browser, l
     from apps.api.services.issues import issue_key
     from .test_leave_disclosure import setting
     w, rule = conflicted(h)
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(w, 'validate')['workspace']
     setting(h, 'details')
     gap = next(f for f in w['validation']['findings'] if f['code'] == 'COVERAGE_GAP' and f['start'].startswith('2026-10-07'))
@@ -476,8 +526,8 @@ def test_issue_words_cards_and_actions_that_do_not_apply(browser, live_server, h
             stored = db.get(m.Policy, rule['id'])
             stored.definition = {**stored.definition, 'exception_allowed': True}
     alex = h.seed['people'][0]
-    w = h.shift(w, '2026-10-07T08:00:00+03:00', '2026-10-07T12:00:00+03:00', people=[alex])['workspace']
-    w = h.shift(w, '2026-10-07T10:00:00+03:00', '2026-10-07T14:00:00+03:00', people=[alex])['workspace']
+    w = h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[alex])['workspace']
+    w = h.shift(w, '2026-10-07T10:00:00+02:00', '2026-10-07T14:00:00+02:00', people=[alex])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     setting(h, 'details')
     # A phone card shows the leave's dates and note.
@@ -625,7 +675,7 @@ def test_revealed_issues_clear_selection_and_undo_stay_clickable_beside_the_toas
         bar.get_by_role('button', name='Unassign', exact=True).click()
         toast = page.locator('.toast').filter(has_text='issues resolved')
         expect(toast).to_be_visible()
-        main.get_by_role('checkbox', name='Select all issues shown', exact=True).check()
+        main.get_by_role('checkbox', name='Select all checks shown', exact=True).check()
         clear = bar.get_by_role('button', name='Clear selection', exact=True)
         clear.scroll_into_view_if_needed()
         clear.click()
@@ -656,7 +706,7 @@ def test_session_level_rows_name_their_session(browser, live_server, h):
     """LIVE-44: an issue about a session (no person) names the session where the person goes and says what is wrong in
     full, never "—" with "Breaks an advisory rule"."""
     w, _ = conflicted(h)
-    w = h.shift(h.detail(w)['workspace'], '2026-10-08T08:00:00+03:00', '2026-10-08T12:00:00+03:00', people=[])['workspace']
+    w = h.shift(h.detail(w)['workspace'], '2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[])['workspace']
     w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:

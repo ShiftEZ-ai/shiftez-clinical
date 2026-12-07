@@ -13,7 +13,7 @@ from .test_browser import (minutes_words, browser, live_server, sign_in, navigat
                            choose, toolbar, close_popover, view_settings, save_dialog)
 from .test_browser_autoschedule_review import FOUR, _open
 from .test_browser_cp_sat import cp_server, _review
-from .test_browser_legends import two_duties, key
+from .test_browser_legends import LEGEND, two_duties, key
 from .legend_guard import legend_entries
 from .test_browser_pairs import paired
 from .browser_acceptance_support import shot
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.browser
 @pytest.mark.parametrize('view,scheme', FOUR)
 def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(browser, live_server, h, view, scheme):
     w = paired(h, two_duties(h, 'Configured clocks'))
-    w = h.shift(w, '2026-10-04T06:13:00+03:00', '2026-10-04T07:42:00+03:00')['workspace']
+    w = h.shift(w, '2026-10-04T06:13:00+02:00', '2026-10-04T07:42:00+02:00')['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', viewport=view, color_scheme=scheme)
     bar = page.locator('.planner-toolbar')
     try:
@@ -78,7 +78,7 @@ def test_configured_duty_times_then_by_and_legend_survive_saved_view_edits(brows
                 expect(team.locator('button.pchip')).to_have_count(2)
             legend = key(page)
             expect(legend).to_have_count(1)
-            with legend_entries(page, legend) as entries:
+            with legend_entries(page, LEGEND) as entries:
                 expect(entries.filter(has_text='Night cover')).to_have_count(1)
             view_settings(bar)
             expect(page.get_by_role('dialog', name='View settings', exact=True)).to_be_visible()

@@ -81,7 +81,7 @@ def test_overview_setup_card_and_attention_rows_use_svg_icons(browser, live_serv
         expect(page.locator('.home-needs-list li').filter(has_text='Clinics without opening hours')).to_have_count(1)
         # Only opening hours are left and Needs you offers Set hours: no card repeats it. The badge reads the same
         # setup counts the card waits for, so the card's absence is checked after the counts are in.
-        expect(page.locator('#nav-badge-configuration')).to_have_text('7 of 8 setup steps done')
+        expect(page.locator('#nav-badge-configuration')).to_have_text('8 of 9 setup steps done')
         expect(page.locator('.setup-card')).to_have_count(0)
         assert not errors
     finally:
@@ -182,7 +182,7 @@ def test_requests_primary_action_per_role(browser, live_server, h):
     finally:
         context.close()
     h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting',
-        'start': '2026-10-04T09:00:00+03:00', 'end': '2026-10-04T10:00:00+03:00', 'private_reason': 'W3 fictional reason'})
+        'start': '2026-10-04T09:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00', 'private_reason': 'W3 fictional reason'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page,'requests')

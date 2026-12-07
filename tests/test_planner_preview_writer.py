@@ -23,7 +23,7 @@ def test_preview_comparison_does_not_block_an_independent_session_save(scale_har
     sid = min(data['focus_ids'])
     if database == 'pg':
         draft = h.shift(h.workspace('Independent draft', start='2026-12-06', end='2026-12-13'),
-                        start='2026-12-06T08:00:00+03:00', end='2026-12-06T12:00:00+03:00',
+                        start='2026-12-06T08:00:00+02:00', end='2026-12-06T12:00:00+02:00',
                         people=[])['workspace']
         save = _assign_command(h, draft, h.detail(draft)['shifts'][0], h.seed['people'][0])
     preview = {'kind': 'shift.action', 'expected_revision': workspace['revision'], 'payload': {
@@ -79,7 +79,7 @@ def test_preview_comparison_does_not_block_an_independent_session_save(scale_har
 @pytest.mark.parametrize('hold_through_timeout', [False, True], ids=['release', 'timeout'])
 def test_same_workspace_save_during_preview_trial(pg, monkeypatch, request, hold_through_timeout):
     workspace = pg.shift(pg.workspace(), people=[])['workspace']
-    workspace = pg.shift(workspace, start='2026-10-04T13:00:00+03:00', end='2026-10-04T17:00:00+03:00',
+    workspace = pg.shift(workspace, start='2026-10-04T13:00:00+02:00', end='2026-10-04T17:00:00+02:00',
                          people=[])['workspace']
     client = pg.client('coordinator')
     freeze_clock(monkeypatch)
@@ -208,5 +208,5 @@ def test_preview_returns_a_retriable_response_when_serialization_retries_are_exh
         assert response.content == reference.content
     else:
         assert response.status_code == 503, response.text
-        assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
+        assert response.json()['error']['code'] == 'DATABASE_READ_TIMEOUT'
     assert pg.detail(workspace) == before

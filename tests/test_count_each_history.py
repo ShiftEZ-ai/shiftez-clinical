@@ -18,7 +18,7 @@ from packages.domain.quotas import METRIC_VERSION
 
 def _history_world(h, people, publications, sessions):
     workspace = h.workspace(start='2027-01-01', end='2027-02-01')
-    workspace = h.shift(workspace, '2027-01-01T08:00:00+03:00', '2027-01-01T12:00:00+03:00')['workspace']
+    workspace = h.shift(workspace, '2027-01-01T08:00:00+02:00', '2027-01-01T12:00:00+02:00')['workspace']
     data = h.snapshot(workspace)
     source = h.seed['people'][0]
     members = [r for r in data['memberships'] if r['person_id'] == source]
@@ -47,7 +47,7 @@ def _history_world(h, people, publications, sessions):
                 shift = copy.deepcopy(template)
                 on = date(2026, month, 1 + n // 20)
                 shift.update(id=str(uuid.uuid4()), service_ids=[clinics[n % 2]],
-                             start=f'{on}T08:00:00+03:00', end=f'{on}T12:00:00+03:00')
+                             start=f'{on}T08:00:00+02:00', end=f'{on}T12:00:00+02:00')
                 shift['participants'] = [{**template['participants'][0], 'id': str(uuid.uuid4()),
                     'shift_id': shift['id'], 'person_id': person_ids[n % people],
                     'start': shift['start'], 'end': shift['end']}]

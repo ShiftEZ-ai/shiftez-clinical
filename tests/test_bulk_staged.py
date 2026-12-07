@@ -1,11 +1,14 @@
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import event, select
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
 from apps.worker import main as worker
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .governance_support import identity
 
@@ -13,7 +16,7 @@ from .governance_support import identity
 def staged_change(h):
     row = h.command("coordinator", "availability.record", {
         "person_id": h.seed["people"][0], "kind": "actual_absence",
-        "start": "2026-10-04T10:00:00+03:00", "end": "2026-10-04T11:00:00+03:00",
+        "start": "2026-10-04T10:00:00+02:00", "end": "2026-10-04T11:00:00+02:00",
         "private_reason": "Synthetic private leave detail"})["record"]
     payload = {"item_kind": "availability.retract", "reason": "Resolve this staged test change",
         "items": [{"target_id": row["id"], "expected_revision": row["revision"], "payload": {}}],
@@ -43,6 +46,37 @@ def test_staged_changes_are_owner_only_and_reopen_rechecks_without_saving(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Availability, row["id"]).retracted is False
         assert db.get(m.Availability, row["id"]).revision == row["revision"]
+
+
+@pytest.mark.parametrize('operation, code', [('reopen', s.DATABASE_READ_TIMEOUT), ('apply', s.COMMAND_WRITE_TIMEOUT)])
+def test_staged_change_timeout_reports_the_requested_operation(h, operation, code):
+    row, staged = staged_change(h)
+    client = h.client('coordinator')
+    engine = h.app.state.engine
+    command = {'kind': 'bulk.apply', 'payload': {**staged['payload'], 'resolutions': {}, 'staged_id': staged['id']}}
+    checked = client.post('/api/commands/preview', json=command)
+    assert checked.status_code == 200, checked.text
+    command['expected_fingerprint'] = checked.json()['source_fingerprint']
+
+    def timeout(_connection, _cursor, statement, *_args):
+        if statement.startswith('INSERT INTO rate_limits'):
+            raise PoolTimeout('Synthetic preflight timeout')
+
+    event.listen(engine, 'before_cursor_execute', timeout)
+    try:
+        if operation == 'reopen':
+            response = client.post(f"/api/bulk/staged/{staged['id']}/reopen")
+        else:
+            response = client.post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=command)
+    finally:
+        event.remove(engine, 'before_cursor_execute', timeout)
+
+    assert response.status_code == 503, response.text
+    assert response.json()['error'] == {'code': code, 'message': s.DATABASE_TIMEOUT_MESSAGES[code], 'details': None}
+    assert response.json()['correlation_id'] == response.headers['x-correlation-id']
+    with transaction(engine) as db:
+        assert db.get(m.BulkStaged, staged['id']).status == 'active'
+        assert db.get(m.Availability, row['id']).revision == row['revision']
 
 
 def test_reopen_keeps_original_target_revision_and_reports_concurrent_edit(h):

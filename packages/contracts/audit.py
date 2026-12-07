@@ -2,6 +2,8 @@
 AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules': 'Rules',
     'people': 'Requests & swaps', 'access': 'Access', 'system': 'System'}
 
+SYSTEM_ROLE_GRANT_LABELS = {'migration': 'The upgrade', 'setup': 'Installation setup', 'demo': 'Demo setup'}
+
 # Prefix: singular, plural, group, colour, supported actions. Wording is independent of private payloads.
 _KINDS = {
     'workspace': ('rota', 'rotas', 'rotas', 'violet', 'create submit approve publish validate undo redo reopen archive restore delete_draft archive_due designate merge.apply merge.preview baseline.capture baseline.refresh.preview baseline.refresh.apply share rule_adjust target_override resolve_overlap context'),
@@ -9,6 +11,7 @@ _KINDS = {
     'publication': ('publication', 'publications', 'rotas', 'violet', 'publish change change.undo changes.prepare changes.submit changes.withdraw'),
     'job': ('check', 'checks', 'rotas', 'violet', 'create cancel add_time continue stop_keep_best dismiss attach release'),
     'generation': ('auto-schedule result', 'auto-schedule results', 'rotas', 'violet', 'apply'),
+    'generation.sequence': ('auto-schedule sequence', 'auto-schedule sequences', 'rotas', 'violet', 'start'),
     'scheduling': ('auto-schedule run', 'auto-schedule runs', 'rotas', 'violet', 'create'),
     'series': ('recurring session', 'recurring sessions', 'rotas', 'teal', 'expand reconcile occurrence.cancel'),
     'catalogue': ('setting', 'settings', 'config', 'amber', 'create update bulk_update undo_create'),
@@ -52,6 +55,7 @@ _KINDS = {
     'auth': ('device', 'devices', 'access', 'slate', 'sign_in sign_out session_revoke'),
     'auth.config': ('sign-in setting', 'sign-in settings', 'access', 'slate', 'update undo reset anonymise'),
     'calendar_feed': ('calendar link', 'calendar links', 'access', 'slate', 'create revoke settings'),
+    'agent_grant': ('agent access', 'agent access', 'access', 'slate', 'create refresh reuse revoke replace'),
     'table_view': ('saved view', 'saved views', 'system', 'slate', 'create update delete set_default'),
     'planner_view': ('saved view', 'saved views', 'system', 'slate', 'create update delete'),
     'notification': ('notification', 'notifications', 'system', 'slate', 'ack ack_all unack acknowledge policy.update policy.undo preferences.update preferences.undo'),
@@ -95,6 +99,7 @@ _VERBS = {
     'reset': 'reset', 'image_upload': 'uploaded an image for',
     'context': 'changed the earlier draft for', 'resolve_overlap': 'resolved overlapping', 'copy': 'copied', 'copy_next_year': 'copied to next year',
     'adjust': 'adjusted', 'import': 'imported', 'preview': 'previewed', 'reference_preview': 'previewed', 'refresh': 'refreshed',
+    'reuse': 'detected credential reuse for', 'replace': 'replaced',
     'extend': 'extended', 'retract': 'retracted', 'override': 'overrode', 'anonymise': 'anonymised',
     'set': 'changed contact details for', 'overtime': 'changed overtime for', 'workload': 'changed workload for', 'plan': 'planned', 'remove': 'removed',
     'request_change': 'requested a change to', 'swap': 'swapped', 'undo_plan': 'undid planning', 'rotation': 'changed',
@@ -103,7 +108,7 @@ _VERBS = {
     'invite_accepted': 'accepted their invitation', 'password_reset': 'reset the password for',
     'password_change': 'changed the password for', 'first_sign_in': 'first signed in to',
     'dismiss': 'dismissed', 'attach': 'attached', 'release': 'released', 'move': 'moved',
-    'add_time': 'added time to', 'continue': 'continued', 'stop_keep_best': 'stopped and kept the best result from',
+    'start': 'started', 'add_time': 'added time to', 'continue': 'continued', 'stop_keep_best': 'stopped and kept the best result from',
     'migrate_to_catalogue': 'converted to the catalogue', 'check': 'checked', 'export_github': 'exported to GitHub',
     'read': 'read', 'token_changed': 'changed', 'connect': 'connected', 'disconnect': 'disconnected', 'test': 'tested',
     'rsvp': 'responded to', 'import_defaults': 'imported defaults for', 'stage': 'staged', 'drop': 'dropped',
@@ -128,6 +133,10 @@ AUDIT_ACTION_CATALOGUE = {
 AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'slate', 'verb': 'was refused',
+}
+AUDIT_ACTION_CATALOGUE['person.organisation_read'] = {
+    'noun': 'organisation people catalogue', 'plural': 'organisation people catalogues',
+    'group': 'access', 'colour': 'slate', 'verb': 'read',
 }
 AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
