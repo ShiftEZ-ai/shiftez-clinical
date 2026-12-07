@@ -1,6 +1,5 @@
 """Public source contains no private agent instructions, state or tracked ignore patterns."""
 from pathlib import Path
-import re
 import subprocess
 import sys
 import yaml
@@ -28,7 +27,9 @@ def test_pull_request_template_matches_the_body_check():
     assert issue.startswith("Closes #<!--")
     assert blank == ""
     assert [line.split(":", 1)[0] for line in fields] == list(PR_SECTIONS)
-    filled = [re.sub(r"<!--.*?-->", "example", line) for line in fields]
+    for line in fields:
+        assert "<!--" in line and "-->" in line
+    filled = [f"{line.split(':', 1)[0]}: example" for line in fields]
     require_pr_body("\n".join(["Closes #1", blank, *filled]))
 
 
