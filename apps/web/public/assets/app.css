@@ -1203,18 +1203,20 @@ button.cov-cell:hover{filter:brightness(.97)}
 @container (max-width:1080px){
   .planner-toolbar .dt-tool:not(.dt-saved) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .planner-toolbar .dt-tool:not(.dt-saved){padding:0 8px}
-  .planner-toolbar>.dt-search-wrap{flex:1 1 180px;max-width:none}
+  .dt-toolbar.planner-toolbar>.dt-search-wrap{flex:1 1 180px;max-width:none}
 }
 /* 960: a 1440 window with the rail and a docked panel (Fix list, 440px) leaves a 904px column, where Add session's words
    pushed it alone onto a third row (live check L7, 7 Nov 2026). */
 @container (max-width:960px){
-  .planner-toolbar>.dt-search-wrap{flex-basis:clamp(140px,calc(var(--ph,6) * 0.76ch + 48px),280px);min-width:min(100%,clamp(140px,calc(var(--ph,6) * 0.76ch + 48px),280px))}
+  .dt-toolbar.planner-toolbar>.dt-search-wrap{flex-basis:clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px);min-width:min(100%,clamp(120px,calc(var(--ph,6) * 0.76ch + 48px),280px))}
   .planner-toolbar>.add-session{font-size:0;gap:0;width:auto;aspect-ratio:1;padding:0;justify-content:center}
   .planner-toolbar>.add-session svg{width:18px;height:18px}
   .planner-toolbar .dt-saved .dt-tool-label{max-width:96px}
 }
-/* Narrower still: the search takes its own full-width row under the controls (as on phones). */
-@container (max-width:800px){.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
+/* Narrower still: wrap search onto its own full-width row only once the row's controls no longer leave room for it
+   (planner toolbars carry Filter and Add session; compact Staff toolbars stay on one row down to 680px). */
+@container (max-width:760px){.dt-toolbar.planner-toolbar:has(>.add-session,>.dt-tool:nth-of-type(5))>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
+@container (max-width:680px){.dt-toolbar.planner-toolbar>.dt-search-wrap{order:10;flex:1 1 100%;max-width:none}}
 .planner-main{width:100%}
 @media(max-width:1180px){.planner-body{flex-direction:column;align-items:stretch}.auto-panel{width:auto;align-self:stretch;position:static;max-height:none}}
 @media(max-width:720px){.toolbar-search{flex-basis:100%}.planner-bar .health-pills{flex-wrap:wrap}}
@@ -1526,6 +1528,10 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-person strong{font-size:13px}.wk-person small{font-size:11.5px;color:var(--muted)}
 /* The one session panel's Session mode and the published read-only panel (S-09, S-22) */
 .wk-session{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}.wk-session>.wk-h3{margin:6px 0 0}
+.wk-session-key{margin-top:4px;padding-top:10px;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+.wk-session-key:has(>.view-legend[hidden]){display:none}
+.wk-session-key>.wk-h3{margin:0}
+.wk-session .wk-session-key>.view-legend{position:static;border-top:0;padding:6px 0;background:transparent}
 .wk-people{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}.wk-people .tag-row{margin-top:2px}
 .wk-fact{margin:0;font-size:13px}
 .wk-rules{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:9px;overflow:hidden}
