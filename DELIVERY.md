@@ -12,6 +12,8 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   procedure uses its separately authorised identity.
 - Set `git config --local core.hooksPath .githooks` and configure `shiftez.privateChecker` to get the hook's
   checks on local pushes. The App publisher loads the hook from the protected default branch.
+- Before publishing, run only `python scripts/privacy_check.py` and targeted local tests. Never invoke or probe the
+  private pre-push scanners out of band as a preflight oracle; the publishing gate runs them fail-closed on push.
 - Use App readback and budgeted host watches only for results that need lane action, such as a fix, revert or
   critical verdict. Start the watch in the same turn (from the publisher's `WATCH <url> head=<sha>` output when
   applicable) and act in the turn the result arrives. Remove watches on parked or handed-off PRs. Give the lead
@@ -65,7 +67,9 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   gate job to read the new verdict. Keep the manual gate for workflow changes until `review-verdict` is required
   and bound to the independent reviewer App.
 - The App publisher checks existing comments before posting a GO. For workflow changes, record the exact-head
-  GO before arming. The verdict is the review evidence. Deploy audits and build provenance keep their own records.
+  GO before arming. To hand-check a critical PR before arming, publish it as a draft, read back its exact head and
+  confirm the independent GO covers it, then mark it ready and arm auto-merge pinned to that head.
+  The verdict is the review evidence. Deploy audits and build provenance keep their own records.
 - The clinical safety review requirement applies until the golden scenarios cover every safety rule kind and
   option. Routine dev, CI and synthetic test host changes need passing checks and a ready rollback. Review
   production changes, hosts holding real data, changes that open outside access, and any other critical change
@@ -229,9 +233,13 @@ frozen baseline, unstable seeds and test skips. Engineering rules are in AGENTS.
   `pull_request` and `merge_group`, in bounded runs, not only the new behaviour's tests; fake events carry
   `repository.default_branch`.
 - Run change checks, including fail-before tests for a critical fix, on approved test hosts. Browser tests and
-  full suites run only on hosted CI. Keep tests, lint and builds off the operator's PC.
+  full suites run only on hosted CI, never on shared test hosts or developer PCs. Keep tests, lint and builds off
+  the operator's PC.
 - For focused tests on an approved development machine, use `python scripts/affected_tests.py --run` within
-  that machine's bounds and use a disposable database for PostgreSQL tests.
+  that machine's bounds and use a disposable database for PostgreSQL tests. On a shared Linux test host, run each
+  local `postgres:17` container with `--network host` on a distinct port, or keep one long-lived container per
+  worktree; default bridge networking churns host links and drops other sessions' connections. Cap local
+  PostgreSQL and solver runs at `pytest -n 2` and `ROTA_SOLVER_WORKERS=2`.
 - Wait for states (`expect`, `wait_for`), never fixed times; `tests/test_timing_guard.py` rejects new
   `wait_for_timeout`/`sleep` calls. Browser tests use `sign_in` unless the sign-in form is under test, and create
   data through `h.command(...)` unless the creating UI is under test. Hosted shards set `PW_TRACE_MODE=off` and
@@ -443,7 +451,7 @@ rules and sessions before increasing slot limits or running larger rotas.
 | Backups on a second host, encrypted at rest | Owner decision, 4 Dec 2026: during the alpha, snapshots stay on the production host and are not separately encrypted. Losing that host loses the data and its snapshots together. Moving copies off the host and encrypting them is the next backup step, before staff are invited. | 2026-12-09 |
 | Nightly quarantine reporting | Separate nightly reporting for retained quarantine is tracked in issue 1003. | 2026-12-08 |
 | Releases cut from `main` | v0.1.1 finishes on `release/v0.1.1` because its fixes and candidate tags are already there. Each fix lands on `main` first and reaches the release branch by PR, except when `main` has diverged too far for cherry-picking. Scope stays frozen to safety, privacy and data-loss fixes. | When v0.1.1 ships, review 2026-12-09 |
-| Review timing, verdict enforcement and required checks | `ci-gate` enforces critical review verdicts from PR comments. The ruleset-required `review-verdict` check bound to the independent reviewer App is pending (issues 2261 and 2354). | 2026-12-09 |
+| Tier 1 PR gate, review timing, verdict enforcement and required checks | The App publisher requires a critical GO before the first push and posts it before arming. GitHub requires Working Policy, `ci-gate` and code scanning. `ci-gate` enforces critical review verdicts from PR comments. The ruleset-required `review-verdict` check bound to the independent reviewer App is pending (issue 2261). Exact merge-candidate and scan evidence is tracked in issue 2354. | 2026-12-09 |
 | Critical-path scope | The current critical list includes dependencies or install scripts and broad API and infrastructure paths. The publisher also retains a PR's critical classification when its current diff shrinks. Reconcile the definition and the enforced list in issue 2261. | 2026-12-09 |
 | Ready PRs on first publish | The project opens a draft when a change is still unfinished. The draft provides CI feedback before it is marked ready and armed. | 2026-12-09 |
 | Existing test allowances | CI still consumes reviewed quarantine, known-failure and skip ledgers to compare against the existing baseline while defects are repaired. Working Policy still has an admission path for evidenced unstable rows. The project requires root fixes and retirement of rows. | 2026-12-09 |
