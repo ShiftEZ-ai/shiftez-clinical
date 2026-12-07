@@ -165,7 +165,7 @@ function readRuleMap(d:WorkspaceData,fresh=false):Promise<ReadOutcome<RuleMap>>{
   if(fresh&&mapOutcomeKey===key&&mapOutcome?.status==='unavailable'){mapOutcome=null;mapOutcomeKey='';}
   if(!fresh&&mapOutcomeKey===key&&mapOutcome?.status==='unavailable')return Promise.resolve(mapOutcome);
   return readOutcome(()=>loadRuleMap(d),m=>m.rules.length===0).then(outcome=>{
-    if(keyOf(d)===key){mapOutcome=outcome;mapOutcomeKey=key;}
+    if(dataNow&&keyOf(dataNow)===key){mapOutcome=outcome;mapOutcomeKey=key;}
     return outcome;
   });
 }

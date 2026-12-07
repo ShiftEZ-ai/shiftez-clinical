@@ -475,6 +475,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
   const planning=planningOf(list)||h.planning||null,grouped=!!planning&&attributed(list.causes),plain:FixView={filters:{},conditions:null,group:grouped?'scheduling':'',sort:null};
   let views:SavedView<FixView>[]=savedOutcome.status==='unavailable'?[]:savedOutcome.data,viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null,activeId='',view:FixView={...plain},q='';
   const retryViews=()=>{void readViews<FixView>('fix-list',views).then(outcome=>{
+    if(!alive(bar.root))return;
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar.sync();return;}
     viewsError=null;views=outcome.data;bar.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};

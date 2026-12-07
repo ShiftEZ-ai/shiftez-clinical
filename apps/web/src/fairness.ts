@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,type Child,type Choice,CAPABILITY} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,type Child,type Choice,CAPABILITY} from './dom.js';
 import {nameText,personName,spokenName,fullNameOf} from './person_label.js';
 import {dateRange,dayOf,lastDayIncluded,showDay} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -316,6 +316,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const open=openingView('fairness',saved);if(open!==undefined){viewId=open?.id||'';preset='';view=open?normal(open.definition.fairness):{...DEFAULT};rotaMonth='';}
   }
   const retrySavedViews=()=>{void readViews<Saved>('fairness',saved||undefined).then(outcome=>{
+    if(!alive(root))return;
     if(outcome.status==='unavailable'){viewsError=outcome.error;bar?.sync();return;}
     viewsError=null;saved=outcome.data;
     const open=openingView('fairness',saved);

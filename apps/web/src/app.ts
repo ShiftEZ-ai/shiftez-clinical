@@ -3869,6 +3869,7 @@ async function schedulePage(target:HTMLElement){const mySerial=renderSerial,view
       // The address names the view at once (a reload before the redraw ends opens it, collapsed groups included: SI-35).
       writeRoute();void redraw();}};
   const retryPlannerViews=()=>{void readViews<PlannerSaved>('planner',plannerSaved).then(outcome=>{
+    if(mySerial!==renderSerial||!alive(tbar.root))return;
     if(outcome.status==='unavailable'){plannerViewsError=outcome.error;tbar.sync();return;}
     plannerViewsError=null;plannerSaved=outcome.data;plannerViewsLast=outcome.data;views.saved=outcome.data;
     if(plannerMemo)plannerMemo.views=outcome.data;
@@ -9174,9 +9175,9 @@ guardDraftEdits(async(kind,payload,target)=>{
   if(!data||data.workspace.status!=='draft'||data.workspace.archived_at||!permits(CAPABILITY.COORDINATOR))return true;
   let outcome:ReadOutcome<Row>|null=lastJobs?.id===data.workspace.id&&lastJobs.activity===seenActivity&&lastJobs.outcome.status!=='unavailable'?lastJobs.outcome:await readJobs(data);
   if(outcome?.status==='unavailable'){
-    return new Promise<boolean>(resolve=>{let said=false;const answer=(yes:boolean)=>{if(!said){said=true;resolve(yes);}};
+    return new Promise<boolean>(resolve=>{let said=false,handingOff=false;const answer=(yes:boolean)=>{if(!said){said=true;resolve(yes);}};
       showDialog('Pending proposal status unavailable','',(body,close,_t,onClose)=>{
-        onClose(()=>answer(false));
+        onClose(()=>{if(!handingOff)answer(false);});
         const status=el('div',{});
         const paint=(err:unknown)=>status.replaceChildren(unavailableNote('pending auto-schedule proposals',err,{after:'A waiting auto-schedule proposal may exist for this draft. Editing now could make it out of date.',compact:true}));
         paint(outcome!.status==='unavailable'?outcome!.error:new Error('Pending proposals unavailable.'));
@@ -9185,9 +9186,9 @@ guardDraftEdits(async(kind,payload,target)=>{
           button('Retry check',async()=>{
             const again=await readJobs(data,{fresh:true});
             if(again?.status==='unavailable'){paint(again.error);return;}
-            const found=waitingJob(data);
+            const found=proposalShown(data)?waitingJob(data):undefined;
             if(!found||letStale.has(found.id)){answer(true);close();return;}
-            close();answer(await askProposalEdit(data,found));
+            handingOff=true;close();answer(await askProposalEdit(data,found));
           },'secondary'),
           button('Edit anyway',()=>{answer(true);close();},'primary')));
       });});
