@@ -70,7 +70,7 @@ def test_catalogue_is_authenticated_role_aware_and_uses_department_configuration
     assert not {"my_team", "people_i_supervise"} & staff_tokens
     assert ("my_clinics" in staff_tokens) == bool(permitted_clinics(h, "staff", date.fromisoformat(staff["today"])))
     assert "people_i_approve" in {t["token"] for t in approver["tokens"]}
-    assert (staff["timezone"], staff["week_start"]) == ("Asia/Riyadh", 6)
+    assert (staff["timezone"], staff["week_start"]) == ("Etc/GMT-2", 6)
     with transaction(h.app.state.engine, write=True) as db:
         org = db.get(m.Organisation, h.seed["organisation_id"])
         org.week_start, org.timezone = 0, "America/New_York"
@@ -185,7 +185,7 @@ def test_my_clinics_locations_use_duties_and_templates_then_include_descendants_
         for index in (1, 2):
             db.add(m.RecurringSeries(department_id=h.seed["department_id"], name=roots[index].name + " template",
                 assignment_type_id=h.seed["type"], location_id=roots[index].id, starts_on=date(2020, 1, 1),
-                definition={"anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
+                definition={"timezone": "Etc/GMT-2", "anchor": "2026-10-04", "days": [{"weekday": 6, "start_time": "08:00", "end_time": "12:00"}],
                             "service_ids": [clinic_permissions["services"][index]]}))
         db.flush()
         root_id = roots[0].id
@@ -194,7 +194,7 @@ def test_my_clinics_locations_use_duties_and_templates_then_include_descendants_
     workspace = h.workspace()
     h.command("coordinator", "shift.create", {"workspace_id": workspace["id"], "assignment_type_id": h.seed["type"],
         "location_id": root_id, "service_ids": [clinic_permissions["services"][0]],
-        "start": "2026-10-04T08:00:00+03:00", "end": "2026-10-04T12:00:00+03:00", "participants": []}, revision=workspace["revision"])
+        "start": "2026-10-04T08:00:00+02:00", "end": "2026-10-04T12:00:00+02:00", "participants": []}, revision=workspace["revision"])
     result = post(h, "/api/conditions/resolve-operand", {"field": "location_ids", "operand": relative("my_clinics"),
         "as_of": "2026-10-19"})
     assert set(result["value"]) == expected
@@ -205,9 +205,9 @@ def test_my_clinics_locations_use_duties_and_templates_then_include_descendants_
     assert {row["id"] for row in selected["sample"]} == expected
 
 
-@pytest.mark.parametrize("zone,expected", [("Asia/Riyadh", "2026-10-19"), ("America/New_York", "2026-10-18")])
+@pytest.mark.parametrize("zone,expected", [("Etc/GMT-2", "2026-10-19"), ("America/New_York", "2026-10-18")])
 def test_api_today_is_the_department_calendar_day(h, monkeypatch, zone, expected):
-    freeze_clock(monkeypatch, lambda: datetime(2026, 10, 18, 22, tzinfo=timezone.utc))
+    freeze_clock(monkeypatch, lambda: datetime(2026, 10, 18, 23, tzinfo=timezone.utc))
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed["organisation_id"]).timezone = zone
     assert h.get("coordinator", "/api/conditions/catalogue")["today"] == expected

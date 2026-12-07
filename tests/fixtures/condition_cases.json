@@ -1,6 +1,6 @@
 {
   "description": "Shared evaluator cases. Context defaults are shallow-merged with each case's context. Held fields are already projected for one candidate; row defaults to held. Lists represent sets. Text and tags use locale-independent Unicode lower(), without casefolding, accent stripping or Unicode normalization. These test matching semantics, not API admission or storage projections.",
-  "context": {"timezone": "Asia/Riyadh", "week_start": 0, "today": "2026-10-18", "context": "filter"},
+  "context": {"timezone": "Etc/GMT-2", "week_start": 0, "today": "2026-10-18", "context": "filter"},
   "cases": [
     {
       "id": "unicode-text-is-keeps-sharp-s-distinct-from-ss",
@@ -313,10 +313,10 @@
       "expected": false
     },
     {
-      "id": "date-local-day-riyadh",
+      "id": "date-local-day-configured-zone",
       "context": {"allowed_tokens": ["today"]},
       "tree": {"conditions": [{"field": "date", "op": "is", "value": {"kind": "relative", "token": "today"}}]},
-      "held": {"date": "2026-10-17T21:00:00+00:00"},
+      "held": {"date": "2026-10-17T22:00:00+00:00"},
       "expected": true
     },
     {

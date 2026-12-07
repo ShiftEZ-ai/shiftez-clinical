@@ -1,7 +1,7 @@
 {
   "id": "A-LEAD-ROTATION-01",
   "check": "check_least_used_lead",
-  "revision": 1,
+  "revision": 2,
   "title": "Rotate qualified leads within their priority groups",
   "intent": "Use published lead turns in the goal window and earlier lead turns on the rota to choose the lead.",
   "pressure": "Both groups start present, a weighted turn target favours the more-used lead, and the fallback group is tested alone.",
@@ -13,7 +13,8 @@
       "protected_lead",
       "saved_warning",
       "weighted_control",
-      "prior_turns"
+      "prior_turns",
+      "ordered_rotation"
     ]
   },
   "commands": [
@@ -63,6 +64,7 @@
     ],
     "protected_lead": "p0",
     "saved_warning": "LEAD_TURNS_PREFERENCE",
+    "ordered_rotation": ["p0", "p2", "p3"],
     "weighted_control": "p0",
     "seed_robustness": {"seeds": [11, 29, 47], "workers": 1},
     "prior_turns": {

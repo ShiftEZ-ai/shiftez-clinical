@@ -32,7 +32,7 @@ def test_recent_changes_shows_full_undo_and_each_earlier_batch(browser, live_ser
 
 def test_workload_cards_do_not_wait_for_opportunity_calculations(browser, live_server, h):
     w = h.shift(h.workspace('Independent open place draft', day(), day(7)),
-                f'{day()}T08:00:00+03:00', f'{day()}T12:00:00+03:00', people=[])['workspace']
+                f'{day()}T08:00:00+02:00', f'{day()}T12:00:00+02:00', people=[])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator')
     held = []
     pattern = '**/api/people/*/score?open_limit=20*'

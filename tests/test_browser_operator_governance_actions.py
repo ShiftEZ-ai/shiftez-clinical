@@ -59,7 +59,7 @@ def test_exact_step_delegated_review_then_ui_revoke_blocks_publication_without_c
         form = owner.get_by_role('dialog')
         form.get_by_label('Route and review step', exact=True).select_option(review_route['id'] + '|programme')
         form.get_by_label('Delegate reviewer', exact=True).select_option(h.seed['identities']['delegate'])
-        local_now = clock_now().astimezone(timezone(timedelta(hours=3)))
+        local_now = clock_now().astimezone(timezone(timedelta(hours=2)))
         starts = (local_now - timedelta(minutes=1)).strftime('%Y-%m-%dT%H:%M')
         expires = (local_now + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M')
         form.get_by_label('Delegation starts', exact=True).fill(starts)
@@ -70,19 +70,21 @@ def test_exact_step_delegated_review_then_ui_revoke_blocks_publication_without_c
         assert (delegation['route_id'], delegation['step_key'], delegation['delegator_id'], delegation['delegate_id']) == (
             review_route['id'], 'programme', h.seed['identities']['programme'], h.seed['identities']['delegate'])
         for key, value in [('starts_at', starts), ('expires_at', expires)]:
-            assert datetime.fromisoformat(delegation[key]) == datetime.fromisoformat(value + '+03:00')
+            assert datetime.fromisoformat(delegation[key]) == datetime.fromisoformat(value + '+02:00')
         assert not delegation['revoked']
         assert h.detail(candidate)['workspace']['status'] == 'submitted'
         reload_view(owner,'access/routes')
         expect(owner.get_by_role('row').filter(has_text='Fictional delegate')).to_contain_text('Active')
 
         delegate_context, delegate = sign_in(browser, live_server, 'delegate'); contexts.append(delegate_context)
-        navigate(delegate, 'planner')
-        open_rota(delegate, candidate['id'])
-        # SX-17: an amendment (based on a publication) is approved as changes.
-        delegate.get_by_role('button', name='Approve changes', exact=True).click()
-        approval = delegate.get_by_role('dialog')
-        approval.get_by_label('Review authority', exact=True).select_option(delegation['id'])
+        navigate(delegate, f"schedule?approve={candidate['id']}")
+        approval = delegate.get_by_role('dialog', name='Approve changes', exact=True)
+        authority = approval.get_by_label('Review authority', exact=True)
+        expect(authority).to_have_value(delegation['id'])
+        expect(authority.locator('option')).to_have_count(1)
+        approval.get_by_role('button', name='Cancel', exact=True).click()
+        delegate.locator('.planner-bar').get_by_role('button', name='Approve changes', exact=True).click()
+        authority.select_option(delegation['id'])
         approval.get_by_label('Note', exact=True).fill('Review only the delegated programme step')
         save_dialog(approval, 'Approve changes')
         after_first = h.detail(candidate)

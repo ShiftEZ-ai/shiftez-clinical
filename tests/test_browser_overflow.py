@@ -70,15 +70,15 @@ def adversarial(h):
     me = h.get('admin', '/api/me')
     h.command('admin', 'department.settings', {'department_name': 'Department A — Extended Hours Department (North)',
               'department_revision': me['department']['revision'], 'organisation_name': 'Example Organisation',
-              'timezone': 'Asia/Riyadh', 'week_start': 6, 'reason': 'Synthetic long department name'}, me['department']['id'], me['organisation']['revision'])
+              'timezone': 'Etc/GMT-2', 'week_start': 6, 'reason': 'Synthetic long department name'}, me['department']['id'], me['organisation']['revision'])
     note = 'A long private reason that keeps going: ' + 'conference travel and family commitments, ' * 6 + WORD
     for k in range(3):
-        h.request = h.command('staff', 'request.create', {'person_id': a, 'start': f'2026-10-{12 + k}T08:00:00+03:00', 'end': f'2026-10-{12 + k}T17:00:00+03:00',
+        h.request = h.command('staff', 'request.create', {'person_id': a, 'start': f'2026-10-{12 + k}T08:00:00+02:00', 'end': f'2026-10-{12 + k}T17:00:00+02:00',
                                               'private_reason': note})['record']
     w = h.workspace('Draft rota with a very long name for the overflow checks ' + WORD, '2026-10-04', '2026-11-01')
     for day in range(4, 11):
-        w = h.shift(w, f'2026-10-{day:02}T08:00:00+03:00', f'2026-10-{day:02}T12:00:00+03:00', people=[a, b] if day % 2 else [c])['workspace']
-        w = h.shift(w, f'2026-10-{day:02}T13:00:00+03:00', f'2026-10-{day:02}T17:00:00+03:00', people=[], service=1, location=1)['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', people=[a, b] if day % 2 else [c])['workspace']
+        w = h.shift(w, f'2026-10-{day:02}T13:00:00+02:00', f'2026-10-{day:02}T17:00:00+02:00', people=[], service=1, location=1)['workspace']
     h.policy({'kind': 'maximum_participants', 'maximum': 3}, scope={'service_ids': [s['services'][0]]})
     identity(h, 'programme', ['programme_lead'])
     return w

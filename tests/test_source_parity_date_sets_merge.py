@@ -21,8 +21,8 @@ def test_combined_date_and_usual_scope_reaches_only_the_matching_duty(h, engine)
     workspace = h.workspace()
     for day in (4, 5):
         for hour in (8, 13):
-            workspace = h.shift(workspace, f'2026-10-{day:02}T{hour:02}:00:00+03:00',
-                f'2026-10-{day:02}T{hour + 4:02}:00:00+03:00', people=[person])['workspace']
+            workspace = h.shift(workspace, f'2026-10-{day:02}T{hour:02}:00:00+02:00',
+                f'2026-10-{day:02}T{hour + 4:02}:00:00+02:00', people=[person])['workspace']
     data = h.snapshot(workspace)
     expected = None
     for shift in data['shifts']:
@@ -50,7 +50,7 @@ def test_combined_date_and_usual_scope_reaches_only_the_matching_duty(h, engine)
     mapped = rule_map(copy.deepcopy(data))
     [row] = mapped['rules']
     assert {mapped['shifts'][n] for n in row['sessions']} == {expected}
-    a, b = aware('2026-10-04T00:00:00+03:00'), aware('2026-10-11T00:00:00+03:00')
+    a, b = aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00')
     details = reach_details(copy.deepcopy(data), active_rules([policy], context=data), a, b)
     [detail] = details[policy['id']]['lines']
     assert [row['service_id'] for row in detail['clinics']] == [h.seed['services'][0]]

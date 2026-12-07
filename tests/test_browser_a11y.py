@@ -26,7 +26,7 @@ def unnamed_controls(page):
 
 def test_every_control_on_key_pages_has_an_accessible_name(browser, live_server, h):
     w = h.shift(h.workspace('Named controls'), people=h.seed['people'][:2])['workspace']
-    h.shift(w, '2026-10-05T08:00:00+03:00', '2026-10-05T12:00:00+03:00', people=[])
+    h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])
     pages = {'admin': ['overview', 'people', 'configuration', 'access'], 'coordinator': ['planner', 'calendar', 'availability', 'rules'], 'staff': ['published', 'swaps']}
     for role, views in pages.items():
         for viewport in ({'width': 1440, 'height': 900}, {'width': 390, 'height': 844}):
@@ -515,7 +515,7 @@ def test_phone_schedule_legend_overflow_has_a_44px_target_on_one_line(browser, l
     for day in range(4, 8):
         duty = h.configure('assignment_types', {'name': f'Fictional duty {day} with a long title',
                                                 'starts_on': '2020-01-01', 'definition': {}})['record']['id']
-        w = h.shift(w, f'2026-10-0{day}T08:00:00+03:00', f'2026-10-0{day}T12:00:00+03:00',
+        w = h.shift(w, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00',
                     people=[], typ=duty)['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', PHONE, has_touch=True)
     try:
@@ -832,6 +832,66 @@ def test_home_tab_order_reads_column_by_column_and_footer_status_is_not_a_tab_st
         footer = page.locator('.app-footer')
         for status in (footer.locator('#connection'), footer.locator('#save-state'), footer.locator('.env-badge')):
             expect(status).to_have_js_property('tabIndex', -1)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 900}, {'width': 390, 'height': 844}])
+def test_async_menu_and_sheet_closings_return_focus_to_their_opener(browser, live_server, viewport):
+    """WCAG 2.4.3: dialogs opened from async buttons or menus, and docked panels/sheets opened from popovers, return
+    focus to their triggering control on close instead of dropping to body or #main."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
+    try:
+        navigate(page, 'people')
+        page.evaluate("""async () => {
+          const {el, button, menu, showDialog} = await window.importBundle('dom.js');
+          const {dockPanel} = await window.importBundle('side_panel.js');
+          const host = el('div', {id: 'focus-return-fixture'});
+          const asyncBtn = button('Open async dialog', async () => {
+            await new Promise(r => setTimeout(r, 40));
+            showDialog('Async focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Note'})));
+          });
+          asyncBtn.id = 'async-opener';
+          const menuBtn = button('Open dialog menu', () => menu(menuBtn, 'Dialog menu', [
+            {label: 'Open menu dialog', icon: 'edit', run: () => showDialog('Menu focus dialog', '', body => body.append(el('input', {type: 'text', 'aria-label': 'Item'})))},
+          ]));
+          menuBtn.id = 'menu-opener';
+          const sheetBtn = button('Open panel menu', () => menu(sheetBtn, 'Panel menu', [
+            {label: 'Open docked sheet', icon: 'people', run: () => dockPanel({key: 'focus-test-sheet', title: 'Focus test sheet', build: ({body}) => body.append(el('p', {}, 'Details'))})},
+          ]));
+          sheetBtn.id = 'sheet-opener';
+          host.append(asyncBtn, menuBtn, sheetBtn);
+          document.querySelector('#main').prepend(host);
+        }""")
+
+        # 1. Async button disables while awaiting, then opens dialog; Escape returns focus to that button.
+        async_btn = page.locator('#async-opener')
+        async_btn.click()
+        dialog = page.get_by_role('dialog', name='Async focus dialog', exact=True)
+        expect(dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        expect(async_btn).to_be_focused()
+
+        # 2. Menu item opens dialog; Escape returns focus to the menu trigger button.
+        menu_btn = page.locator('#menu-opener')
+        menu_btn.click()
+        page.get_by_role('menuitem', name='Open menu dialog', exact=True).click()
+        menu_dialog = page.get_by_role('dialog', name='Menu focus dialog', exact=True)
+        expect(menu_dialog).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu_dialog).to_have_count(0)
+        expect(menu_btn).to_be_focused()
+
+        # 3. Menu item opens a docked panel (sheet on phone); closing returns focus to the menu trigger button.
+        sheet_btn = page.locator('#sheet-opener')
+        sheet_btn.click()
+        page.get_by_role('menuitem', name='Open docked sheet', exact=True).click()
+        panel = page.locator('.dock-panel')
+        expect(panel).to_be_visible()
+        panel.get_by_role('button', name='Close panel', exact=True).click()
+        expect(panel).to_have_count(0)
+        expect(sheet_btn).to_be_focused()
     finally:
         context.close()
 

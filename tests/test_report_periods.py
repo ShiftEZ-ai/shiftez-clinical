@@ -11,16 +11,16 @@ from packages.domain.time import aware
 @pytest.mark.parametrize('grouping', ['week', 'month'])
 def test_offer_only_rows_respect_visible_people_effective_period_and_metric_version(monkeypatch, version, grouping):
     monkeypatch.setattr('packages.domain.reports.clock_now', lambda: aware('2026-10-03T06:00:00+00:00'))
-    snapshot = {'metric_version': version, 'timezone': 'Asia/Riyadh', 'week_start': 6,
+    snapshot = {'metric_version': version, 'timezone': 'Etc/GMT-2', 'week_start': 6,
         'workspace': {'starts_on': '2026-10-01', 'ends_on': '2026-12-01', 'status': 'published'},
         'effective_until': '2026-11-01', 'input_revision': 1, 'availability_revision': 1,
         'people': {'visible': {'display_name': 'Visible person'}, 'later': {'display_name': 'Later person'},
                    'empty': {'display_name': 'No offers'}},
         'overtime_offered_intervals': {
-            'visible': [('2026-10-20T08:00:00+03:00', '2026-10-20T16:00:00+03:00')],
-            'hidden': [('2026-10-20T08:00:00+03:00', '2026-10-20T16:00:00+03:00')],
-            'later': [('2026-10-31T23:00:00+03:00', '2026-11-02T01:00:00+03:00'),
-                      ('2026-11-04T08:00:00+03:00', '2026-11-04T16:00:00+03:00')],
+            'visible': [('2026-10-20T08:00:00+02:00', '2026-10-20T16:00:00+02:00')],
+            'hidden': [('2026-10-20T08:00:00+02:00', '2026-10-20T16:00:00+02:00')],
+            'later': [('2026-10-31T23:00:00+02:00', '2026-11-02T01:00:00+02:00'),
+                      ('2026-11-04T08:00:00+02:00', '2026-11-04T16:00:00+02:00')],
             'empty': []}, 'shifts': []}
     before = copy.deepcopy(snapshot)
     for report in (workload(snapshot), workload_breakdown(snapshot, grouping=grouping)):
@@ -40,20 +40,20 @@ def test_offer_only_rows_respect_visible_people_effective_period_and_metric_vers
 
 
 @pytest.mark.parametrize('offers,expected', [
-    ([('2026-10-04T08:00:00+03:00', '2026-10-04T16:00:00+03:00'),
-      ('2026-10-20T08:00:00+03:00', '2026-10-20T16:00:00+03:00')], 8),
-    ([('2026-10-14T23:00:00+03:00', '2026-10-15T03:00:00+03:00')], 1),
+    ([('2026-10-04T08:00:00+02:00', '2026-10-04T16:00:00+02:00'),
+      ('2026-10-20T08:00:00+02:00', '2026-10-20T16:00:00+02:00')], 8),
+    ([('2026-10-14T23:00:00+02:00', '2026-10-15T03:00:00+02:00')], 1),
 ])
 def test_offered_hours_stop_at_publication_effective_local_midnight(offers, expected):
     person = '00000000-0000-0000-0000-000000000001'
-    snapshot = {'metric_version': 'scheduled-v3', 'timezone': 'Asia/Riyadh',
+    snapshot = {'metric_version': 'scheduled-v3', 'timezone': 'Etc/GMT-2',
         'workspace': {'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'status': 'published'},
         'effective_until': '2026-10-15', 'input_revision': 1, 'availability_revision': 1,
         'people': {person: {'display_name': 'Synthetic person'}},
         'overtime_offered_intervals': {person: offers},
         'shifts': [{'id': day, 'cancelled': False, 'type_snapshot': {'definition': {}},
-                    'participants': [{'person_id': person, 'start': day + 'T08:00:00+03:00',
-                                      'end': day + 'T12:00:00+03:00'}]}
+                    'participants': [{'person_id': person, 'start': day + 'T08:00:00+02:00',
+                                      'end': day + 'T12:00:00+02:00'}]}
                    for day in ('2026-10-04', '2026-10-14')]}
     before = copy.deepcopy(snapshot)
     assert workload(snapshot)['rows'][0]['overtime_offered_hours'] == expected
@@ -65,7 +65,7 @@ def test_offered_hours_stop_at_publication_effective_local_midnight(offers, expe
 
 def test_month_boundary_hours_counts_csv_and_personal_access(h):
     w = h.shift(h.workspace(start='2026-10-31', end='2026-11-02'),
-        '2026-10-31T22:00:00+03:00', '2026-11-01T02:00:00+03:00')['workspace']
+        '2026-10-31T22:00:00+02:00', '2026-11-01T02:00:00+02:00')['workspace']
     pub = h.publish(w)
     url = '/api/reports/' + pub['publication_id']
     total = h.get('staff', url)
@@ -80,8 +80,8 @@ def test_month_boundary_hours_counts_csv_and_personal_access(h):
     with transaction(h.app.state.engine) as db:
         snapshot = copy.deepcopy(db.get(m.Publication, pub['publication_id']).snapshot)
     p = snapshot['shifts'][0]['participants'][0]
-    p['segments'] = [{'start': p['start'], 'end': '2026-10-31T23:00:00+03:00'},
-                     {'start': '2026-11-01T01:00:00+03:00', 'end': p['end']}]
+    p['segments'] = [{'start': p['start'], 'end': '2026-10-31T23:00:00+02:00'},
+                     {'start': '2026-11-01T01:00:00+02:00', 'end': p['end']}]
     before = copy.deepcopy(snapshot)
     result = workload_breakdown(snapshot, grouping='month')
     assert [r['scheduled_hours'] for r in result['rows']] == [1, 1]

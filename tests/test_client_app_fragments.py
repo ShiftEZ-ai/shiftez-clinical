@@ -20,15 +20,18 @@ def node(script):
 
 def test_model_proven_stop_hides_continue_search(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    allowed = cut(source, r'const continuationAllowed\s*=\s*(.*?);')
     resumable = cut(source, r'const resumable\s*=\s*(.*?);')
     got = node(r"""
-const check=reason=>{
+const check=(reason,bound=false)=>{
   const editable=true,cpSat=true,currentDraft=true,stale=false,discarded=false,canContinue=false;
-  const latest={currency:'',status:'succeeded'},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const latest={currency:'',status:'succeeded',sequence_bound:bound},result={resume_available:true,status:'candidate_feasible',search_stop:{reason}};
+  const continuationAllowed=(""" + allowed + r""");
   return (""" + resumable + r""");
 };
-console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau')}));""")
-    assert got == {'optimal': False, 'model': False, 'plateau': True}
+console.log(JSON.stringify({optimal:check('optimal'),model:check('model_proven'),plateau:check('plateau'),bound:check('plateau',true)}));""")
+    # A run bound to a scheduling sequence never offers Continue, even after a plateau.
+    assert got == {'optimal': False, 'model': False, 'plateau': True, 'bound': False}
 
 
 def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(client_modules):
@@ -332,3 +335,112 @@ console.log(JSON.stringify(results));""")
             assert entry['badge'] == {'text': '2', 'label': '2 waiting for you'}, (name, entry)
         else:
             assert entry['badge'] is None, (name, entry)
+
+
+def test_audit_words_account_and_invitation_sentences_are_grammatical(client_modules):
+    """Invitation and account audit actions produce natural sentences without appending 'an account' awkwardly."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    audit_noun = cut(source, r'\n(const AUDIT_NOUN = \{.*?\};)\n')
+    audit_verb = cut(source, r'\n(const AUDIT_VERB = \{.*?\};)\n')
+    audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
+    got = node(
+        f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + r"""
+const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
+""" + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
+const line=(actor,action,n,e)=>{const w=auditWords(action,n,e);return `${actor} ${w.verb}${w.what?` ${w.what}`:''}`;};
+console.log(JSON.stringify({
+  accepted_self: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01'}),
+  accepted_other: line('Staff 01', 'account.invite_accepted', 1, {actor_display_name:'Staff 01', target_label:'Staff 01 · Staff'}),
+  accepted_no_row: line('Staff 01', 'account.invite_accepted', 1),
+  accepted_many: line('Staff 01', 'account.invite_accepted', 2),
+  invite_named: line('Admin', 'account.invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test) · Staff'}),
+  invite_unnamed: line('Admin', 'account.invite', 1),
+  invite_many: line('Admin', 'account.invite', 3),
+  resend_named: line('Admin', 'account.resend', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+  resend_unnamed: line('Admin', 'account.resend', 1),
+  revoke_named: line('Admin', 'account.revoke_invite', 1, {actor_display_name:'Admin', target_label:'Invited Person (test)'}),
+}));""")
+    assert got == {
+        'accepted_self': 'Staff 01 accepted their invitation',
+        'accepted_other': 'Staff 01 accepted their invitation for “Staff 01 · Staff”',
+        'accepted_no_row': 'Staff 01 accepted their invitation',
+        'accepted_many': 'Staff 01 accepted their invitation 2 times',
+        'invite_named': 'Admin invited “Invited Person (test) · Staff”',
+        'invite_unnamed': 'Admin invited a person',
+        'invite_many': 'Admin invited 3 people',
+        'resend_named': 'Admin resent an invitation for “Invited Person (test)”',
+        'resend_unnamed': 'Admin resent an invitation for an account',
+        'revoke_named': 'Admin revoked an invitation for “Invited Person (test)”',
+    }, got
+
+
+def test_reveal_selected_tab_scrolls_horizontally_to_keep_selected_tab_in_view(client_modules):
+    """revealSelectedTab adjusts strip.scrollLeft to bring a clipped right or left tab fully inside the strip."""
+    got = node(
+        f"globalThis.document={{cookie:''}};globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});"
+        f"globalThis.getComputedStyle=()=>({{paddingLeft:'3px',paddingRight:'3px'}});"
+        f"const {{revealSelectedTab}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
+        r"""
+function fakeStrip(tabRect, scrollLeft){
+  const tab={getBoundingClientRect:()=>tabRect};
+  const strip={
+    isConnected:true,scrollWidth:420,clientLeft:1,clientWidth:354,scrollLeft,
+    querySelector:()=>tab,
+    getBoundingClientRect:()=>({left:17,right:373,top:0,bottom:36,width:356,height:36}),
+  };
+  revealSelectedTab(strip);
+  return strip.scrollLeft;
+}
+console.log(JSON.stringify({
+  rightClipped: fakeStrip({left:345,right:433}, 0),
+  leftClipped: fakeStrip({left:5,right:80}, 60),
+  alreadyVisible: fakeStrip({left:50,right:130}, 20),
+}));""")
+    assert got == {'rightClipped': 64, 'leftClipped': 44, 'alreadyVisible': 20}, got
+
+
+def test_rule_effects_draft_selection_prefers_open_schedule_draft_ahead_of_sooner_upcoming_draft(client_modules):
+    """Rule effects choose covering-today first, else the open Schedule draft, else nearest upcoming, else newest."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    current_drafts = cut(source, r'\n(let draftChoice = null;\nconst currentDrafts = .*?Promise\.resolve\(null\)\);)\n')
+    got = node(r"""
+const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver'};
+const toLocal=()=> '2026-10-03T09:00:00';
+const zone=()=> 'UTC';
+let workspaceId='',allowed=true,workspaces=[],reads=[];
+const permits=()=>allowed;
+const get=async path=>{reads.push(path);return {workspaces};};
+""" + current_drafts + r"""
+async function pick(list,openId='',canRead=true){
+  draftChoice=null;workspaces=list;workspaceId=openId;allowed=canRead;reads=[];
+  const res=await currentDrafts();
+  return {chosen:res?.chosen??null,order:res?.drafts.map(w=>w.id)??[],reads};
+}
+const nov={id:'nov',status:'draft',starts_on:'2026-11-01',ends_on:'2026-12-01',base_publication_id:null};
+const dec={id:'dec',status:'draft',starts_on:'2026-12-01',ends_on:'2027-01-01',base_publication_id:null};
+const cov={id:'cov',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+const cov2={id:'cov2',status:'draft',starts_on:'2026-10-01',ends_on:'2026-10-10',base_publication_id:null};
+const ended={id:'oct',status:'draft',starts_on:'2026-09-01',ends_on:'2026-10-01',base_publication_id:null};
+const amend={id:'amd',status:'draft',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:'pub-1'};
+const pub={id:'pub',status:'published',starts_on:'2026-09-27',ends_on:'2026-10-04',base_publication_id:null};
+console.log(JSON.stringify({
+  upcoming_open_later:await pick([nov,dec],'dec'),
+  upcoming_none_open:await pick([nov,dec],''),
+  covering_beats_upcoming_open:await pick([cov,dec],'dec'),
+  covering_prefers_open_covering:await pick([cov,cov2],'cov2'),
+  ended_open_beats_upcoming:await pick([ended,nov],'oct'),
+  amendment_skipped_when_not_open:await pick([amend,nov],''),
+  amendment_chosen_when_open:await pick([amend,nov],'amd'),
+  ignores_non_draft:await pick([pub],'pub'),
+  no_permission:await pick([nov,dec],'dec',false),
+}));""")
+    assert got['upcoming_open_later'] == {'chosen': 'dec', 'order': ['dec', 'nov'], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['upcoming_none_open']['chosen'] == 'nov'
+    assert got['covering_beats_upcoming_open']['chosen'] == 'cov'
+    assert got['covering_prefers_open_covering']['chosen'] == 'cov2'
+    assert got['ended_open_beats_upcoming']['chosen'] == 'oct'
+    assert got['amendment_skipped_when_not_open']['chosen'] == 'nov'
+    assert got['amendment_chosen_when_open']['chosen'] == 'amd'
+    assert got['ignores_non_draft'] == {'chosen': None, 'order': [], 'reads': ['/api/workspaces?limit=50&offset=0']}
+    assert got['no_permission'] == {'chosen': None, 'order': [], 'reads': []}

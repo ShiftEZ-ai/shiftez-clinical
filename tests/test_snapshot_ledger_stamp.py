@@ -38,7 +38,7 @@ def test_rebuilding_changed_fairness_history_moves_semantic_fingerprint(backend)
     workspace = h.shift(h.workspace())['workspace']
     publication_id = h.publish(workspace)['publication_id']
     later = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-        start='2026-10-11T08:00:00+03:00', end='2026-10-11T12:00:00+03:00')['workspace']
+        start='2026-10-11T08:00:00+02:00', end='2026-10-11T12:00:00+02:00')['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.scalar(select(m.FairnessLedger).where(m.FairnessLedger.publication_id == publication_id,
             m.FairnessLedger.person_id == h.seed['people'][0], m.FairnessLedger.metric_key == domain_fairness.AVAILABLE))
@@ -59,7 +59,7 @@ def test_wish_ledger_changes_multiplier_currency_without_a_publication_write(bac
     publication_id = h.publish(workspace)['publication_id']
     wish(h, '2026-10-12', points=2)
     later = h.shift(h.workspace(start='2026-10-11', end='2026-10-18'),
-        start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00')['workspace']
+        start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00')['workspace']
     before = h.snapshot(later)
     stamp = revisions(h)
     with transaction(h.app.state.engine, write=True) as db:

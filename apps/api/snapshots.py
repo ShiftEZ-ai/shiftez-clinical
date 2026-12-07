@@ -5,15 +5,17 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
+from dataclasses import dataclass
 from datetime import date, timedelta
 from operator import itemgetter
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import and_, false, func, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
 from .serialization import json_array_rows, json_strings, json_value, record, records_many, rows_many, shift_link_rows
-from packages.domain.conditions import has_session_lines, with_tags
+from packages.domain.conditions import COVER_AUTHORITY_KEYS, COVER_DUTY_AUTHORITY_KEYS, has_session_lines, with_tags
 from packages.domain.time import aware, local_midnight, overlaps
 from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
@@ -23,7 +25,7 @@ from .settings import Settings, quota_policy_limit
 
 
 FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
-COVER_EVIDENCE_FORMAT = 1
+COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
                          | dict.fromkeys(('policies', 'availability', 'exceptions'), list))
@@ -36,6 +38,28 @@ class DomainSnapshot(dict):
         self.read_quality = read_quality if read_quality is not None else {}
 
 
+@dataclass(frozen=True)
+class SnapshotInputBaseline:
+    classification: Literal['captured', 'captured_safety', 'live']
+    groups: tuple[str, ...] = ()
+    # On split model rows, each field names its capture groups; an empty tuple is live.
+    fields: Mapping[str, tuple[str, ...]] | None = None
+    live_validity: bool = False
+    live_member_kinds: frozenset[str] = frozenset()
+    safety_exceptions_only: bool = False
+    overlay: Literal['openings', 'operational', 'qualification'] | None = None
+
+
+class SnapshotInputSpec(NamedTuple):
+    key: str
+    model: type
+    category: str
+    scope: str | None
+    shape: str | None
+    exclusions: frozenset[str]
+    baseline: SnapshotInputBaseline
+
+
 # One registry owns the tables that can change a prepared snapshot's inputs.
 # ``shape`` describes how the row is projected by ``_snapshot_inputs``; rows
 # with ``shape=None`` are read by the live domain-snapshot stages below.
@@ -44,73 +68,147 @@ class DomainSnapshot(dict):
 # same registry, so a new source cannot silently escape invalidation.
 SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Shared department catalogue and governed records.
-    ('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset()),
-    ('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset()),
-    ('categories', m.Category, 'general', 'department', 'keyed', frozenset()),
-    ('capabilities', m.Capability, 'general', 'department', 'keyed', frozenset()),
-    ('location_types', m.LocationType, 'general', 'department', 'keyed', frozenset()),
-    ('locations', m.Location, 'general', 'department', 'keyed', frozenset()),
-    ('services', m.Service, 'general', 'department', 'keyed', frozenset()),
-    ('types', m.AssignmentType, 'general', 'department', 'keyed', frozenset()),
-    ('programmes', m.Programme, 'general', 'department', 'keyed', frozenset()),
-    ('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset()),
-    ('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset()),
-    ('memberships', m.Membership, 'general', 'department', 'listed', frozenset()),
-    ('eligibilities', m.Eligibility, 'general', 'department', 'listed', frozenset()),
-    ('grants', m.CapabilityGrant, 'general', 'department', 'listed', frozenset()),
-    ('closures', m.LocationClosure, 'general', 'department', 'listed', frozenset()),
-    ('policies', m.Policy, 'general', 'department', 'listed', frozenset()),
-    ('exceptions', m.PolicyException, 'general', 'department', 'listed', frozenset()),
-    ('recurring_series', m.RecurringSeries, 'general', 'department', 'listed', frozenset()),
-    ('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset()),
-    ('mentorships', m.Mentorship, 'general', 'department', 'listed', frozenset()),
-    ('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset()),
-    ('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset()),
-    ('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset()),
-    ('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset()),
-    ('source_bindings', m.RuleSourceBinding, 'general', 'department', 'scheduling', frozenset()),
-    ('date_sets', m.DateSet, 'general', 'department', 'date_set', frozenset()),
-    ('tags', m.Tag, 'general', 'department', 'tag', frozenset()),
-    ('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset()),
-    ('people', m.Person, 'general', 'organisation', 'people', frozenset()),
-    ('departments', m.Department, 'general', 'organisation', 'departments', frozenset({'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
+    SnapshotInputSpec('operating_calendars', m.OperatingCalendar, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
+    SnapshotInputSpec('resource_pools', m.ResourcePool, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True, overlay='operational')),
+    SnapshotInputSpec('categories', m.Category, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), overlay='qualification')),
+    SnapshotInputSpec('capabilities', m.Capability, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), overlay='qualification')),
+    SnapshotInputSpec('location_types', m.LocationType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), live_validity=True)),
+    SnapshotInputSpec('locations', m.Location, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True)),
+    SnapshotInputSpec('services', m.Service, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',), live_validity=True)),
+    SnapshotInputSpec('types', m.AssignmentType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('duties',), live_validity=True)),
+    SnapshotInputSpec('programmes', m.Programme, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('eligibilities', m.Eligibility, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('grants', m.CapabilityGrant, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('closures', m.LocationClosure, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('calendars',), overlay='operational')),
+    SnapshotInputSpec('policies', m.Policy, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('rules',))),
+    SnapshotInputSpec('exceptions', m.PolicyException, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured_safety', ('rules',), safety_exceptions_only=True)),
+    SnapshotInputSpec('recurring_series', m.RecurringSeries, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('captured', ('duties',))),
+    SnapshotInputSpec('programme_memberships', m.ProgrammeMembership, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('mentorships', m.Mentorship, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
+    SnapshotInputSpec('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('live', ('rules',))),
+    SnapshotInputSpec('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('live', ('rules',))),
+    SnapshotInputSpec('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('source_bindings', m.RuleSourceBinding, 'general', 'department', 'scheduling', frozenset(),
+        SnapshotInputBaseline('captured', ('rules',))),
+    SnapshotInputSpec('date_sets', m.DateSet, 'general', 'department', 'date_set', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='openings')),
+    SnapshotInputSpec('tags', m.Tag, 'general', 'department', 'tag', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('tag_members', m.TagMember, 'general', 'department', 'tag_member', frozenset(),
+        SnapshotInputBaseline('captured', ('calendars',), live_member_kinds=frozenset({'people'}))),
+    SnapshotInputSpec('people', m.Person, 'general', 'organisation', 'people', frozenset(),
+        SnapshotInputBaseline('live', ('people',))),
+    SnapshotInputSpec('departments', m.Department, 'general', 'organisation', 'departments', frozenset({
+        'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
         'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
-        *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS)})),
-    ('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset()),
-    ('rotations', m.Rotation, 'general', 'department', None, frozenset()),
+        *(f'generation_defaults.{key}' for key in GENERATION_RUNTIME_OPTIONS),
+    }),
+        SnapshotInputBaseline('captured', fields={
+            'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
+            'weekend_days': ('calendars',), 'operating_calendar_id': ('calendars',),
+            **dict.fromkeys((
+                'id', 'revision', 'created_at', 'organisation_id', 'name', 'catalogue_revision',
+                'ai_enabled', 'score_check_enabled', 'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
+                'bulk_settings', 'leave_reason_display', 'swap_offer_window_days',
+                'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers', 'swap_review_route_id',
+                'swap_auto_prepare', 'swap_auto_publish', 'policy_retire_approvals_required', 'session_idle_minutes',
+                'session_max_hours', 'session_idle_unlimited', 'session_max_unlimited', 'announcement_send_time',
+                'announcement_auto_reminder_days', 'announcement_reminder_interval_hours', 'event_horizon_days',
+                'event_receipt_window_days', 'events_checked_on', 'email_settings',
+            ), ()),
+        })),
+    SnapshotInputSpec('programme_calendar_entries', m.ProgrammeCalendarEntry, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('rotations', m.Rotation, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     # Other rotas read only these lifecycle/input fields for external schedule
     # and wish-budget context; all writer metadata remains excluded.
     # `validation` stamps only when a settled rota's stored `wishes` reservation
     # changes (db._wish_reservation_changes); other check saves do not.
-    ('workspaces', m.Workspace, 'general', 'department', None, frozenset({
+    SnapshotInputSpec('workspaces', m.Workspace, 'general', 'department', None, frozenset({
         'access_version_id', 'name', 'origin', 'content_revision', 'created_by', 'last_edited_by',
         'base_publication_id', 'context_draft_id', 'submitted_fingerprint', 'submitted_at', 'review_snapshot', 'urgency',
         'urgency_reason', 'target_overrides', 'rule_adjustments', 'accepted_issues', 'archived_by',
         'archive_reason', 'archive_state', 'return_note', 'replaces_publication_id',
-        'id', 'revision', 'created_at', 'department_id', 'validation'})),
-    ('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset()),
+        'id', 'revision', 'created_at', 'department_id', 'validation'}),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('planning_group_versions', m.PlanningGroupVersion, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
-    ('organisation', m.Organisation, 'general', 'organisation', None, frozenset({'revision', 'input_revision', 'availability_revision'})),
-    ('publications', m.Publication, 'general', 'department', None, frozenset()),
-    ('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset()),
-    ('wish_overrides', m.WishOverride, 'general', 'department', None, frozenset()),
-    ('rotation_attachments', m.RotationAttachment, 'general', None, None, frozenset()),
-    ('fairness_ledger', m.FairnessLedger, 'general', 'department', None, frozenset()),
-    ('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset()),
+    SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
+        frozenset({'revision', 'input_revision', 'availability_revision'}),
+        SnapshotInputBaseline('live', fields=dict.fromkeys((
+            'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+        ), ()))),
+    SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('wish_overrides', m.WishOverride, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('rotation_attachments', m.RotationAttachment, 'general', None, None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('fairness_ledger', m.FairnessLedger, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('wish_ledger', m.WishLedger, 'general', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
     # Leave/absence and protected-time inputs use the separate availability
     # revision so consumers can invalidate the narrower availability layer.
-    ('availability', m.Availability, 'availability', 'department', None, frozenset()),
-    ('requests', m.RequestRecord, 'availability', 'department', None, frozenset()),
-    ('publication_changes', m.PublicationChangeList, 'availability', 'department', None, frozenset()),
-    ('role_bindings', m.RoleBinding, 'availability', 'department', None, frozenset()),
-    ('identities', m.Identity, 'availability', 'person', None, frozenset({
-        'revision', 'created_at', 'issuer', 'subject', 'subject_normalized', 'display_name', 'password_hash', 'last_sign_in_at'})),
-    ('availability_patterns', m.AvailabilityPattern, 'availability', 'department', None, frozenset()),
-    ('events', m.Event, 'availability', 'department', None, frozenset()),
-    ('event_occurrences', m.EventOccurrence, 'availability', 'department', None, frozenset()),
-    ('announcement_receipts', m.AnnouncementReceipt, 'availability', None, None, frozenset({'revision', 'delivered_at', 'read_at', 'acknowledged_at'})),
+    SnapshotInputSpec('availability', m.Availability, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('requests', m.RequestRecord, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('publication_changes', m.PublicationChangeList, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('role_bindings', m.RoleBinding, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('identities', m.Identity, 'availability', 'person', None, frozenset({
+        'revision', 'created_at', 'issuer', 'subject', 'subject_normalized', 'display_name', 'password_hash', 'last_sign_in_at'}),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('availability_patterns', m.AvailabilityPattern, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('events', m.Event, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('event_occurrences', m.EventOccurrence, 'availability', 'department', None, frozenset(),
+        SnapshotInputBaseline('live')),
+    SnapshotInputSpec('announcement_receipts', m.AnnouncementReceipt, 'availability', None, None, frozenset({'revision', 'delivered_at', 'read_at', 'acknowledged_at'}),
+        SnapshotInputBaseline('live')),
 )
+
+
+SNAPSHOT_INPUT_BASELINE = {
+    **{spec.key: spec.baseline for spec in SNAPSHOT_INPUT_SOURCE_SPECS},
+    'department_ids': SnapshotInputBaseline('live'),
+}
 
 
 def snapshot_input_specs():
@@ -431,7 +529,7 @@ def workspace_content(db, workspace) -> dict:
             "shifts": read_shifts(db, workspace.id)}
 
 
-def precondition_snapshot(db, workspace):
+def precondition_snapshot(db, workspace, *, for_series_expansion=False):
     """Acquire current preview inputs once per unchanged rota in this transaction."""
     held = db.info.get('_precondition_snapshot') or {}
     context = context_draft_hint(db, workspace)
@@ -442,10 +540,13 @@ def precondition_snapshot(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     inputs = snapshot_inputs(db, organisation)
     content = workspace_content(db, workspace)
-    data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'])
+    edit_sources = {'shared_inputs': inputs} if for_series_expansion else None
+    snapshot_options = {'complete_own_shifts': True} if for_series_expansion else {}
+    data = domain_snapshot(db, workspace, shared_inputs=inputs, own_shifts=content['shifts'],
+                           edit_sources=edit_sources, **snapshot_options)
     db.info['_precondition_snapshot'] = {'workspace_id': workspace.id, 'content_revision': workspace.content_revision,
                                          'inputs': inputs, 'data': data, 'content': content, 'context_draft': context,
-                                         'context': (department, organisation)}
+                                         'edit_sources': edit_sources, 'context': (workspace, department, organisation)}
     return data
 
 
@@ -556,7 +657,10 @@ def context_draft_hint(db, workspace):
     return hints.get(workspace.id, {}) if hints else {}
 
 
-def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
+REVIEW_CURRENCY_PROJECTION = 'review_currency'
+
+
+def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, review=False):
     """One shared acquisition per organisation for a visible batch; never authority across transactions.
 
     With `rebuild`, a rota it rejects is never rebuilt: it gets its current stored manifest or
@@ -574,9 +678,14 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         from .services.workspace_reads import stored_checks
         checks = stored_checks(db, workspaces)
     from .services.read_projections import cached as cached_reads, input_stamp, CANONICAL_AUDIENCE
+    kind = REVIEW_CURRENCY_PROJECTION if review else 'fingerprint'
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
     current_toolchain = digest(toolchain(quota_policy_limit()))
+
+    def currency(manifest):
+        return [manifest['token'], manifest['review_token']] if review else manifest['token']
+
     for workspace in workspaces:
         department = db.get(m.Department, workspace.department_id)
         org = db.get(m.Organisation, department.organisation_id)
@@ -590,8 +699,9 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
                 'availability_revision': org.availability_revision, 'content_revision': workspace.content_revision,
                 'department_revisions': revisions, 'baseline': _baseline_hint(db, workspace),
                 **draft_policy_hint(workspace), **context_hints.get(workspace.id, {})}
-                ) and cached.get('components', {}).get('toolchain') == current_toolchain):
-            result[workspace.id] = cached['token']
+                ) and cached.get('components', {}).get('toolchain') == current_toolchain
+                and (not review or cached.get('review_token'))):
+            result[workspace.id] = currency(cached)
             continue
         pending[workspace.id] = workspace
     skipped = [wid for wid, workspace in pending.items() if rebuild is not None and not rebuild(workspace)]
@@ -599,12 +709,14 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         # Collection reads must not rebuild many drafts per request; the worker warms these rows.
         C = m.WorkspaceReadProjection
         stored = db.execute(select(C.workspace_id, C.stamp, C.value).where(C.workspace_id.in_(skipped),
-            C.audience == CANONICAL_AUDIENCE, C.kind == 'fingerprint')).all()
+            C.audience == CANONICAL_AUDIENCE, C.kind == kind)).all()
         result.update({wid: value for wid, stamp, value in stored if stamp == input_stamp(db, pending[wid], context_hint=context_hints.get(wid, {}))})
         for wid in skipped:
             del pending[wid]
     def build(wid):
         workspace = pending[wid]
+        if review and (existing := db.info.get('read_snapshots', {}).get(wid)) is not None:
+            return currency(existing['input_manifest'])
         department = db.get(m.Department, workspace.department_id)
         org = db.get(m.Organisation, department.organisation_id)
         if org.id not in shared:
@@ -613,10 +725,10 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True):
         # Only a single-rota check can reuse this payload; lists must release each full snapshot.
         if len(workspaces) == 1:
             db.info.setdefault('read_snapshots', {})[wid] = data
-        return data['fingerprint']
-    result.update(cached_reads(db, pending, 'fingerprint',
+        return currency(data['input_manifest']) if review else data['fingerprint']
+    result.update(cached_reads(db, pending, kind,
         {wid: input_stamp(db, workspace, context_hint=context_hints.get(wid, {}))
-         for wid, workspace in pending.items()}, build))
+         for wid, workspace in pending.items()}, build, audience=CANONICAL_AUDIENCE if review else None))
     return result
 
 
@@ -742,11 +854,12 @@ def feasibility_fingerprints(db, workspaces, *, shared_inputs=None):
 
 
 def tag_data(db, department_ids, *, acquired=None) -> dict:
-    """The departments' tags with their members, as conditions.with_tags reads them: {id: {id, name, labels, members: {kind: [ids]}}}."""
+    """Project the departments' tags with their ownership and members grouped by kind."""
     if acquired is None:
         acquired = records_many(db, {'tags': (m.Tag, m.Tag.department_id.in_(department_ids)),
             'tag_members': (m.TagMember, m.TagMember.department_id.in_(department_ids))})
-    tags = {t['id']: {"id": t['id'], "name": t['name'], "labels": list(t['labels'] or []), "members": {}}
+    tags = {t['id']: {"id": t['id'], "department_id": t['department_id'], "name": t['name'],
+                      "labels": list(t['labels'] or []), "members": {}}
             for t in acquired['tags']}
     for member in sorted(acquired['tag_members'], key=lambda row: row['member_id']):
         tags[member['tag_id']]["members"].setdefault(member['kind'], []).append(member['member_id'])
@@ -842,8 +955,8 @@ SCHEDULING_ORDER = {'scheduling_facts': (m.SchedulingFact.created_at, m.Scheduli
 
 
 def scheduling_sources(department_ids, when=None):
-    sources = {name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, _scope, shape, _exclusions
-               in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'scheduling'}
+    sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
+               for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'scheduling'}
     if when is None:
         active = select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id.in_(department_ids),
                                                        m.CatalogueConversion.status == 'active')
@@ -1147,19 +1260,19 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     """Shared current records for a read-only batch of snapshots in one transaction."""
     department_ids = snapshot_department_ids(db, org.id)
     result = {"organisation": record(org)}
-    keyed = {name: cls for name, cls, _category, _scope, shape, _exclusions in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'keyed'}
-    listed = {name: cls for name, cls, _category, _scope, shape, _exclusions in SNAPSHOT_INPUT_SOURCE_SPECS if shape == 'listed'}
-    sources = {name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
-               in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'keyed', 'listed'}}
+    keyed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'keyed']
+    listed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'listed']
+    sources = {spec.key: (spec.model, spec.model.department_id.in_(department_ids))
+               for spec in SNAPSHOT_INPUT_SOURCE_SPECS
+               if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
     sources.update(_scheduling_rule_sources(db, department_ids))
-    sources.update({name: (cls, cls.department_id.in_(department_ids)) for name, cls, _category, scope, shape, _exclusions
-                    in SNAPSHOT_INPUT_SOURCE_SPECS if scope == 'department' and shape in {'date_set', 'tag', 'tag_member'}})
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
-                  'policies': POLICY_ORDER})
+                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,),
+                  'exceptions': (m.PolicyException.id,)})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
@@ -1264,13 +1377,12 @@ def _complete_draft_location_ancestry(locations, captured, live, referenced):
         while parent and parent not in locations and parent in live:
             locations[parent] = live[parent]
             parent = live[parent].get('parent_id')
-    for ident in referenced & captured.keys():
-        row = locations[ident]
-        if row.get('parent_id') and row['parent_id'] not in locations:
-            locations[ident] = {**row, 'parent_id': captured[ident].get('parent_id')}
 
 
-def _draft_catalogue_refs(db, workspace, window=None):
+def _draft_catalogue_refs(db, workspace, *, window=None, own_shifts=None):
+    if window is None and own_shifts is not None:
+        return ({row['assignment_type_id'] for row in own_shifts}, {row['location_id'] for row in own_shifts},
+                {ident for row in own_shifts for ident in row['service_ids']})
     own = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
     if window is not None:
         lo, hi = window
@@ -1281,9 +1393,40 @@ def _draft_catalogue_refs(db, workspace, window=None):
     return {row[0] for row in refs}, {row[1] for row in refs}, services
 
 
-def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_overrides,
-                      current_scheduling, mandatory_rules, current_mandatory, shared_inputs,
-                      scope_interval_cache, rule_map_bindings, current_goals=False, current_generation_defaults=False,
+def booked_catalogue_row(key, live, saved, *, draft_capacity):
+    # These links resolve against the draft's captured calendars and ancestry.
+    frozen_fields = {"locations": ("parent_id", "calendar_id", "capacity"), "services": ("calendar_id",)}
+    return {**live, **{field: saved[field] for field in frozen_fields.get(key, ())
+                       if field in saved and draft_capacity}}
+
+
+def checked_policy_shapes(policies):
+    """Refuse uncheckable active rules before an assembler dereferences their bodies."""
+    malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
+                 or not isinstance(row['definition'].get('rule'), dict)]
+    if not malformed:
+        return policies
+    from .errors import require
+    from packages.domain.solver_rules import definition_issues
+
+    issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
+              for row in malformed if row['status'] == 'active' and row.get('active', True)
+              for issue in definition_issues(row.get('definition'), historical=True)]
+    require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
+    return [row for row in policies if row not in malformed]
+
+
+def _with_fact_overrides(facts, overrides):
+    by_id = {row["id"]: row for row in overrides}
+    replaced = {row.get("replaces_id") for row in by_id.values()}
+    return [({**row, "status": "retired"} if row["id"] in replaced else row)
+            for row in facts if row["id"] not in by_id] + list(by_id.values())
+
+
+def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
+                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
+                      current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
                       coverage_window=None):
     if current_goals:
@@ -1300,6 +1443,9 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                    if (mandatory_rules or current_mandatory) and not current_scheduling else {})
     current_mandatory = draft_rules.get('draft_policy_basis') == REVIEW_POLICY_BASIS
     baseline = None
+    policies_captured = False
+    projected_overrides = set()
+    prospective_facts = None
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
@@ -1310,18 +1456,27 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             shared_inputs = _snapshot_inputs(db, org, rotation_period=days)
     live_inputs = shared_inputs
     if not current_scheduling:
-        from .workspace_baselines import LIVE_VALIDITY_SOURCES, projection as baseline_projection
+        from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
+                                          _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
+                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
             # private top-level branch containers while json_value copies records.
             saved_inputs = _baseline_inputs_view(verified_inputs)
             validity_baseline = {key: saved_inputs.get(key) or {} for key in LIVE_VALIDITY_SOURCES}
+            draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
+            sources = baseline.included_sources or ()
+            policies_captured = "rules" in sources and "policies" in verified_inputs
+            if draft_capacity:
+                live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
+                follow_uncaptured_inputs(saved_inputs, live_inputs, sources)
+                captured_locations = saved_inputs.get('locations') or {}
             # Drafts keep the captured department inputs even when callers prepared a live shared-input batch.
             # A draft may add a local duty after capture. Keep only the referenced
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
-            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, coverage_window)
+            type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -1342,16 +1497,13 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 for key, ids in (("types", type_ids), ("locations", location_ids), ("services", service_ids), ("people", people_ids)):
                     saved = dict(saved_inputs.get(key) or {})
                     current = catalogue_inputs.get(key) or {}
-                    saved.update({ident: current[ident] for ident in ids if ident in current})
+                    for ident in ids & current.keys():
+                        saved[ident] = booked_catalogue_row(key, current[ident], saved.get(ident, {}),
+                                                           draft_capacity=draft_capacity)
                     saved_inputs[key] = saved
                 shared_inputs = saved_inputs
             else:
                 shared_inputs = saved_inputs
-            from .workspace_baselines import CAPTURED_GENERATION_STATES, _current_safety_inputs, live_safety_inputs
-            draft_capacity = workspace.status in CAPTURED_GENERATION_STATES
-            if draft_capacity:
-                live_inputs = _current_safety_inputs(db, workspace, org, live_inputs)
-                captured_locations = validity_baseline.get('locations', {})
             if location_ids:
                 # Booked places need their types for validation even when the baseline predates both.
                 locations = saved_inputs['locations']
@@ -1362,12 +1514,29 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     saved_inputs['location_types'] = {
                         **location_types, **{ident: live_types[ident] for ident in missing_types & live_types.keys()},
                     }
+            prospective = None
+            if draft_capacity and policy_overrides:
+                prospective, projected_overrides = prospective_safety_policies(
+                    shared_inputs, live_inputs,
+                    [row for row in policy_overrides if row['definition'].get('workspace_id') in (None, workspace.id)])
+            if draft_capacity and fact_overrides:
+                facts = live_inputs.get("scheduling_facts", shared_inputs.get("scheduling_facts", []))
+                prospective_facts = _with_fact_overrides(facts, fact_overrides)
             shared_inputs = live_safety_inputs(db, workspace, shared_inputs, current=live_inputs,
                                               include_mandatory=bool(draft_rules), current_mandatory=current_mandatory,
-                                              validity_baseline=validity_baseline, operational=operational)
+                                              validity_baseline=validity_baseline,
+                                              policies_captured=policies_captured, operational=operational,
+                                              prospective_policies=prospective, prospective_facts=prospective_facts)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                shared_inputs['_captured_locations'] = captured_locations
+                shared_inputs['_current_locations'] = live_inputs['locations']
+                if current_openings:
+                    # Previews compare department openings. Publication also enforces the captured openings.
+                    authority = '_preview_openings' if operational else '_current_openings'
+                    shared_inputs[authority] = {key: live_inputs[key]
+                        for key in (*_OPENING_KEYS, "locations", "services", "resource_pools")}
             if rule_map_bindings and workspace.status in {"draft", "submitted", "approved"}:
                 from packages.domain.rule_lines import seeded_policies
 
@@ -1375,7 +1544,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                 effective = live_safety_inputs(db, workspace, saved_inputs, current=live_inputs,
                     include_mandatory=True,
                     current_mandatory=draft_policy_hint(workspace).get('draft_policy_basis') == REVIEW_POLICY_BASIS,
-                    validity_baseline=validity_baseline)["policies"]
+                    validity_baseline=validity_baseline, policies_captured=policies_captured)["policies"]
                 if captured != effective:
                     shared_inputs['_rule_map_policies'] = (captured, effective)
             if live_memberships and workspace.status == 'published':
@@ -1419,6 +1588,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
         pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
         if pub is not None:
             own_publication = pub
+    result['policies'] = checked_policy_shapes(result['policies'])
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
         # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
@@ -1470,6 +1640,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                                   and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
 
     overridden_ids = set()
+    strict_goal_ids = set()
     if policy_overrides:
         from .errors import require
         replacements, replaced, simulated = {}, set(), set()
@@ -1482,10 +1653,12 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
         for value in policy_overrides:
             policy = value
             rule = policy.get('definition', {}).get('rule') or {}
-            bound = rule.get('catalogue_version') == 2 and any(line.get('source_bindings') for line in rule.get('lines') or [])
+            projected = policy['id'] in projected_overrides
+            references = {pin['policy_id'] for line in rule.get('lines') or ()
+                          for pin in (line.get('source_bindings') or {}).values()}
+            strict_goal_ids.update(references)
+            bound = rule.get('catalogue_version') == 2 and bool(references)
             if bound and policy.get('status') == 'active':
-                references = {pin['policy_id'] for line in rule.get('lines') or []
-                              for pin in (line.get('source_bindings') or {}).values()}
                 available = {binding.get('data', binding)['source_policy_id'] for binding in result['source_bindings']}
                 predecessors = set(policy['definition'].get('merged_ids') or []) | {policy['definition'].get('replaces_id')}
                 if baseline is not None and not own_publication:
@@ -1500,7 +1673,7 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                         for pin in (line.get('source_bindings') or {}).values()
                         if pin.get('primitive_kind') in NEVER_OVERRIDDEN}
                     for captured in result['policies']:
-                        if captured['id'] not in related_ids | safety_source_ids:
+                        if projected or captured['id'] not in related_ids | safety_source_ids:
                             continue
                         definition = captured.get('definition') or {}
                         rule = definition.get('rule') or {}
@@ -1527,8 +1700,10 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                     sources = references | {pin['policy_id'] for p in related
                         for line in p['definition']['rule'].get('lines') or []
                         for pin in (line.get('source_bindings') or {}).values()}
-                    result['policies'] = [p for p in result['policies'] if p['id'] not in related_ids]
-                    result['policies'] += captured_safety + json_value(related)
+                    strict_goal_ids.update(sources)
+                    if not projected:
+                        result['policies'] = [p for p in result['policies'] if p['id'] not in related_ids]
+                        result['policies'] += captured_safety + json_value(related)
                     result['source_bindings'] = [binding for binding in result['source_bindings']
                         if binding.get('data', binding)['source_policy_id'] not in sources] + json_value([
                             binding for binding in (live_inputs or {}).get('source_bindings', [])
@@ -1540,13 +1715,15 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                         references <= available and (predecessors - {None}) <= {p['id'] for p in result['policies']},
                         'BOUND_PREVIEW_CONTEXT', 'This bound target has no matching publication context; check it on a current draft', 409)
                 saved = current_policies.get(policy['id']) or stored_policies.get(policy['id'])
-                if saved and saved['status'] == 'proposed':
+                if not projected and saved and saved['status'] == 'proposed':
                     policy = {**policy, 'revision': policy['revision'] + 1}
                     simulated.update(predecessors - {None})
             if policy.get('status') == 'active':
-                replaced.update(policy['definition'].get('merged_ids') or [])
-                if policy['definition'].get('replaces_id'):
-                    replaced.add(policy['definition']['replaces_id'])
+                predecessors = set(policy['definition'].get('merged_ids') or ()) | {policy['definition'].get('replaces_id')}
+                predecessors.discard(None)
+                strict_goal_ids.update(predecessors)
+                if not projected:
+                    replaced.update(predecessors)
             manifest = policy.get('definition', {}).get('legacy_lead_conversion')
             if manifest and policy.get('status') == 'active':
                 from .services.leadership import ownership_id
@@ -1558,22 +1735,27 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
                      'initial_policy_id': policy['id'], 'initial_line_id': source['destination_line_id'],
                      'effective_on': manifest['effective_on']}
                     for source in manifest['sources'] if source['type_id'] not in existing]
-            replacements[policy['id']] = policy
-        overridden_ids = set(replacements)
+            if not projected:
+                replacements[policy['id']] = policy
+        overridden_ids = set(replacements) | projected_overrides
+        strict_goal_ids.update(overridden_ids | replaced)
         result['policies'] = [({**p, 'status': 'retired', 'active': False,
                                'revision': p['revision'] + (p['id'] in simulated)} if p['id'] in replaced and p['status'] == 'active' else p)
                               for p in result['policies'] if p['id'] not in replacements] + list(replacements.values())
     if fact_overrides:
-        overrides = {r["id"]: r for r in fact_overrides}
-        replaced = {r.get("replaces_id") for r in fact_overrides}
-        result["scheduling_facts"] = [({**r, "status": "retired"} if r["id"] in replaced else r)
-            for r in result["scheduling_facts"] if r["id"] not in overrides] + list(overrides.values())
+        strict_goal_ids.update(row["id"] for row in fact_overrides)
+        strict_goal_ids.update(pin['policy_id'] for row in fact_overrides
+                               for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
+        if prospective_facts is None:
+            result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
     from packages.domain.rule_lines import bound_policies
     # This rota's adjustments over the department rules (switch off, or another number).
     adjustments = [r for r in (workspace.rule_adjustments or []) if r['policy_id'] not in overridden_ids]
+    mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
 
     def resolve(policies, quality):
-        policies = bound_policies(policies, result, read_quality=quality)
+        policies = bound_policies(checked_policy_shapes(policies), result, read_quality=quality,
+                                  match_goal_sources=mixed_draft, strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]
@@ -1597,16 +1779,24 @@ def _snapshot_context(db, workspace, *, operational, policy_overrides, fact_over
             live_inputs, department, captured_locations)
 
 
-def _edit_snapshot_context(db, workspace, sources, options):
+def draft_rule_review_inputs(db, workspace, current):
+    """Resolve the ordinary draft policy and catalogue basis without evaluating the rota."""
+    return _snapshot_context(db, workspace, shared_inputs=current, reuse_catalogue=True)[0]
+
+
+def _edit_snapshot_context(db, workspace, sources, options, own_shifts=None):
     import pickle
 
     if 'shared_inputs' not in sources:
         sources['shared_inputs'] = _fingerprint_shared_inputs(db, workspace)
-    draft = _verified_baseline(db, workspace)
-    refs = _draft_catalogue_refs(db, workspace) if draft[0] is not None else None
-    refs_key = tuple(tuple(ids) for ids in refs) if refs is not None else None
+    # A local session edit can advance the workspace revision without touching its baseline.
+    if 'draft_inputs' not in sources:
+        sources['draft_inputs'] = _verified_baseline(db, workspace)
+    draft = sources['draft_inputs']
+    refs = _draft_catalogue_refs(db, workspace, own_shifts=own_shifts) if draft[0] is not None else None
+    refs_key = tuple(frozenset(ids) for ids in refs) if refs is not None else None
     key = (refs_key, options['operational'], options['mandatory_rules'], options['current_mandatory'],
-           options['live_memberships'])
+           options['live_memberships'], options['current_openings'])
     held = sources.get('context')
     if held is not None and held[0] == key:
         result, department_settings = pickle.loads(held[1])
@@ -1651,7 +1841,7 @@ def _quota_window(lo, hi, policies, zone):
     return lo, hi
 
 
-def line_trial_snapshot(before, workspace, policy, zone):
+def line_trial_snapshot(before, workspace, policy, zone, current):
     """Share acquired duties for a plain line trial with an unchanged source window."""
     from packages.domain.conditions import active_rules
     from packages.domain.quotas import MAX_ROWS, MAX_SHIFTS, applicable_policies
@@ -1664,6 +1854,10 @@ def line_trial_snapshot(before, workspace, policy, zone):
             or definition.get('workspace_id') not in (None, workspace.id)
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
+    if before.get('baseline'):
+        from .workspace_baselines import prospective_safety_policies
+        if prospective_safety_policies(before, current, [policy])[1]:
+            return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))
     # The override replaces its whole policy, including any local adjustment on it.
@@ -1706,7 +1900,7 @@ def _external_place_evidence(db, publications, external):
 
 
 def _checked_place_capacity(shifts, captured, live, issued):
-    """Resolve capacity membership per duty without changing the ordinary catalogue."""
+    """Count both captured and issued occupancy for neighbours; use live only when neither is known."""
     from packages.domain.validation import ancestor_ids, capacity_limit
 
     walks, duties, limits = {}, {}, {}
@@ -1720,31 +1914,38 @@ def _checked_place_capacity(shifts, captured, live, issued):
     for shift in shifts:
         location = shift['location_id']
         checked = issued.get(shift['workspace_id'])
-        issued_resources = ()
+        checked_chain = ()
         if checked:
             membership = checked['place_capacity'].get('duties', {}).get(shift['id'])
             if membership and membership['location_id'] == location:
-                issued_resources = membership['resources']
+                checked_chain = membership['resources']
             else:
-                issued_resources = resources(checked['locations'], location)
-        chain = list(dict.fromkeys([*resources(captured, location), *issued_resources, *resources(live, location)]))
+                checked_chain = resources(checked['locations'], location)
+        chain = list(dict.fromkeys([*resources(captured, location), *checked_chain])) or resources(live, location)
         if chain:
             duties[shift['id']] = {'location_id': location, 'resources': chain}
         for ident in chain:
-            known_limits = [places[ident]['capacity'] for places in (captured, live) if ident in places]
-            if not known_limits:
-                # Older issued places can survive only in the publication evidence.
-                known_limits = [capacity_limit(checked, ident)]
-            limit = min(known_limits)
-            limits[ident] = min(limits.get(ident, limit), limit)
+            if ident in captured:
+                limits[ident] = captured[ident]['capacity']
+            else:
+                limit = capacity_limit(checked, ident) if checked_chain else live[ident]['capacity']
+                limits[ident] = min(limits.get(ident, limit), limit)
     return {'duties': duties, 'limits': limits}
+
+
+def _own_snapshot_shifts(db, workspace, *, window=None):
+    if window is not None:
+        return workspace_shifts(db, workspace.id, window=window)
+    edited = db.info.get('_prepared_shift_edit')
+    return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
 
 
 def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_openings: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
-                    own_shifts: list[dict] | None = None,
+                    own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
                     context_shifts: dict[str, dict] | None = None,
                     external_snapshot: dict | None = None, shared_inputs: dict | None = None,
                     scope_interval_cache: dict | None = None, include_fairness: bool = True,
@@ -1756,14 +1957,22 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
-                   current_mandatory=current_mandatory, shared_inputs=shared_inputs,
+                   current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window)
+    # A coverage read has its own catalogue references, rotations and availability bounds.
+    # The edit memo describes the complete rota and cannot supply those windowed inputs.
+    if coverage_window is not None:
+        _edit_sources = None
     if _edit_sources is None:
         context = _snapshot_context(db, workspace, **options)
     else:
-        context = _edit_snapshot_context(db, workspace, _edit_sources, options)
+        if own_shifts is None:
+            own_shifts = _own_snapshot_shifts(db, workspace)
+            complete_own_shifts = True
+        context = _edit_snapshot_context(db, workspace, _edit_sources, options,
+                                         own_shifts if complete_own_shifts else None)
     # The department row stays referenced for the whole snapshot; the identity map holds it only weakly.
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
@@ -1823,13 +2032,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from .services.schedule import in_force_shifts
     from packages.contracts.schemas import GenerationOptions
     scoring = GenerationOptions.model_validate(department_settings.get('generation_defaults') or {}).scoring
-    own = own_shifts
-    if own is None:
-        edited = db.info.get('_prepared_shift_edit')
-        if coverage_window is not None:
-            own = workspace_shifts(db, workspace.id, window=coverage_window)
-        else:
-            own = edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
+    own = own_shifts if own_shifts is not None else _own_snapshot_shifts(db, workspace, window=coverage_window)
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
@@ -1938,7 +2141,8 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result["score_context"] = score_context
     if include_manifest:
         from packages.domain.input_manifest import manifest
-        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources)
+        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources,
+            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
         result['fingerprint'] = result['input_manifest']['token']
     return result
 
@@ -1978,13 +2182,13 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
 def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
     if edit_sources is not None:
-        # One assignment edit shares inputs only within its writer transaction.
+        # A local session edit shares inputs only within the transaction that read them.
         db.flush()
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
-    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory',
+    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest'} or value is None
                                  for key, value in kwargs.items())
@@ -2047,7 +2251,7 @@ def issued_type_definition(shift):
 
 def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_on, zone):
     from .services.published_changes import cover_comparison_policies
-    from packages.domain.validation import LEAVE_BUFFER_KINDS, supervision_commitments, within_dates
+    from packages.domain.validation import LEAVE_BUFFER_KINDS, ancestor_ids, supervision_commitments, within_dates
 
     # A duty starting inside the rota can cross its last midnight.
     start = min([local_midnight(starts_on, zone), *(aware(sh['start']) for sh in shifts)])
@@ -2059,8 +2263,26 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                         ('rotations', 'rotation_type_id')):
         references.update(row[key] for row in data[source] if row['person_id'] in person_ids
                           and row.get(key) and within_dates(row, start, end, zone))
-    references.update(row['programme_id'] for ident, row in data['cohorts'].items()
-                      if ident in references and row['department_id'] == department_id)
+    safety = data.get('_current_safety_scope_inputs') or {}
+    for cohorts in (data['cohorts'], safety.get('cohorts', {})):
+        references.update(row['programme_id'] for ident, row in cohorts.items()
+                          if ident in references and row['department_id'] == department_id)
+
+    def scoped(rows, ids):
+        return {ident: row for ident, row in rows.items()
+                if ident in ids and row['department_id'] == department_id}
+
+    authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
+        # The resolved cover lines already carry expanded tag selectors.
+        scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
+        if 'locations' in safety:
+            location_ids = {ident for shift in shifts for ident in ancestor_ids(safety, shift['location_id'])}
+            scope['locations'] = scoped(safety['locations'], location_ids)
+        if '_safety_person_tags' in safety:
+            scope['_safety_person_tags'] = {pid: row for pid, row in safety['_safety_person_tags'].items()
+                                            if pid in person_ids}
+        authority['_current_safety_scope_inputs'] = scope
 
     buffer_days = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in policies), default=0)
     # An overnight restriction can start on the previous local day. Its leave buffer also looks forward.
@@ -2092,9 +2314,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
     first_on, after_last_on = first_day.isoformat(), after_last_day.isoformat()
     return {
         'format': COVER_EVIDENCE_FORMAT,
-        **{key: {ident: row for ident, row in data[key].items()
-                 if ident in references and row['department_id'] == department_id}
-           for key in COVER_CATALOGUE_KEYS},
+        **{key: scoped(data[key], references) for key in COVER_CATALOGUE_KEYS},
+        'authority': authority,
         'people': {pid: {key: data['people'][pid].get(key) for key in ('id', 'active', 'inactive_from', 'tags')}
                    for pid in person_ids if pid in data['people']},
         'policies': policies,

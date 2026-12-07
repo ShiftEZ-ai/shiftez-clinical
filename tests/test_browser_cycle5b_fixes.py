@@ -46,7 +46,7 @@ def test_fairness_opens_on_the_rota_in_focus(browser, live_server, h):
     """R-3: opened after a rota (the December draft being planned), Fairness shows that rota's month and goals."""
     published_month(h)
     draft = h.workspace('December plan', '2026-12-06', '2026-12-13')
-    h.shift(draft, start='2026-12-06T08:00:00+03:00', end='2026-12-06T12:00:00+03:00')
+    h.shift(draft, start='2026-12-06T08:00:00+02:00', end='2026-12-06T12:00:00+02:00')
     context, page = themed(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-12-06?edit={draft['id']}")

@@ -20,9 +20,9 @@ def window_rota(h):
     typ = needing_type(h, 'Window duty')
     w = h.workspace('Window actions', end='2026-10-18')
     w = h.shift(w, typ=typ)['workspace']
-    w = h.shift(w, start='2026-10-05T08:00:00+03:00', end='2026-10-05T12:00:00+03:00',
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
                 people=[], typ=typ)['workspace']
-    w = h.shift(w, start='2026-10-12T08:00:00+03:00', end='2026-10-12T12:00:00+03:00', typ=typ)['workspace']
+    w = h.shift(w, start='2026-10-12T08:00:00+02:00', end='2026-10-12T12:00:00+02:00', typ=typ)['workspace']
     return h.lifecycle(w, 'validate')['workspace']
 
 
@@ -174,7 +174,7 @@ def test_each_whole_rota_feature_waits_for_one_read_then_works(browser, live_ser
     w = window_rota
     if feature == 'cover':
         h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0],
-                  'start': '2026-10-04T08:00:00+03:00', 'end': '2026-10-04T12:00:00+03:00',
+                  'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
                   'kind': 'actual_absence', 'private_reason': 'Synthetic absence'})
         w = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
     with opened_window(browser, live_server, w) as (page, reads), holding(page) as held:
