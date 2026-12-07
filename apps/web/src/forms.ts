@@ -2,7 +2,7 @@ import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact} from './draft_impact.js';
-import {helpButton,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
+import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {command,get,instant,knownRevision,plainWords,request,rotaMeta} from './api.js';
@@ -515,7 +515,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         // Extra cover: auto-schedule fills these sessions with overtime only; the second choice says what an unfilled place is.
         const extraCover=check('Extra cover: overtime only',d.extra_cover||false);
         const unfilled=select('If nobody volunteers',[{value:'open',label:'Leave it open'},{value:'gap',label:'Treat as a cover gap'}],d.extra_cover_unfilled||'open');
-        unfilled.wrap.querySelector('label')?.append(el('button',{type:'button',class:'link-button small','aria-label':'About If nobody volunteers','data-help':'','data-tip':'Leave it open: the place stays open and never blocks submitting or publishing. Treat as a cover gap: it blocks them like any other gap.'},icon('help')));
+        attachHelp(unfilled.wrap.querySelector('label'),helpButton('About If nobody volunteers','Leave it open: the place stays open and never blocks submitting or publishing. Treat as a cover gap: it blocks them like any other gap.','field-help'));
         unfilled.wrap.append(el('small',{class:'hint'},'Minimum-cover rules still apply either way.'));
         const extraCoverPart=part('Extra cover','Auto-schedule fills these sessions only with people allowed overtime on this duty, and marks them overtime. It gives nobody permission to work overtime; overtime offers and caps still decide who may.',extraCover.wrap,unfilled.wrap);
         const sessionUnits=field('Session units per duty','number',d.session_units??1,{step:'any',min:0,max:100,required:true});

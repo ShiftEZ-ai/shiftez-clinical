@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,openerOf,returnFocus,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -186,12 +186,12 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     if(!cur.g.dirty()){stack=[];finish(false);uncover();return;}
     aside.classList.add('slot-covered');covered={key,label:slotLabel(aside),back:false,dismiss};
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
-  // Drawn now: the page puts it in place in a moment. shortcut: polls up to ~2 s of frames for that; a page that
-  // attaches its panel later is not caught (none does).
-  let frames=120;const wait=()=>{if(aside.isConnected)check();else if(--frames>0)requestAnimationFrame(wait);};
-  if(live())requestAnimationFrame(wait);
   // Shown later by un-hiding it (the Auto-schedule button).
-  new MutationObserver(check).observe(aside,{attributes:true,attributeFilter:['hidden']});
+  let mounted=false;
+  const watch=new MutationObserver(()=>{if(mounted&&!aside.isConnected){watch.disconnect();return;}check();});
+  watch.observe(aside,{attributes:true,attributeFilter:['hidden']});
+  // Drawn now (attached synchronously or when its building page mounts): coordinate once on screen.
+  whenPageMounts(aside,()=>{mounted=true;check();},()=>watch.disconnect());
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
 export const rowMark=(id:string)=>`[data-row="${CSS.escape(id)}"]`;

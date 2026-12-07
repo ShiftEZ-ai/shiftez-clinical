@@ -165,7 +165,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       alert.addEventListener('change',()=>{d.alert=alert.value;changed();});
       const mail=el('input',{type:'checkbox',class:'switch',role:'switch',checked:d.email,'aria-label':`Email for ${ev.label}`});
       mail.addEventListener('change',()=>{d.email=mail.checked;changed();});
-      return [ev.label,el('span',{class:'who'},ev.audience),ev.mandatory?el('span',{class:'dn-alert'},alert,lock('Required')):alert,...(email?[mail]:[])];});
+      return [el('span',{class:'dn-event'},ev.label),el('span',{class:'who'},ev.audience),ev.mandatory?el('span',{class:'dn-alert'},alert,lock('Required')):alert,...(email?[mail]:[])];});
     const cards=el('div',{class:'lvl-cards',role:'radiogroup','aria-labelledby':'dn-lock'},...DETAILS.map(x=>{
       const radio=el('input',{type:'radio',name:'dn-detail',value:x.value,checked:draft.detail===x.value});
       const card=el('label',{class:'lvl-card'+(draft.detail===x.value?' on':'')},el('span',{class:'lvl-head'},radio,x.label),sample(x.value));
@@ -206,7 +206,12 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
         table(['Event','Who hears it','Alert',...(email?['Email']:[])],rows,'No events.')),
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},'On the lock screen'),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),
       saveBar(save,()=>draw(st)));
-    target.querySelector('table')?.classList.add('dn-table');
+    const eventsTable=target.querySelector('table');
+    if(eventsTable){
+      eventsTable.classList.add('dn-table');
+      const cols:[string,string][]=[['event','Event'],['who','Who hears it'],['alert','Alert'],...(email?[['email','Email'] as [string,string]]:[])];
+      eventsTable.querySelectorAll('tbody tr').forEach(tr=>tr.querySelectorAll('td').forEach((td,i)=>{const c=cols[i];if(c){td.dataset.col=c[0];td.dataset.label=c[1];}}));
+    }
     setLeave(()=>!save.disabled);
   };
   /** A change saved elsewhere since this page was read: say so, with Reload (what was chosen here is not saved). */
