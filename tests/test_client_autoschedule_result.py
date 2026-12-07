@@ -447,6 +447,17 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
     assert got['text'].startswith('Solver status: FEASIBLE · Stop reason: ')
 
 
+def test_receipt_names_fixed_and_ordinal_fill_stages(client_modules):
+    got = stages(client_modules, {
+        'status': 'candidate_feasible', 'solver_status': 'OPTIMAL',
+        'objectives': [row('fill:fixed:mandatory_cover', 'OPTIMAL', proven=True),
+                       row('fill:fixed:desired', 'OPTIMAL', proven=True),
+                       row('fill:trainee_places:10:2', 'OPTIMAL', proven=True)]})
+    assert [entry[2] for entry in got['rows']] == [
+        'Required cover · fixed', 'Desired cover · fixed', 'trainee places · order 10 · place 2',
+    ]
+
+
 @pytest.mark.parametrize(('reason', 'status', 'stage_words', 'fair_words'), [
     ('failed', 'INFEASIBLE', 'solver inconsistency (INFEASIBLE)', 'solver inconsistency'),
     ('time_limit', 'UNKNOWN', 'search time used up', 'the search time ran out'),
