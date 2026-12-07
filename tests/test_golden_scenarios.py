@@ -37,11 +37,12 @@ def test_golden_distinct_trainee_reach(golden_case):
     from tests.golden_atlas import check_distinct_trainee_reach
 
     golden_case('A-SPREAD-01', check_distinct_trainee_reach)
+
+
 def test_golden_trainee_rounds_across_clinics(golden_case):
     from tests.golden_atlas import check_trainee_round_order
 
     golden_case('A-SPREAD-01', check_trainee_round_order)
-
 
 
 def test_golden_pack_registers_every_scenario_and_check():
@@ -238,6 +239,7 @@ def test_golden_fixed_recurring_duty_keeps_non_usual_participant(golden_harness)
 def assert_golden_configuration_reaches_api_generation_snapshot(golden_harness, spec):
     import copy
     from scripts.golden_scenarios import compile_scenario
+    from tests.test_p2_groups import fork
     from tests.test_staff_wishes import department_settings
 
     from apps.worker.main import process_one
@@ -254,13 +256,21 @@ def assert_golden_configuration_reaches_api_generation_snapshot(golden_harness, 
             h.command('admin', 'department.settings', {
                 **department_settings(h), 'generation_defaults': options},
                 me['department']['id'], me['organisation']['revision'])
-            workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
-            reply = h.command('coordinator', 'job.create', {
-                'workspace_id': workspace['id'], 'kind': 'generation', 'generation_options': options},
+            workspace = h.detail(compiled['workspace'])['workspace']
+            payload = {'kind': 'generation', 'generation_options': options}
+            if 'auto' in workspace['baseline']['included_sources']:
+                workspace = h.refresh_draft_baseline(workspace)
+            else:
+                # Keep intentionally narrow golden baselines while exercising generation on the same rota.
+                refusal = h.command('coordinator', 'job.create', {**payload, 'workspace_id': workspace['id']},
+                    workspace['id'], workspace['revision'], status=409)
+                assert refusal['error']['code'] == 'BASELINE_SCOPE_REQUIRED'
+                workspace = fork(h, workspace)
+            reply = h.command('coordinator', 'job.create', {**payload, 'workspace_id': workspace['id']},
                 workspace['id'], workspace['revision'])
             assert reply['job']['effective_options'] == options
             assert h.snapshot(workspace)['generation_options'] == options
-            h.command('operator', 'job.cancel', {'reason': 'Synthetic configuration proof; do not solve'},
+            h.command('coordinator', 'job.cancel', {'reason': 'Synthetic configuration proof; do not solve'},
                       reply['job']['id'], reply['job']['revision'])
 
 

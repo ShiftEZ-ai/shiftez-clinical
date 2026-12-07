@@ -11,6 +11,7 @@ from packages.domain.patterns import wish_outcomes
 from packages.domain.validation import evaluate
 from packages.domain.wish_reasons import declined_wishes
 from tests.test_pattern_wishes import CASES, month, pattern_wish
+from tests.test_resources_calendars import pool, typ, update
 from tests.test_staff_wishes import wish
 from tests.test_standing_wishes import standing
 
@@ -98,7 +99,9 @@ def test_empty_applied_receipt_survives_submit_approve_and_publish(h, monkeypatc
 @pytest.mark.parametrize('invalidate', ['reopen', 'inputs'])
 def test_applied_receipt_is_not_carried_after_reopen_or_input_change(h, monkeypatch, invalidate):
     wish(h, '2026-10-04', kind='prefer_on')
-    workspace = h.shift(h.workspace())['workspace']
+    resource = pool(h, capacity=2)
+    duty = typ(h, resource)
+    workspace = h.shift(h.workspace(), typ=duty['id'])['workspace']
     monkeypatch.setattr('apps.api.services.wishes._applied_reasons', lambda *_a: [])
     submitted = h.lifecycle(workspace, 'submit')['workspace']
     assert submitted['validation']['wish_receipt'] == []
@@ -108,12 +111,7 @@ def test_applied_receipt_is_not_carried_after_reopen_or_input_change(h, monkeypa
         with transaction(h.app.state.engine) as db:
             assert db.get(m.Workspace, workspace['id']).validation is None
     else:
-        with transaction(h.app.state.engine) as db:
-            location = db.get(m.Location, h.seed['locations'][0])
-            identity, revision = location.id, location.revision
-            value = {'name': 'Synthetic changed check input', 'location_type_id': location.location_type_id,
-                     'starts_on': location.starts_on.isoformat()}
-        h.configure('locations', value, identity, revision)
+        update(h, 'resource_pools', resource, capacity=1)
         result = h.lifecycle(submitted, 'validate')['workspace']
         assert result['validation']['fingerprint'] != submitted['validation']['fingerprint']
         assert 'wish_receipt' not in result['validation']
