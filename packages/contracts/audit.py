@@ -70,6 +70,7 @@ _KINDS = {
     'issues': ('rota issue', 'rota issues', 'rotas', 'violet', 'resolve'),
     'outbox': ('notification', 'notifications', 'system', 'slate', 'retry'),
     'draft': ('rota', 'rotas', 'rotas', 'violet', 'swap move'),
+    'schedule': ('rota', 'rotas', 'rotas', 'violet', 'export'),
     'planning': ('planning setting', 'planning settings', 'config', 'amber', 'settings settings.rollback'),
     'planning_group': ('planning group', 'planning groups', 'config', 'amber', 'create update rollback'),
     'absence_report': ('absence report', 'absence reports', 'people', 'blue', 'settings'),
@@ -78,6 +79,7 @@ _KINDS = {
 }
 _VERBS = {
     'edit': 'changed', 'undo_edit': 'undid a change in',
+    'export': 'exported',
     'import_reference': 'imported',
     'create': 'added', 'create_many': 'added', 'bulk_create': 'added', 'update': 'changed', 'bulk_update': 'changed',
     'update_dates': 'changed the dates of', 'publish': 'published', 'approve': 'approved', 'submit': 'submitted',
