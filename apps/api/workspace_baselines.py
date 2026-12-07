@@ -13,7 +13,7 @@ from sqlalchemy.orm import defer, object_session
 
 from . import models as m
 from .errors import require
-from .serialization import generation_defaults_record, json_value, record
+from .serialization import clear_generation_recovery_marker, generation_defaults_record, json_value, record
 from .settings import Settings
 from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_hash, snapshot_inputs, snapshot_input_specs
 from packages.contracts import schemas as s
@@ -410,6 +410,7 @@ def _strictest_policy(frozen, live, kind, *, include_mandatory=False):
         return [frozen, _distinct_live_policy(live)]
     if kind == "team_lead_requirement":
         merged = deepcopy(live)
+        # Keep the captured identity for the draft grouping. Conflict targets below name the editable live line.
         merged["id"] = frozen.get("id", merged.get("id"))
         frozen_lines = ((frozen.get("definition") or {}).get("rule") or {}).get("lines") or []
         lines = ((merged.get("definition") or {}).get("rule") or {}).get("lines") or []
@@ -1446,6 +1447,7 @@ def retain_terminal_generation_manifest(job):
     """Settle the verified launch manifest even when the run produces no candidate."""
     from packages.domain.generation_outcome import unvalidated_checkpoint
 
+    job.result = clear_generation_recovery_marker(job.result)
     snapshot = job.input_snapshot
     manifest = snapshot.get('generation_manifest')
     if not manifest or manifest['job']['id'] != job.id or manifest['input_fingerprint'] != job.input_fingerprint:
