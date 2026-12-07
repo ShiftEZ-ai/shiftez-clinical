@@ -69,3 +69,46 @@ def check_draft_context(data, ids, spec):
 
     return {'assertions': {'rest', 'quota', 'staleness', 'published_credit', 'seed_robustness'},
             'bindings': {'rest': len(rest), 'quota': 1}}
+
+
+@register_check
+def check_partial_draft_context(data, ids, spec):
+    expected = spec['expect']
+    current, preferred = ids['early'], ids['p0']
+    external = {row['id'] for row in data['shifts']} - {current}
+    context = expected['context_draft']
+    assert {ids[key] for key in context['included']} <= external
+    assert ids[context['replaced']] not in external
+
+    harness = spec['_harness']
+    workspace = harness.detail(ids['workspace'])['workspace']
+    findings = harness.lifecycle(workspace, 'validate')['validation']['findings']
+    bindings = {key: sum(row['code'] == code and row['rule_id'] == ids[key] and row['person_id'] == preferred
+                         and row['severity'] == 'error' for row in findings)
+                for key, code in expected['findings'].items()}
+    assert all(bindings.values()), findings
+
+    open_draft = copy.deepcopy(data)
+    open_draft.pop('_person_rows', None)
+    place(open_draft, current, [])
+    without_uncovered = {**open_draft, 'shifts': [row for row in open_draft['shifts']
+                                                 if row['id'] != ids['published_uncovered']]}
+
+    def scheduled_person(value, seed):
+        result = solve(value, seed)
+        assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, result
+        [participant] = shift(feasible(value, result), current)['participants']
+        return participant['person_id']
+
+    seeds = expected['seed_robustness']['seeds']
+    for seed in seeds:
+        assert scheduled_person(open_draft, seed) == ids['p1']
+        assert scheduled_person(without_uncovered, seed) == preferred
+    # Each rule must independently keep the preferred clinician off the later duty.
+    for key in bindings:
+        isolated = open_draft
+        for other in bindings.keys() - {key}:
+            isolated = disabled(isolated, ids[other])
+        assert scheduled_person(isolated, seeds[0]) == ids['p1'], key
+
+    return {'assertions': {'context_draft', 'findings', 'seed_robustness'}, 'bindings': bindings}

@@ -258,20 +258,23 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (scroll) row.scrollIntoView({block: 'nearest'});
   };
 
-  function rowFor(it: Item, words: string[], withGroup: boolean): HTMLElement {
+  function rowFor(it: Item, words: string[], withGroup: boolean, stripGroup = false): HTMLElement {
     const chosen = cfg.selected.has(it.c.value);
-    const showGroup = !!(withGroup && it.c.group && !it.c.label.split(' · ').includes(it.c.group));
+    const displayLabel = stripGroup && it.c.group && it.c.label.endsWith(' · ' + it.c.group)
+      ? it.c.label.slice(0, -(it.c.group.length + 3))
+      : it.c.label;
+    const showGroup = !!(withGroup && it.c.group && !displayLabel.split(' · ').includes(it.c.group));
     const hinted = !!(it.c.hint || showGroup);
     const row = el('div', {class: 'picker-row' + (chosen ? ' chosen' : '') + (it.c.disabled ? ' disabled' : ''), id: `${id}-o${it.index}`,
       role: 'option', 'aria-selected': String(chosen), ...(it.c.disabled ? {'aria-disabled': 'true'} : {}),
       // Multiple choice: named by its value (its hint describes it) and checked like the box it draws.
-      ...(cfg.multiple ? {'aria-checked': String(chosen), 'aria-label': it.c.label, ...(hinted ? {'aria-describedby': `${id}-h${it.index}`} : {})} : {})});
+      ...(cfg.multiple ? {'aria-checked': String(chosen), 'aria-label': displayLabel, ...(hinted ? {'aria-describedby': `${id}-h${it.index}`} : {})} : {})});
     // A tick for "chosen" and a background for "highlighted": never the same look.
     const mark = cfg.multiple
       ? el('input', {type: 'checkbox', tabindex: '-1', checked: chosen, disabled: !!it.c.disabled, 'aria-hidden': 'true'}) as HTMLInputElement
       : el('span', {class: 'picker-tick', 'aria-hidden': 'true'}, chosen ? icon('check') : '');
     if (it.c.divider) row.classList.add('divider-before');
-    row.append(mark, ...(it.c.glyph ? [el('span', {class: 'picker-glyph', 'aria-hidden': 'true'}, icon(it.c.glyph))] : []), el('span', {class: 'picker-label'}, ...marked(it.c.label, words)),
+    row.append(mark, ...(it.c.glyph ? [el('span', {class: 'picker-glyph', 'aria-hidden': 'true'}, icon(it.c.glyph))] : []), el('span', {class: 'picker-label'}, ...marked(displayLabel, words)),
       ...(hinted ? [el('span', {class: 'picker-hint', id: `${id}-h${it.index}`}, [showGroup ? it.c.group : '', it.c.hint].filter(Boolean).join(' · '))] : []));
     const meta = cfg.meta?.(it.c);
     if (meta) row.append(el('span', {class: 'picker-meta'}, meta));
@@ -356,7 +359,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
         if (name !== group) { group = name; if (name) startGroup(name, shown.filter(s => sectionOf(s) === name)); else section = list; }
       }
       // SW3-D-11: on-row groups (ranks) follow the opened list; sectioned groups only name their group on ungrouped rows that mix groups.
-      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups); rows.push(row); section.append(row);
+      const row = rowFor(it, words, onRow(it) ? groupNames.length > 1 : !grouped && mixedGroups, onlyGroups.size === 1); rows.push(row); section.append(row);
     }
     const typedText = q && cfg.creatable && !items.some(it => it.label === whole) ? q : '';
     if (typedText) {

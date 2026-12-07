@@ -549,7 +549,10 @@ button[aria-busy=true]:disabled{cursor:progress}
 .gap-count{color:var(--warn-text);font-weight:600;font-size:13px}
 
 /* ---------- Tables ---------- */
-.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);scroll-padding-block:56px 8px}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+.table-scroll{position:relative;overflow:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}  /* relative: its hidden hints (.sr-only) stay inside the scroll box instead of stretching the page */
+/* WCAG 2.2 SC 2.4.11: sticky table headers clear focused body controls without shifting scroll on non-table scrollers (.rt-scroll) or sticky header controls. */
+.table-scroll:has(>table>thead){scroll-padding-block:56px 8px}
+.table-scroll th *{scroll-margin-block:-56px 56px}
 .panel .table-scroll{border-radius:var(--r)}
 table{border-collapse:collapse;width:100%;font-size:13.5px;text-align:left}
 th{font-size:12px;color:var(--muted);white-space:nowrap;font-weight:600;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--subtle);position:sticky;top:0;z-index:1}
@@ -2709,8 +2712,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
      layout switcher where present; then Search alone, full width. */
   .dt-toolbar{column-gap:2px}
   .dt-toolbar>.dt-saved{order:-2;min-width:0;flex:1 1 0;padding:0 6px;gap:4px;justify-content:flex-start}  /* a zero basis: the icons decide the row, the name takes what is left */
-  /* Toolbars with many icon tools (e.g. Requests) give the active view selector its own full row so its title stays legible at 390px. */
-  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):is(:has(>.request-wishes),:has(>.dt-tool:nth-of-type(5)))>.dt-saved{flex:1 1 100%;max-width:100%}
+  /* Requests adds wish controls alongside four toolbar icons: give the active view selector its own full row so its title stays legible at 390px while 4-tool lists keep DL-047's two-row toolbar. */
+  .dt-toolbar:not(.planner-toolbar):has(>.dt-saved):has(>.request-wishes)>.dt-saved{flex:1 1 100%;max-width:100%}
   .dt-toolbar>.dt-saved>.icon{flex:none}
   .dt-toolbar>.dt-saved>.dt-tool-label{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dt-toolbar>.dt-tool:not(.dt-saved){order:-1;flex:none}

@@ -138,7 +138,7 @@ export const requestsWaiting=()=>wantedNow()?'The new request form opens once Re
 // Filters from the address (#requests?type=swap&status=waiting): applied on top of the person's own filters, shown as
 // their own chips and never saved, so the saved view comes back once they are cleared.
 type RequestLink={type:string[];status:string[];person:string};
-let panel:{id:string;close:()=>void;refresh:()=>void}|null=null;
+let panel:{id:string;close:()=>void;refresh:(row?:Row)=>void}|null=null;
 let liveRefresh:(()=>Promise<boolean>|undefined)|null=null;
 onSessionReset(()=>{liveRefresh=null;});
 /** Refresh the mounted Requests page in place (one list read, no full-page skeleton wipe). Undefined when unmounted. */
@@ -250,7 +250,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
   let everyStale=false;
-  const reload=async(append=false):Promise<boolean>=>{
+  const reload=async(append=false,resetScroll=!append):Promise<boolean>=>{
     if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
@@ -264,13 +264,13 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       page=keep?{...next,items:[...page.items,...next.items]}:next;state.loaded=q;state.shown=Math.max(SIZE,next.offset+next.limit);
       if(!keep&&every?.done)everyStale=true;
       if(wishes&&next.wishes)wishes.update(next.wishes);
-      fill();table.refresh(!keep);showMore();
-      if(!keep&&panel)panel.refresh();
+      fill();table.refresh(resetScroll&&!keep);showMore();
+      if(!keep&&panel)panel.refresh(page.items.find(r=>String(r.id)===panel!.id));
       return true;
     }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
       readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
   };
-  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false);
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).
@@ -900,7 +900,7 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
 function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:URLSearchParams)=>void)=>void,d:Dock,row:Row|null=null,onResolved?:()=>void){
   const zone=ctx.me.organisation.timezone;
   if(!row)d.body.append(skeleton('lines'));
-  const self={id,close:d.close,refresh:()=>{void fill();}};panel=self;
+  const self={id,close:d.close,refresh:(next?:Row)=>{if(next)draw(next);void fill();}};panel=self;
   setQuery(q=>q.set('open',id));
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;

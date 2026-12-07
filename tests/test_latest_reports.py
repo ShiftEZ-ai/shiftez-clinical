@@ -336,8 +336,8 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert ci[job]["with"]["artifact_attempt"] == source
         assert ci[job]["with"]["shard_plan"] == "${{ needs.checks.outputs.shard_plan }}"
     assert ci["checks"]["outputs"]["shard_plan"] == "${{ steps.shard-plan.outputs.encoded }}"
-    local_web = ("github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
-                 "github.event.pull_request.base.ref == github.event.repository.default_branch)")
+    local_web = ("github.event_name == 'pull_request' && "
+                 "github.event.pull_request.base.ref == github.event.repository.default_branch")
     checks_steps = ci["checks"]["steps"]
     web_upload = next(step for step in checks_steps if step.get("with", {}).get("name") == "ci-web-${{ github.run_attempt }}")
     assert web_upload["if"] == f"steps.affected-scope.outputs.scope == '' && !({local_web})"
@@ -350,6 +350,16 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
         assert name + "$ARTIFACT_ATTEMPT" in shard_inputs["run"]
     shard_run = next(step for step in shards["steps"] if step.get("name") == "Run the exact planned shard once")
     assert shard_run["env"]["CI_CHECKS_PLAN"] == "${{ steps.shard-inputs.outputs.plan }}"
+    assert " ".join(shard_run["env"]["UI_COVERAGE_DIR"].split()) == (
+        "${{ inputs.suite == 'browser' && (github.event_name == 'pull_request' && format('{0}/ui-coverage', runner.temp) || "
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' "
+        "&& '.run/reports/ui-coverage') || '' }}"
+    )
+    assert shard_run["env"]["CI_RECORD_TEST_IMPACT"] == (
+        "${{ github.run_attempt == 1 && inputs.measurement == 'false' "
+        "&& (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    )
     assert shards["permissions"] == {"actions": "read", "contents": "read"}
     steps = shards["steps"]
     for step_id, path, revision in (("event-candidate", "candidate", "candidate"),
@@ -371,7 +381,6 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
             assert not step.get("with", {}).get("name", "").startswith("ci-dependencies-")
     steps = ci["ci-gate"]["steps"]
     run_verdict = "steps.producers.outputs.run_verdict == 'true'"
-    ordinary = f"{run_verdict} && needs.checks.outputs.queue_run == ''"
     transport = next(step for step in steps if step.get("name") == "Load artifact transport from the workflow commit")
     plan_artifact = next(step for step in steps if step.get("name") == "Download the exact Checks plan")
     download = next(step for step in steps if step.get("id") == "reports")
@@ -379,14 +388,13 @@ def test_ci_downloads_checks_artifacts_and_selects_reports_before_verdict():
     assert transport["with"]["ref"] == "${{ github.workflow_sha }}"
     assert transport["if"] == plan_artifact["if"] == run_verdict
     assert plan_artifact["env"]["ARTIFACT_ATTEMPT"] == source
-    assert download["if"] == verify["if"] == ordinary
+    assert download["if"] == verify["if"] == run_verdict
     assert verify["env"]["EXPECTED_NAMES"] == "${{ steps.reports.outputs.names }}"
     seal = next(step for step in steps if "Plan seal differs" in step.get("run", ""))
     verdict = next(step for step in steps if "trusted_verdict.py" in step.get("run", ""))
-    reuse = next(step for step in steps if step.get("name") == "Verify reused merge-group reports")
-    assert seal["if"] == run_verdict
+    assert "Verify reused merge-group reports" not in {step.get("name") for step in steps}
+    assert seal["if"] == verdict["if"] == run_verdict
     assert steps.index(plan_artifact) < steps.index(seal) < steps.index(download) < steps.index(verify) < steps.index(verdict)
-    assert steps.index(seal) < steps.index(reuse)
     verdict_run = verdict["run"]
     assert verdict_run.index("python3 -I .trusted-verdict/.github/scripts/latest_reports.py") < verdict_run.index("trusted_verdict.py")
     assert verdict_run.index("--plan .candidate-evidence/plan/shard-plan.json") < verdict_run.index("trusted_verdict.py")

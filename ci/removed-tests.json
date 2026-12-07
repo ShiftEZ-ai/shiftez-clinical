@@ -778,6 +778,16 @@
       "reason": "Updated fixture values change the collected ID. The replacement in the same test is [case-jdklffjmpcmaegjoddmgkdpbfgdadifoapdibimkiccpbkpmdhfaoijhjnnhpnhk]."
     },
     {
+      "node": "tests/test_performance_budget.py::test_mixed_work_and_execution_bounds_stay_in_core_tests[case-hnkaochhenaklpojlkkhhemoiibkaoenkdikhibclbeonnhohpkgmlpbjcmfjagm]",
+      "owner": "maintainer",
+      "reason": "Retired orphaned guard: it parses tests/test_qualification_preflight.py, which is absent from this repository and its history, so it could only fail. Decision recorded on issue 726."
+    },
+    {
+      "node": "tests/test_performance_budget.py::test_owned_descendant_timeout_budget_stays_in_marked_test",
+      "owner": "maintainer",
+      "reason": "Retired orphaned guard: it parses tests/test_qualification_preflight.py, which is absent from this repository and its history, so it could only fail. Decision recorded on issue 726."
+    },
+    {
       "node": "tests/test_planning_context.py::test_home_never_labels_applied_dismissed_or_stale_artifacts_current[case-dabioglbkkkcninpiihdhnmocljhclgabjgogbbndhojhkceomgddckibmhkceep]",
       "owner": "maintainer",
       "reason": "Case id follows the greedy version, which moves once for release 0.1.0; the same case runs under its new id with every assertion."
