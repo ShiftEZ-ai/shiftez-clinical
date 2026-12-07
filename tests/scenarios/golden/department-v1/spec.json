@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "ranks": {
     "consultant": "Consultant",
     "resident": "Resident",
@@ -211,6 +211,12 @@
       "duty_spacing": [
         "MIN_REST",
         "FORBIDDEN_TRANSITION"
+      ],
+      "consecutive_duty_days": [
+        "CONSECUTIVE_DUTY_DAYS"
+      ],
+      "rest_after_duty_run": [
+        "REST_AFTER_DUTY_RUN"
       ],
       "rest_after_series": [
         "REST_AFTER_SERIES"

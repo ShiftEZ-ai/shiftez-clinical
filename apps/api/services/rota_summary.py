@@ -210,10 +210,16 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     if live_amendment(workspace):
         _, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current_fingerprint)
         return normalized_check(validation)
-    validation = normalized_check(workspace.validation) or {}
+    check = workspace.validation or {}
+    validation = normalized_check(check) or {}
+    if validation.get('display_pending'):
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, replace_session_coverage
+        if coverage := check.get(PENDING_ASSIGNMENT_COVERAGE):
+            # The held findings have already been projected and must not add old deficits to the admitted rows.
+            validation['coverage'] = replace_session_coverage(validation.get('coverage', []), coverage)
+        return validation
     score = validation.get('score')
-    if (validation.get('scope') != 'command_changes' or isinstance(score, dict)
-            or not validation.get('evaluated_at')):
+    if (validation.get('scope') != 'command_changes' or isinstance(score, dict) or not validation.get('evaluated_at')):
         return validation
     data = db.info.get('read_snapshots', {}).get(workspace.id)
     if data is None:

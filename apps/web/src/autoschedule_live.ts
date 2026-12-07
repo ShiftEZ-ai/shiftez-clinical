@@ -12,7 +12,7 @@ import {motionStill} from './theme.js';
 import {diff,dutiesChanged,styleOf,fallback,frameBatcher,arcFrames,key,liveModel,runOf,type Op,type Style} from './autoschedule_motion.js';
 import {liveProgress,liveSolution,LIVE_STEPS,type AnimationSettings,type LiveProgress} from './generation_options.js';
 import type {Row,WorkspaceData} from './types.js';
-import {isClosed} from './planner_logic.js';
+import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {applyWrote} from './api.js';
 
 const EASE='cubic-bezier(.4,0,.2,1)';
@@ -241,10 +241,11 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:0,transform:'translateY(60%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
   const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
-  const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,(avail.get(s)??v.available)+sign);
-    for(const n of tallies.get(s)||[]){let need=0,have=0;
-      for(const x of ids(n)){const y=g.cover(x);if(y){need+=y.required;have+=Math.min(y.required,avail.get(x)??y.available);}}
-      n.classList.toggle('short',have<need);number(n,`${have}/${need}`,style,m);said(n,`${have} of ${need} places filled`);}};
+  const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));
+    for(const n of tallies.get(s)||[]){
+      const t=staffingTally(ids(n).map(x=>{const y=g.cover(x);return y?{required:y.required,available:avail.get(x)??y.available}:undefined;}));
+      n.classList.toggle('short',t.short);n.classList.toggle('over',!t.short&&t.over);
+      number(n,`${t.have}/${t.need}`,style,m);said(n,staffingWords(t,', '));}};
   const work=(row:HTMLElement,s:string,p:string,sign:number,style:Style,m:Motion)=>{
     const d=row.querySelector<HTMLElement>('.pg-hours[data-duties]');
     if(d){d.dataset.duties=String(Number(d.dataset.duties)+sign);number(d,d.dataset.duties,style,m);}
