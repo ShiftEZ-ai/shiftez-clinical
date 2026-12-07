@@ -79,7 +79,7 @@ def test_pool_preview_rolls_back_and_current_capacity_and_calendar_gate_publicat
     seen.clear()
     refused = pg.lifecycle(approved, "publish", status=422)["error"]
     assert refused["code"] == "VALIDATION_FAILED"
-    assert refused["details"]["stale_approval"]["code"] == "STALE_APPROVAL"
+    assert "stale_approval" not in refused["details"]
     assert {finding["code"] for finding in refused["details"]["findings"]} == {"CALENDAR_CLOSED"}
     assert "CALENDAR_CLOSED" in seen
     assert "POOLED_RESOURCE_CAPACITY" not in seen

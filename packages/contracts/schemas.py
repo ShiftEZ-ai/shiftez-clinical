@@ -1839,6 +1839,7 @@ EVENT_TYPE_DEFAULTS = (
 
 class CalendarFeedSettingsInput(Schema):
     hidden_event_type_ids: list[ID] = Field(default_factory=list, max_length=500)
+    detail: 'PwaDetail | None' = None  # None keeps the link's current level
 
 
 class CalendarFeedChangeInput(Schema):
@@ -5339,6 +5340,7 @@ class WorkspaceBaselineScope(Schema):
 class WorkspaceBaselineRefreshInput(Schema):
     """Three-way refresh decisions; unresolved conflicts stay blocked."""
     expected_baseline_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
+    expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
 
@@ -8748,6 +8750,7 @@ class BrandingImage(Schema):
 PWA_DETAIL_LEVELS = ('generic', 'event', 'event_date')
 PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator(
     lambda value: 'event_date' if value == 'event_and_date' else value)]
+CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
