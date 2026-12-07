@@ -309,12 +309,14 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-def workspace_shifts(db, workspace_id: str, *, window=None) -> list[dict]:
+def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> list[dict]:
     """Every session with its clinics and people, acquired in bounded batches."""
     query = select(m.Shift).where(m.Shift.workspace_id == workspace_id)
     if window is not None:
         lo, hi = window
         query = query.where(m.Shift.start < hi, m.Shift.end > lo)
+    if shift_ids is not None:
+        query = query.where(m.Shift.id.in_(shift_ids))
     return shift_records(db, db.scalars(query.order_by(m.Shift.start, m.Shift.id)))
 
 
