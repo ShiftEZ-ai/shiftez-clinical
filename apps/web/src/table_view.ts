@@ -112,6 +112,8 @@ export interface TableSpec<T>{
   rowButtons?:(row:T)=>Child[];
   /** A row clicked (or ↑ ↓ in its side panel): `position` is where it is among the rows shown, in the order drawn. */
   onOpen?:(row:T,position?:PanelPosition)=>void;
+  /** Concise accessible name for a focusable clickable card (`role="button"`). Defaults to "Open <card title>". */
+  openLabel?:(row:T)=>string;
   /** A stored number to display while panel navigation follows the table order. */
   panelNumber?:(row:T)=>number;
   /** false: another toolbar owns search, filters and views (the planner), so none are drawn or applied here. */
@@ -1335,7 +1337,11 @@ export function dataTable<T>(spec:TableSpec<T>){
     // Only a control inside the row keeps the click; a table placed inside <details> (a collapsible section) still opens rows.
     const inner=(e.target as HTMLElement).closest('button,a,input,select,label,summary,details,.dt-edit,.dt-editor');if(!inner||!node.contains(inner))openRow(r);});
     // A card opens from the keyboard too, and is where focus returns when its panel closes.
-    if(node.tagName==='ARTICLE'){node.tabIndex=0;node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
+    if(node.tagName==='ARTICLE'){node.tabIndex=0;node.setAttribute('role','button');
+      const titleText=(node.querySelector('.dt-card-title')?.textContent||'').replace(/\s+/g,' ').trim()||spec.noun[0];
+      const label=(spec.openLabel?.(r)||`Open ${titleText}`).trim();
+      if(label)node.setAttribute('aria-label',label);
+      node.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===node){e.preventDefault();openRow(r);}});}}return node;};
   const actionsOf=(r:T)=>[...(spec.rowButtons?.(r)||[]),moreMenu(r)];
   // Grouped by a column whose cells are only the group's name as plain text: the group header already says it, so the
   // column is not repeated (AC-02). Badges (a tone, a tooltip), richer cells and the first column stay.
@@ -1533,7 +1539,8 @@ export function dataTable<T>(spec:TableSpec<T>){
         if(c.key===group&&said!==null&&list(c.facet?.(r)).includes(said.trim()))return [];
         // A card lists only what the record has: its facts are labelled, so an empty one ("—") needs no line (X-04).
         // A drawn value with no text (an icon, a swatch) still says something and stays.
-        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
+        const emptyNode=val instanceof Element&&!said?.trim()&&!val.querySelector('svg,img,input,button,a,[class*=swatch],[class*=dot]');
+        return val===null||val===undefined||said?.trim()==='—'||typeof val==='string'&&!val.trim()||emptyNode?[]:[el('dt',{},c.unit?`${c.label} (${c.unit})`:c.label),el('dd',{},val)];})),
       buttons.length?el('div',{class:'dt-card-actions'},...buttons):null),r);
   }
   // A group's heading counts, and its box selects, the whole group on every page, not only the rows on this page.
